@@ -8,7 +8,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  requestCommentThreadAnchorReveal,
+  revealCommentThreadAnchor,
+} from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
@@ -63,23 +66,36 @@ const scope = {
   sha256: "a".repeat(64),
 };
 
-function Surface(props: { readonly tileId: string }) {
+interface SurfaceProps {
+  readonly tileId: string;
+  /** Whether the viewer has drawn the pages; the PDF's page count can precede it. */
+  readonly ready: boolean;
+  readonly pageCount: number;
+}
+
+function Surface(props: SurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   return (
     <>
       <PdfComments
         scope={{ ...scope, tileId: props.tileId }}
         containerRef={containerRef}
-        ready
+        ready={props.ready}
         rotation={0}
-        pageCount={1}
+        pageCount={props.pageCount}
       />
-      <div ref={containerRef}>
-        <div className="page" data-page-number="1" data-testid="pdf-test-page">
-          <div className="textLayer">
-            <span>Revenue forecast</span>
+      <div ref={containerRef} data-testid="pdf-test-viewer">
+        {props.ready ? (
+          <div
+            className="page"
+            data-page-number="1"
+            data-testid="pdf-test-page"
+          >
+            <div className="textLayer">
+              <span>Revenue forecast</span>
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
     </>
   );
@@ -87,7 +103,9 @@ function Surface(props: { readonly tileId: string }) {
 
 /** One tile's PDF with its comments on, and the page its pins are drawn on. */
 function openCommentsIn(tileId: string): HTMLElement {
-  const view = within(render(<Surface tileId={tileId} />).container);
+  const view = within(
+    render(<Surface tileId={tileId} ready pageCount={1} />).container,
+  );
   const page = view.getByTestId("pdf-test-page");
   page.getBoundingClientRect = () => new DOMRect(10, 20, 200, 300);
   Object.defineProperties(page, {
@@ -310,5 +328,48 @@ it.each(["pdf-tile", "pdf-tile-second"])(
     expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
       panes.map(({ tileId }) => tileId === pressed),
     );
+  },
+);
+
+/** What a PDF opened on a comment gets, one thing after another. */
+type Arrival = "page count" | "pages" | "threads" | "request";
+
+it.each<{ readonly order: readonly Arrival[] }>([
+  { order: ["threads", "request", "page count", "pages"] },
+  { order: ["request", "page count", "pages", "threads"] },
+  { order: ["page count", "pages", "threads", "request"] },
+])(
+  "scrolls to the requested comment once when a PDF gets, in turn, $order",
+  ({ order }) => {
+    let ready = false;
+    let pageCount = 0;
+    const surface = () => (
+      <Surface tileId={scope.tileId} ready={ready} pageCount={pageCount} />
+    );
+    useCommentThreadsStore
+      .getState()
+      .setActiveThread(scope.epicId, savedThread.threadId);
+    const view = render(surface());
+    const scroll = vi.fn();
+    screen.getByTestId("pdf-test-viewer").scrollBy = scroll;
+
+    for (const arrival of order) {
+      act(() => {
+        if (arrival === "request") {
+          requestCommentThreadAnchorReveal(
+            scope.epicId,
+            scope.artifactId,
+            savedThread.threadId,
+          );
+          return;
+        }
+        if (arrival === "page count") pageCount = 1;
+        if (arrival === "pages") ready = true;
+        if (arrival === "threads") feed.threads = [savedThread];
+        view.rerender(surface());
+      });
+    }
+
+    expect(scroll).toHaveBeenCalledTimes(1);
   },
 );

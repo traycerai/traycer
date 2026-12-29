@@ -246,6 +246,7 @@ afterEach(() => {
     activeByEpicId: {},
     hoverByEpicId: {},
     flashByEpicId: {},
+    openedByEpicId: {},
     draftByEpicId: {},
     artifactByEpicId: {},
   });
@@ -2178,4 +2179,73 @@ describe("<CommentSidebarPanel /> managing a thread somebody else started", () =
       ).toBe(manages);
     },
   );
+});
+
+describe("<CommentSidebar /> filter on an opened comment", () => {
+  const open = threadFixtureWith("open-one", "still open");
+  const settled = {
+    ...threadFixtureWith("settled-one", "already settled"),
+    resolved: true,
+  };
+
+  /** What a pin, a toast or a notification does to the store. */
+  function openThread(threadId: string): void {
+    act(() => {
+      const store = useCommentThreadsStore.getState();
+      store.setActiveThread(EPIC_ID, threadId);
+      store.setFlashThread(EPIC_ID, threadId);
+    });
+  }
+
+  function pickFilter(name: "Open" | "All" | "Resolved"): void {
+    fireEvent.mouseDown(screen.getByRole("tab", { name }), {
+      button: 0,
+      ctrlKey: false,
+    });
+  }
+
+  const selectedFilter = () =>
+    screen.getByRole("tab", { selected: true }).textContent;
+
+  it("selects Resolved for a resolved comment opened while Open is selected, then leaves a picked filter alone", () => {
+    const view = render(shareableThreads([open, settled]));
+
+    openThread(settled.threadId);
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.getByText("already settled")).toBeTruthy();
+
+    pickFilter("Open");
+    view.rerender(shareableThreads([open, { ...settled }]));
+    expect(selectedFilter()).toBe("Open");
+
+    pickFilter("All");
+    openThread(settled.threadId);
+    expect(selectedFilter()).toBe("All");
+  });
+
+  it("selects the filter for a comment opened before the panel was mounted and listed after its flash ended", () => {
+    openThread(settled.threadId);
+    const flash = useCommentThreadsStore.getState().flashByEpicId[EPIC_ID];
+    useCommentThreadsStore
+      .getState()
+      .clearFlashThread(EPIC_ID, flash?.nonce ?? Number.NaN);
+
+    const view = render(shareableThreads([]));
+    view.rerender(shareableThreads([open, settled]));
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.getByText("already settled")).toBeTruthy();
+  });
+
+  it("keeps a filter picked while the opened comment is not listed yet", () => {
+    const view = render(shareableThreads([]));
+    openThread(open.threadId);
+
+    pickFilter("Resolved");
+    view.rerender(shareableThreads([open]));
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.queryByText("still open")).toBeNull();
+  });
 });

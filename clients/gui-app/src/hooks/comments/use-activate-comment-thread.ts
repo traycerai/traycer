@@ -1,13 +1,10 @@
 import { useCallback } from "react";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
-import { useUsesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import {
-  requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
-} from "@/lib/comments/comment-editor-registry";
-import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+  openArtifactComments,
+  openCommentThread,
+} from "@/lib/comments/open-comment-thread";
+import { useUsesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 
 export interface ActivateCommentThreadTarget {
   readonly epicId: string;
@@ -34,33 +31,16 @@ export interface ActivateCommentThreadTarget {
 export function useActivateCommentThread(
   target: ActivateCommentThreadTarget,
 ): (threadId: string) => void {
-  const { epicId, artifactId, artifactType } = target;
-  const openComments = useOpenArtifactComments(target);
-  const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
-  const setFlashThread = useCommentThreadsStore((s) => s.setFlashThread);
+  const { epicId, artifactId, viewTabId, artifactType } = target;
+  const usesModal = useUsesModalTaskPanel(viewTabId);
   return useCallback(
-    (threadId: string) => {
-      setActiveThread(epicId, threadId);
-      setFlashThread(epicId, threadId);
-      openComments();
-      if (
-        artifactType === "html" ||
-        artifactType === "canvas" ||
-        artifactType === "file"
-      ) {
-        requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
-        return;
-      }
-      revealCommentThreadAnchor(epicId, artifactId, threadId);
-    },
-    [
-      epicId,
-      artifactId,
-      artifactType,
-      openComments,
-      setActiveThread,
-      setFlashThread,
-    ],
+    (threadId: string) =>
+      openCommentThread(
+        { epicId, artifactId, viewTabId, usesModal },
+        artifactType,
+        threadId,
+      ),
+    [epicId, artifactId, viewTabId, usesModal, artifactType],
   );
 }
 
@@ -70,19 +50,8 @@ export function useOpenArtifactComments(
 ): () => void {
   const { epicId, artifactId, viewTabId } = target;
   const usesModal = useUsesModalTaskPanel(viewTabId);
-  return useCallback(() => {
-    useCommentThreadsStore.getState().setCurrentArtifact(epicId, artifactId);
-    const panels = useLeftPanelStore.getState();
-    panels.revealCommentsPanel(viewTabId);
-    // The drawer layers over everything the tile shows, a fullscreen board
-    // included - the sidebar panel alone is not mounted on a narrow viewport
-    // or in side-by-side view, so selecting it without opening the drawer
-    // would look like nothing happened.
-    if (!usesModal) {
-      panels.setActivePanelIdAndExpand(viewTabId, "comments");
-      return;
-    }
-    panels.setActivePanelId(viewTabId, "comments");
-    useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
-  }, [epicId, artifactId, viewTabId, usesModal]);
+  return useCallback(
+    () => openArtifactComments({ epicId, artifactId, viewTabId, usesModal }),
+    [epicId, artifactId, viewTabId, usesModal],
+  );
 }

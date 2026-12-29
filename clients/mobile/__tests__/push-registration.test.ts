@@ -8,6 +8,7 @@
  * denial is respected without nagging, no failure ever escapes, and a tapped
  * push becomes the GUI's activation envelope - buffered across cold start.
  */
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
@@ -961,6 +962,78 @@ describe("MobilePushRegistration", () => {
     plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
     expect(received).toHaveLength(2);
   });
+
+  const threadRoute = {
+    kind: "artifact",
+    epicId: "epic-1",
+    artifactId: "art-1",
+    threadId: "thread-1",
+  };
+
+  /** How a push names the person it was sent to. */
+  const recipientOf = (userId: string) =>
+    createHash("sha256").update(userId).digest("hex").slice(0, 16);
+
+  it.each([
+    {
+      sentTo: "another account",
+      signedIn: "user-1",
+      recipient: recipientOf("user-2"),
+      opens: "the notification list",
+      payload: {},
+    },
+    {
+      sentTo: "the signed-in person",
+      signedIn: "user-1",
+      recipient: recipientOf("user-1"),
+      opens: "the thread",
+      payload: expect.objectContaining({ route: threadRoute }),
+    },
+    {
+      sentTo: "nobody by name",
+      signedIn: "user-1",
+      recipient: null,
+      opens: "the thread",
+      payload: expect.objectContaining({ route: threadRoute }),
+    },
+    {
+      sentTo: "an account while nobody is signed in",
+      signedIn: null,
+      recipient: recipientOf("user-2"),
+      opens: "the thread",
+      payload: expect.objectContaining({ route: threadRoute }),
+    },
+  ])(
+    "opens $opens for a tapped push sent to $sentTo",
+    async ({ signedIn, recipient, payload }) => {
+      const plugin = fakePlugin({
+        permission: "denied",
+        afterRequest: "denied",
+      });
+      const { push } = controller({
+        plugin,
+        registerResult: OK,
+        removeResult: OK,
+      });
+      const source = new FakeTokenSource();
+      if (signedIn !== null) {
+        source.emitSignedIn(credentials(signedIn, FRESH_BEARER));
+      }
+      push.start(source, NO_RESUME);
+      await drain();
+      const clicked = new Promise<unknown>((resolve) => push.onClick(resolve));
+
+      plugin.emitAction({
+        entryId: "entry-1",
+        epicId: "epic-1",
+        commentArtifactId: "art-1",
+        commentThreadId: "thread-1",
+        ...(recipient === null ? {} : { recipient }),
+      });
+
+      expect(await clicked).toEqual(payload);
+    },
+  );
 
   it("holds a press handed to it until the GUI subscribes", () => {
     const { push } = controller({

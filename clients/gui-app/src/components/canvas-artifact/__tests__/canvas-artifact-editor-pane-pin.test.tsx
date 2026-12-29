@@ -688,23 +688,8 @@ describe("a comment on an item drawn on the canvas", () => {
       expectSpotAt("on-away", 400, 300);
     });
 
-    it("centers a spot of a board where someone else is dragging the board", () => {
-      listed.threads = [
-        {
-          ...threadOn("away"),
-          threadId: "on-spot",
-          data: {
-            createdByUserId: "user-1",
-            anchorKind: "canvas-point",
-            page: "page-2",
-            x: 0,
-            y: 0,
-            board: "boards/home.html",
-            boardX: 40,
-            boardY: 30,
-          },
-        },
-      ];
+    /** A board on the second page, which someone else is dragging elsewhere. */
+    function openWhileBoardIsDragged(): void {
       sizeCanvases();
       const layout = storeFromFixture({
         pages: [
@@ -735,10 +720,60 @@ describe("a comment on an item drawn on the canvas", () => {
           items: [{ kind: "board", id: "boards/home.html", x: 3000, y: 2000 }],
         }),
       );
+    }
+
+    it("centers a spot of a board where someone else is dragging the board", () => {
+      listed.threads = [
+        {
+          ...threadOn("away"),
+          threadId: "on-spot",
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "canvas-point",
+            page: "page-2",
+            x: 0,
+            y: 0,
+            board: "boards/home.html",
+            boardX: 40,
+            boardY: 30,
+          },
+        },
+      ];
+      openWhileBoardIsDragged();
 
       openThread("on-spot");
 
       expectSpotAt("on-spot", 400, 300);
+    });
+
+    it("fits the view to where someone else is dragging the board of a commented element", () => {
+      listed.threads = [
+        {
+          ...threadOn("away"),
+          threadId: "on-element",
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "element",
+            artboard: "boards/home.html",
+            elementId: "hero",
+            quotedText: "Hero heading",
+          },
+        },
+      ];
+      openWhileBoardIsDragged();
+
+      openThread("on-element");
+
+      const camera =
+        /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\) scale\((-?[\d.]+)\)/.exec(
+          document.querySelector<HTMLElement>(".react-flow__viewport")?.style
+            .transform ?? "",
+        );
+      if (camera === null) throw new Error("no camera");
+      const [x, y, zoom] = camera.slice(1).map(Number);
+      // The middle of the 300x200 board at (3000, 2000) is the middle of the pane.
+      expect(x + 3150 * zoom).toBeCloseTo(400, 6);
+      expect(y + 2100 * zoom).toBeCloseTo(300, 6);
     });
 
     it.each([

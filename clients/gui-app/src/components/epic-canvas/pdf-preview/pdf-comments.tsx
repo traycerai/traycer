@@ -270,7 +270,8 @@ export function PdfComments({
       reveal(threadId) {
         const anchor = targets.get(threadId);
         const container = containerRef.current;
-        if (anchor === undefined || container === null) return false;
+        // The number of pages is known before the pages are there.
+        if (!ready || anchor === undefined || container === null) return false;
         const page = findPage(container, anchor.page);
         if (page === null) return false;
         setRequested(true);
@@ -304,6 +305,7 @@ export function PdfComments({
     inActiveTile,
     targets,
     containerRef,
+    ready,
     rotation,
   ]);
 

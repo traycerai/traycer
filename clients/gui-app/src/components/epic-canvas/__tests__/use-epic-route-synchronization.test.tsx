@@ -1837,10 +1837,8 @@ describe("useEpicRouteSynchronization", () => {
   });
 
   it.each(["html", "canvas"] as const)(
-    "activates a focused thread deep link on a %s artifact without opening the comments sidebar",
+    "opens the comments sidebar for a focused thread deep link on a %s artifact",
     async (type) => {
-      // Their threads open in place on the frame, so there is no comments panel
-      // to bring forward.
       testState.autoOpenTarget = null;
       testState.activeArtifactId = "artifact-1";
       testState.records = [{ id: "artifact-1", type }];
@@ -1855,9 +1853,8 @@ describe("useEpicRouteSynchronization", () => {
         );
       });
       const leftPanel = useLeftPanelStore.getState();
-      expect(leftPanel.isCommentsPanelRevealed(TAB_ID)).toBe(false);
-      expect(leftPanel.activePanelIdByTabId[TAB_ID]).toBeUndefined();
-      expect(leftPanel.mainCollapsedByTabId[TAB_ID]).toBeUndefined();
+      expect(leftPanel.isCommentsPanelRevealed(TAB_ID)).toBe(true);
+      expect(leftPanel.getActivePanelId(TAB_ID)).toBe("comments");
     },
   );
 

@@ -1551,7 +1551,9 @@ function CanvasEditorSurface({
       // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
-      const frame = boardFrame(board);
+      // Where it is now, someone else's drag included.
+      const frame =
+        placedOn(boardPage).boards.get(path)?.frame ?? boardFrame(board);
       startReveal({
         kind: "area",
         bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
@@ -1566,6 +1568,7 @@ function CanvasEditorSurface({
       stopPlay,
       cancelWheelSettlement,
       startReveal,
+      placedOn,
       flow,
       rememberBoard,
       activeFullscreen,

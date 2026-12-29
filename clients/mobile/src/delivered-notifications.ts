@@ -99,6 +99,15 @@ interface OwnNotification {
   readonly entryId: string;
 }
 
+/** How a push names the person it was sent to. */
+export async function pushRecipient(
+  userId: string,
+  sha256Hex: Sha256Hex,
+): Promise<string> {
+  const digest = await sha256Hex(utf8Bytes(userId));
+  return digest.slice(0, RECIPIENT_HEX_LENGTH);
+}
+
 type RunOutcome = "done" | "failed";
 
 export class MobileDeliveredNotifications implements IDeliveredNotificationsHost {
@@ -273,8 +282,7 @@ export class MobileDeliveredNotifications implements IDeliveredNotificationsHost
 
   private async recipientOf(userId: string): Promise<string> {
     if (this.recipient?.userId === userId) return this.recipient.value;
-    const digest = await this.options.sha256Hex(utf8Bytes(userId));
-    const value = digest.slice(0, RECIPIENT_HEX_LENGTH);
+    const value = await pushRecipient(userId, this.options.sha256Hex);
     this.recipient = { userId, value };
     return value;
   }
