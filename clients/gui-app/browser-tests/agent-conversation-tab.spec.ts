@@ -6,6 +6,7 @@ import { waitForStableBox } from "./support/layout-editor/waits.ts";
 declare global {
   interface Window {
     __releaseLinkedPairPage?: () => void;
+    __resumeLinkedDirectory?: () => void;
     __linkedPairRequests?: ReadonlyArray<HostCommunicationGraphPairPageRequestV21>;
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
@@ -175,6 +176,72 @@ test.describe("read-only agent conversation tab paging", () => {
     ).toBeAttached();
     await atRest(page, selector);
     expect((await edge.boundingBox())?.y).toBeCloseTo(oldY, 0);
+  });
+
+  test("retries a failed edge only after another scroll toward it", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.goto(`${fixture("agent-conversation-tab")}?link&fail-edge`);
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    const edge = page.getByText("Pair browser row 59", { exact: true });
+    const requests = () =>
+      page.evaluate(
+        () => window.__linkedPairRequests?.filter((read) => read.after).length,
+      );
+    const row = page.getByText("Pair browser row 32", { exact: true });
+    await expect(row).toBeInViewport();
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.hover();
+    await page.mouse.wheel(0, 12_000);
+    await expect(edge).toBeInViewport();
+    await expect.poll(requests).toBe(1);
+    await page.clock.runFor(6_000);
+    expect(await requests()).toBe(1);
+    await page.mouse.wheel(0, 1_000);
+    await expect.poll(requests).toBe(2);
+  });
+
+  test("abandons an unstarted saved place when the reader scrolls", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?link&hold-directory`);
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    await expect(
+      page.getByText("Pair browser row 32", { exact: true }),
+    ).toBeInViewport();
+    await page.getByRole("button", { name: "Reopen conversation" }).click();
+    const head = page.getByText("Pair browser row 109", { exact: true });
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await expect(head).toBeInViewport();
+    await atRest(page, await rowSelectorOf(head));
+    await scroller.hover();
+    await page.mouse.wheel(0, -100);
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+        ),
+      )
+      .toBeGreaterThan(50);
+    await page.evaluate(() => window.__resumeLinkedDirectory?.());
+    await expect(
+      page.getByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Pair browser row 32", { exact: true }),
+    ).not.toBeInViewport();
+    expect(
+      await page.evaluate(() =>
+        window.__linkedPairRequests?.some(
+          (read) => read.around?.kind === "position",
+        ),
+      ),
+    ).toBe(false);
   });
 
   test("a scrollbar thumb drag asks for the newer edge (6)", async ({

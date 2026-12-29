@@ -81,6 +81,7 @@ declare global {
     __linkedPairRequests?: ReadonlyArray<PairRequest>;
     __releaseLinkedPairPage?: () => void;
     __appendLinkedPairMessage?: () => void;
+    __resumeLinkedDirectory?: () => void;
   }
 }
 
@@ -397,15 +398,24 @@ function linkedPairPage(
   if (look?.kind === "receipt" && look.messageId !== "pair-receipt-32") {
     return { result: "not-found" };
   }
-  const live = request.after !== null && request.after !== undefined;
+  const live = Boolean(request.after);
   const older = request.before !== null;
   const before =
     request.before === null ? null : Number(request.before.eventId.slice(-12));
   const page = linkedPage(look ?? null, before);
-  const result = live ? { ...page, next: null } : page;
-  const heldHead = holdLinkedHead && !look && !older && !live;
-  if (!live && !heldHead) return result;
+  if (live) {
+    if (PARAMS.has("fail-edge"))
+      return Promise.reject(new Error("The fixture's edge read failed"));
+    return holdLinkedPage({ ...page, next: null });
+  }
+  const heldHead = holdLinkedHead && !look && !older;
+  const heldOlder = before === 60 && PARAMS.has("hold-directory");
+  if (!heldHead && !heldOlder) return page;
   if (heldHead) holdLinkedHead = false;
+  return holdLinkedPage(page);
+}
+
+function holdLinkedPage(result: PairResponse): Promise<PairResponse> {
   return new Promise((resolve) => {
     window.__releaseLinkedPairPage = () => {
       delete window.__releaseLinkedPairPage;
@@ -417,7 +427,7 @@ function linkedPairPage(
 function linkedPage(
   look: NonNullable<PairRequest["around"]> | null,
   before: number | null,
-): PairResponse {
+): Extract<PairResponse, { result: "page" }> {
   const anchorIndex =
     look?.kind === "position"
       ? Number(look.eventId.slice(-12))
@@ -507,6 +517,11 @@ function LinkedConversationFixture(): ReactNode {
           type="button"
           onClick={() => {
             flushChatTabViewportHandoff([tile.instanceId]);
+            if (PARAMS.has("hold-directory")) {
+              publishEnvironmentArmScope(null, "ready", true);
+              window.__resumeLinkedDirectory = () =>
+                publishEnvironmentArmScope(null, "ready", false);
+            }
             setMount((id) => id + 1);
           }}
         >

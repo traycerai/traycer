@@ -48,10 +48,25 @@ export async function readCommunicationGraphPairPage<
       signal,
     }),
   );
-  if (answer.success && leadsBack(answer.data, params.before)) {
+  if (answer.success) {
+    if (!leadsBack(answer.data, params.before))
+      throw new NonAdvancingPairPageError(method);
     return answer.data;
   }
   throw unreadablePairPage(method);
+}
+
+/** A readable page whose continuation would repeat or reverse the read. */
+export class NonAdvancingPairPageError extends HostRpcError {
+  constructor(method: PairPageMethod) {
+    super({
+      code: "RPC_ERROR",
+      message: `${method}: the answer is not one this client can read`,
+      requestId: "communication-graph-read",
+      method,
+      fatalDetails: null,
+    });
+  }
 }
 
 function unreadablePairPage(method: PairPageMethod): HostRpcError {
@@ -112,8 +127,17 @@ export async function readCommunicationGraphPairWindow<
       signal,
     }),
   );
-  if (answer.success && coversPairWindow(answer.data, params))
-    return answer.data;
+  if (answer.success) {
+    const page = answer.data;
+    if (
+      page.result === "page" &&
+      page.newer &&
+      params.after &&
+      comparePlace(page.newer, params.after) <= 0
+    )
+      throw new NonAdvancingPairPageError(method);
+    if (coversPairWindow(page, params)) return page;
+  }
   throw unreadablePairPage(method);
 }
 
@@ -135,7 +159,6 @@ function coversPairWindow(
       answer.result === "page" &&
       answer.next === null &&
       answer.anchor === null &&
-      (answer.newer === null || comparePlace(answer.newer, after) > 0) &&
       answer.events.every(
         (row) =>
           comparePlace(row, after) > 0 &&

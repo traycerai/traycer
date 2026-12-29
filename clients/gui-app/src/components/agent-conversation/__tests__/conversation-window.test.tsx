@@ -1,4 +1,3 @@
-import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
@@ -621,77 +620,68 @@ it.each([8, 9, 10])(
 );
 
 it("keeps the stretch across a failed edge and a hidden reader (1)", async () => {
-  vi.useFakeTimers();
-  try {
-    const read = historyBeforeLink();
-    const controller = new AbortController();
-    const before: Array<PairPosition | null> = [];
-    const client: NonNullable<WindowReader["client"]> = {
-      pairPage: (request) => {
-        before.push(request.before);
-        return before.length === 1
-          ? Promise.reject(new Error("connection lost"))
-          : Promise.resolve(page([], null, null, 120));
-      },
-      pairWindow: (request) =>
-        Promise.resolve({
-          ...page(
-            request.sides.b.includes("peer-32") ? [] : [[32, 0]],
-            20,
-            45,
-            100,
-          ),
-          anchor: pairPosition(32),
-        }),
-    };
-    const reader = { id: null, read, client, ended: controller.signal };
-    const ask = {
-      id: 2,
-      anchor: { kind: "position" as const, ...pairPosition(32) },
-    };
-    const { result, rerender, unmount } = renderHook<
-      ConversationWindowView,
-      { current: WindowReader }
-    >(
-      ({ current }) =>
-        useConversationWindow({
-          ask,
-          readers: [current],
-          pending: false,
-          failed: false,
-          join: () => undefined,
-        }),
-      { initialProps: { current: reader } },
-    );
-    await act(() => Promise.resolve());
-    await act(() => {
-      result.current.older();
-      return Promise.resolve();
-    });
-    act(() => result.current.older());
-    expect(before).toEqual([pairPosition(20)]);
-    expect(result.current.loadingOlder).toBe(false);
-    act(() => controller.abort());
-    rerender({ current: { id: null, read, client: null } });
-    expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
-      pairCursor(32).eventId,
-    ]);
-    act(() => result.current.older());
-    expect(before).toHaveLength(1);
-    await act(() =>
-      vi.advanceTimersByTimeAsync(DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs),
-    );
-    rerender({ current: { id: null, read, client } });
-    await act(() => {
-      result.current.older();
-      return Promise.resolve();
-    });
-    expect(before).toEqual([pairPosition(20), pairPosition(20)]);
-    expect(result.current.showing).toBe(true);
-    unmount();
-  } finally {
-    vi.useRealTimers();
-  }
+  const read = historyBeforeLink();
+  const controller = new AbortController();
+  const before: Array<PairPosition | null> = [];
+  const client: NonNullable<WindowReader["client"]> = {
+    pairPage: (request) => {
+      before.push(request.before);
+      return before.length === 1
+        ? Promise.reject(new Error("connection lost"))
+        : Promise.resolve(page([], null, null, 120));
+    },
+    pairWindow: (request) =>
+      Promise.resolve({
+        ...page(
+          request.sides.b.includes("peer-32") ? [] : [[32, 0]],
+          20,
+          45,
+          100,
+        ),
+        anchor: pairPosition(32),
+      }),
+  };
+  const reader = { id: null, read, client, ended: controller.signal };
+  const ask = {
+    id: 2,
+    anchor: { kind: "position" as const, ...pairPosition(32) },
+  };
+  const { result, rerender, unmount } = renderHook<
+    ConversationWindowView,
+    { current: WindowReader }
+  >(
+    ({ current }) =>
+      useConversationWindow({
+        ask,
+        readers: [current],
+        pending: false,
+        failed: false,
+        join: () => undefined,
+      }),
+    { initialProps: { current: reader } },
+  );
+  await act(() => Promise.resolve());
+  await act(() => {
+    result.current.older();
+    return Promise.resolve();
+  });
+  expect(before).toEqual([pairPosition(20)]);
+  expect(result.current.loadingOlder).toBe(false);
+  act(() => controller.abort());
+  rerender({ current: { id: null, read, client: null } });
+  expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
+    pairCursor(32).eventId,
+  ]);
+  act(() => result.current.older());
+  expect(before).toHaveLength(1);
+  rerender({ current: { id: null, read, client } });
+  await act(() => {
+    result.current.older();
+    return Promise.resolve();
+  });
+  expect(before).toEqual([pairPosition(20), pairPosition(20)]);
+  expect(result.current.showing).toBe(true);
+  unmount();
 });
 
 it("resumes the ordinary walk when the probing computer loses its turn (5)", async () => {
@@ -769,4 +759,257 @@ it("keeps one probe when the renderer replays effects and the directory changes"
   expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
     pairCursor(32).eventId,
   ]);
+});
+
+it.each(["probe", "placement", "edge"])(
+  "reports a cloud refusal from the active %s",
+  async (phase) => {
+    const refusal = new HostRpcError({
+      code: "FORBIDDEN",
+      message: "Cloud denied conversation access",
+      requestId: "window-denial",
+      method: "host.communicationGraph.readPairPage",
+      fatalDetails: null,
+    });
+    const onDenied = vi.fn();
+    const read = historyBeforeLink();
+    const ask = {
+      id: 1,
+      anchor: {
+        kind: "receipt" as const,
+        messageId: "receipt-32",
+        senderAgentId: "launch",
+        receiverAgentId: "peer-0",
+      },
+    };
+    const reader: WindowReader = {
+      id: null,
+      read,
+      client: {
+        pairPage: () => Promise.reject(refusal),
+        pairWindow: (request) => {
+          if (
+            phase ===
+            (request.around?.kind === "receipt" ? "probe" : "placement")
+          )
+            return Promise.reject(refusal);
+          return Promise.resolve({
+            ...page(
+              request.sides.b.includes("peer-32") ? [] : [[32, 0]],
+              20,
+              50,
+              100,
+            ),
+            anchor: pairPosition(32),
+          });
+        },
+      },
+    };
+    const options = {
+      ask,
+      readers: [reader],
+      pending: false,
+      failed: false,
+      join: () => undefined,
+      onDenied,
+    };
+    const { result } = renderHook(() => useConversationWindow(options));
+    await act(() => Promise.resolve());
+    if (phase === "edge") {
+      expect(result.current.showing).toBe(true);
+      await act(() => {
+        result.current.older();
+        return Promise.resolve();
+      });
+    }
+    expect(onDenied).toHaveBeenCalledWith(reader);
+    expect(result.current.rows).toBeNull();
+    expect(result.current.kept).toBeNull();
+  },
+);
+
+it("cannot draw a withdrawn team's window after the team is listed again", async () => {
+  const read = historyBeforeLink();
+  const client: NonNullable<WindowReader["client"]> = {
+    pairPage: () => Promise.resolve(null),
+    pairWindow: (request) =>
+      Promise.resolve({
+        ...page(
+          request.sides.b.includes("peer-32") ? [] : [[32, 0]],
+          20,
+          50,
+          100,
+        ),
+        anchor: pairPosition(32),
+      }),
+  };
+  const first = { id: "team", read: { ...read, feed: "team" }, client };
+  const { result, rerender } = renderHook<
+    ConversationWindowView,
+    { readers: ReadonlyArray<WindowReader> }
+  >(
+    ({ readers }) =>
+      useConversationWindow({
+        ask: { id: 1, anchor: { kind: "position", ...pairPosition(32) } },
+        readers,
+        pending: false,
+        failed: false,
+        join: () => undefined,
+      }),
+    { initialProps: { readers: [first] } },
+  );
+  await act(() => Promise.resolve());
+  expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([
+    pairCursor(32).eventId,
+  ]);
+  rerender({ readers: [] });
+  expect(result.current.exit).toBe(true);
+  expect(result.current.kept).toBeNull();
+  const replacement = {
+    ...first,
+    read: { ...historyBeforeLink(), feed: "team" },
+  };
+  rerender({ readers: [replacement] });
+  expect(result.current.exit).toBe(true);
+  expect(result.current.kept).toBeNull();
+});
+
+function generatedHistory(seed: number) {
+  return Array.from({ length: 79 }, (_, index) => ({
+    ...row(1 + ((index * (seed + 1) + seed) % 79), index % 2 === 0 ? 0 : 32),
+    capturedAt: Math.floor(index / 2) * 1000,
+  })).sort(
+    (a, b) => a.capturedAt - b.capturedAt || a.eventId.localeCompare(b.eventId),
+  );
+}
+
+it("draws the ordered intersection after each generated server answer", async () => {
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const history = generatedHistory(seed);
+    const tail = historyBeforeLink();
+    const rings = [0, 1].map((share) =>
+      history.filter(
+        (event) =>
+          event.receiverAgentId === (share === 0 ? "peer-0" : "peer-32"),
+      ),
+    );
+    const place = ({ capturedAt, eventId }: PairPosition): PairPosition => ({
+      capturedAt,
+      eventId,
+    });
+    const makePage = (
+      events: Page["events"],
+      next: PairPosition | null,
+      newer: PairPosition | null,
+    ): Page => ({ ...page([], null, null, 100), events, next, newer });
+    const target = history[39];
+    const headPages = rings.map((rows) =>
+      makePage(rows.slice(-4), place(rows[rows.length - 4]), null),
+    );
+    const read = withStep(
+      openedPages(tail, null, "pair").read,
+      { type: "newest", pages: headPages },
+      null,
+    );
+    const inHistory = (position: PairPosition) =>
+      history.findIndex((row) => row.eventId === position.eventId);
+    const requested = vi.fn();
+    const openings = rings.map(() => deferred<void>());
+    const byShare = (ids: ReadonlyArray<string>) =>
+      Number(ids.includes("peer-32"));
+    const before = (rows: Page["events"], bound: PairPosition) =>
+      rows.filter((event) => inHistory(event) < inHistory(bound)).slice(-2);
+    const after = (rows: Page["events"], bound: PairPosition) =>
+      rows.filter((event) => inHistory(event) > inHistory(bound)).slice(0, 2);
+    const reader: WindowReader = {
+      id: null,
+      read,
+      client: {
+        pairPage: (request) => {
+          if (request.before === null)
+            throw new Error("unexpected newest read");
+          const share = byShare(request.sides.b);
+          requested("before", share, request.before);
+          const events = before(rings[share], request.before);
+          return Promise.resolve(makePage(events, place(events[0]), null));
+        },
+        pairWindow: (request) => {
+          const share = byShare(request.sides.b);
+          const rows = rings[share];
+          if (request.after) {
+            requested("newer", share, request.after);
+            const events = after(rows, request.after);
+            return Promise.resolve(makePage(events, null, place(events[1])));
+          }
+          const anchor = request.around;
+          if (anchor.kind !== "position") throw new Error("unexpected receipt");
+          const events = [
+            ...before(rows, anchor),
+            ...rows.filter((row) => row.eventId === anchor.eventId),
+            ...after(rows, anchor),
+          ];
+          return openings[share].promise.then(() => ({
+            ...makePage(
+              events,
+              place(events[0]),
+              place(events[events.length - 1]),
+            ),
+            anchor,
+          }));
+        },
+      },
+    };
+    const { result, unmount } = renderHook(() =>
+      useConversationWindow({
+        ask: { id: seed, anchor: { kind: "position", ...place(target) } },
+        readers: [reader],
+        pending: false,
+        failed: false,
+        join: () => {
+          throw new Error("joined across an unread gap");
+        },
+      }),
+    );
+    const ranges = rings.map((rows) => {
+      const at = rows.findIndex((event) => inHistory(event) >= 39);
+      return { before: at - 2, newer: at + 1 + Number(rows[at] === target) };
+    });
+    const reaches = (edge: "before" | "newer") =>
+      ranges.map((range, share) => inHistory(rings[share][range[edge]]));
+    const check = () => {
+      const first = Math.max(...reaches("before"));
+      const last = Math.min(...reaches("newer"));
+      expect(
+        result.current.rows?.events.map((event) => event.eventId),
+        `seed ${seed}`,
+      ).toEqual(history.slice(first, last + 1).map((row) => row.eventId));
+    };
+    const first = openings[seed % 2];
+    const second = openings[1 - (seed % 2)];
+    await act(() => {
+      first.resolve(undefined);
+      return first.promise;
+    });
+    expect(result.current.rows).toBeNull();
+    await act(() => {
+      second.resolve(undefined);
+      return second.promise;
+    });
+    check();
+    for (const edge of ["before", "newer", "newer", "before"] as const) {
+      const stops = reaches(edge);
+      const share = stops.indexOf(
+        edge === "before" ? Math.max(...stops) : Math.min(...stops),
+      );
+      const bound = place(history[stops[share]]);
+      await act(() => {
+        (edge === "before" ? result.current.older : result.current.newer)();
+        return Promise.resolve();
+      });
+      expect(requested).toHaveBeenLastCalledWith(edge, share, bound);
+      ranges[share][edge] += edge === "before" ? -2 : 2;
+      check();
+    }
+    unmount();
+  }
 });

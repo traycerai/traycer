@@ -102,7 +102,7 @@ export function environmentFeedReads(
   return {
     pairPage: (request, signal) =>
       servedPairPage(
-        askEnvironmentGraph(feed, () =>
+        askEnvironmentGraph(feed, signal, () =>
           readCommunicationGraphPairPage(
             pool,
             "environment.communicationGraph.readPairPage",
@@ -112,7 +112,7 @@ export function environmentFeedReads(
         ),
       ),
     pairWindow: (request, signal) =>
-      askEnvironmentGraph(feed, () =>
+      askEnvironmentGraph(feed, signal, () =>
         readCommunicationGraphPairWindow(
           pool,
           "environment.communicationGraph.readPairPage",

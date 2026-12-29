@@ -2,9 +2,12 @@ import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cach
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type Dispatch,
   type ReactNode,
@@ -291,6 +294,10 @@ function PairConversationBody(
     onRead,
     list,
     awaitsList: computers.awaitsList,
+    onDenied: (reader) => {
+      if (reader.id === null && relay?.turn.isCurrent())
+        readers.onDenied(relay.turn.feed);
+    },
   });
   const handoff = useWindowHandoff(window, list);
   if (source.waits && !window.showing && !window.exit) {
@@ -318,6 +325,7 @@ function useTileWindow(args: {
   readonly onRead: (feed: string | null, read: PersonRead) => void;
   readonly list: ConversationList;
   readonly awaitsList: boolean;
+  readonly onDenied: (reader: WindowReader) => void;
 }): ConversationWindowView {
   const { node, read, delivery, teams, onRead, list, awaitsList } = args;
   const { relay, undeliverable, nobodyToAsk } = delivery;
@@ -356,6 +364,7 @@ function useTileWindow(args: {
         id,
         read: team.read,
         client: teamClients.get(id) ?? null,
+        turn: pool,
       });
   }
   const join = useCallback(
@@ -380,6 +389,7 @@ function useTileWindow(args: {
       read.reads.some(({ sides }) => sides === null) ||
       [...teams.teams.values()].some(({ kind }) => kind === "denied"),
     join,
+    onDenied: args.onDenied,
   });
 }
 
@@ -542,44 +552,68 @@ function useWindowHandoff(
   list: ConversationList,
 ): WindowHandoff {
   const [top, setTop] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<Extract<
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const snapshot = useRef<Extract<
     ChatMessageScrollRequest,
     { kind: "boundary" }
   > | null>(null);
+  const listeners = useRef(new Set<() => void>());
+  const getSnapshot = useCallback(() => snapshot.current, []);
+  const subscribe = useCallback((listener: () => void) => {
+    listeners.current.add(listener);
+    return () => {
+      listeners.current.delete(listener);
+    };
+  }, []);
   const stop = useCallback(() => {
     setTop(null);
-    setSnapshot(null);
+    setAnchor(null);
+    snapshot.current = null;
+    for (const tell of listeners.current) tell();
   }, []);
   const record = useCallback((reading: SavedChatTabScrollState) => {
     const rowId = reading.anchorRowKey ?? reading.anchorMessageId;
     if (rowId === null) return;
-    setSnapshot((current) => {
-      if (current?.rowId === rowId && current.viewOffset === reading.offset)
-        return current;
-      return {
-        kind: "boundary",
-        rowId,
-        viewOffset: reading.offset,
-        requestId: nextConversationRequestId(),
-      };
-    });
+    const previous = snapshot.current;
+    if (previous?.rowId === rowId && previous.viewOffset === reading.offset)
+      return;
+    snapshot.current = {
+      kind: "boundary",
+      rowId,
+      viewOffset: reading.offset,
+      requestId:
+        previous?.rowId === rowId
+          ? previous.requestId
+          : nextConversationRequestId(),
+    };
+    if (previous?.rowId !== rowId) setAnchor(rowId);
+    for (const tell of listeners.current) tell();
   }, []);
-  const row = snapshot?.rowId ?? top;
+  const row = anchor ?? top;
   const present =
     row !== null &&
     list.drawn.events.some((event) =>
       isAnchoredAt(row, conversationRowId(event)),
     );
   const seeking = window.exit && row !== null && !list.complete && !present;
+  const ready = window.exit && present;
+  const request = useSyncExternalStore(
+    ready ? subscribe : noViewportSubscription,
+    ready ? getSnapshot : noActions,
+  );
   return {
     top,
     setTop,
     seeking,
     record,
     stop,
-    request: window.exit && present ? snapshot : null,
+    request,
     kept: seeking ? window.kept : null,
   };
+}
+
+function noViewportSubscription(): () => void {
+  return ignore;
 }
 
 function useWindowLanding(args: {
@@ -620,8 +654,10 @@ function useWindowLanding(args: {
       onEndRequestTaken: scroll.settled,
       readerMoved: () => {
         setReaderMoved(true);
-        if (window?.pause && !window.showing) window.drop();
-        if (window?.exit === true) handoff.stop();
+        if (handoff.kept === null) {
+          if (window && !window.showing) window.drop();
+          if (window?.exit === true) handoff.stop();
+        }
         landingReaderMoved();
       },
     }),
@@ -662,8 +698,10 @@ function useWindowViewport(args: {
   } = args;
   const [endRequest, setEndRequest] = useState<number | null>(null);
   const [bottom, setBottom] = useState<string | null>(null);
-  const [direction, setDirection] = useState<boolean | null>(null);
-  useWindowPaging(window, visible, conversation, { top, bottom, direction });
+  const onDirection = useWindowPaging(window, visible, conversation, {
+    top,
+    bottom,
+  });
   const shown = window?.showing === true;
   const settled = useCallback(
     (id: number) =>
@@ -673,8 +711,8 @@ function useWindowViewport(args: {
   const viewport: ComponentProps<typeof ChatMessages>["conversationViewport"] =
     {
       onBottomMessageChange: shown ? setBottom : ignore,
-      onScrollDirection: shown ? setDirection : ignore,
-      ...(shown ? { onSnapshot: record } : {}),
+      onScrollDirection: shown ? onDirection : ignore,
+      ...(shown || args.handoff.kept !== null ? { onSnapshot: record } : {}),
       requestNewest: shown
         ? () => {
             window.drop();
@@ -707,28 +745,33 @@ function useWindowPaging(
   {
     top,
     bottom,
-    direction,
-  }: {
-    readonly top: string | null;
-    readonly bottom: string | null;
-    readonly direction: boolean | null;
-  },
-): void {
+  }: { readonly top: string | null; readonly bottom: string | null },
+): (towardNewest: boolean | null) => void {
   const first = conversation.rows.at(0)?.id ?? null;
   const last = conversation.rows.at(-1)?.id ?? null;
-  useEffect(() => {
-    if (!visible || !window?.rows) return;
-    const { before, newer } = window.rows;
+  const { before = null, newer = null } = window?.rows ?? {};
+  const turn = window?.turn;
+  const direction = useRef<boolean | null>(null);
+  function ask(towardNewest: boolean | null): void {
+    if (!visible || !window?.showing) return;
     if (first === null) {
       if (before !== null) window.older();
       else if (newer !== null) window.newer();
     } else {
-      if (direction === false && top === first && before !== null)
+      if (towardNewest === false && top === first && before !== null)
         window.older();
-      if (direction === true && bottom === last && newer !== null)
+      if (towardNewest === true && bottom === last && newer !== null)
         window.newer();
     }
-  }, [bottom, direction, first, last, top, visible, window]);
+  }
+  const askAtEdge = useEffectEvent(() => ask(direction.current));
+  useEffect(() => {
+    askAtEdge();
+  }, [before, bottom, first, last, newer, top, turn, visible]);
+  return (towardNewest) => {
+    direction.current = towardNewest;
+    ask(towardNewest);
+  };
 }
 
 /**

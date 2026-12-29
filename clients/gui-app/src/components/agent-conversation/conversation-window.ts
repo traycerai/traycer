@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   HostCommunicationGraphPairPageAnchor as Anchor,
   HostCommunicationGraphPairPageResponseV21,
@@ -14,13 +21,14 @@ import {
   compareCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { NonAdvancingPairPageError } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import { compareStretchPlaces } from "@/lib/comm-graph/held-stretch";
 import {
   isReadBackTo,
   pairReachHolding,
 } from "@/lib/comm-graph/comm-graph-pair-reach";
 import type { PairPosition, PairState, PairStep } from "./conversation-source";
+import { readFailureOf } from "./use-pair-conversation";
 
 type Page = Extract<
   HostCommunicationGraphPairPageResponseV21,
@@ -38,6 +46,7 @@ export interface WindowReader {
   readonly id: string | null;
   readonly read: PairState;
   readonly ended?: AbortSignal;
+  readonly turn?: object | null;
   readonly client: Pick<CommGraphFeedReads, "pairPage" | "pairWindow"> | null;
 }
 
@@ -53,7 +62,7 @@ type Attempt = { readonly ask: Ask; readonly controller: AbortController } & (
   | { readonly kind: "opening" }
   | { readonly kind: "probed"; readonly match: Probe }
   | { readonly kind: "shown"; readonly stretch: Stretch }
-  | { readonly kind: "ended"; readonly exit?: Stretch }
+  | { readonly kind: "ended"; readonly exit?: Stretch | null }
 );
 type WindowState = {
   readonly seen: number | undefined;
@@ -122,9 +131,7 @@ async function probe(
 function sameReader(expected: WindowReader, current: WindowReader): boolean {
   return (
     expected.id === current.id &&
-    expected.read.readId === current.read.readId &&
-    expected.read.feed === current.read.feed &&
-    expected.read.sidesKey === current.read.sidesKey
+    expected.read.identity === current.read.identity
   );
 }
 
@@ -225,6 +232,7 @@ export interface ConversationWindowView {
   readonly kept: ReadonlyArray<CommGraphEvent> | null;
   readonly pause: boolean;
   readonly loadingOlder: boolean;
+  readonly turn: object | null;
   readonly older: () => void;
   readonly newer: () => void;
   readonly drop: () => void;
@@ -320,15 +328,14 @@ export function useConversationWindow(args: {
   readonly pending: boolean;
   readonly failed: boolean;
   readonly unavailable?: boolean;
+  readonly onDenied?: (reader: WindowReader) => void;
   readonly join: (
     reader: WindowReader,
     step: Extract<PairStep, { type: "stretch" }>,
   ) => void;
 }): ConversationWindowView {
-  const { ask, readers, pending, failed, unavailable, join } = args;
-  const [olderFlight, setOlderFlight] = useState<{
-    readonly flight: EdgeFlight | null;
-  }>({ flight: null });
+  const { ask, readers, pending, failed, unavailable, join, onDenied } = args;
+  const [olderFlight, setOlderFlight] = useState<EdgeFlight | null>(null);
   const edges = useRef(new Map<Edge, EdgeFlight>());
   const { active, update, retire } = useOwnedAttempt(ask, readers);
   const { reader, invalid, canPlace, ready } = inspectReaders(
@@ -337,13 +344,11 @@ export function useConversationWindow(args: {
     pending,
     failed || (unavailable === true && active?.kind !== "shown"),
   );
-  retire(invalid);
+  retire(invalid, !failed && reader !== undefined);
   const terminal = active?.kind === "ended";
   const controller = active?.controller;
-  useAttemptLifetime(controller);
-  useEffect(() => {
-    if (terminal) controller?.abort();
-  }, [controller, terminal]);
+  useAttemptLifetime(controller, terminal);
+  const deny = useWindowDenial(readers, active, onDenied);
 
   const reading = useWindowAdmission({
     active,
@@ -353,16 +358,19 @@ export function useConversationWindow(args: {
     canPlace,
     invalid,
     update,
+    deny,
   });
   const window = active?.kind === "shown" && !invalid ? active.stretch : null;
   const leaving = abandonedStretch(active, !invalid);
-  const projected = windowProjection({
-    reader,
-    window,
-    leaving,
-    failed,
-    olderFlight: olderFlight.flight,
-  });
+  const { read, turn, ended } = reader ?? {};
+  const rows = useMemo(
+    () => (window && read ? shownRows(window, read) : null),
+    [window, read],
+  );
+  const kept = useMemo(
+    () => (!failed && leaving && read ? shownRows(leaving, read).events : null),
+    [failed, leaving, read],
+  );
   useWindowJoin({ window, reader, active, join, update });
 
   const page = (edge: Edge) =>
@@ -372,15 +380,19 @@ export function useConversationWindow(args: {
         reader,
         owner: active,
         edges,
-        refresh: (flight) => setOlderFlight({ flight }),
+        setOlderFlight,
         update,
+        deny,
       },
       edge,
     );
   return {
     showing: window !== null,
     exit: leaving !== undefined,
-    ...projected,
+    rows,
+    kept,
+    turn: turn ?? ended ?? null,
+    loadingOlder: olderFlight !== null && !olderFlight.signal.aborted,
     pause: reading || window !== null,
     older: () => page("before"),
     newer: () => page("newer"),
@@ -390,7 +402,34 @@ export function useConversationWindow(args: {
   };
 }
 
-function useAttemptLifetime(controller: AbortController | undefined): void {
+function useWindowDenial(
+  readers: ReadonlyArray<WindowReader>,
+  active: Attempt | null,
+  onDenied: ((reader: WindowReader) => void) | undefined,
+) {
+  const current = useRef({ readers, active, onDenied });
+  useLayoutEffect(() => {
+    current.current = { readers, active, onDenied };
+  }, [readers, active, onDenied]);
+  return (owner: Attempt, reader: WindowReader) => {
+    const latest = current.current;
+    if (
+      latest.active?.controller !== owner.controller ||
+      latest.active.kind === "ended"
+    )
+      return;
+    const match = latest.readers.find((candidate) =>
+      sameReader(reader, candidate),
+    );
+    if (match && match.client === reader.client && match.ended === reader.ended)
+      latest.onDenied?.(match);
+  };
+}
+
+function useAttemptLifetime(
+  controller: AbortController | undefined,
+  terminal: boolean,
+): void {
   const lifetime = useRef<{ controller: AbortController | undefined } | null>(
     null,
   );
@@ -406,6 +445,9 @@ function useAttemptLifetime(controller: AbortController | undefined): void {
       });
     };
   }, [controller]);
+  useEffect(() => {
+    if (terminal) controller?.abort();
+  }, [controller, terminal]);
 }
 
 function useWindowAdmission(args: {
@@ -415,12 +457,14 @@ function useWindowAdmission(args: {
   readonly ready: boolean;
   readonly canPlace: boolean;
   readonly invalid: boolean;
+  readonly deny: (owner: Attempt, reader: WindowReader) => void;
   readonly update: (
     owner: Attempt,
     change: (current: Attempt) => Attempt,
   ) => void;
 }): boolean {
-  const { active, readers, reader, ready, canPlace, invalid, update } = args;
+  const { active, readers, reader, ready, canPlace, invalid, update, deny } =
+    args;
   const started = useRef<Attempt | null>(null);
   const launch = useEffectEvent((owner: Attempt) => {
     if (started.current === owner) return;
@@ -437,7 +481,15 @@ function useWindowAdmission(args: {
       return;
     }
     signal.addEventListener("abort", end, { once: true });
-    void Promise.all(readers.map((feed) => probe(feed, ask.anchor, signal)))
+    void Promise.all(
+      readers.map((feed) =>
+        probe(feed, ask.anchor, signal).catch((error: unknown) => {
+          if (!signal.aborted && readFailureOf(error) === "denied")
+            deny(owner, feed);
+          throw error;
+        }),
+      ),
+    )
       .then((answers) => {
         if (signal.aborted) return;
         const matches = matchingProbes(answers, ask.anchor);
@@ -471,14 +523,21 @@ function useWindowAdmission(args: {
       }
       signal.addEventListener("abort", end, { once: true });
       void settle(candidate.match, reader, candidate.ask, signal)
-        .then((stretch) => {
-          if (!signal.aborted)
-            update(candidate, (current) =>
-              stretch
-                ? { ...current, kind: "shown", stretch }
-                : { ...current, kind: "ended" },
-            );
-        }, end)
+        .then(
+          (stretch) => {
+            if (!signal.aborted)
+              update(candidate, (current) =>
+                stretch
+                  ? { ...current, kind: "shown", stretch }
+                  : { ...current, kind: "ended" },
+              );
+          },
+          (error: unknown) => {
+            if (!signal.aborted && readFailureOf(error) === "denied")
+              deny(candidate, reader);
+            end();
+          },
+        )
         .finally(() => signal.removeEventListener("abort", end));
     },
   );
@@ -514,8 +573,8 @@ function useOwnedAttempt(
       return { ...current, active: change(current.active) };
     });
   }
-  function retire(invalid: boolean): void {
-    const ended = endedAttempt(active, invalid);
+  function retire(invalid: boolean, canKeep: boolean): void {
+    const ended = endedAttempt(active, invalid, canKeep);
     if (ended) setState({ ...next, active: ended });
   }
   return { active, update, retire };
@@ -541,34 +600,21 @@ function matchingProbes(
 function endedAttempt(
   active: Attempt | null,
   invalid: boolean,
+  canKeep: boolean,
 ): Attempt | null {
-  if (!invalid || !active || active.kind === "ended") return null;
-  const exit = abandonedStretch(active, false);
-  return { ...active, kind: "ended", ...(exit === undefined ? {} : { exit }) };
-}
-
-function windowProjection(args: {
-  readonly reader: WindowReader | undefined;
-  readonly window: Stretch | null;
-  readonly leaving: Stretch | undefined;
-  readonly failed: boolean;
-  readonly olderFlight: EdgeFlight | null;
-}) {
-  const { reader, window, leaving, failed, olderFlight } = args;
-  return {
-    loadingOlder: olderFlight !== null && !olderFlight.signal.aborted,
-    rows: window && reader ? shownRows(window, reader.read) : null,
-    kept:
-      !failed && leaving && reader
-        ? shownRows(leaving, reader.read).events
-        : null,
-  };
+  if (!active) return null;
+  if (active.kind === "ended")
+    return active.exit && !canKeep ? { ...active, exit: null } : null;
+  if (!invalid) return null;
+  if (active.kind === "shown")
+    return { ...active, kind: "ended", exit: canKeep ? active.stretch : null };
+  return { ...active, kind: "ended" };
 }
 
 function abandonedStretch(
   attempt: Attempt | null,
   valid: boolean,
-): Stretch | undefined {
+): Stretch | null | undefined {
   if (attempt?.kind === "ended") return attempt.exit;
   return attempt?.kind === "shown" && !valid ? attempt.stretch : undefined;
 }
@@ -623,7 +669,8 @@ function requestWindowEdge(
     readonly reader: WindowReader | undefined;
     readonly owner: Attempt | null;
     readonly edges: { readonly current: Map<Edge, EdgeFlight> };
-    readonly refresh: (flight: EdgeFlight | null) => void;
+    readonly setOlderFlight: (flight: EdgeFlight | null) => void;
+    readonly deny: (owner: Attempt, reader: WindowReader) => void;
     readonly update: (
       owner: Attempt,
       change: (current: Attempt) => Attempt,
@@ -631,7 +678,7 @@ function requestWindowEdge(
   },
   edge: Edge,
 ): void {
-  const { window, reader, owner, edges, refresh, update } = args;
+  const { window, reader, owner, edges, setOlderFlight, update, deny } = args;
   if (!window || !reader?.client || !owner) return;
   const signal = AbortSignal.any([
     owner.controller.signal,
@@ -651,11 +698,11 @@ function requestWindowEdge(
 
   const flight = { edge, index, bound, signal };
   edges.current.set(edge, flight);
-  if (edge === "before") refresh(flight);
+  if (edge === "before") setOlderFlight(flight);
   const release = () => {
     if (edges.current.get(edge) !== flight) return;
     edges.current.delete(edge);
-    refresh(edges.current.get("before") ?? null);
+    if (edge === "before") setOlderFlight(null);
   };
   signal.addEventListener("abort", release, { once: true });
   const answer =
@@ -663,26 +710,44 @@ function requestWindowEdge(
       ? reader.client.pairPage({ ...LIMITS, sides, before: bound }, signal)
       : reader.client.pairWindow({ ...LIMITS, sides, after: bound }, signal);
   void answer
-    .catch(() => null)
-    .then((page) => {
-      if (signal.aborted) return;
-      const change = readEdge(reader.read, flight, page);
-      if (change === null) {
-        refresh(
-          edge === "newer" ? (edges.current.get("before") ?? null) : null,
-        );
-        const timer = setTimeout(
-          release,
-          DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs,
-        );
-        signal.addEventListener("abort", () => clearTimeout(timer), {
-          once: true,
-        });
-        return;
-      }
+    .then(
+      (page) => {
+        if (signal.aborted) return;
+        const change = readEdge(reader.read, flight, page);
+        if (change === "end") update(owner, leaveWindow);
+        else if (change !== null)
+          update(owner, (current) => applyWindowPage(current, flight, change));
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        const failure = readFailureOf(error);
+        if (failure === "denied") {
+          deny(owner, reader);
+          update(owner, (current) => ({
+            ...current,
+            kind: "ended",
+            exit: null,
+          }));
+        } else if (
+          failure === "unserved" ||
+          error instanceof NonAdvancingPairPageError ||
+          (error instanceof HostRpcError &&
+            error.code === "DOWNGRADE_UNSUPPORTED")
+        ) {
+          update(owner, leaveWindow);
+        }
+      },
+    )
+    .finally(() => {
+      signal.removeEventListener("abort", release);
       release();
-      update(owner, (current) => applyWindowPage(current, flight, change));
     });
+}
+
+function leaveWindow(current: Attempt): Attempt {
+  return current.kind === "shown"
+    ? { ...current, kind: "ended", exit: current.stretch }
+    : current;
 }
 
 function readEdge(
@@ -692,14 +757,17 @@ function readEdge(
     | HostCommunicationGraphPairPageResponseV21
     | Omit<Page, "newer" | "anchor">
     | null,
-): (Pick<Part, "events"> & { readonly bound: PairPosition | null }) | null {
-  if (page?.result !== "page") return null;
+):
+  | (Pick<Part, "events"> & { readonly bound: PairPosition | null })
+  | "end"
+  | null {
+  if (page?.result !== "page") return "end";
   const floor = read.opening?.cursor ?? null;
   if (floor !== null && isCursorAfter(floor, page.resumeCursor)) return null;
   const next = advancedBound(page, edge);
   if (next !== null) {
     const delta = compareStretchPlaces(next, bound);
-    if (edge === "before" ? delta >= 0 : delta <= 0) return null;
+    if (edge === "before" ? delta >= 0 : delta <= 0) return "end";
   }
   return { bound: next, events: page.events };
 }
