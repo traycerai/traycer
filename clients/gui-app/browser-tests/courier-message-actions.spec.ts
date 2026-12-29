@@ -609,12 +609,31 @@ test.describe("message actions at the right", () => {
     });
     expect(geometry.left).toBeGreaterThanOrEqual(0);
     expect(geometry.right).toBeLessThanOrEqual(1440);
-    expect(geometry.color).not.toBe(geometry.background);
+    await expect.poll(() => card.evaluate((element) => {
+      const text = element.querySelector<HTMLElement>(".font-medium");
+      if (text === null) throw new Error("message details has no text");
+      const channels = (color: string): readonly number[] => {
+        const match = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/u.exec(color);
+        if (match === null) throw new Error(`unexpected color ${color}`);
+        return [Number(match[1]), Number(match[2]), Number(match[3])];
+      };
+      const luminance = (color: string): number => {
+        const linear = channels(color).map((channel) => {
+          const value = channel / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * (linear[0] ?? 0) + 0.7152 * (linear[1] ?? 0) + 0.0722 * (linear[2] ?? 0);
+      };
+      const textLum = luminance(getComputedStyle(text).color);
+      const groundLum = luminance(getComputedStyle(element).backgroundColor);
+      return (Math.max(textLum, groundLum) + 0.05) / (Math.min(textLum, groundLum) + 0.05);
+    })).toBeGreaterThanOrEqual(4.5);
     await page.keyboard.press("ArrowLeft");
     await expect(details).toBeFocused();
   });
 
-  test("resizing switches the whole chat once between strips and dots, without horizontal overflow", async ({ page }) => {
+  for (const scrollbar of ["normal", "floating"] as const) {
+    test(`resizing with ${scrollbar} scrollbars switches once across the threshold`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${fixture("courier-bubble-line-room")}?scene=widths&width=1400&font=16`);
     await page.waitForFunction(() => window.__courierBubbleLineRoom?.ready === true);
@@ -703,7 +722,6 @@ test.describe("message actions at the right", () => {
       expect(lineBox.right).toBeLessThanOrEqual(marksBox.left);
       expect(scrollMetrics.scrollWidth).toBeLessThanOrEqual(scrollMetrics.clientWidth);
     };
-    for (const scrollbar of ["normal", "floating"] as const) {
       if (scrollbar === "floating") {
         await page.addStyleTag({ content: "*{scrollbar-width:none!important;scrollbar-gutter:auto!important}" });
       }
@@ -740,11 +758,11 @@ test.describe("message actions at the right", () => {
       const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
       await expect(marks).toHaveCount(1);
       await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
-      for (const width of [1400, 780]) {
-        await assertClear(width, width === 1400 ? "buttons" : "dots");
+      for (const width of [threshold, threshold - 1, 780]) {
+        await assertClear(width, width === threshold ? "buttons" : "dots");
       }
-    }
-  });
+    });
+  }
 
   test("the left-side turn marks leave message actions on the right", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 800 });
@@ -757,7 +775,7 @@ test.describe("message actions at the right", () => {
     const geometry = await line.evaluate((element) => {
       const strip = document.querySelector<HTMLElement>('[data-testid="chat-turn-minimap-hit-strip"]');
       const bubble = element.closest<HTMLElement>("[data-courier-bubble-group]")?.querySelector<HTMLElement>("[data-courier-bubble-box]");
-      if (strip === null || bubble === null) throw new Error("left turn marks or message are missing");
+      if (strip === null || bubble === undefined || bubble === null) throw new Error("left turn marks or message are missing");
       return { line: element.getBoundingClientRect(), marks: strip.getBoundingClientRect(), bubble: bubble.getBoundingClientRect() };
     });
     expect(geometry.line.left).toBeGreaterThanOrEqual(geometry.marks.right);
