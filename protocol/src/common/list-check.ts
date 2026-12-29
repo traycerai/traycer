@@ -130,11 +130,11 @@ function patchAnswer<Data extends z.ZodType, Row extends z.ZodType>(
 export const listCheckAnswerSchemas = {
   sandboxes: lazySchema(() => {
     const row = wireRow("id");
-    return patchAnswer(z.strictObject({ sandboxes: z.array(row) }), row);
+    return patchAnswer(z.looseObject({ sandboxes: z.array(row) }), row);
   }),
   hosts: lazySchema(() => {
     const row = wireRow("hostId");
-    return patchAnswer(z.strictObject({ hosts: z.array(row) }), row);
+    return patchAnswer(z.looseObject({ hosts: z.array(row) }), row);
   }),
   chats: lazySchema(() => {
     const changeCursor = id.max(128);
@@ -144,9 +144,13 @@ export const listCheckAnswerSchemas = {
         ...result,
         kind: z.literal("whole"),
         changeCursor,
-        data: z.strictObject({
+        data: z.looseObject({
           chats: z.array(wireRow("chatId")),
           tombstones: z.array(wireRow("chatId", "ownerUserId")),
+          nextCursor: z.never().optional(),
+          changeCursor: z.never().optional(),
+          delta: z.never().optional(),
+          sharingDefault: z.never().optional(),
         }),
       }),
     ]);
@@ -157,7 +161,7 @@ export const listCheckAnswerSchemas = {
       z.strictObject({
         ...result,
         kind: z.literal("whole"),
-        data: z.strictObject({
+        data: z.looseObject({
           entries: z.array(wireRow("id")).min(1).max(200),
         }),
       }),

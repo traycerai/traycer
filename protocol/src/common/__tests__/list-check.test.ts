@@ -367,6 +367,29 @@ describe("list check compatibility with the ordinary read", () => {
 });
 
 describe("list check answer schemas", () => {
+  it.each(OPERATIONS)("keeps an unknown sibling in whole %s data", (op) => {
+    const value = answer(op, {
+      kind: "whole",
+      data: { ...ROWS[op], future: { kept: null, list: [0] } },
+    });
+    expect(listCheckAnswerSchemas[op].parse(value)).toEqual(value);
+  });
+
+  it("rejects reserved paging and sharing members in chat data", () => {
+    const reserved = ["delta", "nextCursor", "changeCursor", "sharingDefault"];
+    expect(
+      reserved.filter((key) =>
+        acceptsAnswer(
+          "chats",
+          answer("chats", {
+            kind: "whole",
+            data: { ...ROWS.chats, [key]: null },
+          }),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
   it("leaves an ISO-looking title and unknown row fields as sent", () => {
     const value = answer("chats", {
       kind: "whole",
