@@ -680,6 +680,7 @@ async function openSurfaces(
                 laneDroppedAt={null}
                 commentRoomAvailability={{ kind: "available" }}
                 anchorPositions={{ positions: new Map() }}
+                anchorsRead
                 currentUserId="viewer"
                 canModerate
                 onActivateThread={() => undefined}

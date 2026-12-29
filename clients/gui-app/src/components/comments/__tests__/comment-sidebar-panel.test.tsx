@@ -37,6 +37,7 @@ vi.mock("@/lib/comments/comment-editor-registry", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: () => mocks.artifact,
+  useEpicArtifactBodySyncing: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicCommentRoomAvailability: () => ({ kind: "available" as const }),
 }));
@@ -48,6 +49,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
 }));
 
 vi.mock("@/stores/comments/anchor-positions-store", () => ({
+  EMPTY_ANCHOR_POSITION_MAP: { positions: new Map() },
   useArtifactAnchorPositions: () => ({}),
 }));
 

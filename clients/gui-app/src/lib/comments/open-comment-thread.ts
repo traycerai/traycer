@@ -26,7 +26,7 @@ export function openArtifactComments(target: CommentsTarget): void {
     return;
   }
   panels.setActivePanelId(viewTabId, "comments");
-  useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
+  useMobileTaskPanelStore.getState().openForArtifact(viewTabId, artifactId);
 }
 
 /**

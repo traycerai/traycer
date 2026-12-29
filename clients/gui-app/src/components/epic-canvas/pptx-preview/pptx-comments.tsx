@@ -194,7 +194,7 @@ export function CommentablePresentation({
           Number(thread.data.elementId.split(":")[1]),
         );
     }
-    report.report({ positions });
+    if (wrapper !== null) report.report({ positions });
     const unregister = registerCommentEditor({
       epicId,
       artifactId,
@@ -223,6 +223,7 @@ export function CommentablePresentation({
     isOnScreen,
     targets,
     threads,
+    wrapper,
   ]);
 
   useEffect(() => {

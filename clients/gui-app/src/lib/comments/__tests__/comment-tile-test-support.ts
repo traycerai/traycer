@@ -1,3 +1,5 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { navigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 
@@ -54,4 +56,29 @@ export function putTileInFront(
   tileInstanceId: string,
 ): void {
   showTiles(viewTabId, [tileInstanceId], tileInstanceId);
+}
+
+/** The person goes to a tile of {@link showTiles}'s pane, as a click does. */
+export function personChoosesTile(
+  epicId: string,
+  viewTabId: string,
+  tileInstanceId: string,
+): void {
+  navigateNestedFocus(
+    {
+      history: createMemoryHistory(),
+      navigate: () => Promise.resolve(),
+      getLocation: () => ({ pathname: "/", search: {} }),
+    },
+    { epicId, tabId: viewTabId },
+    () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(
+          viewTabId,
+          TEST_PANE_ID,
+          tileInstanceId,
+        ),
+    "user",
+  );
 }

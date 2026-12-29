@@ -22,6 +22,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   type RenderResult,
   waitFor,
@@ -41,6 +42,10 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_ANCHOR_POSITION_MAP,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
@@ -730,6 +735,48 @@ describe("<PptxPreview />", () => {
         return root instanceof ShadowRoot && inFront.contains(root.host);
       }),
     ).toEqual([true]);
+  });
+
+  it("says nothing of where threads are until the deck is drawn", async () => {
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+    });
+    const file = Promise.withResolvers<{ blob: () => Promise<Blob> }>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => file.promise),
+    );
+    const positions = renderHook(() =>
+      useArtifactAnchorPositions(
+        comments.scope.epicId,
+        comments.scope.artifactId,
+      ),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={session}>
+          <FileCommentContext value={comments.scope}>
+            <PptxPreview {...baseProps({})} />
+          </FileCommentContext>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    expect(positions.result.current).toBe(EMPTY_ANCHOR_POSITION_MAP);
+
+    file.resolve({
+      blob: () => Promise.resolve(new Blob([buildPptx(DECK).slice()])),
+    });
+
+    await waitFor(() =>
+      expect([...positions.result.current.positions.keys()]).toEqual(["saved"]),
+    );
   });
 
   it("opens an external hyperlink through the markdown link policy", async () => {

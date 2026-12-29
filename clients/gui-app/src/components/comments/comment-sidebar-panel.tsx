@@ -11,11 +11,15 @@ import {
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
+  useEpicArtifactBodySyncing,
   useEpicCommentRoomAvailability,
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useArtifactAnchorPositions } from "@/stores/comments/anchor-positions-store";
+import {
+  EMPTY_ANCHOR_POSITION_MAP,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { CommentSidebar } from "./comment-sidebar";
 
@@ -59,6 +63,7 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   const commentRoomAvailability = useEpicCommentRoomAvailability();
   const setFlashThread = useCommentThreadsStore((s) => s.setFlashThread);
   const anchorPositions = useArtifactAnchorPositions(epicId, activeArtifactId);
+  const textSyncing = useEpicArtifactBodySyncing(activeArtifactId);
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const canModerate = isEditableRole(useEpicPermissionRole());
 
@@ -83,6 +88,9 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
         laneDroppedAt={laneDroppedAt}
         commentRoomAvailability={commentRoomAvailability}
         anchorPositions={anchorPositions}
+        anchorsRead={
+          anchorPositions !== EMPTY_ANCHOR_POSITION_MAP && !textSyncing
+        }
         currentUserId={currentUserId}
         canModerate={canModerate}
         onActivateThread={(threadId) => {

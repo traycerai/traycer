@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -60,6 +68,7 @@ import {
   silentLaneFactories,
   type LanePermissionRole,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 
@@ -286,6 +295,7 @@ function renderSidebar(
           laneThreads={laneThreads}
           laneDroppedAt={null}
           anchorPositions={{ positions: new Map() }}
+          anchorsRead
           currentUserId="user-1"
           canModerate={false}
           onActivateThread={() => undefined}
@@ -308,6 +318,7 @@ function StoreBackedSidebar(props: { readonly artifactId: string }) {
       laneDroppedAt={laneDroppedAt}
       commentRoomAvailability={{ kind: "available" }}
       anchorPositions={{ positions: new Map() }}
+      anchorsRead
       currentUserId="user-1"
       canModerate={false}
       onActivateThread={() => undefined}
@@ -1856,6 +1867,7 @@ describe("<CommentSidebar /> host scope", () => {
           laneThreads={null}
           laneDroppedAt={null}
           anchorPositions={{ positions: new Map() }}
+          anchorsRead
           currentUserId="user-1"
           canModerate={false}
           onActivateThread={() => undefined}
@@ -1923,6 +1935,7 @@ function threadList(
             laneThreads={threads}
             laneDroppedAt={null}
             anchorPositions={{ positions: new Map() }}
+            anchorsRead
             currentUserId="user-2"
             canModerate={false}
             onActivateThread={onActivateThread}
@@ -2115,58 +2128,92 @@ describe("<CommentSidebar /> state-lane threads", () => {
   });
 });
 
-describe("<CommentSidebarPanel /> managing a thread somebody else started", () => {
-  function openTaskAs(permissionRole: LanePermissionRole): void {
-    const lanes = createLaneSessionDriver({
-      unaries: absentLaneUnaries(),
-      onLanesOpened: null,
-    });
-    const handle = openStoreForTest({
-      epicId: EPIC_ID,
-      userId: "user-1",
-      factories: lanes.factories,
-      writeCommand: null,
-    });
-    liveLaneHandle = handle;
-    lanes.serve(
-      laneTask({
-        permissionRole,
-        artifactRecords: [
-          laneArtifactRecord({
-            kind: "spec",
-            id: ARTIFACT_ID,
-            title: "Artifact",
-            parentId: null,
-            revision: 1,
-          }),
-        ],
-      }),
-    );
-    const thread = threadFixture();
-    respondToListThreads = () => ({
-      threads: [
-        {
-          ...thread,
-          data: { ...thread.data, createdByUserId: "reader-1" },
-        },
+function openTaskAs(permissionRole: LanePermissionRole): void {
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: lanes.factories,
+    writeCommand: null,
+  });
+  liveLaneHandle = handle;
+  lanes.serve(
+    laneTask({
+      permissionRole,
+      artifactRecords: [
+        laneArtifactRecord({
+          kind: "spec",
+          id: ARTIFACT_ID,
+          title: "Artifact",
+          parentId: null,
+          revision: 1,
+        }),
       ],
+    }),
+  );
+  const thread = threadFixture();
+  respondToListThreads = () => ({
+    threads: [
+      {
+        ...thread,
+        data: { ...thread.data, createdByUserId: "reader-1" },
+      },
+    ],
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <EpicSessionHostClientContext.Provider value={hostClientRef.current}>
+          <CommentSidebarPanel
+            epicId={EPIC_ID}
+            viewTabId="tab-1"
+            activeArtifactId={ARTIFACT_ID}
+            activeArtifactType="spec"
+          />
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("<CommentSidebarPanel /> and a thread's missing anchor", () => {
+  function textSyncing(syncing: boolean): void {
+    const bodySyncingByArtifactId: Record<string, true> = {};
+    if (syncing) bodySyncingByArtifactId[ARTIFACT_ID] = true;
+    act(() => {
+      liveLaneHandle?.store.setState((state) => ({
+        artifactRooms: { ...state.artifactRooms, bodySyncingByArtifactId },
+      }));
     });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          <EpicSessionHostClientContext.Provider value={hostClientRef.current}>
-            <CommentSidebarPanel
-              epicId={EPIC_ID}
-              viewTabId="tab-1"
-              activeArtifactId={ARTIFACT_ID}
-              activeArtifactType="spec"
-            />
-          </EpicSessionHostClientContext.Provider>
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
   }
 
+  it("says nothing before a surface has reported", async () => {
+    openTaskAs("owner");
+
+    await screen.findByText(QUOTED_TEXT);
+
+    expect(screen.queryByText("Anchor missing")).toBeNull();
+  });
+
+  it("says nothing of a reported surface's text until it has stopped syncing", async () => {
+    openTaskAs("owner");
+    await screen.findByText(QUOTED_TEXT);
+    textSyncing(true);
+    const reporter = openArtifactAnchorReporter(EPIC_ID, ARTIFACT_ID);
+    onTestFinished(() => reporter.close());
+
+    act(() => reporter.report({ positions: new Map() }));
+    expect(screen.queryByText("Anchor missing")).toBeNull();
+
+    textSyncing(false);
+    expect(screen.getByText("Anchor missing")).toBeTruthy();
+  });
+});
+
+describe("<CommentSidebarPanel /> managing a thread somebody else started", () => {
   it.each([
     { role: "owner" as const, manages: true },
     { role: "editor" as const, manages: true },

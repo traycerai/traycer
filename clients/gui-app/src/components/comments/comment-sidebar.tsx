@@ -74,6 +74,9 @@ export interface CommentSidebarProps {
    *  Tiptap editor by the parent. Used both for sort order and orphan
    *  detection (no entry → orphan). */
   readonly anchorPositions: AnchorPositionMap;
+  /** Whether the whole artifact has been read for them. Until then a thread
+   *  with no position may still have one on its way. */
+  readonly anchorsRead: boolean;
   /** Logged-in user id. Resolved upstream from the auth profile against the
    *  collaborators query. `null` while resolving. */
   readonly currentUserId: string | null;
@@ -101,6 +104,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
     laneDroppedAt,
     commentRoomAvailability,
     anchorPositions,
+    anchorsRead,
     currentUserId,
     canModerate,
     onActivateThread,
@@ -241,6 +245,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
           commentsUnavailable={commentsUnavailable}
           commentRoomAvailability={commentRoomAvailability}
           sorted={sorted}
+          anchorsRead={anchorsRead}
           pinNumbers={pinNumbers}
           filter={filter}
           epicId={epicId}
@@ -268,6 +273,7 @@ interface SidebarBodyProps {
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
   readonly sorted: ReadonlyArray<SortedThread>;
+  readonly anchorsRead: boolean;
   readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
   readonly epicId: string;
@@ -482,6 +488,7 @@ function ThreadList(
                     isExpanded={props.activeThreadId === thread.threadId}
                     hasAnchor={
                       anchorPosition !== null ||
+                      !props.anchorsRead ||
                       isUnplacedThread(props.artifactType, thread) ||
                       props.pendingStatuses.has(thread.threadId)
                     }

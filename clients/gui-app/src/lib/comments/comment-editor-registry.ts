@@ -1,16 +1,20 @@
 import type { Editor } from "@tiptap/core";
+import type { Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import {
   ownsAnchoredDraft,
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
 import {
+  lastExplicitlyChosenTile,
   lastExplicitNestedFocusIntentSeq,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
 interface RegisteredCommentEditor {
   readonly reveal: (threadId: string) => boolean;
@@ -60,21 +64,32 @@ function tileInFront(viewTabId: string): string | null {
   return select(useEpicCanvasStore.getState())?.instanceId ?? null;
 }
 
+function isInView(viewTabId: string, tileInstanceId: string): boolean {
+  const { canvasByTabId } = useEpicCanvasStore.getState();
+  const root = canvasByTabId[viewTabId]?.root ?? null;
+  return (
+    root !== null &&
+    collectPanes(root).some((pane) =>
+      pane.tabInstanceIds.includes(tileInstanceId),
+    )
+  );
+}
+
 /**
  * Whether the person opened another thread or closed this one, went to another
- * tile of the view, or closed it. A tile that comes to the front by itself, as
- * one can while a task loads, ends nothing.
+ * tile of the view, or the tile is gone. A tile that comes to the front by
+ * itself, as one can while a task loads, ends nothing, and neither does
+ * choosing this tile again.
  */
 function isOver(pending: PendingReveal): boolean {
-  const { epicId, viewTabId } = pending;
+  const { epicId, viewTabId, tileInstanceId } = pending;
   const { activeByEpicId } = useCommentThreadsStore.getState();
   if (activeByEpicId[epicId] !== pending.threadId) return true;
-  const inFront = tileInFront(viewTabId);
-  if (inFront === pending.tileInstanceId) return false;
-  return (
-    inFront === null ||
-    lastExplicitNestedFocusIntentSeq(epicId, viewTabId) > pending.chosenSeq
-  );
+  if (!isInView(viewTabId, tileInstanceId)) return true;
+  if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
+    return false;
+  const chosen = lastExplicitlyChosenTile(epicId, viewTabId);
+  return chosen !== null && chosen.tileInstanceId !== tileInstanceId;
 }
 
 function retirePending(epicId: string): void {
@@ -93,26 +108,35 @@ function retireOver(): void {
 function watchPending(): () => void {
   const unsubscribes = [
     useCommentThreadsStore.subscribe(retireOver),
-    // A choice of a tile is stamped before the tile changes, or after.
     useEpicCanvasStore.subscribe(retireOver),
     subscribeExplicitNestedFocusIntents(retireOver),
   ];
   return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
 }
 
-function tryPendingReveal(epicId: string): void {
+/** What a surface of the artifact in that tile still has to show. */
+function pendingIn(
+  { epicId, artifactId }: Pick<CommentThreadPlace, "epicId" | "artifactId">,
+  tileInstanceId: string | null,
+): PendingReveal | undefined {
   const pending = pendingReveals.get(epicId);
-  if (pending === undefined) return;
-  const editors = editorsByArtifact.get(
-    registryKey(epicId, pending.artifactId),
-  );
-  const shown = [...(editors ?? [])].some(
-    (editor) =>
-      editor.tileInstanceId === pending.tileInstanceId &&
-      editor.isOnScreen &&
-      editor.reveal(pending.threadId),
-  );
-  if (shown && pendingReveals.get(epicId) === pending) retirePending(epicId);
+  return pending?.artifactId === artifactId &&
+    pending.tileInstanceId === tileInstanceId
+    ? pending
+    : undefined;
+}
+
+function tryPendingReveal(
+  place: Pick<CommentThreadPlace, "epicId" | "artifactId">,
+  editor: RegisteredCommentEditor,
+): void {
+  const pending = pendingIn(place, editor.tileInstanceId);
+  if (pending === undefined || !editor.isOnScreen) return;
+  if (
+    editor.reveal(pending.threadId) &&
+    pendingReveals.get(place.epicId) === pending
+  )
+    retirePending(place.epicId);
 }
 
 /**
@@ -138,7 +162,9 @@ export function requestCommentThreadAnchorReveal(
     chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
   });
   unsubscribePending ??= watchPending();
-  tryPendingReveal(epicId);
+  for (const editor of editorsByArtifact.get(registryKey(epicId, artifactId)) ??
+    [])
+    tryPendingReveal(place, editor);
 }
 
 function registryKey(epicId: string, artifactId: string): string {
@@ -162,6 +188,38 @@ function findThreadAnchorRange(
     return false;
   });
   return range;
+}
+
+/** What a person does in a text to read or write it. */
+const TEXT_USES = ["pointerdown", "wheel", "keydown", "beforeinput"] as const;
+
+/**
+ * Hears a Markdown text that others' changes reach, a thread's mark among them,
+ * and a person who starts to use it.
+ */
+function watchText(
+  editor: Editor,
+  heard: { readonly onArrival: () => void; readonly onUse: () => void },
+): () => void {
+  const onTransaction = ({
+    transaction,
+  }: {
+    readonly transaction: Transaction;
+  }): void => {
+    if (
+      transaction.docChanged &&
+      transaction.getMeta(ySyncPluginKey) !== undefined
+    )
+      heard.onArrival();
+  };
+  const root = editor.view.dom;
+  editor.on("transaction", onTransaction);
+  for (const use of TEXT_USES)
+    root.addEventListener(use, heard.onUse, { passive: true });
+  return () => {
+    editor.off("transaction", onTransaction);
+    for (const use of TEXT_USES) root.removeEventListener(use, heard.onUse);
+  };
 }
 
 interface CommentEditorScope {
@@ -212,9 +270,21 @@ export function registerCommentEditor(
   editors.add(registered);
   editorsByArtifact.set(key, editors);
   surfacesChanged();
-  tryPendingReveal(epicId);
+  tryPendingReveal(args, registered);
+  const stopWatching =
+    args.editor === undefined
+      ? undefined
+      : watchText(args.editor, {
+          onArrival: () => tryPendingReveal(args, registered),
+          // A mark that comes later must not move what they are reading.
+          onUse: () => {
+            if (pendingIn(args, tileInstanceId) !== undefined)
+              retirePending(epicId);
+          },
+        });
 
   return () => {
+    stopWatching?.();
     editors.delete(registered);
     if (editors.size === 0) editorsByArtifact.delete(key);
     surfacesChanged();

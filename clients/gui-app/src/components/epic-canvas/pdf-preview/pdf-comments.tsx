@@ -255,14 +255,15 @@ export function PdfComments({
 
   useEffect(() => {
     const report = openArtifactAnchorReporter(epicId, artifactId);
-    report.report({
-      positions: new Map(
-        Array.from(targets, ([id, { page, box }]) => [
-          id,
-          page * 10_001 + box.top,
-        ]),
-      ),
-    });
+    if (ready)
+      report.report({
+        positions: new Map(
+          Array.from(targets, ([id, { page, box }]) => [
+            id,
+            page * 10_001 + box.top,
+          ]),
+        ),
+      });
     const unregister = registerCommentEditor({
       epicId,
       artifactId,

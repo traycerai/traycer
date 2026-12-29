@@ -60,6 +60,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   return {
     useEpicArtifact: () =>
       artifactKind.value === null ? null : { kind: artifactKind.value },
+    useEpicArtifactBodySyncing: () => false,
     useEpicCommentRoomAvailability: () => ({ kind: commentRoomKind.value }),
     useEpicPermissionRole: () => "owner",
     // The comment writes' dispatch-time gate reads the local-home predicate

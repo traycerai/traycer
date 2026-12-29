@@ -1,22 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMemoryHistory } from "@tanstack/react-router";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { ThreadAnchor } from "@/editor-core";
+import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
+import {
+  buildArtifactExtensions,
+  deriveCollabUser,
+  ThreadAnchor,
+} from "@/editor-core";
 import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
 } from "@/lib/comments/comment-editor-registry";
 import {
+  personChoosesTile,
   showTiles,
   TEST_PANE_ID,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
+import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
+import { executeTileOpen } from "@/lib/canvas/tile-open/execute-tile-open";
+import type { TileOpenPlan } from "@/lib/canvas/tile-open/intent";
 import {
-  markExplicitNestedFocusIntent,
-  resetNestedFocusNavigationIntentsForTests,
-} from "@/lib/nested-focus-navigation-intent";
+  navigateNestedFocus,
+  type PrepareNestedFocusTarget,
+} from "@/lib/epic-nested-focus-navigation";
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
+import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 
 const EPIC = "epic-a";
 const ARTIFACT = "html-a";
@@ -24,6 +39,8 @@ const VIEW = "view-a";
 const PLACE = { epicId: EPIC, artifactId: ARTIFACT, viewTabId: VIEW };
 
 const editors: Editor[] = [];
+const documents: Array<{ readonly doc: Y.Doc; readonly awareness: Awareness }> =
+  [];
 
 function makeEditor(content: string): Editor {
   const editor = new Editor({
@@ -74,6 +91,86 @@ function registerEditor(tileInstanceId: string, editor: Editor): () => void {
   });
 }
 
+/** An editor on its own copy of a shared text. */
+function makeSharedEditor(from: Y.Doc | null): {
+  readonly editor: Editor;
+  readonly doc: Y.Doc;
+} {
+  const doc = new Y.Doc();
+  if (from !== null) Y.applyUpdate(doc, Y.encodeStateAsUpdate(from));
+  const awareness = new Awareness(doc);
+  documents.push({ doc, awareness });
+  const editor = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment: doc.getXmlFragment("default"),
+      awareness,
+      user: deriveCollabUser({
+        userName: "Tester",
+        email: "tester@example.invalid",
+      }),
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  editors.push(editor);
+  return { editor, doc };
+}
+
+/** A text on this computer, and another person's mark still to arrive in it. */
+function sharedText(): {
+  readonly editor: Editor;
+  readonly markArrives: () => void;
+} {
+  const theirs = makeSharedEditor(null);
+  theirs.editor.commands.setContent({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "hello world" }] },
+    ],
+  });
+  const mine = makeSharedEditor(theirs.doc);
+  return {
+    editor: mine.editor,
+    markArrives: () => {
+      addThreadAnchor(theirs.editor, "thread-a");
+      Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(theirs.doc));
+    },
+  };
+}
+
+/** A gesture of the person's that goes to a tile of the view. */
+function choose(
+  prepare: PrepareNestedFocusTarget,
+  provenance: "user" | "automatic",
+): NestedFocusTarget | null {
+  return navigateNestedFocus(
+    {
+      history: createMemoryHistory(),
+      navigate: vi.fn(),
+      getLocation: () => ({ pathname: "/", search: {} }),
+    },
+    { epicId: EPIC, tabId: VIEW },
+    prepare,
+    provenance,
+  );
+}
+
+/** The person goes Back in the history to an entry that names this tile. */
+function goBackTo(tileInstanceId: string): void {
+  const view = `/epics/${EPIC}/${VIEW}`;
+  const history = createMemoryHistory({
+    initialEntries: [
+      `${view}?focusPaneId=${TEST_PANE_ID}&focusTileInstanceId=${tileInstanceId}`,
+      view,
+    ],
+  });
+  const stop = observeNestedFocusTraversals(history);
+  history.back();
+  stop();
+}
+
 beforeEach(() => {
   useEpicCanvasStore.getState().openEpicTabWithId(VIEW, EPIC, "Task");
   showTiles(VIEW, ["A", "B"], "A");
@@ -85,6 +182,10 @@ afterEach(() => {
   useCommentThreadsStore.setState({ activeByEpicId: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   editors.splice(0).forEach((editor) => editor.destroy());
+  documents.splice(0).forEach(({ doc, awareness }) => {
+    awareness.destroy();
+    doc.destroy();
+  });
   vi.restoreAllMocks();
 });
 
@@ -96,7 +197,12 @@ type Step =
   | "A ready off screen"
   | "A to front"
   | "B to front"
-  | "person chooses a tile"
+  | "person chooses A"
+  | "person chooses B"
+  | "person closes B"
+  | "a choice that leads to no tile"
+  | "Back to an entry naming A"
+  | "Back to an entry naming B"
   | "thread closed"
   | "another thread opened"
   | "tile A closed"
@@ -126,7 +232,17 @@ function run(steps: readonly Step[]): readonly Step[] {
     "A ready off screen": () => ready("A", false),
     "A to front": () => canvas().setActiveTileTab(VIEW, TEST_PANE_ID, "A"),
     "B to front": () => canvas().setActiveTileTab(VIEW, TEST_PANE_ID, "B"),
-    "person chooses a tile": () => markExplicitNestedFocusIntent(EPIC, VIEW),
+    "person chooses A": () => personChoosesTile(EPIC, VIEW, "A"),
+    "person chooses B": () => personChoosesTile(EPIC, VIEW, "B"),
+    "person closes B": () =>
+      choose(
+        () =>
+          canvas().prepareCloseCanvasTabFocusTarget(VIEW, TEST_PANE_ID, "B"),
+        "user",
+      ),
+    "a choice that leads to no tile": () => choose(() => null, "user"),
+    "Back to an entry naming A": () => goBackTo("A"),
+    "Back to an entry naming B": () => goBackTo("B"),
     "thread closed": () => activate(null),
     "another thread opened": () => activate("thread-b"),
     "tile A closed": () => canvas().closeCanvasTab(VIEW, TEST_PANE_ID, "A"),
@@ -154,35 +270,66 @@ describe("which tile shows an opened thread's place", () => {
       shownAt: ["A ready"],
     },
     {
-      steps: [
-        "ask",
-        "person chooses a tile",
-        "B to front",
-        "B ready",
-        "A ready",
-        "A to front",
-        "A ready",
-      ],
+      steps: ["ask", "person chooses B", "A to front", "A ready"],
       shownAt: [],
     },
     {
-      steps: [
-        "ask",
-        "B to front",
-        "person chooses a tile",
-        "B ready",
-        "A ready",
-        "A to front",
-        "A ready",
-      ],
+      steps: ["ask", "B to front", "person chooses B", "A to front", "A ready"],
       shownAt: [],
     },
     {
-      steps: ["ask", "B ready", "person chooses a tile", "A ready"],
+      steps: ["ask", "B ready", "person chooses A", "A ready"],
       shownAt: ["A ready"],
     },
     {
       steps: ["ask", "B to front", "B ready", "A to front", "A ready"],
+      shownAt: ["A ready"],
+    },
+    {
+      steps: [
+        "ask",
+        "person chooses A",
+        "B to front",
+        "B ready",
+        "A to front",
+        "A ready",
+      ],
+      shownAt: ["A ready"],
+    },
+    {
+      steps: ["ask", "B to front", "person chooses A", "A ready"],
+      shownAt: ["A ready"],
+    },
+    {
+      steps: ["ask", "B to front", "person closes B", "A ready"],
+      shownAt: ["A ready"],
+    },
+    {
+      steps: [
+        "ask",
+        "B to front",
+        "tile A closed",
+        "view back with A in front",
+        "A ready",
+      ],
+      shownAt: [],
+    },
+    {
+      steps: ["ask", "a choice that leads to no tile", "A ready"],
+      shownAt: ["A ready"],
+    },
+    {
+      steps: ["ask", "Back to an entry naming B", "A ready"],
+      shownAt: [],
+    },
+    {
+      steps: [
+        "ask",
+        "Back to an entry naming A",
+        "B to front",
+        "A to front",
+        "A ready",
+      ],
       shownAt: ["A ready"],
     },
     {
@@ -227,6 +374,78 @@ describe("which tile shows an opened thread's place", () => {
   });
 });
 
+describe("an open by a chat's address, while a place is waited for", () => {
+  const authority: ChatPlacementAuthority = {
+    address: { epicId: EPIC, chatId: "chat-b", hostId: "host-test" },
+    token: null,
+    isCurrent: () => true,
+    allows: () => true,
+  };
+  const chat = makeOpenableNodeRef({
+    id: "chat-b",
+    instanceId: "chat-tile",
+    type: "chat",
+    name: "Chat",
+    hostId: "host-test",
+  });
+
+  it.each<{
+    readonly opens: string;
+    readonly plan: TileOpenPlan;
+    readonly shown: number;
+  }>([
+    {
+      opens: "lands on the chat",
+      plan: {
+        kind: "focus-existing",
+        tabId: VIEW,
+        paneId: TEST_PANE_ID,
+        instanceId: "chat-tile",
+        promote: false,
+      },
+      shown: 0,
+    },
+    {
+      opens: "stays in the background",
+      plan: {
+        kind: "open-in-pane",
+        tabId: VIEW,
+        paneId: TEST_PANE_ID,
+        mode: "background",
+        index: null,
+      },
+      shown: 1,
+    },
+  ])("shows it $shown times after the open $opens", ({ plan, shown }) => {
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openTileInTab(VIEW, chat);
+    canvas.setActiveTileTab(VIEW, TEST_PANE_ID, "A");
+    activate("thread-a");
+    requestCommentThreadAnchorReveal(PLACE, "thread-a");
+
+    executeTileOpen({
+      plan,
+      node: chat,
+      source: "direct_ui",
+      store: useEpicCanvasStore.getState(),
+      navigateNested: (_epicId, _tabId, prepare, provenance) => {
+        if (typeof provenance !== "string") throw new Error("expected an open");
+        return choose(prepare, provenance);
+      },
+      epicId: EPIC,
+      pipOrigin: "manual",
+      provenance: "user",
+      adoptHtmlVersion: false,
+      addressAuthority: authority,
+    });
+    canvas.setActiveTileTab(VIEW, TEST_PANE_ID, "A");
+    const reveal = vi.fn(() => true);
+    registerSurface("A", true, reveal);
+
+    expect(reveal).toHaveBeenCalledTimes(shown);
+  });
+});
+
 describe("requestCommentThreadAnchorReveal", () => {
   it("scrolls the Markdown editor in the front tile, without selecting its anchor", () => {
     const behind = makeEditor("hello behind");
@@ -267,6 +486,69 @@ describe("requestCommentThreadAnchorReveal", () => {
 
     expect(scroll).toHaveBeenCalledOnce();
   });
+
+  const spyOnScrolls = () =>
+    vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+
+  it("scrolls to another person's mark as soon as it arrives in the text", () => {
+    const text = sharedText();
+    const scroll = spyOnScrolls();
+    activate("thread-a");
+    requestCommentThreadAnchorReveal(PLACE, "thread-a");
+    registerEditor("A", text.editor);
+    expect(scroll).not.toHaveBeenCalled();
+
+    text.markArrives();
+
+    expect(
+      scroll.mock.contexts.map((element) =>
+        element instanceof Node
+          ? text.editor.view.dom.contains(element)
+          : false,
+      ),
+    ).toEqual([true]);
+  });
+
+  it("stays still when surfaces of other places register after a mark that did not arrive", () => {
+    const text = sharedText();
+    const scroll = spyOnScrolls();
+    activate("thread-a");
+    requestCommentThreadAnchorReveal(PLACE, "thread-a");
+    registerEditor("A", text.editor);
+
+    addThreadAnchor(text.editor, "thread-a");
+    registerCommentEditor({
+      epicId: EPIC,
+      artifactId: "other-artifact",
+      tileInstanceId: "A",
+      isActive: true,
+      isOnScreen: true,
+      reveal: () => false,
+    });
+    registerSurface("B", true, () => false);
+
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it.each(["wheel", "pointerdown", "keydown"])(
+    "no longer moves the text once the person uses it: %s",
+    (use) => {
+      const text = sharedText();
+      const scroll = spyOnScrolls();
+      activate("thread-a");
+      requestCommentThreadAnchorReveal(PLACE, "thread-a");
+      const unregister = registerEditor("A", text.editor);
+
+      text.editor.view.dom.dispatchEvent(new Event(use));
+      text.markArrives();
+      unregister();
+      registerEditor("A", text.editor);
+
+      expect(scroll).not.toHaveBeenCalled();
+    },
+  );
 
   it("attempts the reveal immediately when the view is already registered", () => {
     const reveal = vi.fn(() => true);

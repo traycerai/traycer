@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
@@ -13,16 +14,21 @@ import {
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
 import {
+  personChoosesTile,
   putTileInFront,
   showTiles,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
+import {
+  EMPTY_ANCHOR_POSITION_MAP,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
-import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PdfComments } from "../pdf-comments";
 
@@ -393,6 +399,9 @@ it.each([
   ({ goesToSecond, scrolls }) => {
     feed.threads = [savedThread];
     const tiles = ["pdf-tile", "pdf-tile-second"];
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(scope.viewTabId, scope.epicId, "Task");
     showTiles(scope.viewTabId, tiles, tiles[0]);
     const views = tiles.map((tileId, index) => {
       const view = render(
@@ -405,10 +414,7 @@ it.each([
     openThreadPlace(savedThread.threadId);
 
     if (goesToSecond)
-      act(() => {
-        markExplicitNestedFocusIntent(scope.epicId, scope.viewTabId);
-        showTiles(scope.viewTabId, tiles, tiles[1]);
-      });
+      act(() => personChoosesTile(scope.epicId, scope.viewTabId, tiles[1]));
     views[0].view.rerender(<Surface tileId={tiles[0]} ready pageCount={1} />);
 
     expect(views.map(({ scroll }) => scroll.mock.calls.length)).toEqual(
@@ -416,3 +422,20 @@ it.each([
     );
   },
 );
+
+it("says nothing of where threads are until the pages are drawn", () => {
+  feed.threads = [savedThread];
+  const positions = renderHook(() =>
+    useArtifactAnchorPositions(scope.epicId, scope.artifactId),
+  );
+  const view = render(
+    <Surface tileId={scope.tileId} ready={false} pageCount={1} />,
+  );
+  expect(positions.result.current).toBe(EMPTY_ANCHOR_POSITION_MAP);
+
+  view.rerender(<Surface tileId={scope.tileId} ready pageCount={1} />);
+
+  expect([...positions.result.current.positions.keys()]).toEqual([
+    savedThread.threadId,
+  ]);
+});
