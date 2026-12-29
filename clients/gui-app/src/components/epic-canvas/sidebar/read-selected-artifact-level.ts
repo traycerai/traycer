@@ -56,9 +56,7 @@ function appendSelectedRange(
   return offset;
 }
 
-function canReadSelectedLevel(
-  level: IndexLevel | undefined,
-): level is IndexLevel & {
+function canReadSelectedLevel(level: IndexLevel | null): level is IndexLevel & {
   readonly revision: NonNullable<IndexLevel["revision"]>;
   readonly total: number;
   readonly folders: number;

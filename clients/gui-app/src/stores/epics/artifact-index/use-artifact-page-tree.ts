@@ -251,7 +251,8 @@ function matchingPageReveal(
     held.answer.artifactId !== target ||
     held.sort.field !== sort.field ||
     held.sort.direction !== sort.direction
-  ) return null;
+  )
+    return null;
   return held.answer;
 }
 

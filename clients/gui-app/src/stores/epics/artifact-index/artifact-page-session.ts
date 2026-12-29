@@ -251,7 +251,10 @@ export function createArtifactPageSession(
     const { reveal, ...ordinary } = needed;
     let planned: ArtifactPageDemand = ordinary;
     if (reveal !== undefined) {
-      if (scope.revealWithView || (scope.forceRead && cache.revision !== null)) {
+      if (
+        scope.revealWithView ||
+        (scope.forceRead && cache.revision !== null)
+      ) {
         planned = demand;
       } else if (
         scope.revealNext ||

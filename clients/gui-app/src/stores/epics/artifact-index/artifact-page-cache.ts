@@ -765,7 +765,10 @@ export function applyArtifactPageRead(
       revision: response.revision,
       refreshGeneration,
     };
-  } else if (!sameArtifactPageRevision(reveal?.revision ?? null, response.revision)) {
+  } else if (
+    reveal !== null &&
+    !sameArtifactPageRevision(reveal.revision, response.revision)
+  ) {
     reveal = null;
   }
   if (levels === cache.levels && ids === cache.ids && reveal === cache.reveal)

@@ -147,9 +147,7 @@ function renderArtifactSection(tabId: string): void {
     pageIndex === null ? (
       section
     ) : (
-      <PagedArtifactSection session={pageIndex}>
-        {section}
-      </PagedArtifactSection>
+      <PagedArtifactSection session={pageIndex}>{section}</PagedArtifactSection>
     ),
     { wrapper: rig.Wrapper },
   );
