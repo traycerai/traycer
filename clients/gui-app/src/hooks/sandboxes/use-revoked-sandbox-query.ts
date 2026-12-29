@@ -49,11 +49,17 @@ export function useRevokedSandboxQuery(hostId: string | null) {
       },
       gcTime: 0,
       staleTime: 0,
-      retry: 2,
-      retryDelay: 10_000,
+      // A press can replace even the first in-flight read. TanStack joins a
+      // fetch with undefined data instead of cancelling it on refetch.
+      initialData: null,
+      networkMode: "always",
+      // Let each read settle for Retry. Schedule background checks separately
+      // so a failed poll keeps the cadence of the last known destroying row.
+      retry: false,
       refetchInterval: ({ state }) => {
-        if (state.status !== "success") return false;
         if (state.data === "destroying") return 5_000;
+        if (state.status === "error")
+          return state.errorUpdateCount < 3 ? 10_000 : false;
         // A read immediately after the close may still see the live row.
         return state.data === "awake" && state.dataUpdateCount < 3
           ? 10_000

@@ -4963,76 +4963,69 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
     }
 
-    it.each([
-      "destroyed",
-      "destroying",
-      "awake",
-      "timeout",
-      "changed account",
-    ] as const)(
-      "preserves the revoked replica while Retry checks the sandbox (%s)",
-      async (answer) => {
-        const { streams, read, source } = await openTask("host-a");
-        await revoke(streams[0].statusCallbacks(), source);
-        const binding = createFakeSandboxBinding();
-        sandboxBinding.mockReturnValue(binding);
-        const client = new QueryClient();
-        onTestFinished(() => {
-          sandboxBinding.mockReset();
-          client.clear();
-          forgetListedSandboxStates();
+    async function pressRetry(initial: "missing" | "destroying") {
+      const { streams, read, source } = await openTask("host-a");
+      await revoke(streams[0].statusCallbacks(), source);
+      const binding = createFakeSandboxBinding();
+      if (initial === "destroying") {
+        binding.auth.getSandbox.mockResolvedValueOnce({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: initial,
+          }),
         });
-        recordListedSandboxStates([
-          sandboxSummaryFixture({ hostId: sandboxHost }),
-        ]);
-        render(
-          <QueryClientProvider client={client}>
-            <EpicSessionContext.Provider value={source}>
-              <TaskError />
-            </EpicSessionContext.Provider>
-          </QueryClientProvider>,
+      }
+      const reset = vi.fn(source.store.getState().requestFreshSnapshot);
+      source.store.setState({ requestFreshSnapshot: reset });
+      sandboxBinding.mockReturnValue(binding);
+      const client = new QueryClient();
+      onTestFinished(() => {
+        sandboxBinding.mockReset();
+        client.clear();
+        forgetListedSandboxStates();
+      });
+      recordListedSandboxStates([
+        sandboxSummaryFixture({ hostId: sandboxHost }),
+      ]);
+      const view = render(
+        <QueryClientProvider client={client}>
+          <EpicSessionContext.Provider value={source}>
+            <TaskError />
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const delayed = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
+      const timers = captureTimeouts([2_000], "snapshot-error-banner");
+      onTestFinished(timers.restore);
+      await userEvent.setup().click(screen.getByTestId("snapshot-error-retry"));
+      expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+      async function unlock() {
+        const button = screen.getByTestId("snapshot-error-retry");
+        expect(button.hasAttribute("disabled")).toBe(true);
+        act(() => {
+          expect(timers.fire(2_000)).toBe(1);
+        });
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
         );
-        await waitFor(() => expect(client.isFetching()).toBe(0));
-        const delayed = Promise.withResolvers<SandboxFetchResult>();
-        binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
-        const timers = captureTimeouts([2_000], "snapshot-error-banner");
-        onTestFinished(timers.restore);
-        await userEvent
-          .setup()
-          .click(screen.getByTestId("snapshot-error-retry"));
-        expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+        expect(reset).not.toHaveBeenCalled();
         expect(
           source.store.getState().snapshotFetchError?.hostAccessRevoked,
         ).toBe(true);
-        if (answer === "timeout") {
-          act(() => {
-            expect(timers.fire(2_000)).toBe(1);
-          });
-        } else {
-          if (answer === "changed account") binding.signIn.accountGeneration++;
-          await act(async () => {
-            delayed.resolve({
-              kind: "ok",
-              sandbox: sandboxSummaryFixture({
-                hostId: sandboxHost,
-                state: answer === "changed account" ? "awake" : answer,
-              }),
-            });
-            await delayed.promise;
-          });
-        }
-        if (answer === "timeout" || answer === "awake") {
-          await waitFor(() =>
-            expect(source.store.getState().snapshotFetchError).toBeNull(),
-          );
-          return;
-        }
-        if (answer !== "destroyed") {
-          expect(
-            source.store.getState().snapshotFetchError?.hostAccessRevoked,
-          ).toBe(true);
-          return;
-        }
+      }
+      async function answer(result: SandboxFetchResult) {
+        await act(async () => {
+          delayed.resolve(result);
+          await delayed.promise;
+        });
+      }
+      async function expectHandoff() {
         await waitFor(() => expect(streams).toHaveLength(2));
         act(() => serveTestLaneEpicTask(streams[1]));
         await waitFor(() =>
@@ -5042,6 +5035,97 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           }),
         );
         expect(read().handle?.store.getState().snapshotLoaded).toBe(true);
+        expect(streams).toHaveLength(2);
+        expect(reset).not.toHaveBeenCalled();
+      }
+      return { source, binding, reset, unlock, answer, expectHandoff, view };
+    }
+
+    it("does not reset on a cancelled Retry when the banner disappears", async () => {
+      const { view, reset, answer } = await pressRetry("missing");
+      view.unmount();
+      await answer({ kind: "network-error", detail: "cancelled" });
+      expect(reset).not.toHaveBeenCalled();
+    });
+
+    it("keeps the revocation after Retry unlocks and moves once on the late destroyed answer", async () => {
+      const { unlock, answer, expectHandoff } = await pressRetry("destroying");
+      await unlock();
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+      });
+      await expectHandoff();
+    });
+
+    it("resets once only when the read fails after Retry unlocks", async () => {
+      const { unlock, answer, reset, source } = await pressRetry("missing");
+      await unlock();
+      await answer({ kind: "network-error", detail: "timed out" });
+      await waitFor(() =>
+        expect(source.store.getState().snapshotFetchError).toBeNull(),
+      );
+      expect(reset).toHaveBeenCalledOnce();
+    });
+
+    it("ignores the earlier Retry answer after a newer press", async () => {
+      const { unlock, answer, binding, reset, expectHandoff } =
+        await pressRetry("missing");
+      await unlock();
+      const next = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(next.promise);
+      await userEvent.setup().click(screen.getByTestId("snapshot-error-retry"));
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "awake" }),
+      });
+      expect(reset).not.toHaveBeenCalled();
+      await act(async () => {
+        next.resolve({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+        });
+        await next.promise;
+      });
+      await expectHandoff();
+    });
+
+    it("retains the revocation if a Retry read fails while destroying", async () => {
+      const { answer, reset, source } = await pressRetry("destroying");
+      await answer({ kind: "network-error", detail: "timed out" });
+      expect(
+        screen.getByTestId("snapshot-error-retry").hasAttribute("disabled"),
+      ).toBe(false);
+      expect(reset).not.toHaveBeenCalled();
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+    });
+
+    it.each(["destroyed", "destroying", "awake", "changed account"] as const)(
+      "preserves the revoked replica while Retry checks the sandbox (%s)",
+      async (state) => {
+        const { source, binding, answer, expectHandoff } =
+          await pressRetry("missing");
+        if (state === "changed account") binding.signIn.accountGeneration++;
+        await answer({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: state === "changed account" ? "awake" : state,
+          }),
+        });
+        if (state === "awake") {
+          await waitFor(() =>
+            expect(source.store.getState().snapshotFetchError).toBeNull(),
+          );
+        } else if (state === "destroyed") {
+          await expectHandoff();
+        } else {
+          expect(
+            source.store.getState().snapshotFetchError?.hostAccessRevoked,
+          ).toBe(true);
+        }
       },
     );
 

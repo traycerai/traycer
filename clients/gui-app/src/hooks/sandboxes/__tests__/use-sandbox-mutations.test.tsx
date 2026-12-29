@@ -2620,6 +2620,7 @@ describe("a destroy records its host as ended", () => {
     const first = renderRevokedTaskAndChat();
     await advance(20_000);
     expect(get).toHaveBeenCalledTimes(3);
+    get.mockResolvedValueOnce({ kind: "network-error", detail: "timeout" });
     await advance(60_000);
     expect(get).toHaveBeenCalledTimes(15);
     expect(first.getByTestId("snapshot-error-retry")).toBeTruthy();

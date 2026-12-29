@@ -1,5 +1,5 @@
 import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { useRevokedSandboxQuery } from "@/hooks/sandboxes/use-revoked-sandbox-query";
 import {
   EpicSessionContext,
@@ -71,29 +71,33 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const binding = useHostBinding();
   const check = useRevokedSandboxQuery(line === null ? revokedHostId : null);
   const [checking, setChecking] = useState(false);
+  const latestPress = useRef(0);
+  // When the last observer leaves, cancellation can return the cached row.
+  // That row cannot authorize a reset on behalf of a dismissed banner.
+  useEffect(
+    () => () => {
+      latestPress.current++;
+    },
+    [],
+  );
 
   async function retry() {
     if (!check.isEnabled || !binding) {
       requestFreshSnapshot();
       return;
     }
-    // A fresh snapshot clears the revocation and unmounts the last observer
-    // of this check. Give it one short chance to confirm the handoff first.
+    // A fresh snapshot clears the revocation. Give the button back while a
+    // slow check runs, but let only the latest press decide about the reset.
     const chosen = binding.auth.chosenSignIn();
-    const deadline = Promise.withResolvers<null>();
-    const timer = window.setTimeout(() => deadline.resolve(null), 2_000);
+    const press = ++latestPress.current;
     setChecking(true);
-    const result = await Promise.race([
-      check.refetch({ cancelRefetch: false }),
-      deadline.promise,
-    ]).catch(() => null);
+    const timer = window.setTimeout(() => setChecking(false), 2_000);
+    const result = await check.refetch();
     window.clearTimeout(timer);
+    if (latestPress.current !== press) return;
     setChecking(false);
-    if (
-      result?.isSuccess &&
-      (result.data === "destroying" || result.data === "destroyed")
-    )
-      return;
+    // A failed refetch retains the last successful row.
+    if (result.data === "destroying" || result.data === "destroyed") return;
     if (
       handle !== null &&
       handle.userId === chosen.userId &&
