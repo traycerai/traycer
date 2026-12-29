@@ -1951,9 +1951,12 @@ it.each([
       });
       try {
         erase();
+        expect(stripIds()).toEqual([copy]);
         answer.resolve();
         await synced.promise;
-        expect(stripIds()).toEqual([copy]);
+        // The acknowledgement applies the newer deletion even while
+        // local work is live, before another listing can arrive.
+        expect(stripIds()).not.toContain(copy);
       } finally {
         stop();
         finish();

@@ -3291,7 +3291,7 @@ export class DraftMirrorSession {
       await this.acknowledgeChanged(ready, response, signal, storeId);
       return;
     }
-    await this.finishSave(ready, response.draft, storeId, signal);
+    this.finishSave(ready, response.draft, storeId);
   }
 
   private async acknowledgeChanged(
@@ -3315,15 +3315,14 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return;
     }
-    await this.finishSave(ready, response.draft, storeId, signal);
+    this.finishSave(ready, response.draft, storeId);
   }
 
-  private async finishSave(
+  private finishSave(
     ready: CollectedWrite,
     document: DraftDocument,
     storeId: string | null,
-    signal: AbortSignal,
-  ): Promise<void> {
+  ): void {
     const draftId = ready.write.draftId;
     this.rememberUpsert(ready, document, storeId);
     // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
@@ -3341,20 +3340,7 @@ export class DraftMirrorSession {
       held?.kind === "tombstone" &&
       held.revision > document.revision
     ) {
-      // This deletion was held behind our own save. Its answer may
-      // arrive before a local drop has reached the stored draft.
-      await this.afterLandingEditor(
-        draftId,
-        this.editorSignal(draftId, signal),
-        this.keptInCloud() || !!this.checkedStoreFor(ready),
-        () => {
-          if (this.held.get(draftId) === held && !this.writeIsRetired(draftId))
-            this.applyTombstone(
-              { draftId, revision: held.revision },
-              held.storeSeq,
-            );
-        },
-      );
+      this.applyTombstone({ draftId, revision: held.revision }, held.storeSeq);
     }
   }
 
