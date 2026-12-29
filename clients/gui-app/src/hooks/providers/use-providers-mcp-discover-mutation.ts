@@ -1,3 +1,4 @@
+import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseMutationResult } from "@tanstack/react-query";
 import {
@@ -160,10 +161,12 @@ export function useProvidersMcpDiscover(): UseMutationResult<
     },
     onError: (error, _variables, ctx) => {
       if (
-        isProviderNativeRpcError(error) &&
-        error.nativeCode === "server_not_found" &&
         ctx !== undefined &&
-        ctx.hostId !== null
+        ctx.hostId !== null &&
+        ((isProviderNativeRpcError(error) &&
+          error.nativeCode === "server_not_found") ||
+          (ctx.listParams.account === "environment" &&
+            isResponseTimeoutMessage(error.message)))
       ) {
         void queryClient.invalidateQueries({
           queryKey: providersNativeQueryKeys.mcpList(

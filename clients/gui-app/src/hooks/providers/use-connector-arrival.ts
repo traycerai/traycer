@@ -1,3 +1,6 @@
+import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useRef } from "react";
@@ -28,8 +31,25 @@ export function useSupportsConnectorArrival(): boolean {
 
 interface Target {
   readonly providerId: ProviderId;
+  readonly serverId: string;
   readonly serverName: string;
   readonly using: readonly ProviderId[];
+}
+
+export function useConnectorArrivalPending(
+  serverId: string,
+  name: string | undefined,
+): boolean {
+  const hostId = useRequesterHostId(useHostClient());
+  return (
+    useIsMutatingOf({
+      mutationKey: providersMutationKeys.connectorArrival(hostId),
+      predicate: ({ state }) => {
+        const target = state.variables as Target | undefined;
+        return target?.serverId === serverId && target.serverName === name;
+      },
+    }) > 0
+  );
 }
 
 const read = "host-relay:page";
@@ -41,9 +61,9 @@ export function useConnectorArrival(hostId: string | null) {
   const queries = useQueryClient();
   const queued = useRef(new WeakSet<object>());
   return useMutation({
-    mutationKey: providersMutationKeys.connectorArrival(),
+    mutationKey: providersMutationKeys.connectorArrival(hostId),
     retry: false,
-    mutationFn: async ({ providerId, serverName, using }: Target) => {
+    mutationFn: async ({ providerId, serverName }: Target) => {
       if (hostId === null || client.getActiveHostId() !== hostId) return;
 
       listActivity.count(read, "trigger", 1);
@@ -61,7 +81,18 @@ export function useConnectorArrival(hostId: string | null) {
           undefined,
           CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
         );
-      if (!native?.ok || native.kind !== "mcpDiscover") return;
+      return native?.ok && native.kind === "mcpDiscover";
+    },
+    onSettled: async (discovered, error, { using }) => {
+      // A command may outlive the client timeout. A passive snapshot picks
+      // up either the result or discoveryPending for the usual 800 ms poll.
+      if (
+        hostId === null ||
+        (!discovered &&
+          !(error instanceof Error && isResponseTimeoutMessage(error.message)))
+      )
+        return;
+
       // The host shares the discovery but each provider applies its own
       // switches and deny rules. A slow server needn't hold up its siblings.
       await Promise.all(

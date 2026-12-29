@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
+import { useEffect, useRef, type ReactNode } from "react";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import {
   useConnectorArrival,
   useSupportsConnectorArrival,
@@ -20,33 +19,13 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 interface ToolReadProps {
   readonly providerId: ProviderId;
   readonly polls: boolean;
-  readonly onList?: (list: ToolListQuery, earlier: boolean) => void;
+  readonly onList?: (list: ToolListQuery) => void;
   readonly children?: (list: ToolListQuery | null) => ReactNode;
 }
 
 function ProviderToolRead(props: ToolReadProps): ReactNode {
   const arrival = useSupportsConnectorArrival();
-  const client = useHostClient();
-  const queries = useQueryClient();
   const { providerId, onList } = props;
-  // The observer counts a pre-existing request as fetched after mount when
-  // it settles. Remember it before subscribing, including a data-less read.
-  const [earlier] = useState(() => {
-    if (!onList) return false;
-    const queryKey = providersNativeQueryKeys.mcpList(
-      client.getActiveHostId(),
-      {
-        providerId,
-        scope: "global",
-        workspaceRoot: null,
-        account: "environment",
-      },
-    );
-    const query = queries.getQueryCache().find({ queryKey, exact: true });
-    return (
-      query?.state.fetchStatus === "fetching" && query.promise !== undefined
-    );
-  });
   const list = useProvidersMcpList({
     providerId,
     scope: "global",
@@ -56,8 +35,8 @@ function ProviderToolRead(props: ToolReadProps): ReactNode {
     polls: props.polls,
   });
   useEffect(() => {
-    onList?.(list, earlier);
-  }, [onList, list, earlier]);
+    onList?.(list);
+  }, [onList, list]);
   return props.children?.(list) ?? null;
 }
 
@@ -122,6 +101,19 @@ function isRelayAddress(url: string, serverId: string): boolean {
   }
 }
 
+function matches(
+  row: ProviderMcpServer | undefined,
+  server: NonNullable<ConnectorListing["server"]>,
+): boolean {
+  if (!row?.enabled || row.origin) return false;
+  // Sign-in servers can be listed at their relay address.
+  return (
+    isServer(row, server) ||
+    (row.transport.type !== "stdio" &&
+      isRelayAddress(row.transport.url, server.serverId))
+  );
+}
+
 interface PageTools {
   readonly providers: readonly ProviderId[];
   readonly listings: readonly ConnectorListing[];
@@ -148,6 +140,13 @@ function ViewingHostTools(props: PageTools): ReactNode {
   );
 }
 
+interface Claim {
+  readonly id: string;
+  readonly replacing: boolean;
+  readonly confirmed: Set<ProviderId>;
+  asked: boolean;
+}
+
 function PageReads({
   listings,
   providers,
@@ -157,66 +156,71 @@ function PageReads({
 }): ReactNode {
   // A row may be listed by several providers or appear after the first
   // response. Keep the claims above the changing set of observers.
-  const asked = useRef(new Set<string>());
-  const confirmed = useRef(new Set<ProviderId>());
+  const claims = useRef(new Map<string, Claim>());
   const { mutate } = useConnectorArrival(arrivalHost);
   const targets = listings.flatMap((listing) => {
     const server =
       arrivalHost === null ? reachedServer(listing) : listing.server;
     if (!server?.item) return [];
     const using = providersUsing(server, providers);
-    return [
-      {
-        server,
-        serverName: server.item.key,
-        using,
-        polls: reachedServer(listing) !== null,
-      },
-    ];
+    if (!using.length) return [];
+    // Tool switches change the item revision without replacing the server.
+    const { serverId, updatedAt, url, command, args, env } = server;
+    const id = JSON.stringify([serverId, updatedAt, url, command, args, env]);
+    return [{ id, server, serverName: server.item.key, using }];
   });
+  useEffect(() => {
+    const active = new Set(targets.map(({ serverName }) => serverName));
+    for (const name of claims.current.keys()) {
+      if (!active.has(name)) claims.current.delete(name);
+    }
+  }, [targets]);
   return providers.map((providerId) => {
     const eligible = targets.filter((target) =>
       target.using.includes(providerId),
     );
     if (!eligible.length) return null;
-    function onList(list: ToolListQuery, earlier: boolean) {
+    function onList(list: ToolListQuery) {
       const rows = new Map(list.data?.servers.map((row) => [row.name, row]));
-      let missing = false;
-      for (const { server, serverName, using } of eligible) {
-        if (asked.current.has(server.serverId)) continue;
-        const row = rows.get(serverName);
-        if (!row?.enabled || row.origin) {
-          missing = true;
+      let confirm = false;
+      for (const { id, server, serverName, using } of eligible) {
+        let claim = claims.current.get(serverName);
+        if (claim?.id !== id) {
+          claim = {
+            id,
+            replacing: !!claim,
+            confirmed: new Set(),
+            asked: false,
+          };
+          claims.current.set(serverName, claim);
+        }
+        if (claim.asked) continue;
+        // Only the host sees command arguments in its last listed target.
+        // List a replacement before asking even if the executable matches.
+        const checked = claim.confirmed.has(providerId);
+        if (claim.replacing && list.fetchStatus !== "idle") continue;
+        if (
+          (!claim.replacing || checked) &&
+          matches(rows.get(serverName), server)
+        ) {
+          claim.asked = true;
+          mutate({ providerId, serverId: server.serverId, serverName, using });
           continue;
         }
-        // Sign-in servers can be listed at their relay address.
-        const relay =
-          row.transport.type !== "stdio" &&
-          isRelayAddress(row.transport.url, server.serverId);
-        if (!relay && !isServer(row, server)) {
-          missing = true;
-          continue;
+        // A cached or in-flight list may predate this particular target,
+        // even if the observer has been mounted for the whole visit.
+        if (list.fetchStatus === "idle" && !checked) {
+          claim.confirmed.add(providerId);
+          confirm = true;
         }
-        asked.current.add(server.serverId);
-        mutate({ providerId, serverName, using });
       }
-      // A warm or pre-arrival answer may predate the connector. Confirm
-      // once after settlement, even when the first read failed without data.
-      if (
-        missing &&
-        list.fetchStatus === "idle" &&
-        (earlier || list.isError || !list.isFetchedAfterMount) &&
-        !confirmed.current.has(providerId)
-      ) {
-        confirmed.current.add(providerId);
-        void list.refetch({ cancelRefetch: false });
-      }
+      if (confirm) void list.refetch({ cancelRefetch: false });
     }
     return (
       <ToolRead
         key={providerId}
         providerId={providerId}
-        polls={eligible.some((target) => target.polls)}
+        polls
         onList={arrivalHost === null ? undefined : onList}
       />
     );

@@ -1,7 +1,10 @@
+import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { configurationMcpServersKey } from "@/hooks/environment/team/use-mcp-servers";
 import { withRouter } from "@/__tests__/connector-router";
 import { listActivity } from "@/lib/list-reads";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
@@ -18,6 +21,7 @@ import {
   WINDOW_HOST_ID,
 } from "./mcp-skills-test-support";
 import {
+  TEAM_TEST_VIEWER,
   mountSignedInTeamPage,
   poolSource,
   requireViewingHostClient,
@@ -227,12 +231,16 @@ it.each(["empty", "failed"])(
       poolSource("editor"),
       handlers({ servers, hostServers, providers: ["codex"], discoverServer }),
     );
-    const queryKey = providersNativeQueryKeys.mcpList(WINDOW_HOST_ID, {
-      providerId: "codex",
-      scope: "global",
-      workspaceRoot: null,
-      account: "environment",
-    });
+    // The page used to omit the account. Hold both keys so reverting the
+    // selector still reaches the race with the original provider list.
+    const keys = (["environment", null] as const).map((account) =>
+      providersNativeQueryKeys.mcpList(WINDOW_HOST_ID, {
+        providerId: "codex",
+        scope: "global",
+        workspaceRoot: null,
+        account,
+      }),
+    );
     const pending = Promise.withResolvers<void>();
     const queryFn = () =>
       pending.promise.then(() => ({
@@ -241,17 +249,21 @@ it.each(["empty", "failed"])(
         coverage: null,
         refreshError: null,
       }));
-    const earlier = harness.queryClient
-      .fetchQuery({ queryKey, queryFn, retry: false })
-      .catch(() => undefined);
+    const earlier = Promise.allSettled(
+      keys.map((queryKey) =>
+        harness.queryClient.fetchQuery({ queryKey, queryFn, retry: false }),
+      ),
+    );
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitFor(() =>
       expect(
-        harness.queryClient
-          .getQueryCache()
-          .find({ queryKey, exact: true })
-          ?.getObserversCount(),
-      ).toBeGreaterThan(0),
+        keys.some((queryKey) =>
+          harness.queryClient
+            .getQueryCache()
+            .find({ queryKey, exact: true })
+            ?.getObserversCount(),
+        ),
+      ).toBe(true),
     );
     await act(async () => {
       if (outcome === "empty") pending.resolve();
@@ -371,3 +383,194 @@ it("only looks up the environment and targets the connected OAuth relay on a col
     { ...target, kind: "mcp" },
   ]);
 });
+
+function coldCommand() {
+  const command = declaredServer({
+    name: "docs",
+    serverId: "770e8400-e29b-41d4-a716-446655440200",
+    transport: "stdio",
+    url: null,
+    command: "docs-cli",
+  });
+  const cold: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    status: "config_only",
+    configOnly: true,
+    transport: { type: "stdio", command: "docs-cli", env: null },
+  };
+  const ready = {
+    ...hostMcpServer("docs", ["fetch"]),
+    transport: cold.transport,
+  };
+  return { command, cold, ready };
+}
+
+async function openColdCommand(failFirst: boolean) {
+  negotiateMethods(methods);
+  const { command, cold, ready } = coldCommand();
+  const pending = Promise.withResolvers<ProviderMcpServer>();
+  const discoverServer = vi.fn(() => pending.promise);
+  const hostServers = [cold];
+  if (failFirst) {
+    const failure = {
+      ...cold,
+      status: "error" as const,
+      statusDetail: "HTTP 503",
+    };
+    discoverServer.mockImplementationOnce(() => {
+      hostServers[0] = failure;
+      return Promise.resolve(failure);
+    });
+  }
+  const harness = mountSignedInTeamPage(
+    poolSource("editor"),
+    handlers({
+      servers: () => [command],
+      providers: ["codex"],
+      hostServers,
+      discoverServer,
+    }),
+  );
+  render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+  await waitFor(() => expect(discoverServer).toHaveBeenCalledOnce());
+  await press("docs", "Tools");
+  return { cold, ready, pending, hostServers, discoverServer, harness };
+}
+
+it.each(["arrival", "Retry"])(
+  "observes a cold command completing after the %s timeout without another force",
+  async (step) => {
+    const { cold, ready, pending, hostServers, discoverServer, harness } =
+      await openColdCommand(step === "Retry");
+    if (step === "Retry") {
+      await settled(harness);
+      await setupConnectorUser().click(
+        await screen.findByRole("button", { name: "Retry" }),
+      );
+      await waitFor(() => expect(discoverServer).toHaveBeenCalledTimes(2));
+    }
+    hostServers[0] = { ...cold, discoveryPending: true };
+    act(() => pending.reject(new Error(responseTimeoutMessage(30_000))));
+    await settled(harness);
+    hostServers[0] = ready;
+    expect(
+      await screen.findByText("Fetch", {}, { timeout: 3500 }),
+    ).toBeTruthy();
+    expect(discoverServer).toHaveBeenCalledTimes(step === "Retry" ? 2 : 1);
+  },
+);
+
+it("discovers the same command again after turning it off and back on", async () => {
+  negotiateMethods(methods);
+  const { command, cold, ready } = coldCommand();
+  let enabled = true;
+  const hostServers = [cold];
+  const discoverServer = vi.fn(() => {
+    hostServers[0] = ready;
+    return ready;
+  });
+  const harness = mountSignedInTeamPage(
+    poolSource("editor"),
+    handlers({
+      servers: () => [enabled ? command : { ...command, item: null }],
+      providers: ["codex"],
+      hostServers,
+      discoverServer,
+    }),
+  );
+  const path = "/api/v3/environments/env-a";
+  harness.cloudResponses.set(
+    `PATCH ${path}/mcp-servers/${command.serverId}`,
+    () => ({ status: 200, text: "{}" }),
+  );
+  harness.cloudResponses.set(`DELETE ${path}/items/mcp_server`, () => {
+    enabled = false;
+    hostServers.length = 0;
+    return { status: 204, text: "" };
+  });
+  harness.cloudResponses.set(`PUT ${path}/items/mcp_server`, () => {
+    enabled = true;
+    hostServers.push(cold);
+    return {
+      status: 200,
+      text: JSON.stringify({ item: null, replayed: false, revision: 4 }),
+    };
+  });
+  render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+  await waitFor(() => expect(discoverServer).toHaveBeenCalledOnce());
+  await settled(harness);
+  await press("docs", "Turn off");
+  await screen.findByRole("button", { name: "Turn on docs" });
+  await settled(harness);
+  await press("docs", "Turn on");
+  await waitFor(() => expect(enabled).toBe(true));
+  await settled(harness);
+  await press("docs", "Tools");
+  expect(await screen.findByText("Fetch")).toBeTruthy();
+  expect(discoverServer).toHaveBeenCalledTimes(2);
+});
+
+it("shows Connecting and disables Retry until a cold command settles", async () => {
+  const { pending, ready, hostServers, discoverServer } =
+    await openColdCommand(false);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(retry.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText("Connecting…")).toBeTruthy();
+  hostServers[0] = ready;
+  act(() => pending.resolve(ready));
+  expect(await screen.findByText("Fetch")).toBeTruthy();
+  expect(discoverServer).toHaveBeenCalledOnce();
+});
+
+it.each(["command", "arguments"])(
+  "confirms replacement %s while its provider list is still mounted",
+  async (change) => {
+    negotiateMethods(methods);
+    const { command, cold, ready } = coldCommand();
+    let current = command;
+    const hostServers = [cold];
+    const reads: string[] = [];
+    const requests = handlers({
+      servers: () => [current],
+      providers: ["codex"],
+      hostServers,
+      discoverServer: () => {
+        hostServers[0] = { ...ready, transport: hostServers[0].transport };
+        return hostServers[0];
+      },
+    });
+    const list = requests["providers.list"];
+    if (!list) throw new Error("missing list");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...requests,
+      "providers.list": (request) => {
+        if (request.native) reads.push(request.native.kind);
+        return list(request);
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() => expect(reads).toHaveLength(3));
+    await settled(harness);
+    reads.length = 0;
+    current =
+      change === "command"
+        ? { ...command, command: "docs-replacement" }
+        : { ...command, args: ["--new"] };
+    hostServers[0] = {
+      ...cold,
+      transport: { type: "stdio", command: current.command ?? "", env: null },
+    };
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+      }),
+    );
+    await waitFor(() => expect(reads).toContain("mcpDiscover"));
+    await settled(harness);
+    // Host discovery checks the last listed definition, including arguments
+    // that are absent from the reported transport.
+    expect(reads).toEqual(["mcp", "mcpDiscover", "mcp"]);
+    await press("docs", "Tools");
+    expect(await screen.findByText("Fetch")).toBeTruthy();
+  },
+);

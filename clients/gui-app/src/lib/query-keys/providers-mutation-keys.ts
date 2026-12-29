@@ -55,7 +55,8 @@ export const providersMutationKeys = {
   removeProfile: () => ["providers.removeProfile"] as const,
   refresh: () => ["providers.refresh"] as const,
   mcpMutate: () => ["providers.mcpMutate"] as const,
-  connectorArrival: () => ["providers.connectorArrival"] as const,
+  connectorArrival: (hostId: string | null) =>
+    ["providers.connectorArrival", hostId] as const,
   mcpDiscover: () => ["providers.mcpDiscover"] as const,
   awaitMcpAuth: () => ["providers.awaitMcpAuth"] as const,
   mcpAuth: () => ["providers.mcpAuth"] as const,
