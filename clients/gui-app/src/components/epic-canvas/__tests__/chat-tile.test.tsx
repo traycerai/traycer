@@ -27039,6 +27039,41 @@ describe("<ChatTile />", () => {
       expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
     });
 
+    it("uses the blank destination's default account after a profile pick during preview", async () => {
+      installCodexDefault();
+      installSignedOutCodexAccounts();
+      renderDestinationMidMove(QUEUED_SETTINGS);
+      await screen.findByTestId("chat-live-move-status");
+      await settleLegendList();
+      fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
+      fireEvent.keyDown(
+        await screen.findByRole("button", { name: / profile: / }),
+        {
+          key: "Enter",
+        },
+      );
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: /^profile-home/ }),
+      );
+      await waitFor(() =>
+        expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+          "profile-home",
+        ),
+      );
+      fireEvent.keyDown(document, { key: "Escape" });
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          ...BLANK_CHAT,
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+      expect((await sendDraft()).profileId).toBe("profile-work");
+    });
+
     it("defers warming the draft and remembering picks until the destination settings arrive", async () => {
       installCodexDefault();
       recordNegotiatedHostMethods(HOST_ID, ["chat.prestartRuntime"]);

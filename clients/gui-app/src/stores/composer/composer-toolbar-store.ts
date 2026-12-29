@@ -816,7 +816,7 @@ export function createComposerToolbarStore(
 
       setAccountChosen: (chosen) => {
         const state = get();
-        if (state.accountChosen === chosen) return;
+        if (state.previewSettings || state.accountChosen === chosen) return;
         const next = { ...state, accountChosen: chosen };
         set({
           accountChosen: chosen,
