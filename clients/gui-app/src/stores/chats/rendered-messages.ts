@@ -122,6 +122,11 @@ import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-n
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
+  liveMessageImages,
+  transientMessageImages,
+  type MessageImages,
+} from "./assistant-message-images";
+import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
@@ -4167,10 +4172,7 @@ function addAssistantMessageToAccumulator(
     addAssistantBlockProjection(
       existing,
       message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
+      storedImageProjection(message, records),
       positions,
     );
     existing.signatureParts.push(assistantRecordSignature(message, records));
@@ -4240,26 +4242,40 @@ function addAssistantMessageToAccumulator(
   addAssistantBlockProjection(
     created,
     message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
+    storedImageProjection(message, records),
     positions,
   );
   turnAccumulator.set(turnKey, created);
 }
 
+function storedImageProjection(
+  message: OpenAssistantMessage & {
+    readonly [transientMessageImages]?: MessageImages;
+  },
+  records: boolean,
+): MessageImages {
+  if (!records && message[transientMessageImages])
+    return message[transientMessageImages];
+  return {
+    current: assistantImageResolutions(message).map((entry) => ({
+      messageId: message.messageId,
+      entry,
+    })),
+  };
+}
+
 function addAssistantBlockProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: MessageImages,
   positions: LivePositions | undefined,
 ): void {
   // The plan can split and rehome blocks. A block id can repeat across
   // records, so keep its owner even when that record has no resolutions.
   const owner = acc.messageId;
-  if (acc.blockOwners) acc.imageResolutions.set(owner, resolutions);
+  if (acc.blockOwners) acc.imageResolutions.set(owner, images.current);
   const offset = acc.blocks.length - blocks.length;
+  let part = 0;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
@@ -4274,8 +4290,14 @@ function addAssistantBlockProjection(
         ownedTurnBlocks(acc)[offset + i] = occurrence;
       }
       acc.blockOwners.set(occurrence, owner);
-    } else if (block.type === "text")
-      acc.imageResolutions.set(block.blockId, resolutions);
+    } else if (block.type === "steer") {
+      part++;
+    } else if (block.type === "text") {
+      acc.imageResolutions.set(
+        block.blockId,
+        images.beforeSteer?.[part] ?? images.current,
+      );
+    }
     if (generated) addGeneratedImageCard(acc, block);
   }
 }
@@ -4417,29 +4439,13 @@ function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
 ): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
-  );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
-  }
   addAssistantBlockProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    liveMessageImages(
+      liveAssistant,
+      isTransientLiveAssistantMessageId(acc.messageId) ? null : acc.messageId,
+    ),
     undefined,
   );
 }
