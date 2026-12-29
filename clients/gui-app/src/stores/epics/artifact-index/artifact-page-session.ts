@@ -1,3 +1,5 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { estimatedHeapBytes } from "@/stores/replica-memory/retained-value-size";
 import type { ArtifactIndexMemory } from "./artifact-index-memory";
@@ -70,6 +72,7 @@ export interface ArtifactPageState {
 }
 
 export interface ArtifactPageSource {
+  readonly hostId?: string;
   readonly authorityEpoch: string;
   readonly current: () => boolean;
   readonly read: (
@@ -85,6 +88,11 @@ export interface ArtifactPageAttachment {
   close(): void;
 }
 
+interface PageCacheChange {
+  readonly cache: ArtifactPageCache;
+  readonly next: ArtifactPageCache;
+}
+
 interface ReadDeletions {
   readonly ids: Map<string, number>;
   readonly ranks: ArtifactPageReadDeletionRanks;
@@ -96,7 +104,24 @@ interface ReadDeletions {
 
 type PageReadOutcome = "accepted" | "retry" | "refused";
 
+export interface ArtifactPageViewportDemand extends ArtifactPageDemand {
+  readonly withoutReadAhead?: ArtifactPageDemand["windows"];
+}
+
+interface CloudReadSize {
+  refusedWindows: readonly ArtifactPageWindow[] | null;
+  blocked: boolean;
+  idBatchSize: number;
+}
+
+function windowsOverlap(a: ArtifactPageWindow, b: ArtifactPageWindow): boolean {
+  if (canonicalIndexLevelKey(a) !== canonicalIndexLevelKey(b)) return false;
+  if (a.limit === 0 || b.limit === 0) return false;
+  return a.offset < b.offset + b.limit && b.offset < a.offset + a.limit;
+}
+
 interface ActiveReadSource {
+  readonly size: CloudReadSize | null;
   readonly source: ArtifactPageSource;
   readonly abort: AbortController;
   pending: boolean;
@@ -119,7 +144,10 @@ export interface ArtifactPageSession {
   >;
   attach(source: ArtifactPageSource): ArtifactPageAttachment;
   setDemand(plan: ArtifactPageDemand): void;
-  setViewportDemand(owner: symbol, plan: ArtifactPageDemand | null): void;
+  setViewportDemand(
+    owner: symbol,
+    plan: ArtifactPageViewportDemand | null,
+  ): void;
   setReadDemand(owner: symbol, window: ArtifactPageWindow | null): void;
   refresh(): void;
   retryMissing(): void;
@@ -175,10 +203,27 @@ function windowReadStalled(
   return shortWindow;
 }
 
+function oldestLookupFirst(
+  cache: ArtifactPageCache,
+  a: string,
+  b: string,
+): number {
+  const first = cache.ids.get(a);
+  const second = cache.ids.get(b);
+  if (first === undefined) return second === undefined ? 0 : -1;
+  if (second === undefined) return 1;
+  return (
+    first.revision.published - second.revision.published ||
+    first.revision.edits - second.revision.edits ||
+    first.refreshGeneration - second.refreshGeneration
+  );
+}
+
 function plannedRead(
   cache: ArtifactPageCache,
   demand: ArtifactPageDemand,
   force: boolean,
+  idBatchSize: number,
 ): ArtifactPageDemand {
   const reveal =
     force || !artifactPageRevealIsReusable(cache) ? demand.reveal : undefined;
@@ -196,15 +241,25 @@ function plannedRead(
       });
       return required?.length ? { ...window, points: required } : window;
     });
-  const ids = demand.ids
-    .filter(
-      (id) =>
-        force ||
-        reveal?.artifactId === id ||
-        !artifactPageIdIsReusable(cache, id),
-    )
-    .slice(0, EPIC_INDEX_MAX_IDS);
-  return { windows, ids, ...(reveal === undefined ? {} : { reveal }) };
+  const ids = demand.ids.filter(
+    (id) =>
+      force ||
+      reveal?.artifactId === id ||
+      !artifactPageIdIsReusable(cache, id),
+  );
+  // When each publication makes every ID due, the first batch must yield
+  // to unanswered and older IDs. An active reveal still owns the first slot.
+  if (idBatchSize < EPIC_INDEX_MAX_IDS && ids.length > idBatchSize)
+    ids.sort(
+      (a, b) =>
+        Number(reveal?.artifactId === b) - Number(reveal?.artifactId === a) ||
+        oldestLookupFirst(cache, a, b),
+    );
+  return {
+    windows,
+    ids: ids.slice(0, idBatchSize),
+    ...(reveal === undefined ? {} : { reveal }),
+  };
 }
 
 /** Records only the named IDs that can arrive ahead of this one reply. */
@@ -270,7 +325,7 @@ export function createArtifactPageSession(
   let attachmentSerial = 0;
   let demand = NO_DEMAND;
   let sharedDemand = NO_DEMAND;
-  const viewports = new Map<symbol, ArtifactPageDemand>();
+  const viewports = new Map<symbol, ArtifactPageViewportDemand>();
   const readWindows = new Map<symbol, ArtifactPageWindow>();
   let demandKey = JSON.stringify(NO_DEMAND);
   const bytesByValue = new WeakMap<object, number>();
@@ -315,7 +370,7 @@ export function createArtifactPageSession(
   }
 
   function hasMissingData(cache: ArtifactPageCache): boolean {
-    const missing = plannedRead(cache, demand, false);
+    const missing = plannedRead(cache, demand, false, EPIC_INDEX_MAX_IDS);
     return missing.windows.length > 0 || missing.ids.length > 0;
   }
 
@@ -331,44 +386,52 @@ export function createArtifactPageSession(
         >
       | undefined,
   ): void {
+    let status: ArtifactPageState["status"] = "ready";
+    if (active?.size?.blocked === true) status = "unavailable";
+    else if (hasMissingData(cache)) status = "loading";
     store.setState({
       ...standing,
       cache,
       replyTime:
         replyTime === undefined ? store.getState().replyTime : replyTime,
-      status: hasMissingData(cache) ? "loading" : "ready",
+      status,
     });
+  }
+
+  function nextRead(
+    scope: ActiveReadSource,
+    cache: ArtifactPageCache,
+    force: boolean,
+  ): ArtifactPageDemand {
+    const size = scope.size;
+    const idBatchSize = size?.idBatchSize ?? EPIC_INDEX_MAX_IDS;
+    const needed = plannedRead(
+      cache,
+      demand,
+      force && hasMissingData(cache),
+      idBatchSize,
+    );
+    const { reveal, ...ordinary } = needed;
+    if (reveal === undefined) return ordinary;
+    if (scope.revealWithView || (force && cache.revision !== null))
+      return plannedRead(cache, demand, true, idBatchSize);
+    if (cache.reveal !== null && ordinary.windows.length > 0) return needed;
+    if (
+      scope.revealNext ||
+      (ordinary.windows.length === 0 &&
+        ordinary.ids.every(
+          (id) =>
+            id === reveal.artifactId || artifactPageIdIsReusable(cache, id),
+        ))
+    )
+      return { windows: [], ids: [reveal.artifactId], reveal };
+    return ordinary;
   }
 
   function prepareRead(scope: ActiveReadSource) {
     const { cache } = store.getState();
-    const needed = plannedRead(
-      cache,
-      demand,
-      scope.forceRead && hasMissingData(cache),
-    );
-    const { reveal, ...ordinary } = needed;
-    let planned: ArtifactPageDemand = ordinary;
-    if (reveal !== undefined) {
-      if (
-        scope.revealWithView ||
-        (scope.forceRead && cache.revision !== null)
-      ) {
-        planned = plannedRead(cache, demand, true);
-      } else if (cache.reveal !== null && ordinary.windows.length > 0) {
-        // Once the path is known, one read can refresh it and the visible rows.
-        planned = needed;
-      } else if (
-        scope.revealNext ||
-        (ordinary.windows.length === 0 &&
-          ordinary.ids.every(
-            (id) =>
-              id === reveal.artifactId || artifactPageIdIsReusable(cache, id),
-          ))
-      ) {
-        planned = { windows: [], ids: [reveal.artifactId], reveal };
-      }
-    }
+    if (scope.size?.blocked === true) return null;
+    const planned = nextRead(scope, cache, scope.forceRead);
     if (planned.windows.length === 0 && planned.ids.length === 0) return null;
     return {
       planned,
@@ -392,18 +455,30 @@ export function createArtifactPageSession(
     };
   }
 
-  function revealNeedsViewport(
+  function refreshBeforeLookup(
+    scope: ActiveReadSource,
     input: EpicIndexReadRequest,
     revision: ArtifactPageRevision,
     drawnRevision: ArtifactPageRevision | null,
   ): boolean {
-    return (
-      input.reveal !== undefined &&
-      input.windows.length === 0 &&
-      (demand.windows.length > 0 ||
-        demand.ids.some((id) => !input.ids.includes(id))) &&
-      !sameArtifactPageRevision(revision, drawnRevision)
-    );
+    if (
+      input.windows.length > 0 ||
+      sameArtifactPageRevision(revision, drawnRevision)
+    )
+      return false;
+    if (input.reveal === undefined) return false;
+    const batchSize = scope.size?.idBatchSize ?? EPIC_INDEX_MAX_IDS;
+    const heldIdsFitTogether =
+      batchSize === EPIC_INDEX_MAX_IDS || demand.ids.length <= batchSize;
+    if (
+      demand.windows.length === 0 &&
+      (!heldIdsFitTogether || demand.ids.every((id) => input.ids.includes(id)))
+    )
+      return false;
+    // The view and reveal advance together when they fit in one answer.
+    scope.revealWithView = true;
+    request(scope, false);
+    return true;
   }
 
   function accept(
@@ -431,14 +506,8 @@ export function createArtifactPageSession(
     )
       return "retry";
 
-    if (revealNeedsViewport(input, revision, cache.revision)) {
-      // Refresh the view and the reveal together if the isolated reveal
-      // moved ahead. The held viewport can keep drawing during that read.
-      scope.revealWithView = true;
-      request(scope, false);
+    if (refreshBeforeLookup(scope, input, revision, cache.revision))
       return "accepted";
-    }
-
     const deleted = new Set<string>();
     for (const [id, published] of flight.deletions.ids)
       if (published > revision.published) deleted.add(id);
@@ -457,19 +526,50 @@ export function createArtifactPageSession(
         scope.explicitRefreshGeneration,
       ),
     });
-    if (next === cache) return "accepted";
+    const change = { cache, next };
+    if (next === cache || !keepCoherent(scope, change, input, revision))
+      return "accepted";
+    return publishRead(scope, change, {
+      input,
+      response,
+      replyTime: flight.replyTime,
+    });
+  }
+
+  function keepCoherent(
+    scope: ActiveReadSource,
+    { cache, next }: PageCacheChange,
+    input: EpicIndexReadRequest,
+    revision: ArtifactPageRevision,
+  ): boolean {
+    if (sameArtifactPageRevision(revision, cache.revision)) return true;
     if (
-      !sameArtifactPageRevision(revision, cache.revision) &&
-      !artifactPageReadIsCoherent(cache, next, demand, {
+      artifactPageReadIsCoherent(cache, next, demand, {
         revision,
         windows: input.windows,
+        idBatchSize: scope.size?.idBatchSize ?? EPIC_INDEX_MAX_IDS,
       })
-    ) {
-      scope.revealNext = false;
-      scope.revealWithView = input.reveal !== undefined;
-      request(scope, true);
-      return "accepted";
-    }
+    )
+      return true;
+    scope.revealNext = false;
+    scope.revealWithView = input.reveal !== undefined;
+    request(scope, true);
+    return false;
+  }
+
+  function publishRead(
+    scope: ActiveReadSource,
+    { cache, next }: PageCacheChange,
+    {
+      input,
+      response,
+      replyTime,
+    }: {
+      readonly input: EpicIndexReadRequest;
+      readonly response: EpicIndexReadResponse;
+      readonly replyTime: ReplyTime | null;
+    },
+  ): PageReadOutcome {
     // Once a viewport has drawn, grant its reveal the next read even
     // if another notice has meanwhile made the viewport due for refresh.
     const drawn = { ...next, noticedRevision: null };
@@ -483,13 +583,13 @@ export function createArtifactPageSession(
     if (windowReadStalled(cache, next, input, response)) {
       // Preserve the partial drawing while the usual retry delay runs.
       // A notice already queued during this read can still ask immediately.
-      publish(next, flight.replyTime, undefined);
+      publish(next, replyTime, undefined);
       return "retry";
     }
     scope.reading = null;
     if (hasMissingData(next)) request(scope, false);
     else schedule(scope);
-    publish(next, flight.replyTime, { landingReadExhausted: false });
+    publish(next, replyTime, { landingReadExhausted: false });
     return "accepted";
   }
 
@@ -518,6 +618,33 @@ export function createArtifactPageSession(
     }, scope.retryDelay);
     scope.retryDelay = Math.min(MAX_READ_RETRY_MS, scope.retryDelay * 2);
     store.setState({ status: "retrying" });
+  }
+
+  function readError(
+    scope: ActiveReadSource,
+    flight: ReadDeletions,
+    dispatchedFor: string,
+    error: unknown,
+  ): PageReadOutcome {
+    const size = scope.size;
+    if (
+      size === null ||
+      !isCurrent(scope) ||
+      scope.reading !== flight ||
+      !(error instanceof HostRpcError) ||
+      error.code !== "MESSAGE_TOO_LARGE"
+    )
+      return lastingHostRefusal(error) === null ? "retry" : "refused";
+    const input = flight.request;
+    const next = nextRead(scope, store.getState().cache, scope.forceRead);
+    if (
+      dispatchedFor === demandKey ||
+      (JSON.stringify(next.windows) === JSON.stringify(input.windows) &&
+        JSON.stringify(next.ids) === JSON.stringify(input.ids) &&
+        sameReveal(next.reveal, input.reveal))
+    )
+      reduceRead(scope, size, input);
+    return "accepted";
   }
 
   async function read(scope: ActiveReadSource): Promise<void> {
@@ -577,7 +704,7 @@ export function createArtifactPageSession(
           : store.getState().replyTime,
       });
     } catch (error) {
-      if (lastingHostRefusal(error) !== null) outcome = "refused";
+      outcome = readError(scope, deletions, dispatchedFor, error);
     } finally {
       if (outcome === "accepted") {
         scope.retryDelay = INITIAL_READ_RETRY_MS;
@@ -596,6 +723,14 @@ export function createArtifactPageSession(
     const previous = active;
     const scope: ActiveReadSource = {
       source,
+      size:
+        source.hostId === POOL_HOST_ID
+          ? {
+              refusedWindows: null,
+              blocked: false,
+              idBatchSize: EPIC_INDEX_MAX_IDS,
+            }
+          : null,
       abort: new AbortController(),
       pending: false,
       forceRead: false,
@@ -611,6 +746,8 @@ export function createArtifactPageSession(
     };
     active = scope;
     if (previous !== null) endAttachment(previous);
+    demand = mergeDemand(false);
+    demandKey = JSON.stringify(demand);
     const cache = emptyArtifactPageCache();
     attachmentSerial += 1;
     publish(cache, null, {
@@ -681,19 +818,67 @@ export function createArtifactPageSession(
     };
   }
 
+  function mergeDemand(omitReadAhead: boolean): ArtifactPageDemand {
+    if (viewports.size === 0 && readWindows.size === 0) return sharedDemand;
+    return mergeArtifactPageDemands(
+      [
+        ...Array.from(viewports.values(), ({ withoutReadAhead, ...plan }) => ({
+          ...plan,
+          windows: omitReadAhead
+            ? (withoutReadAhead ?? plan.windows)
+            : plan.windows,
+        })),
+        sharedDemand,
+      ],
+      [...readWindows.values()],
+    );
+  }
+
+  function reduceRead(
+    scope: ActiveReadSource,
+    size: CloudReadSize,
+    input: EpicIndexReadRequest,
+  ): void {
+    const previous = demand;
+    if (input.windows.length > 0 && size.refusedWindows === null) {
+      demand = mergeDemand(true);
+      size.refusedWindows = demand.windows;
+      const next = nextRead(scope, store.getState().cache, false);
+      if (JSON.stringify(next.windows) !== JSON.stringify(input.windows)) {
+        replaceDemand(previous);
+        return;
+      }
+    }
+    if (input.ids.length > 1)
+      size.idBatchSize = Math.floor(input.ids.length / 2);
+    else size.blocked = true;
+    replaceDemand(previous);
+  }
+
   function updateDemand(): void {
-    const plan =
-      viewports.size === 0 && readWindows.size === 0
-        ? sharedDemand
-        : mergeArtifactPageDemands(
-            [...viewports.values(), sharedDemand],
-            [...readWindows.values()],
-          );
-    const key = JSON.stringify(plan);
-    if (key === demandKey) return;
+    const size = active?.size ?? null;
+    let plan: ArtifactPageDemand | null = null;
+    if (size !== null && size.refusedWindows !== null) {
+      const view = mergeDemand(true);
+      if (
+        size.refusedWindows.some((refused) =>
+          view.windows.some((window) => windowsOverlap(refused, window)),
+        )
+      )
+        plan = view;
+      else size.refusedWindows = null;
+    }
+    plan ??= mergeDemand(false);
+    if (JSON.stringify(plan) === demandKey) return;
+    if (size !== null) size.blocked = false;
     const previous = demand;
     demand = plan;
-    demandKey = key;
+    replaceDemand(previous);
+  }
+
+  function replaceDemand(previous: ArtifactPageDemand): void {
+    const plan = demand;
+    demandKey = JSON.stringify(plan);
     if (active === null) return;
     const held = store.getState().cache;
     const drawn = { ...held, noticedRevision: null };
@@ -750,6 +935,7 @@ export function createArtifactPageSession(
       const { status } = store.getState();
       if (
         active === null ||
+        active.size?.blocked === true ||
         (status !== "retrying" && status !== "unavailable")
       )
         return;
