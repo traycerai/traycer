@@ -87,7 +87,7 @@ import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
 import { useCanvasWheelCamera } from "./use-canvas-wheel-camera";
-import type { CanvasWheelStep } from "./canvas-wheel";
+import { wheelUnit, type CanvasWheelStep } from "./canvas-wheel";
 import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
@@ -112,6 +112,9 @@ import {
 } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
+import { useCanvasCommentedSurface } from "./canvas-commented-surface";
+import { NO_COMMENTED_PAGES } from "./commented-in-page";
 import { useKeepCommentedSpotInView } from "./use-keep-commented-spot-in-view";
 import { CanvasPhoneControls } from "./canvas-phone-controls";
 import { CanvasShareButtonContext } from "./canvas-surface-context";
@@ -129,11 +132,6 @@ function resolveCanvasPage(
     snapshot.pages.at(0)?.id ??
     ""
   );
-}
-function wheelUnit(mode: number, height: number): number {
-  if (mode === 1) return 16;
-  if (mode === 2) return height;
-  return 1;
 }
 /** Whether fingers on the screen made this React Flow move, not a mouse or a sync. */
 function fingersMoved(event: MouseEvent | TouchEvent | null): boolean {
@@ -355,7 +353,10 @@ function CanvasFloatingControls(props: {
 }) {
   const shareButton = useContext(CanvasShareButtonContext);
   return (
-    <div className="mb-auto flex min-w-0 items-start justify-between gap-2">
+    <div
+      data-controls-over-page=""
+      className="mb-auto flex min-w-0 items-start justify-between gap-2"
+    >
       <div className="min-w-0 [&]:pointer-events-auto">
         {props.toolsHidden ? null : (
           <CanvasToolbar
@@ -395,6 +396,7 @@ function canvasCommentSurfaces({
   viewport,
   placedNotes,
   placedBoards,
+  surface,
 }: {
   readonly events: CanvasFrameEvents | null;
   readonly fullscreen: boolean;
@@ -402,9 +404,10 @@ function canvasCommentSurfaces({
   readonly viewport: Viewport;
   readonly placedNotes: ReadonlyMap<string, PlacedNote>;
   readonly placedBoards: ReadonlyMap<string, PlacedBoard>;
+  readonly surface: CommentedSurface;
 }) {
   return {
-    draft: events?.renderCommentDraft?.(),
+    draft: events?.renderCommentDraft?.(surface),
     // Point pins are laid over the canvas, so a fullscreen board shows none.
     pointPins: fullscreen
       ? null
@@ -1204,14 +1207,6 @@ function CanvasEditorSurface({
     () => placeBoards(page, items.boards, interactions, remoteBoardDrags),
     [page, items.boards, interactions, remoteBoardDrags],
   );
-  const commentSurfaces = canvasCommentSurfaces({
-    events: frameEvents,
-    fullscreen: presentation.fullscreen,
-    page,
-    viewport,
-    placedNotes,
-    placedBoards,
-  });
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
   const commentMode = canvasCommentMode(activeTool, frameEvents);
   // A canvas that is only viewed still takes comments.
@@ -1575,6 +1570,28 @@ function CanvasEditorSurface({
       setFullscreen,
     ],
   );
+  const commentedSurface = useCanvasCommentedSurface({
+    snapshot,
+    drawnItems: drawn,
+    nodes,
+    page,
+    stageRef,
+    seen: seenViewport,
+    fullscreenBoard: activeFullscreen,
+    revealBoard: revealCommentBoard,
+    // A draft's box shows on a board being tried out too: no comment mode.
+    revealPoint: (pageId, pin) => void revealCanvasPin(pageId, pin, null),
+    inPage: frameEvents?.commentedInPage ?? NO_COMMENTED_PAGES,
+  });
+  const commentSurfaces = canvasCommentSurfaces({
+    events: frameEvents,
+    fullscreen: presentation.fullscreen,
+    page,
+    viewport,
+    placedNotes,
+    placedBoards,
+    surface: commentedSurface,
+  });
   const clearNodeSelection = useCallback((): void => {
     setEditingNote(null);
     setInteractions((previous) => {
@@ -1838,10 +1855,8 @@ function CanvasEditorSurface({
       event: { readonly clientX: number; readonly clientY: number },
       on: CommentedNote | null,
     ): void => {
-      const screen = { x: event.clientX, y: event.clientY };
       frameEvents?.onPaneComment?.({
-        screen,
-        canvas: toCanvas(screen),
+        canvas: toCanvas({ x: event.clientX, y: event.clientY }),
         page,
         on,
       });
@@ -2447,6 +2462,7 @@ function CanvasEditorSurface({
                         <CanvasCursors
                           presence={store.presence}
                           page={page}
+                          viewer={user}
                           viewport={viewport}
                         />
                         {commentSurfaces.pointPins}

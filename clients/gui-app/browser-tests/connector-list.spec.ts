@@ -160,6 +160,7 @@ test("rows and tiles come in their own order", async ({ page }) => {
       "sentry",
       `${CUSTOM}2`,
     ]);
+  expect(await ids(tiles(page))).not.toContain("pagerduty");
   expect((await ids(tiles(page))).slice(0, 5)).toEqual([
     "gitlab",
     "linear",
@@ -520,8 +521,13 @@ test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
 
 test("the message for a PagerDuty admin fits a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  await open(page, "empty");
-  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+  await open(page, "pagerDutyLost");
+  await buttonIn(page, "pagerduty", "Reconnect").press("Enter");
+  await expect(
+    connector(page, "pagerduty")
+      .getByText("Finish connecting in your browser")
+      .first(),
+  ).toBeVisible();
 
   await page.evaluate(() => {
     window.__connectorList?.answer("status", {
@@ -635,16 +641,16 @@ test("focus stays on the row when the connector connects", async ({ page }) => {
 test("a row lights up when its connector has just connected", async ({
   page,
 }) => {
-  await open(page, "settled");
+  await open(page, "slackOnly");
   await addTab(page).click();
-  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+  await connectByKeyboard(page, "sentry", "Sentry");
 
   await page.evaluate(() => {
-    window.__connectorList?.finish("pagerduty", "acme", 0);
+    window.__connectorList?.finish("sentry", "acme", 0);
     window.dispatchEvent(new Event("focus"));
   });
 
-  const row = connector(page, "pagerduty");
+  const row = connector(page, "sentry");
   await expect(row.getByText("Connected · acme")).toBeVisible();
   await expect(row).toHaveCSS("animation-name", "connector-row-connected");
   await expect(connector(page, "slack")).toHaveCSS("animation-name", "none");
@@ -2248,7 +2254,7 @@ async function refusePagerDuty(
   page: Page,
   refusal: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-  await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
+  await buttonIn(page, "pagerduty", "Reconnect").click();
   await expect(
     connector(page, "pagerduty")
       .getByText("Finish connecting in your browser")
@@ -2365,7 +2371,7 @@ for (const width of [390, 320]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
-    await open(page, "empty");
+    await open(page, "pagerDutyLost");
     await refusePagerDuty(page, {
       kind: "refused",
       code: "connector_account_mismatch",
@@ -2390,7 +2396,7 @@ for (const width of [390, 320]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
-    await open(page, "empty");
+    await open(page, "pagerDutyLost");
     await refusePagerDuty(page, {
       kind: "refused",
       code: "connector_provider_refused",
@@ -2541,24 +2547,20 @@ test("a viewer with nothing connected reads it under the heading everyone has", 
   expect(line.left).toBe(title.left);
 });
 
-test("a refused PagerDuty is on the tab the page opens on", async ({
+test("a refused connection is on the tab the page opens on", async ({
   page,
 }) => {
-  await open(page, "settled");
+  await open(page, "slackOnly");
   await addTab(page).click();
-  await refusePagerDuty(page, {
-    kind: "refused",
-    code: "connector_provider_refused",
-    reason: "service_permission",
-    accounts: { signedIn: "acme" },
-  });
+  await connectByKeyboard(page, "sentry", "Sentry");
+  await refuse(page);
 
   await expectOpen(page, "yours");
-  expect((await ids(rows(page)))[0]).toBe("pagerduty");
+  expect((await ids(rows(page)))[0]).toBe("sentry");
   await expect(
-    connector(page, "pagerduty").getByText(
-      "A PagerDuty admin has to connect this",
-    ),
+    connector(page, "sentry")
+      .getByText("Sentry refused the connection")
+      .first(),
   ).toBeInViewport({ ratio: 1 });
 });
 

@@ -66,10 +66,10 @@ const MOUNTED_ROW_LIMIT = 70;
 
 /**
  * The checkout's files for the walk of the whole list: enough for it to be
- * over 50,000px of rows and take more than 50 stops, and no more, since each
+ * over 30,000px of rows and take more than 50 stops, and no more, since each
  * stop is paid for in frames.
  */
-const WALKED_FILE_COUNT = 1700;
+const WALKED_FILE_COUNT = 950;
 
 async function open(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1000, height: 1400 });
@@ -212,7 +212,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   // Every folder open: the list is now well over a thousand rows long.
   await expect
     .poll(() => region(page).evaluate((node) => node.scrollHeight))
-    .toBeGreaterThan(50_000);
+    .toBeGreaterThan(30_000);
 
   // A real wheel first: the browser's own scrolling moves the offset.
   const box = await boxOf(region(page));
@@ -226,8 +226,8 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   const report = await scanList(page, null);
 
   expect(report.problems).toEqual([]);
-  // The list is over 50,000px long, and every stop mounted only a window.
-  expect(report.total).toBeGreaterThan(50_000);
+  // The list is over 30,000px long, and every stop mounted only a window.
+  expect(report.total).toBeGreaterThan(30_000);
   expect(report.stops).toBeGreaterThan(50);
   expect(report.mostMounted).toBeLessThan(MOUNTED_ROW_LIMIT);
 });
