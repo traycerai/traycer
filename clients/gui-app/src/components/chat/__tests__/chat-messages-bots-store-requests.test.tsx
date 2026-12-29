@@ -5,9 +5,9 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { EPIC_ID } from "./chat-messages-old-history-helpers";
 import {
   CHAT_ID,
+  EPIC_ID,
   doc,
   person,
   reactionRecord,

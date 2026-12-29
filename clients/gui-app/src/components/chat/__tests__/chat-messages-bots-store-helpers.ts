@@ -61,6 +61,9 @@ afterEach(() => {
  * in each case is what the store is asked to load, and what then is drawn.
  */
 
+// Test files take this from here. Importing the old-history helper first
+// would load the chat before the mock above is registered.
+export { EPIC_ID };
 export const CHAT_ID = BOT;
 const OWNER_ID = "owner-bots";
 const HOST_ID = "host-bots";
