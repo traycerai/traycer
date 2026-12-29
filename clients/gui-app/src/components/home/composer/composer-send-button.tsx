@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -144,7 +145,6 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const button =
     activeTurnStatus === null || sendsMidTurn ? (
       <SendButton
-        key={String(cancelWait !== null)}
         waiting={cancelWait !== null}
         {...action}
         attachmentPending={attachmentPending}
@@ -182,6 +182,7 @@ export const ComposerSendButton = memo(ComposerSendButtonImpl);
  * activation (`detail` 0) has no press and acts on what is shown.
  */
 function usePressGuard(
+  action: "send" | "cancel" | "stop",
   enabled: boolean,
   onPress: () => void,
 ): {
@@ -189,6 +190,10 @@ function usePressGuard(
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 } {
   const pressedHere = useRef(false);
+  // Send and cancel share a focus target, but never a pointer press.
+  useLayoutEffect(() => {
+    pressedHere.current = false;
+  }, [action]);
   return {
     onPointerDown: () => {
       pressedHere.current = enabled;
@@ -329,7 +334,11 @@ function SendButton(props: SendButtonProps) {
   const { waiting } = props;
   const action = queueing ? "Queue" : "Send";
   const label = waiting ? "Waiting for accounts" : action;
-  const press = usePressGuard(hintActive ? false : canSubmit, onPress);
+  const press = usePressGuard(
+    waiting ? "cancel" : "send",
+    hintActive ? false : canSubmit,
+    onPress,
+  );
   const joined = use(ComposerSendNoticeContext);
 
   const button = (off: SendOffControl | null): ReactNode => (
@@ -397,7 +406,7 @@ interface StopButtonProps {
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
-  const press = usePressGuard(!disabled && onPress !== null, () => {
+  const press = usePressGuard("stop", !disabled && onPress !== null, () => {
     onPress?.();
   });
   return (

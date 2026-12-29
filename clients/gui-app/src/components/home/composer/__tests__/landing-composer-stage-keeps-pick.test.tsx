@@ -153,6 +153,7 @@ const host = vi.hoisted(() => ({
   remoteComputer: null as "team" | "teamDirectoryOnly" | "personal" | null,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
+  admission: vi.fn<() => Promise<null> | null>(() => null),
   submittedHost: vi.fn<(hostId: string | null) => void>(),
   readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
@@ -547,7 +548,7 @@ vi.mock(
         resolvedHostId: string | null;
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
-        admitIntroDraft: () => null,
+        admitIntroDraft: host.admission,
         beginTask: (args: LandingTaskBeginArgs) =>
           host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
@@ -1083,6 +1084,7 @@ beforeEach(() => {
       return null;
     },
   );
+  host.admission.mockReset();
   host.submittedHost.mockReset();
   host.submit.mockReset();
   host.clearEditor.mockReset();
@@ -3649,15 +3651,21 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     "cancels only from the waiting button by %s",
     async (key, { signal }) => {
       const { answerProviders, id } = await handOffDraft(signal, "codex");
-      const button = pressSend();
+      const send = screen.getByRole("button", { name: "Send" });
+      const activate = async () => {
+        if (key === "click") await userEvent.click(send);
+        else await userEvent.keyboard(key === "Space" ? " " : "{Enter}");
+      };
+      send.focus();
+      await activate();
+      const button = screen.getByRole("button", { name: waitingName });
+      expect(document.activeElement).toBe(button);
       pressEditorEnter();
       expect(screen.getByRole("button", { name: waitingName })).toBe(button);
-      if (key === "click") await userEvent.click(button);
-      else {
-        button.focus();
-        await userEvent.keyboard(key === "Space" ? " " : "{Enter}");
-      }
-      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      await activate();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Send" }),
+      );
       host.companyModels = "luna";
       answerProviders("company");
       expect(host.submit).not.toHaveBeenCalled();
@@ -3912,6 +3920,32 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       removed,
     };
   }
+
+  it("uses the ordinary admission deadline once the account is ready", async ({
+    signal,
+  }) => {
+    const { requests, answerProviders, removed, account } =
+      await recordingGuest(signal);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const admission = Promise.withResolvers<null>();
+    host.admission.mockReturnValueOnce(admission.promise);
+    pressSend();
+    vi.setSystemTime(start + ACCOUNT_PROBE_WAIT_MS - 1000);
+    host.companyModels = "luna";
+    answerProviders("company");
+    expect(host.admission).toHaveBeenCalledTimes(1);
+    expect(host.submittedHost).not.toHaveBeenCalled();
+    vi.setSystemTime(start + ACCOUNT_PROBE_WAIT_MS + 1000);
+    await act(async () => {
+      admission.resolve(null);
+      await admission.promise;
+    });
+    expect(host.submittedHost.mock.calls).toEqual([[account.hostId]]);
+    await removed.promise;
+    expect(requests).toHaveLength(1);
+    expect(host.startTask).not.toHaveBeenCalled();
+  });
 
   it.for(["PHM", "PMH", "HPM", "HMP", "MPH", "MHP"])(
     "matches the full ordinary create when Enter races click and lists answer %s",

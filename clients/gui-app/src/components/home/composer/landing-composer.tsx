@@ -1410,11 +1410,17 @@ function useDraftSendAvailable(
   return !held && !ownerReadPending;
 }
 
-function pressStillAuthorized(press: ManualSendAuthority) {
-  return press.current() && press.draftCurrent?.() && press.issueCurrent();
+function waitingPressCurrent(press: WaitingPress) {
+  return (
+    Date.now() < press.waitUntil &&
+    press.current() &&
+    press.draftCurrent?.() &&
+    press.issueCurrent()
+  );
 }
 
 interface WaitingPress extends FirstSend, ManualSendAuthority {
+  readonly waitUntil: number;
   readonly read: (team: string | undefined) => FirstSendIntent;
 }
 
@@ -3421,9 +3427,7 @@ function ComputerLandingComposer(
       const intent = read(owner?.teamId);
       const connected = captureReadyRemoteSession(slot.hostId, intent.person);
       const editor = editorRef.current.getEditorIncarnation();
-      const expires = Date.now() + ACCOUNT_PROBE_WAIT_MS;
       const current = () =>
-        Date.now() < expires &&
         authority.current() &&
         connected() &&
         editorRef.current?.getEditorIncarnation() === editor &&
@@ -3431,6 +3435,7 @@ function ComputerLandingComposer(
         shallow(intent, read(intent.team));
       pressRef.current = {
         ...authority,
+        waitUntil: Date.now() + ACCOUNT_PROBE_WAIT_MS,
         current,
         intent,
         read,
@@ -3510,7 +3515,7 @@ function ComputerLandingComposer(
     const next = decideFirstSend(press, {
       intent: press.read(owner?.teamId),
       valid: Boolean(
-        pressStillAuthorized(press) &&
+        waitingPressCurrent(press) &&
         hostClient &&
         !placementTarget.namedHostDead &&
         activityEnabled &&
