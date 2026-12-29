@@ -1411,15 +1411,37 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     const bubble = await boxOf(subject.bubble);
     expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
     await page.mouse.move(bubble.left + 30, scroller.top + 2);
-    await expectActionsShown(subject.actions);
+    await expect(subject.actions).toHaveCSS("opacity", "0");
     const line = await boxOf(subject.line);
     expect(line.bottom).toBeLessThanOrEqual(bubble.bottom - 6);
     expect(line.bottom).toBeLessThanOrEqual(bubble.bottom);
-    await scrollBubbleTo(page, subject, -(bubble.bottom - bubble.top) - 10);
-    const movedBubble = await boxOf(subject.bubble);
-    const movedLine = await boxOf(subject.line);
-    expect(movedBubble.bottom).toBeLessThan(scroller.top);
-    expect(movedLine.bottom).toBeLessThanOrEqual(movedBubble.bottom);
+    await scrollBubbleTo(page, subject, 60 - (bubble.bottom - bubble.top));
+    const visibleBubble = await boxOf(subject.bubble);
+    expect(
+      Math.abs(visibleBubble.bottom - scroller.top - 60),
+    ).toBeLessThanOrEqual(1);
+    await page.mouse.move(visibleBubble.left + 30, scroller.top + 30);
+    await expectActionsShown(subject.actions);
+    const visibleLine = await boxOf(subject.line);
+    expect(visibleLine.bottom).toBeLessThanOrEqual(visibleBubble.bottom - 6);
+    for (const button of await subject.line.getByRole("button").all()) {
+      const buttonBox = await boxOf(button);
+      const hit = await button.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const point = {
+          x: box.left + box.width / 2,
+          y: box.top + box.height / 2,
+        };
+        const target = document.elementFromPoint(point.x, point.y);
+        return (
+          target === element || (target !== null && element.contains(target))
+        );
+      });
+      expect(
+        hit,
+        `button at ${String(buttonBox.left)} is the pointer target`,
+      ).toBe(true);
+    }
   });
 
   test("Tab reaches the strip and scrolls it into view when its message starts out of view", async ({
