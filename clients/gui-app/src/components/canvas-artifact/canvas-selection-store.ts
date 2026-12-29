@@ -205,6 +205,24 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
   }),
 );
 
+/**
+ * Hears each element that is picked, from the press on: the page answers it
+ * later. Selecting one again on a newer page is no new pick.
+ */
+export function subscribeToCanvasPicks(listener: () => void): () => void {
+  return useCanvasSelectionStore.subscribe((state, previous) => {
+    if (state.generation === previous.generation) return;
+    const { pendingPick, selection } = state;
+    const before = previous.selection;
+    const isAnotherElement =
+      selection !== null &&
+      (before?.artifactId !== selection.artifactId ||
+        before.boardPath !== selection.boardPath ||
+        !sameCanvasElement(before.element, selection.element));
+    if (pendingPick !== null || isAnotherElement) listener();
+  });
+}
+
 /** Whether `target` is still what is selected, also where an id moved it. */
 export function isSelectedOnCanvas(target: CanvasSelection): boolean {
   const { selection } = useCanvasSelectionStore.getState();
