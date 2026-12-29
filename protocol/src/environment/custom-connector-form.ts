@@ -907,7 +907,8 @@ function readInput(input: string): FormReading {
 /** After the reader has ruled out a key, only a single word or the two
  * halves of a split address may replace the reader's display text. */
 function canRestoreAddress(text: string): boolean {
-  if (/[\r\n\u2028\u2029"'\x60\u201C\u201D\u2018\u2019()[\]{}<>]/.test(text)) return false;
+  if (/[\r\n\u2028\u2029"'\x60\u201C\u201D\u2018\u2019()[\]{}<>]/.test(text))
+    return false;
   const [, end, extra] = text.split(/\s+/, 3);
   if (end === undefined) return true;
   return (
