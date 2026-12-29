@@ -1,3 +1,5 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { BotStateMarks } from "./bot-state-marks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   memo,
@@ -1080,6 +1082,20 @@ function ThreadResultRow(
   return <OwnResultRow {...props} title={title} />;
 }
 
+function useMovingLine(epicId: string, chatId: string): ReactNode {
+  const move = useChatRowMove(epicId, chatId);
+  return (
+    move && (
+      <BotStateMarks
+        state={move.state}
+        activity={move.activity}
+        pausedService={null}
+        className={undefined}
+      />
+    )
+  );
+}
+
 /**
  * One of the person's own bots, threads or agents: read-only or set aside as
  * the panel's own row says, and not opened while set aside.
@@ -1095,7 +1111,7 @@ function OwnResultRow(
 ): ReactNode {
   const { subject } = props;
   const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
-  const kindLine = ownKindLine(subject);
+  const moving = useMovingLine(props.epicId, subject.chat.id);
   const omitMigration = omitsTeamMigrationLine(
     powers,
     subject.kind === "bot" && subject.ordinaryTeamChat === true,
@@ -1107,11 +1123,12 @@ function OwnResultRow(
       title={props.title}
       kindLabel={ownKindLabel(subject)}
       line={
-        powers === "full" || omitMigration
-          ? kindLine
-          : CHAT_POWERS_ROW_LINE[powers]
+        moving ??
+        (powers === "full" || omitMigration
+          ? ownKindLine(subject)
+          : CHAT_POWERS_ROW_LINE[powers])
       }
-      lineNamesKind={powers === "full"}
+      lineNamesKind={moving === null && powers === "full"}
       openable={powers !== "set-aside"}
       notice={null}
       lineWraps={false}
@@ -1206,6 +1223,7 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
+  const moving = useMovingLine(props.epicId, subject.chat.identity.chatId);
   const teammate = useTeammateChatLine(props.epicId, subject.chat);
   const threadLead = teammate.locked ? (
     <Lock className="size-3.5" aria-hidden />
@@ -1238,16 +1256,19 @@ function TeammateResultRow(
         subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
       }
       line={
-        words === null ? (
+        moving ??
+        (words === null ? (
           <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
-        )
+        ))
       }
       lineNamesKind={false}
       openable={props.openable}
-      notice={words === null || inDrawer ? null : words.notice}
-      lineWraps={words !== null && inDrawer}
+      notice={
+        moving !== null || words === null || inDrawer ? null : words.notice
+      }
+      lineWraps={moving === null && words !== null && inDrawer}
     />
   );
 }

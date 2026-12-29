@@ -3,10 +3,15 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   environmentCommunicationGraphPairPageRequestSchemaV10,
+  environmentCommunicationGraphPairPageRequestSchemaV11,
   environmentCommunicationGraphReadPairPageV10,
+  environmentCommunicationGraphReadPairPageV11,
   hostCommunicationGraphPairPageRequestSchemaV20,
+  hostCommunicationGraphPairPageRequestSchemaV21,
   hostCommunicationGraphPairPageResponseSchemaV20,
+  hostCommunicationGraphPairPageResponseSchemaV21,
   hostCommunicationGraphReadPairPageV20,
+  hostCommunicationGraphReadPairPageV21,
 } from "@traycer/protocol/host/epic/communication-graph";
 
 const METHOD = "host.communicationGraph.readPairPage" as const;
@@ -55,23 +60,137 @@ describe.each([
     major: 2,
     line: hostRpcRegistry[METHOD][2],
     contract: hostCommunicationGraphReadPairPageV20,
+    latest: hostCommunicationGraphReadPairPageV21,
   },
   {
     method: "environment.communicationGraph.readPairPage" as const,
     major: 1,
     line: hostRpcRegistry["environment.communicationGraph.readPairPage"][1],
     contract: environmentCommunicationGraphReadPairPageV10,
+    latest: environmentCommunicationGraphReadPairPageV11,
   },
-])("$method registration", ({ method, major, line, contract }) => {
+])("$method registration", ({ method, major, line, contract, latest }) => {
   it("registers as optional at its own major and stays off the released floor", () => {
     expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
-    expect(line.latestMinor).toBe(0);
+    expect(line.latestMinor).toBe(1);
+    expect(line.versions[1].contract).toBe(latest);
     expect(line.versions[0].contract).toBe(contract);
     expect(line.versions[0].contract.schemaVersion).toEqual({
       major,
       minor: 0,
     });
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
+  });
+});
+
+describe("pair page anchor modes", () => {
+  const receipt = {
+    kind: "receipt",
+    senderAgentId: "bot-a",
+    receiverAgentId: "bot-b",
+    messageId: "message-1",
+  };
+  const aroundPosition = { kind: "position", ...position };
+
+  it.each([
+    { after: position },
+    { around: receipt },
+    { around: aroundPosition },
+  ])("accepts $after$around on both methods", (mode) => {
+    const personal = { ...request, ...mode };
+    expect(
+      hostCommunicationGraphPairPageRequestSchemaV21.parse(personal),
+    ).toEqual(personal);
+    const team = { ...personal, environmentId: "environment-1" };
+    expect(
+      environmentCommunicationGraphPairPageRequestSchemaV11.parse(team),
+    ).toEqual(team);
+  });
+
+  it("refuses conflicting modes through either method", () => {
+    for (const modes of [
+      { before: position, after: position },
+      { before: position, around: receipt },
+      { after: position, around: receipt },
+    ]) {
+      const personal = { ...request, ...modes };
+      expect(
+        hostCommunicationGraphPairPageRequestSchemaV21.safeParse(personal)
+          .success,
+      ).toBe(false);
+      expect(
+        environmentCommunicationGraphPairPageRequestSchemaV11.safeParse({
+          ...personal,
+          environmentId: "environment-1",
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires a tagged receipt or a valid stored position", () => {
+    for (const around of [
+      { kind: "receipt", messageId: receipt.messageId },
+      {
+        kind: "receipt",
+        receiverAgentId: receipt.receiverAgentId,
+        messageId: receipt.messageId,
+      },
+      { ...receipt, kind: "origin" },
+      { kind: "position", ...cursor },
+    ]) {
+      expect(
+        hostCommunicationGraphPairPageRequestSchemaV21.safeParse({
+          ...request,
+          around,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("fills the new bounds on replies from minor zero", () => {
+    const legacy = {
+      result: "page" as const,
+      events: [],
+      next: position,
+      resumeCursor: cursor,
+    };
+    const expected = { ...legacy, newer: null, anchor: null };
+    const personal = hostRpcRegistry[METHOD][2].versions[1];
+    const team =
+      hostRpcRegistry["environment.communicationGraph.readPairPage"][1]
+        .versions[1];
+    expect(personal.upgradeFromPreviousVersion.upgradeResponse(legacy)).toEqual(
+      expected,
+    );
+    expect(team.upgradeFromPreviousVersion.upgradeResponse(legacy)).toEqual(
+      expected,
+    );
+    expect(
+      hostCommunicationGraphPairPageResponseSchemaV20.parse(expected),
+    ).toEqual(legacy);
+  });
+
+  it("carries both bounds and the anchor or an undisclosed receipt miss", () => {
+    const page = {
+      result: "page",
+      events: [],
+      next: { ...position, capturedAt: 122 },
+      newer: { ...position, capturedAt: 124 },
+      anchor: position,
+      resumeCursor: cursor,
+    };
+    const schema = hostCommunicationGraphPairPageResponseSchemaV21;
+    expect(schema.parse(page)).toEqual(page);
+    expect(schema.parse({ result: "not-found" })).toEqual({
+      result: "not-found",
+    });
+    expect(schema.safeParse({ ...page, newer: undefined }).success).toBe(false);
+    expect(schema.safeParse({ ...page, anchor: cursor }).success).toBe(false);
+    expect(
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
+        result: "not-found",
+      }).success,
+    ).toBe(false);
   });
 });
 

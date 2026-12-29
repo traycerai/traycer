@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -27,13 +29,27 @@ import type {
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { FileCommentContext } from "@/components/epic-canvas/document-preview/file-comment-context";
+import PdfPreview from "@/components/epic-canvas/pdf-preview/pdf-preview";
+import PptxPreview from "@/components/epic-canvas/pptx-preview/pptx-preview";
+import {
+  DEFAULT_LEFT_PANEL_ID,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
-import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type {
+  CanvasBoard,
+  CanvasLayoutSnapshot,
+  CanvasNote,
+} from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
+import {
+  FakePeer,
+  openOn,
+} from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -43,6 +59,7 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
+import type { CanvasRemoteDrag } from "@/components/canvas-artifact/canvas-layout-store";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -55,15 +72,22 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostClients,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
+import { buildDeck, buildPdf } from "./harbour-documents";
 import "@/index.css";
 
 /**
@@ -90,6 +114,16 @@ const BOARD_A_SHA = "a".repeat(64);
 const BOARD_B_PATH = "boards/b.html";
 const BOARD_B_TITLE = "B";
 const BOARD_B_SHA = "b".repeat(64);
+/**
+ * `?threeBoards` adds board C to the first page, between A and B in the reading
+ * order, and puts board B on a second page.
+ */
+const THREE_BOARDS = new URLSearchParams(location.search).has("threeBoards");
+const BOARD_C_PATH = "boards/c.html";
+const BOARD_C_TITLE = "C";
+const BOARD_C_SHA = "f".repeat(64);
+/** The hashes of the boards as they open, told apart from a board read again. */
+const BOARD_SHAS = new Set([BOARD_A_SHA, BOARD_B_SHA, BOARD_C_SHA]);
 
 // `?pictures` gives board A pictures of every kind from one file, a solid
 // green 40 x 20 PNG that the spec takes away and brings back.
@@ -193,6 +227,8 @@ interface PlayProbe {
   /** With `?inPane`, puts an empty pane beside the canvas's; returns its id. */
   readonly splitCanvasPane: () => string | null;
   readonly closeCanvasPane: (paneId: string) => void;
+  /** Opens or closes the comments panel at the canvas's left. */
+  readonly showCommentsSidebar: (shown: boolean) => void;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
   /**
@@ -202,8 +238,22 @@ interface PlayProbe {
   readonly addItemThread: (noteId: string, threadId: string) => void;
   /** What the open new-comment box is anchored to, or null with none open. */
   readonly draftAnchor: () => unknown;
+  readonly removeNote: (noteId: string) => void;
+  readonly refuseNextCreate: () => void;
+  /** Takes board A's file away, its place in the layout kept. */
+  readonly removeBoardAFile: () => void;
+  /** With `?teammate`, someone else takes board A off the layout. */
+  readonly removeBoardAEntry: () => void;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /**
+   * With `?teammate`, someone else changes these of the boards named, and the
+   * reading order.
+   */
+  readonly changeAsTeammate: (change: {
+    readonly boards: Readonly<Record<string, Partial<CanvasBoard>>>;
+    readonly order: readonly string[];
+  }) => void;
   /** A comment, on a drawn item or board A's element, with no answer yet. */
   readonly addSavingComment: (
     threadId: string,
@@ -241,6 +291,8 @@ interface PlayProbe {
     readonly first: string;
     readonly now: string;
   };
+  /** With `?teammate`, someone else is dragging these; none, and they let go. */
+  readonly dragAsTeammate: (items: CanvasRemoteDrag["items"]) => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -256,6 +308,9 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
+const boardCBytes = new TextEncoder().encode(
+  boardHtml(BOARD_C_TITLE, null, false),
+);
 const BOARD_A_REWRITTEN_SHA = "d".repeat(64);
 const boardARewrittenBytes = new TextEncoder().encode(
   boardHtml("A2", { href: "b.html?step=2", label: "Go to B" }, true),
@@ -263,11 +318,13 @@ const boardARewrittenBytes = new TextEncoder().encode(
 const bytesBySha = new Map<string, Uint8Array>([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
+  [BOARD_C_SHA, boardCBytes],
   [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
   ...PICTURE_STYLES.map(({ sha256, bytes }) => [sha256, bytes] as const),
 ]);
 let stampCount = 0;
 let createdCount = 0;
+let refusesNextCreate = false;
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
@@ -291,6 +348,16 @@ const files: Record<string, ArtifactObjectRef> = {
     mediaType: "text/html",
     status: "local-only",
   },
+  ...(THREE_BOARDS
+    ? {
+        [BOARD_C_PATH]: {
+          sha256: BOARD_C_SHA,
+          byteLength: boardCBytes.length,
+          mediaType: "text/html",
+          status: "local-only" as const,
+        },
+      }
+    : {}),
   ...(WITH_PICTURES
     ? {
         ...Object.fromEntries(
@@ -344,10 +411,15 @@ const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
-const canvasStore = openProofCanvas(ARTIFACT_ID, {
+// `?twoPages` puts board B on a second page, as `?threeBoards` does.
+const twoPages = query.has("twoPages") || THREE_BOARDS;
+const canvasLayout: CanvasLayoutSnapshot = {
   v: 1,
   title: "Play",
-  pages: [{ id: "page", name: "Page", pos: "0" }],
+  pages: [
+    { id: "page", name: "Page", pos: "0" },
+    ...(twoPages ? [{ id: "page-2", name: "Page 2", pos: "1" }] : []),
+  ],
   boards: {
     [BOARD_A_PATH]: {
       x: 0,
@@ -364,16 +436,50 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       w: 640,
       h: 420,
       title: BOARD_B_TITLE,
-      page: "page",
+      page: twoPages ? "page-2" : "page",
       pos: "1",
     },
+    ...(THREE_BOARDS
+      ? {
+          [BOARD_C_PATH]: {
+            x: 900,
+            y: 0,
+            w: 640,
+            h: 420,
+            title: BOARD_C_TITLE,
+            page: "page",
+            pos: "1",
+          },
+        }
+      : {}),
   },
   notes: rowTitle
     ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
     : {},
-  order: [BOARD_A_PATH, BOARD_B_PATH],
+  order: THREE_BOARDS
+    ? [BOARD_A_PATH, BOARD_C_PATH, BOARD_B_PATH]
+    : [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
-});
+};
+
+// `?teammate` opens the canvas on a peer the probe speaks for, so that a spec
+// can have someone else drag an item. `?threeBoards` does too: its cases go on
+// to have the boards reordered.
+const teammate =
+  query.has("teammate") || THREE_BOARDS ? new FakePeer(1, "teammate") : null;
+/** The canvas as the teammate has last sent it, and how often they have. */
+let teammateLayout = canvasLayout;
+let teammatePosition = 1;
+
+const canvasStore =
+  teammate === null
+    ? openProofCanvas(ARTIFACT_ID, canvasLayout)
+    : openOn(teammate, {
+        epicId: "canvas-proof",
+        artifactId: ARTIFACT_ID,
+        first: canvasLayout,
+        position: teammatePosition,
+      });
 
 useAuthStore
   .getState()
@@ -479,8 +585,13 @@ epicHandle.store.setState({
 // `epic.createCommentThread` at `@1.2` - and a canvas-point draft (a click
 // on empty canvas) posts only at `@1.3`. A real handshake records it, and
 // this fixture's mock messenger never does, so it is recorded directly.
+// With `?savesInBackground` it posts at `@1.4`, where the box closes at the
+// press and a comment that is refused is edited from its card.
+const SAVES_IN_BACKGROUND = new URLSearchParams(location.search).has(
+  "savesInBackground",
+);
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createCommentThread": { major: 1, minor: 3 },
+  "epic.createCommentThread": { major: 1, minor: SAVES_IN_BACKGROUND ? 4 : 3 },
 });
 
 const queryClient = createAppQueryClient();
@@ -711,6 +822,19 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         ],
       }),
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
+        if (refusesNextCreate) {
+          refusesNextCreate = false;
+          const refusal = new HostRpcError({
+            code: "E_INVALID_ARGUMENT",
+            message: "The comment could not be saved.",
+            requestId: "refused",
+            method: "epic.createCommentThread",
+            fatalDetails: null,
+          });
+          // The computer's own answer: nothing was saved.
+          markTargetAnswer(refusal);
+          throw refusal;
+        }
         createdCount += 1;
         const threadId =
           createdCount === 1
@@ -760,6 +884,24 @@ if (query.has("inPane")) {
   store.seedEpic(EPIC_ID, { tabId: VIEW_TAB_ID, name: "Play" }, []);
   store.ensureEmptyPaneInTab(VIEW_TAB_ID);
 }
+/** The canvas tiles the fixture draws outside a split view. */
+const TILES = query.has("twoPanes")
+  ? ["play-tile", "play-tile-second"]
+  : ["play-tile"];
+function putInFront(tileInstanceId: string): void {
+  if (!query.has("inPane")) showTiles(VIEW_TAB_ID, TILES, tileInstanceId);
+}
+if (query.has("inPane")) {
+  useEpicCanvasStore.getState().openTileInTab(VIEW_TAB_ID, {
+    id: ARTIFACT_ID,
+    instanceId: "play-tile",
+    type: "canvas",
+    name: "Play",
+    hostId: HOST_ID,
+  });
+} else {
+  putInFront("play-tile");
+}
 const canvasPaneId =
   useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root?.id ?? null;
 
@@ -773,6 +915,13 @@ probeWindow.__playProbe = {
           .splitPaneEmptyInTab(VIEW_TAB_ID, canvasPaneId, "horizontal"),
   closeCanvasPane: (paneId) =>
     useEpicCanvasStore.getState().closeCanvasPane(VIEW_TAB_ID, paneId),
+  showCommentsSidebar: (shown) =>
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(
+        VIEW_TAB_ID,
+        shown ? "comments" : DEFAULT_LEFT_PANEL_ID,
+      ),
   setPicture: (state) => {
     pictureState = state;
     if (state === "held") return;
@@ -787,6 +936,12 @@ probeWindow.__playProbe = {
     return { first: BOARD_A_HTML, now: new TextDecoder().decode(saved) };
   },
   serve: (url) => artifactBridge.serve(url),
+  dragAsTeammate: (items) =>
+    teammate?.last.drag({
+      page: "page",
+      user: { name: "Grace", color: "#445566" },
+      items,
+    }),
   addItemThread: (noteId, threadId) =>
     epicHandle.store.setState((state) => {
       const threads = state.commentThreads.byArtifactId[ARTIFACT_ID] ?? [];
@@ -805,6 +960,55 @@ probeWindow.__playProbe = {
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  changeAsTeammate: ({ boards, order }) => {
+    teammateLayout = {
+      ...teammateLayout,
+      boards: Object.fromEntries(
+        Object.entries(teammateLayout.boards).map(([path, board]) => [
+          path,
+          { ...board, ...boards[path] },
+        ]),
+      ),
+      order: [...order],
+    };
+    teammatePosition += 1;
+    teammate?.last.snapshot(teammateLayout, teammatePosition, 0);
+  },
+  removeNote: (noteId) => canvasStore.removeNotes([noteId]),
+  removeBoardAFile: () =>
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...artifact,
+            head: {
+              files: Object.fromEntries(
+                Object.entries(files).filter(([path]) => path !== BOARD_A_PATH),
+              ),
+              capturedAt: 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    }),
+  removeBoardAEntry: () =>
+    teammate?.last.snapshot(
+      {
+        ...canvasLayout,
+        boards: Object.fromEntries(
+          Object.entries(canvasLayout.boards).filter(
+            ([path]) => path !== BOARD_A_PATH,
+          ),
+        ),
+        order: canvasLayout.order.filter((path) => path !== BOARD_A_PATH),
+      },
+      2,
+      0,
+    ),
+  refuseNextCreate: () => {
+    refusesNextCreate = true;
+  },
   addSavingComment: (threadId, on) => {
     const anchor =
       "noteId" in on
@@ -1058,6 +1262,15 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   const sessionHostClient = useHostClientForHostId(HOST_ID);
   const [ready, setReady] = useState(false);
+  // A comment saved in the background goes out through the task's registered
+  // session, with its own client.
+  useEffect(() => {
+    if (!SAVES_IN_BACKGROUND || !ready || sessionHostClient === null) return;
+    getOpenEpicRegistry().acquireMounted(EPIC_ID, () => epicHandle);
+    handleHostIds.set(epicHandle, HOST_ID);
+    handleHostClients.set(epicHandle, sessionHostClient);
+    epicHandle.store.setState({ hostTransportStatus: "open" });
+  }, [ready, sessionHostClient]);
   useEffect(() => {
     if (ready || binding === null) return;
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
@@ -1073,6 +1286,8 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   ) : null;
 }
 
+const selectFrontTile = makeSelectActiveTileRef(VIEW_TAB_ID);
+
 /**
  * The rail comments panel, as the app's left panel mounts it: a sibling of
  * the canvas tile, shown while the left-panel store has Comments selected
@@ -1085,6 +1300,7 @@ function RailCommentsSidebar(): ReactNode {
   const selected = useLeftPanelStore(
     (s) => s.getActivePanelId(VIEW_TAB_ID) === "comments",
   );
+  const front = useEpicCanvasStore(selectFrontTile);
   if (!selected) return null;
   return (
     <aside
@@ -1093,6 +1309,8 @@ function RailCommentsSidebar(): ReactNode {
     >
       <CommentSidebarPanel
         epicId={EPIC_ID}
+        viewTabId={VIEW_TAB_ID}
+        tileInstanceId={front?.instanceId ?? "play-tile"}
         activeArtifactId={ARTIFACT_ID}
         activeArtifactType="canvas"
       />
@@ -1111,21 +1329,72 @@ function CanvasTile({
     (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
   );
   return (
-    <CanvasSelectionProvider
-      draftOwner={draftOwner}
-      epicId={EPIC_ID}
-      artifactId={ARTIFACT_ID}
-      artifactTitle={artifact.title}
-      artifactType="canvas"
-      hostId={HOST_ID}
-      viewTabId={VIEW_TAB_ID}
+    // A press puts its pane in front, as it does in the app.
+    <div
+      style={{ display: "contents" }}
+      onPointerDownCapture={() => putInFront(draftOwner)}
     >
-      <CanvasArtifactSurface
-        epicId={EPIC_ID}
-        artifactId={ARTIFACT_ID}
-        artifact={shown}
+      <TileFindContext
+        value={{
+          tileInstanceId: draftOwner,
+          registerAdapter: () => () => undefined,
+        }}
+      >
+        <CanvasSelectionProvider
+          draftOwner={draftOwner}
+          epicId={EPIC_ID}
+          artifactId={ARTIFACT_ID}
+          artifactTitle={artifact.title}
+          artifactType="canvas"
+          hostId={HOST_ID}
+          viewTabId={VIEW_TAB_ID}
+        >
+          <CanvasArtifactSurface
+            epicId={EPIC_ID}
+            artifactId={ARTIFACT_ID}
+            artifact={shown}
+          />
+        </CanvasSelectionProvider>
+      </TileFindContext>
+    </div>
+  );
+}
+
+// `?document=pdf` or `pptx` shows that viewer in place of the canvas, over a
+// document of three pages that takes comments.
+const DOCUMENT_VIEWERS = {
+  pdf: { Viewer: PdfPreview, build: buildPdf },
+  pptx: { Viewer: PptxPreview, build: buildDeck },
+};
+const DOCUMENT_LINES = [
+  "A harbour by the wall.",
+  "Nothing to see here.",
+  "The last harbour.",
+];
+
+function DocumentTile(props: { readonly kind: "pdf" | "pptx" }): ReactNode {
+  const { Viewer, build } = DOCUMENT_VIEWERS[props.kind];
+  const [url] = useState(() =>
+    URL.createObjectURL(new Blob([build(DOCUMENT_LINES).slice().buffer])),
+  );
+  return (
+    <FileCommentContext
+      value={{
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        viewTabId: VIEW_TAB_ID,
+        tileId: "play-tile",
+        sha256: "c".repeat(64),
+      }}
+    >
+      <Viewer
+        url={url}
+        fileName={`harbour.${props.kind}`}
+        compact={false}
+        toolbarActions={null}
+        onRenderFailure={() => undefined}
       />
-    </CanvasSelectionProvider>
+    </FileCommentContext>
   );
 }
 
@@ -1140,13 +1409,21 @@ function CanvasStage(): ReactNode {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
-  if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
+  const documentKind = query.get("document");
+  if (documentKind === "pdf" || documentKind === "pptx")
+    return <DocumentTile kind={documentKind} />;
+  if (!query.has("inPane") || canvas === undefined)
+    return <CanvasTile draftOwner="play-tile" />;
   return (
     <SplitContainer
       root={canvas.root}
       sizesByGroupId={canvas.sizesByGroupId}
       PaneComponent={CanvasOrEmptyPane}
-      onResizeGroup={() => undefined}
+      onResizeGroup={(groupId, sizes) =>
+        useEpicCanvasStore
+          .getState()
+          .resizeSplitInTab(VIEW_TAB_ID, groupId, sizes)
+      }
     />
   );
 }
@@ -1200,8 +1477,7 @@ createRoot(container).render(
                         if (
                           holdBoardReloadRead &&
                           gate !== null &&
-                          hash !== BOARD_A_SHA &&
-                          hash !== BOARD_B_SHA
+                          !BOARD_SHAS.has(hash)
                         ) {
                           heldBoardReloadReads += 1;
                           await new Promise<void>((resolve, reject) => {
@@ -1224,7 +1500,7 @@ createRoot(container).render(
                         const bytes = bytesBySha.get(hash);
                         if (bytes === undefined)
                           return { unavailable: "missing" };
-                        if (hash !== BOARD_A_SHA && hash !== BOARD_B_SHA)
+                        if (!BOARD_SHAS.has(hash))
                           completedBoardReloadReads += 1;
                         return {
                           bytes: bytes.slice(offset, offset + length),

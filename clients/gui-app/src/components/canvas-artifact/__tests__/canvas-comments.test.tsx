@@ -7,7 +7,7 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -32,6 +32,7 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import { textDigest } from "@traycer/html-source";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   setTitleLineWidth,
@@ -47,6 +48,8 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "@/components/canvas-artifact/canvas-comments";
+import type { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -54,8 +57,12 @@ import {
 import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
 } from "@/lib/comments/comment-editor-registry";
+import {
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   CONTENT,
@@ -89,11 +96,20 @@ vi.mock("@/lib/comments/open-frame-comment-draft", () => ({
 // Whether a board's pins are drawn is the gate under test; where each lands
 // needs real layout and is held by the browser spec.
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: () => <div data-testid="board-pins" />,
+  FrameCommentPins: (props: PinsGiven) => {
+    mocks.pins = props;
+    return <div data-testid="board-pins" />;
+  },
 }));
+
+type PinsGiven = Pick<
+  ComponentProps<typeof FrameCommentPins>,
+  "source" | "locateWithoutId"
+>;
 
 const mocks = vi.hoisted(() => ({
   threads: null as ReadonlyArray<CommentThreadWire> | null,
+  pins: null as PinsGiven | null,
 }));
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
@@ -147,11 +163,42 @@ function viewOf(
     sourceForBoard: () => null,
     revealBoard,
     notePages: new Map(),
-    placedNotesOn: () => new Map(),
+    placedBoards: new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
     ...extra,
   };
+}
+
+const PLACE = {
+  epicId: EPIC_ID,
+  artifactId: ARTIFACT_ID,
+  viewTabId: "tab-1",
+  tileInstanceId: "tile-1",
+};
+
+/** A thread opened from a pin or the list, for tile-1 to show. */
+function openPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
+    requestCommentThreadAnchorReveal(PLACE, threadId);
+  });
+}
+
+function inTile(tileInstanceId: string, children: ReactNode) {
+  return (
+    <TileFindContext
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      {children}
+    </TileFindContext>
+  );
+}
+
+/** Comment surfaces drawn in the tile {@link putTileInFront} puts in front. */
+function inFrontTile(children: ReactNode) {
+  return inTile("tile-1", children);
 }
 
 let registry: CanvasFrameRegistry;
@@ -166,11 +213,13 @@ function wrap(children: ReactNode) {
 
 function tree(frameRegistry: CanvasFrameRegistry) {
   return wrap(
-    <CanvasCommentIndex
-      scope={scope}
-      registry={frameRegistry}
-      draftOwner={draftOwner}
-    />,
+    inFrontTile(
+      <CanvasCommentIndex
+        scope={scope}
+        registry={frameRegistry}
+        draftOwner={draftOwner}
+      />,
+    ),
   );
 }
 
@@ -187,6 +236,7 @@ beforeEach(() => {
   mocks.threads = null;
   useCommentThreadsStore.setState({ activeByEpicId: {} });
   useAnchorPositionsStore.setState({ mapByKey: {} });
+  putTileInFront("tab-1", "tile-1");
 });
 
 afterEach(() => {
@@ -198,7 +248,7 @@ afterEach(() => {
 describe("<CanvasCommentIndex /> anchor reveal", () => {
   it("completes a deep link requested before the threads and the view existed, once", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    requestCommentThreadAnchorReveal(PLACE, THREAD_ID);
     const view = render(tree(registry));
 
     // The thread list has not arrived: nothing to reveal yet.
@@ -233,22 +283,55 @@ describe("<CanvasCommentIndex /> anchor reveal", () => {
     secondRegistry.setView(viewWith(secondReveal, false));
     render(tree(registry));
     const second = render(tree(secondRegistry));
-    const reveal = () =>
-      revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
-
-    expect(reveal()).toBe(true);
+    openPlace(THREAD_ID);
     expect(secondReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
     second.unmount();
     firstReveal.mockClear().mockReturnValue(true);
 
-    expect(reveal()).toBe(true);
+    openPlace(THREAD_ID);
     expect(firstReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
     expect(secondReveal).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a thread's place to the front tile until that tile has its view", () => {
+    mocks.threads = [boardThread];
+    const behind = new CanvasFrameRegistry();
+    const behindReveal = vi.fn(() => true);
+    behind.setView(viewWith(behindReveal, false));
+    render(
+      wrap(
+        <>
+          {[
+            { tileId: "tile-1", frames: registry },
+            { tileId: "tile-2", frames: behind },
+          ].map(({ tileId, frames }) => (
+            <div key={tileId}>
+              {inTile(
+                tileId,
+                <CanvasCommentIndex
+                  scope={scope}
+                  registry={frames}
+                  draftOwner={{ tileId }}
+                />,
+              )}
+            </div>
+          ))}
+        </>,
+      ),
+    );
+    openPlace(THREAD_ID);
+    expect(behindReveal).not.toHaveBeenCalled();
+
+    const frontReveal = vi.fn(() => true);
+    act(() => registry.setView(viewWith(frontReveal, false)));
+
+    expect(frontReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
+    expect(behindReveal).not.toHaveBeenCalled();
+  });
+
   it("does not reveal for a thread the user has since moved off", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    requestCommentThreadAnchorReveal(PLACE, THREAD_ID);
     mocks.threads = [boardThread];
     render(tree(registry));
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
@@ -265,19 +348,21 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
     older: CanvasFrameRegistry,
     current: CanvasFrameRegistry,
   ) {
-    return (
-      <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentIndex
-          scope={scope}
-          registry={older}
-          draftOwner={draftOwner}
-        />
-        <CanvasCommentIndex
-          scope={scope}
-          registry={current}
-          draftOwner={draftOwner}
-        />
-      </QueryClientProvider>
+    return wrap(
+      inFrontTile(
+        <>
+          <CanvasCommentIndex
+            scope={scope}
+            registry={older}
+            draftOwner={draftOwner}
+          />
+          <CanvasCommentIndex
+            scope={scope}
+            registry={current}
+            draftOwner={draftOwner}
+          />
+        </>,
+      ),
     );
   }
 
@@ -299,10 +384,7 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
       }),
     );
 
-    act(() => {
-      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-      requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
-    });
+    openPlace(THREAD_ID);
 
     expect(useCanvasSelectionStore.getState().selection).toBeNull();
   });
@@ -342,9 +424,11 @@ describe("<CanvasCommentPointPins />", () => {
       <QueryClientProvider client={createAppQueryClient()}>
         <CanvasCommentPointPins
           scope={scope}
+          registry={registry}
           page={page}
           viewport={VIEWPORT}
           notes={new Map()}
+          boards={new Map()}
         />
       </QueryClientProvider>
     );
@@ -413,6 +497,8 @@ describe("<CanvasCommentPointPins />", () => {
         <QueryClientProvider client={client}>
           <CanvasCommentPointPins
             scope={scope}
+            registry={registry}
+            boards={new Map()}
             page="flow"
             viewport={{ x: 0, y: 0, zoom: 1 }}
             notes={
@@ -462,6 +548,205 @@ describe("<CanvasCommentPointPins />", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Open comment/ }));
     expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
       "point-1",
+    );
+  });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: ARTIFACT_ID },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    ({ artifactInA }) => {
+      mocks.threads = [POINT_THREAD];
+      showTiles("tab-1", ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      registerShownSurface(
+        { epicId: EPIC_ID, artifactId: artifactInA, tileInstanceId: "A" },
+        inA,
+      );
+      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+        () => true,
+      );
+      act(() =>
+        registry.setView(viewOf(() => true, false, { revealCanvasPin })),
+      );
+      render(
+        inTile(
+          "B",
+          <>
+            {wrap(
+              <CanvasCommentIndex
+                scope={scope}
+                registry={registry}
+                draftOwner={{ tileId: "B" }}
+              />,
+            )}
+            {pinsTree("flow")}
+          </>,
+        ),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open comment/ }));
+
+      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+        "flow",
+        expect.objectContaining({ box: { x: 100, y: 50 } }),
+        null,
+      );
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
+});
+
+/** A comment on the spot (20, 30) of `BOARD`, clicked at (100, 50). */
+const BOARD_SPOT_THREAD: CommentThreadWire = {
+  ...boardThread,
+  threadId: "spot",
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "canvas-point",
+    page: "flow",
+    x: 100,
+    y: 50,
+    board: BOARD,
+    boardX: 20,
+    boardY: 30,
+  },
+};
+
+type BoardPlaces = CanvasCommentView["placedBoards"];
+
+function boardAt(x: number, y: number, page: string, w: number): BoardPlaces {
+  return new Map([[BOARD, { page, frame: { x, y, w, h: 100 } }]]);
+}
+
+describe("<CanvasCommentPointPins /> on a spot of a board", () => {
+  const client = createAppQueryClient();
+  const pinsTree = (boards: BoardPlaces) => (
+    <QueryClientProvider client={client}>
+      <CanvasCommentPointPins
+        scope={scope}
+        registry={registry}
+        page="flow"
+        viewport={{ x: 30, y: 10, zoom: 2 }}
+        notes={new Map()}
+        boards={boards}
+      />
+    </QueryClientProvider>
+  );
+  const pins = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>("[data-comment-pin]"),
+      (pin) => [pin.dataset.commentPin, pin.style.left, pin.style.top],
+    );
+
+  beforeEach(() => {
+    mocks.threads = [BOARD_SPOT_THREAD];
+  });
+
+  it("stands at the board's place plus the offset, and goes where the board goes", () => {
+    const view = render(pinsTree(boardAt(500, 300, "flow", 200)));
+    expect(pins()).toEqual([["spot", "1070px", "670px"]]);
+
+    view.rerender(pinsTree(boardAt(-40, 70, "flow", 200)));
+    expect(pins()).toEqual([["spot", "-10px", "210px"]]);
+  });
+
+  it.each([
+    { why: "on another page", boards: boardAt(500, 300, "other", 200) },
+    { why: "gone", boards: new Map<never, never>() },
+    { why: "too small now", boards: boardAt(500, 300, "flow", 10) },
+  ])("has no pin while its board is $why", ({ boards }) => {
+    render(pinsTree(boards));
+
+    expect(pins()).toEqual([]);
+  });
+
+  it("waits for comment mode while its board is tried out, and no other pin does", () => {
+    mocks.threads = [
+      BOARD_SPOT_THREAD,
+      {
+        ...BOARD_SPOT_THREAD,
+        threadId: "other-board",
+        data: { ...BOARD_SPOT_THREAD.data, board: "boards/b.html" },
+      },
+    ];
+    const boards = new Map(boardAt(500, 300, "flow", 200)).set(
+      "boards/b.html",
+      {
+        page: "flow",
+        frame: { x: 0, y: 0, w: 200, h: 100 },
+      },
+    );
+    const tryingOut = (commenting: boolean) =>
+      act(() =>
+        registry.setView(
+          viewOf(() => true, commenting, { playedBoard: BOARD }),
+        ),
+      );
+    const shown = () =>
+      pins()
+        .map(([threadId]) => threadId)
+        .sort();
+
+    tryingOut(false);
+    render(pinsTree(boards));
+    expect(shown()).toEqual(["other-board"]);
+
+    tryingOut(true);
+    expect(shown()).toEqual(["other-board", "spot"]);
+  });
+});
+
+describe("<CanvasCommentIndex /> opening a comment on a spot of the canvas", () => {
+  it.each([
+    {
+      on: "a board, where the board is now",
+      thread: BOARD_SPOT_THREAD,
+      box: { x: 920, y: 730 },
+      board: BOARD,
+    },
+    {
+      on: "no board",
+      thread: {
+        ...BOARD_SPOT_THREAD,
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "canvas-point" as const,
+          page: "details",
+          x: 5,
+          y: 6,
+        },
+      },
+      box: { x: 5, y: 6 },
+      board: null,
+    },
+  ])("asks for the pin of a spot on $on", ({ thread, box, board }) => {
+    mocks.threads = [thread];
+    const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+      () => true,
+    );
+    act(() =>
+      registry.setView(
+        viewOf(() => true, false, {
+          revealCanvasPin,
+          placedBoards: boardAt(500, 300, "details", 200),
+          // Someone else is dragging the board away from that place.
+          placedOn: () => ({
+            notes: new Map(),
+            boards: boardAt(900, 700, "details", 200),
+          }),
+        }),
+      ),
+    );
+    render(tree(registry));
+
+    openPlace("spot");
+
+    expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+      "details",
+      expect.objectContaining({ box }),
+      board,
     );
   });
 });
@@ -543,12 +828,14 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     const describeElement = vi
       .spyOn(bridge, "describeElement")
       .mockResolvedValue(canvasElement({ tid: "hero" }));
+    const placed = Promise.resolve({ x: 1, y: 2, width: 30, height: 10 });
+    const passageBox = vi.spyOn(bridge, "passageBox").mockReturnValue(placed);
     into.update(path, {
       bridge,
       sha256: "sha-served",
       frame: document.createElement("iframe"),
     });
-    return { revealElement, describeElement, revealed };
+    return { revealElement, describeElement, revealed, passageBox, placed };
   }
 
   function pinsFor(path: string, from: CanvasFrameRegistry) {
@@ -715,6 +1002,120 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     expect(selected()).toBe("cta");
   });
 
+  describe("on text a reader of the shared page quoted", () => {
+    const READ = "1".repeat(64);
+    const ADOPTED = "2".repeat(64);
+    const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
+    // The quote in its paragraph, with the words beside it as the file has
+    // them: those before take in the heading.
+    const TEXT = "\nPlans\nPlans start at $10 a month\n";
+    const PASSAGE = {
+      marker: HTML.indexOf("<p>"),
+      length: TEXT.length,
+      digest: textDigest(TEXT),
+      elementStart: 7,
+      elementEnd: 33,
+      start: 22,
+      end: 25,
+    };
+    const PLACE = { kind: "passage", passage: PASSAGE };
+
+    /** The open quote's board, its file read at `READ`, its page at `shown`. */
+    function boardShowing(shown: string, commenting: boolean) {
+      const board = answeringBoard(BOARD, registry);
+      const { source } = boardSource({
+        artifactId: ARTIFACT_ID,
+        path: BOARD,
+        html: HTML,
+        sha256: READ,
+        deferred: false,
+      });
+      registry.update(BOARD, { source, sha256: shown });
+      registry.setView(viewOf(() => true, commenting, {}));
+      return { ...board, source };
+    }
+
+    beforeEach(() => {
+      mocks.pins = null;
+      mocks.threads = [
+        {
+          ...boardThread,
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "artifact",
+            artboard: BOARD,
+            quotedText: "$10",
+            before: "Plans start at ",
+            after: " a month",
+          },
+        },
+      ];
+    });
+
+    it("brings the quoted text into view, and not again when an id is added", async () => {
+      const board = boardShowing(READ, false);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+
+      const text = HTML.replace("<main>", `<main data-tid="root">`);
+      act(() =>
+        registry.update(BOARD, {
+          sha256: ADOPTED,
+          adoptedText: {
+            sha256: ADOPTED,
+            text,
+            authority: canvasSourceAuthority(board.source),
+          },
+        }),
+      );
+
+      // The id moved the paragraph's start tag, so the place names it anew.
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual({
+        ...PLACE,
+        passage: { ...PASSAGE, marker: text.indexOf("<p>") },
+      });
+      expect(board.passageBox).toHaveBeenCalledTimes(1);
+      expect(board.revealElement).not.toHaveBeenCalled();
+    });
+
+    it("waits to reveal until the page on show is the revision that was read", async () => {
+      const board = boardShowing(ADOPTED, false);
+      render(wrap(pinsFor(BOARD, registry)));
+      openThread(THREAD_ID);
+      await waitFor(() => expect(mocks.pins?.source).toBeTruthy());
+
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toBeNull();
+      expect(board.passageBox).not.toHaveBeenCalled();
+      expect(board.revealElement).not.toHaveBeenCalled();
+
+      act(() => registry.update(BOARD, { sha256: READ }));
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual(PLACE);
+    });
+
+    it("brings the quoted text into view in comment mode without selecting an element", async () => {
+      const board = boardShowing(READ, true);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      await act(() => board.placed);
+      expect(board.describeElement).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    });
+  });
+
   it("in board full view shows and reveals only the played board's pins", async () => {
     const played = answeringBoard(BOARD, registry);
     const behind = answeringBoard(OTHER_BOARD, registry);
@@ -751,17 +1152,20 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
 });
 
 describe("<CanvasCommentIndex /> opening a thread", () => {
-  function reveal(view: CanvasCommentView): boolean {
+  function reveal(view: CanvasCommentView): void {
     mocks.threads = [boardThread];
     act(() => registry.setView(view));
     render(tree(registry));
-    return revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    openPlace(THREAD_ID);
   }
 
   it("leaves comment mode as it was in the canvas view", () => {
     const setCommenting = vi.fn<(commenting: boolean) => void>();
+    const revealBoard = vi.fn(() => true);
 
-    expect(reveal(viewOf(() => true, false, { setCommenting }))).toBe(true);
+    reveal(viewOf(revealBoard, false, { setCommenting }));
+
+    expect(revealBoard).toHaveBeenCalledWith(BOARD);
 
     expect(setCommenting).not.toHaveBeenCalled();
   });
@@ -845,8 +1249,8 @@ describe("<CanvasCommentAction />", () => {
     act(() =>
       registry.setView({ ...viewWith(() => true, false), setCommenting }),
     );
-    const frame = document.createElement("iframe");
-    registry.update(BOARD, { bridge: realBridge(), frame });
+    const bridge = realBridge();
+    registry.update(BOARD, { bridge });
     const selection = quotedSelection("Hello", 0, 5, { tid: "t" });
 
     render(
@@ -865,8 +1269,10 @@ describe("<CanvasCommentAction />", () => {
     expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0]).toMatchObject({
       epicId: EPIC_ID,
       artifactType: "html",
-      frame,
     });
+    expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0].bridge).toBe(
+      bridge,
+    );
     expect(setCommenting).not.toHaveBeenCalled();
   });
 });

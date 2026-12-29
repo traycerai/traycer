@@ -372,6 +372,11 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /**
+   * Whether the notice in the message box's place offers the move. A published
+   * copy's own tile offers it in the banner above the chat instead.
+   */
+  readonly noticeOffersMove?: boolean;
   /** The owner's published copy can give way to a live message box. */
   readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
@@ -1688,13 +1693,20 @@ function composerStandIn(
           notice={stateLine.line}
           actions={stateLine.actions}
         />
-        {showPoolActions ? <PoolChatActions model={model} /> : null}
+        {showPoolActions ? (
+          <PoolChatActions model={model} changeHost={null} />
+        ) : null}
       </ComposerSlotShell>
     );
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
-    const actions = <PoolChatActions model={model} />;
+    const actions = (
+      <PoolChatActions
+        model={model}
+        changeHost={<ChatChangeHost model={model} size="default" />}
+      />
+    );
     return (
       <>
         {explanation}
@@ -2510,37 +2522,74 @@ function poolActionsForChat(
   return stateLine.allowsPoolActions;
 }
 
+function offerSourceOf(model: ComposerSurfaceModel): ChatOfferSource {
+  return {
+    epicId: model.composer.currentEpicId,
+    chatId: model.composer.nodeId,
+    tabId: model.viewTabId,
+    sourceHostId: model.ownerHostId,
+    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
+  };
+}
+
+/** Change host in the message box's place, for whoever may move the chat. */
+function ChatChangeHost(props: {
+  readonly model: ComposerSurfaceModel;
+  readonly size: "default" | "xs";
+}): ReactNode {
+  const chat = offerSourceOf(props.model);
+  const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  if (!moves) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size={props.size}
+      onClick={() => open({ chat, name: sourceTitle, pickedHostId: null })}
+    >
+      Change host
+    </Button>
+  );
+}
+
 function PoolChatActions(props: {
   readonly compact?: boolean;
   readonly model: ComposerSurfaceModel;
+  /** `null` where the line above it already offers the move, or nobody may. */
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
   const { currentEpicId, nodeId } = composer;
   return (
-    <PoolComposerActions
-      compact={props.compact === true}
-      epicId={currentEpicId}
-      surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
-      watchPlacement={null}
-      originatingChatHostId={ownerHostId}
-      releaseNamedHost={() => {
-        releaseHeldNewBotHost(currentEpicId);
-        return true;
-      }}
-      releaseNamedHostOnConnect={null}
-      afterSandboxReady={null}
-      place={(hostId) => {
-        const tabs = useEpicCanvasStore.getState();
-        if (
-          tabs.openTabOrder.includes(viewTabId) &&
-          tabs.tabsById[viewTabId]?.epicId === currentEpicId
-        ) {
-          useSurfaceHostSelectionStore
-            .getState()
-            .setSelection(newBotSurfaceKey(currentEpicId), hostId);
-        }
-      }}
-    />
+    <div className="flex flex-wrap items-center gap-2">
+      {props.changeHost}
+      <PoolComposerActions
+        compact={props.compact === true}
+        epicId={currentEpicId}
+        surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
+        watchPlacement={null}
+        originatingChatHostId={ownerHostId}
+        releaseNamedHost={() => {
+          releaseHeldNewBotHost(currentEpicId);
+          return true;
+        }}
+        releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
+        place={(hostId) => {
+          const tabs = useEpicCanvasStore.getState();
+          if (
+            tabs.openTabOrder.includes(viewTabId) &&
+            tabs.tabsById[viewTabId]?.epicId === currentEpicId
+          ) {
+            useSurfaceHostSelectionStore
+              .getState()
+              .setSelection(newBotSurfaceKey(currentEpicId), hostId);
+          }
+        }}
+      />
+    </div>
   );
 }
 
@@ -2578,17 +2627,24 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ||
             model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
-              true ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={model.composer.onClone}
-              >
-                Clone
-              </Button>
+            true ? null : (
+              <>
+                {model.access.noticeOffersMove === true &&
+                model.access.readOnlyNotice !== null ? (
+                  <ChatChangeHost model={model} size="xs" />
+                ) : null}
+                {assistantTask ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={model.composer.onClone}
+                  >
+                    Clone
+                  </Button>
+                )}
+              </>
             )
           }
         />
@@ -2641,6 +2697,7 @@ function composerSendGate(
 type ChatLiveMoveComposerBanner =
   | {
       readonly kind: "moving";
+      readonly carriedSettings: ChatRunSettings | null;
       readonly targetLabel: string | null;
     }
   | {
@@ -2690,12 +2747,14 @@ function useChatLiveMoveComposerState(
   ) {
     return {
       kind: "moving",
+      carriedSettings: liveMove.carriedSettings,
       targetLabel: liveMove.targetLabel ?? hostLabel,
     };
   }
   if (remoteTransfer) {
     return {
       kind: "moving",
+      carriedSettings: null,
       targetLabel: hostLabel,
     };
   }
@@ -2868,16 +2927,12 @@ function AwayChatActions({
   readonly visible: boolean;
   readonly onCloningChange: (cloning: boolean) => void;
 }) {
-  const chat: ChatOfferSource = {
-    epicId: model.composer.currentEpicId,
-    chatId: model.composer.nodeId,
-    tabId: model.viewTabId,
-    sourceHostId: model.ownerHostId,
-    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
-  };
+  const chat = offerSourceOf(model);
   const { offer, sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
   const moves = useMayMoveChat(chat, sourceOwnerUserId);
   const open = useOpenChangeHost();
+  const changeHost = (): void =>
+    open({ chat, name: sourceTitle, pickedHostId: null });
   useLayoutEffect(() => {
     onCloningChange(offer.cloning);
   }, [offer.cloning, onCloningChange]);
@@ -2886,17 +2941,28 @@ function AwayChatActions({
     // Match the host selector's seven spacing units and two borders.
     <div className="col-span-full flex min-h-[calc(1.75rem+2px)] min-w-0 items-center">
       {!offer.hasOtherComputer ? (
-        <PoolChatActions model={model} compact />
+        <PoolChatActions
+          model={model}
+          compact
+          changeHost={
+            moves ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={changeHost}
+              >
+                Change host
+              </Button>
+            ) : null
+          }
+        />
       ) : (
         <Button
           type="button"
           size="sm"
           disabled={offer.cloning}
-          onClick={
-            moves
-              ? () => open({ chat, name: sourceTitle, pickedHostId: null })
-              : offer.clone
-          }
+          onClick={moves ? changeHost : offer.clone}
         >
           {moves ? "Change host" : "Clone"}
         </Button>
@@ -2949,6 +3015,23 @@ function useComposerWorkspaceControls(
       onCloningChange={setCloning}
     />
   );
+}
+
+function chatComposerSeed(
+  model: ComposerSurfaceModel,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+) {
+  // Only the locked box borrows the source picker. Even a blank destination
+  // snapshot supersedes it and chooses its own defaults.
+  const waitingForSettings =
+    !model.runtime.snapshotLoaded && model.runtime.opening !== true;
+  const settingsSeed =
+    model.queue.editingItem?.settings ??
+    model.composer.sessionSettingsSeed ??
+    (waitingForSettings && liveMoveBanner?.kind === "moving"
+      ? liveMoveBanner.carriedSettings
+      : null);
+  return { settingsSeed, waitingForSettings };
 }
 
 function LiveChatComposer(props: {
@@ -3075,6 +3158,10 @@ function LiveChatComposer(props: {
       tabHostId,
     ],
   );
+  const { settingsSeed, waitingForSettings } = chatComposerSeed(
+    model,
+    liveMoveBanner,
+  );
   const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
@@ -3093,9 +3180,8 @@ function LiveChatComposer(props: {
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
       currentEpicId={model.composer.currentEpicId}
       viewTabId={model.viewTabId}
-      settingsSeed={
-        model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
-      }
+      settingsSeed={settingsSeed}
+      previewSettings={waitingForSettings}
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}

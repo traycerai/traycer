@@ -25,7 +25,7 @@ vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
 }));
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicTitleGenerating: mocks.useRegisteredEpicTitleGenerating,
-  useRegisteredEpicTitle: () => null,
+  useLiveEpicTitle: () => null,
 }));
 
 function epicTab(): Extract<HeaderTab, { kind: "epic" }> {

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { useElementSurface } from "@/components/comments/commented-surface";
 import {
   FrameCommentsToolbar,
   FrameCommentsUnavailable,
 } from "@/components/comments/frame-comments";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   useActivateCommentThread,
   useOpenArtifactComments,
@@ -44,6 +46,12 @@ function indexElements(wrapper: HTMLElement | null, sha256: string) {
     elements.set(sha256 + ":" + String(elements.size + 1), node);
   }
   return elements;
+}
+
+/** The box the slides scroll in, around the shadow tree they are drawn in. */
+function scrollAreaOf(wrapper: HTMLElement | null): HTMLElement | null {
+  const root = wrapper?.getRootNode();
+  return root instanceof ShadowRoot ? root.host.parentElement : null;
 }
 
 function slideOf(node: HTMLElement): string {
@@ -146,11 +154,13 @@ export function CommentablePresentation({
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
-  const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
-  const openComments = useOpenArtifactComments(scope);
+  const place = { ...scope, tileInstanceId: tileId };
+  const activate = useActivateCommentThread(place);
+  const openComments = useOpenArtifactComments(place);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
+  const isOnScreen = useTileBodyVisible();
   const [wrapper, setWrapper] = useState<HTMLElement | null>(null);
   const elements = useMemo(
     () => indexElements(wrapper, sha256),
@@ -164,6 +174,12 @@ export function CommentablePresentation({
       : null;
   const selected =
     ownDraft?.anchor.kind === "element" ? ownDraft.anchor.elementId : null;
+  const selectedElement =
+    selected === null ? undefined : elements.get(selected);
+  const surface = useElementSurface(
+    selectedElement,
+    useMemo(() => ({ current: scrollAreaOf(wrapper) }), [wrapper]),
+  );
   const available = supported && wrapper !== null && threads !== null;
   const commenting = available && (requested || ownDraft !== null);
   useEffect(() => {
@@ -192,13 +208,14 @@ export function CommentablePresentation({
           Number(thread.data.elementId.split(":")[1]),
         );
     }
-    report.report({ positions });
+    if (wrapper !== null) report.report({ positions });
     const unregister = registerCommentEditor({
       epicId,
       artifactId,
-      tileId,
+      tileInstanceId: tileId,
       draftOwner: { tileId },
       isActive: focused && inActiveTile,
+      isOnScreen,
       reveal(threadId) {
         const node = targets.get(threadId);
         if (node === undefined) return false;
@@ -211,7 +228,17 @@ export function CommentablePresentation({
       unregister();
       report.close();
     };
-  }, [epicId, artifactId, tileId, focused, inActiveTile, targets, threads]);
+  }, [
+    epicId,
+    artifactId,
+    tileId,
+    focused,
+    inActiveTile,
+    isOnScreen,
+    targets,
+    threads,
+    wrapper,
+  ]);
 
   useEffect(() => {
     if (!commenting) return;
@@ -302,10 +329,11 @@ export function CommentablePresentation({
         tileId={tileId}
         hostClient={client}
         isOnPage={(target) => wrapper?.contains(target) === true}
+        surface={surface}
         onCreated={activate}
         onClosed={() => setRequested(true)}
         sendToChat={null}
-        anchorElement={selected === null ? undefined : elements.get(selected)}
+        anchorElement={selectedElement}
       />
     </>
   );

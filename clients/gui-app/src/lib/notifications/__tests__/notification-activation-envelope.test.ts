@@ -23,6 +23,7 @@ describe("notification activation envelope", () => {
       chimeEventType: "needs_action",
       originHostId: "host-a",
       sender: null,
+      recipient: null,
     });
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe("host:n-1");
     expect(parseNotificationActivationPayload(envelope)).toEqual({
@@ -247,7 +248,12 @@ describe("notification activation envelope", () => {
 
     expect(parseNotificationActivationPayload(legacyEnvelope)).toEqual({
       kind: "v1",
-      envelope: { ...legacyEnvelope, chimeEventType: "info", sender: null },
+      envelope: {
+        ...legacyEnvelope,
+        chimeEventType: "info",
+        sender: null,
+        recipient: null,
+      },
     });
   });
 

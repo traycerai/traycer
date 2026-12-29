@@ -404,7 +404,7 @@ export class ListCheckReader {
   ): void {
     const key = keyOf(scope);
     const slot = this.slots.get(key);
-    if (!slot?.base) return;
+    if (!slot) return;
     if (order === undefined) {
       // Fence readers already in flight without inventing an owner stamp.
       slot.replacements++;
@@ -413,6 +413,8 @@ export class ListCheckReader {
       slot.published = order;
       slot.sequence = Math.max(slot.sequence, order);
     }
+    // Recovery detaches its input while the read still needs this fence.
+    if (!slot.base) return;
     this.install(key, slot, this.capture(scope, ordinary, slot.base.hinted));
     this.prune(key, slot);
   }

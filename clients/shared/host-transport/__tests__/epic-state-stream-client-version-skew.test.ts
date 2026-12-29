@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { FakeStreamClient } from "../__testing__/fake-stream-client";
-import type { EpicStateSubscribeServerFrameV20 } from "@traycer/protocol/host/epic/state-subscribe";
+import { offeredStreamVersion } from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import {
+  epicStateSubscribeV111,
+  epicStateSubscribeV21,
+  type EpicStateSubscribeServerFrameV21,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamFrameEnvelope } from "../i-stream-session";
+import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import {
   EpicStateStreamClient,
   type EpicStateDeltaFrame,
@@ -77,18 +85,34 @@ const THREAD_ON_ITEM = {
   artifactId: "canvas-1",
   revision: 1,
 };
+const BOARD_SPOT_DATA = {
+  ...SPOT_DATA,
+  board: "boards/home.html",
+  boardX: 12,
+  boardY: 30,
+};
+const THREAD_ON_BOARD = { ...THREAD_ON_ITEM, data: BOARD_SPOT_DATA };
+const PAGE_DATA = {
+  createdByUserId: "user-1",
+  anchorKind: "artifact",
+  artboard: "pricing.html",
+};
+const THREAD_ON_QUOTE = {
+  ...THREAD_ON_ITEM,
+  data: { ...PAGE_DATA, before: "Plans start at ", after: " a month" },
+};
 
 function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
   readonly snapshots: EpicStateSnapshotFrame[];
   readonly deltas: EpicStateDeltaFrame[];
-  readonly v2Frames: EpicStateSubscribeServerFrameV20[];
+  readonly v2Frames: EpicStateSubscribeServerFrameV21[];
   readonly setVersion: (version: SchemaVersion | null) => void;
 } {
   const transport = new FakeStreamClient(true);
   const snapshots: EpicStateSnapshotFrame[] = [];
   const deltas: EpicStateDeltaFrame[] = [];
-  const v2Frames: EpicStateSubscribeServerFrameV20[] = [];
+  const v2Frames: EpicStateSubscribeServerFrameV21[] = [];
   new EpicStateStreamClient({
     wsStreamClient: transport,
     epicId: "epic-1",
@@ -145,6 +169,25 @@ describe("the epic state stream client across host minors", () => {
     client.emit(SNAPSHOT_V11);
     expect(client.snapshots).toHaveLength(1);
     expect(client.v2Frames).toEqual([v2Snapshot]);
+  });
+
+  it("decodes artifact notices only on state 2.1", () => {
+    const client = open();
+    const notice = {
+      kind: "artifactsChanged",
+      authorityEpoch: "epoch-1",
+      revision: { published: 1, edits: 0 },
+      deletedIds: ["removed-id"],
+      deletionsOverflowed: false,
+      hasBinaryPayload: false,
+    };
+    client.setVersion({ major: 2, minor: 0 });
+    client.emit(notice);
+    expect(client.v2Frames).toEqual([]);
+
+    client.setVersion({ major: 2, minor: 1 });
+    client.emit(notice);
+    expect(client.v2Frames).toEqual([notice]);
   });
 
   it("decodes a @1.1 host's snapshot and delta", () => {
@@ -554,5 +597,162 @@ describe("the epic state stream client across host minors", () => {
     expect(
       "takenOverByArtifactId" in (deltas[1]?.artifactTombstones[0] ?? {}),
     ).toBe(false);
+  });
+
+  it("keeps the words beside a quote on a task-bound @1.10 stream, and the page alone at @1.9", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [10, 9]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit(
+        { ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] },
+        null,
+      );
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] },
+        null,
+      );
+    }
+
+    const quotedThenPage = [THREAD_ON_QUOTE.data, PAGE_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      quotedThenPage,
+    );
+  });
+
+  it("offers a host the versions that carry the board of a spot", () => {
+    const offer = buildStreamManifest(
+      hostStreamRpcRegistry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    )["epic.state.subscribe"];
+
+    expect([
+      offeredStreamVersion(offer, 1),
+      offeredStreamVersion(offer, 2),
+    ]).toEqual([
+      epicStateSubscribeV111.schemaVersion,
+      epicStateSubscribeV21.schemaVersion,
+    ]);
+  });
+
+  it("keeps the words beside a quote a @1.10 host sends on a stream with no task", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 10 });
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_QUOTE] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_QUOTE] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      THREAD_ON_QUOTE.data,
+    );
+  });
+
+  it.each([0, 1])(
+    "keeps the words beside a quote and the board of a spot on state 2.%i",
+    (minor) => {
+      const client = open();
+      const snapshot = {
+        kind: "snapshot",
+        authorityEpoch: "epoch-1",
+        position: 0,
+        basis: "cold",
+        reconciledWithCloud: false,
+        epicMeta: SNAPSHOT_V11.epicMeta,
+        commentThreads: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
+        hasBinaryPayload: false,
+      };
+      const delta = {
+        kind: "delta",
+        authorityEpoch: "epoch-1",
+        seq: 1,
+        commentThreadUpserts: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
+        commentThreadRemovals: [],
+        epicMeta: null,
+        hasBinaryPayload: false,
+      };
+      client.setVersion({ major: 2, minor });
+      client.emit(snapshot);
+      client.emit(delta);
+
+      expect(client.v2Frames).toEqual([snapshot, delta]);
+    },
+  );
+
+  it("keeps the board of a spot on a task-bound @1.11 stream, and the spot alone at @1.10", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [11, 10]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit(
+        { ...SNAPSHOT_V11, commentThreads: [THREAD_ON_BOARD] },
+        null,
+      );
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_BOARD] },
+        null,
+      );
+    }
+
+    const onBoardThenSpot = [BOARD_SPOT_DATA, SPOT_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      onBoardThenSpot,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      onBoardThenSpot,
+    );
+  });
+
+  it("keeps the board of a spot a @1.11 host sends on a stream with no task", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 11 });
+
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_BOARD] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_BOARD] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      BOARD_SPOT_DATA,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      BOARD_SPOT_DATA,
+    );
   });
 });

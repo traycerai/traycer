@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
+import { useArtifactPageTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import {
   artifactIndexAllSelected,
@@ -107,17 +108,27 @@ export function ArtifactIndexSelectionProvider(props: {
     return { pendingCreates: pending, outstandingCreateCount: outstanding };
   }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
   const writes = useEpicStore((state) => state.indexWrites);
-  const tree = useArtifactIndexTree(
-    session,
-    {
-      sort,
-      expanded,
-      pendingCreates,
-      acknowledgedCreates,
-      writes,
+  const expand = useCallback(
+    (position: EpicIndexPosition) => {
+      const key = expansionKey(position);
+      if (key !== null)
+        useEpicSidebarExpansionStore.getState().expand(tabId, "artifacts", key);
     },
+    [tabId],
+  );
+  const pages = session.pages ?? null;
+  const view = useMemo(
+    () => ({ sort, expanded, pendingCreates, acknowledgedCreates, writes }),
+    [sort, expanded, pendingCreates, acknowledgedCreates, writes],
+  );
+  const streamTree = useArtifactIndexTree(
+    pages === null ? session : null,
+    view,
     TASK_ROOT,
   );
+  const pageTree = useArtifactPageTree(pages, view, tabId, expand);
+  const paged = pages === null ? null : pageTree;
+  const tree = paged?.tree ?? streamTree;
   const owner = useId();
   // A new layout or session replaces the published one with no cleanup in
   // between, so a drag watching the tab's sidebar sees it directly. Only
@@ -229,19 +240,15 @@ export function ArtifactIndexSelectionProvider(props: {
       dropFrom(revision, (state) => withoutDeletedArtifactRoots(state, roots)),
     [dropFrom],
   );
-  const expand = useCallback(
-    (position: EpicIndexPosition) => {
-      const key = expansionKey(position);
-      if (key !== null)
-        useEpicSidebarExpansionStore.getState().expand(tabId, "artifacts", key);
-    },
-    [tabId],
-  );
+  const drawnLayout = useRef(tree.layout);
+  useLayoutEffect(() => {
+    drawnLayout.current = tree.layout;
+  }, [tree.layout]);
   const collapse = useCallback(
     (position: EpicIndexPosition) => {
       const positionKey = epicIndexSelectionPositionKey(position);
       const keys = new Set([expansionKey(position)]);
-      for (const level of tree.layout.levels.values()) {
+      for (const level of drawnLayout.current.levels.values()) {
         if (level.selectionChain.includes(positionKey))
           keys.add(expansionKey(level.level.key.position));
       }
@@ -251,7 +258,7 @@ export function ArtifactIndexSelectionProvider(props: {
       }
       dispatch({ type: "collapse", positionKey });
     },
-    [dispatch, tabId, tree.layout],
+    [dispatch, tabId],
   );
   const collapseAll = useCallback(() => {
     useEpicSidebarExpansionStore
@@ -286,6 +293,7 @@ export function ArtifactIndexSelectionProvider(props: {
       session,
       sort,
       tree,
+      paged,
       state,
       allSelected: artifactIndexAllSelected(state),
       dispatch,
@@ -302,6 +310,7 @@ export function ArtifactIndexSelectionProvider(props: {
       session,
       sort,
       tree,
+      paged,
       state,
       dispatch,
       expand,

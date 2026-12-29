@@ -1,0 +1,88 @@
+---
+title: "Connectors"
+sidebarTitle: "Overview"
+description: "Connect a service to Traycer, choose which messages and events reach a bot, or give a chat tools to use on request."
+---
+
+A connector lets a bot work with another service. For example, you can mention a bot in Slack, have it review each new GitHub pull request, or ask it to look up a page in Notion. Connectors need Traycer 2.0 or later.
+
+| What you want | Where to start |
+| --- | --- |
+| Talk to a bot in another app | Add the service under **Channels**. |
+| Start work when something happens | Choose the event and where to listen under **Triggers**. |
+| Look something up during a chat | Connect the service and check **Tools**. |
+
+First-party connectors can send messages or events to a bot. Some also provide tools. Tool connectors use the Model Context Protocol (MCP) to make tools available in Traycer. Connecting one doesn't start a bot when something changes in that service.
+
+## Connect a Service
+
+<Steps>
+  <Step title="Choose where to connect">
+    Open **Settings › Connectors** in Traycer Desktop. Check that you've selected the personal or team environment where the bot works. If you see a request to ask an admin, have them add the connector there.
+  </Step>
+  <Step title="Choose the service">
+    Under **Add a connector**, search for the service and click its tile. If a browser opens, check the account and workspace before approving access. Return to **Your connectors** to check the result.
+  </Step>
+  <Step title="Choose a bot">
+    If the service offers **Add a bot**, choose the bot you want. You can also open the bot's menu in its Task and choose **Edit bot**. Use **Channels** for conversations or **Triggers** for events.
+  </Step>
+</Steps>
+
+For [Telegram](/connectors/telegram) and [Webhook](/connectors/webhook), you choose a bot during setup. For a tool connector, you can go straight to [using its tools](#use-tools-in-a-chat).
+
+## Choose Who Can Message a Bot
+
+In **Edit bot › Channels**, choose a service. If it isn't listed yet, choose its tile or click **Add**. Check the name to mention and where the bot listens.
+
+Under **Who can message**, choose how the bot should handle people who write to it in this service.
+
+- **Anyone, the bot decides** lets the bot decide whom to help.
+- **Only people you said yes to** tells the bot to ask in Traycer before helping someone whose approval is unknown. Linked team members count as approved unless you or your team change that decision.
+
+Both choices let messages reach the bot. To change a past decision, find the person under **People you answered about** and remove them from the list.
+
+## Set Up a Trigger
+
+In **Edit bot › Triggers**, choose **Ask in chat** and describe the work. For example, “When someone opens a pull request in the website repository, check whether it needs a documentation update.” Review the proposed scope before you allow it.
+
+To set the trigger yourself, click **Add by hand**. Choose a service, select where to listen, pick the events and filters, and click **Save**. Try one matching event and check the bot's chat.
+
+## Read Connector Events in Chat
+
+In **Focused view**, the bot groups connector activity between your messages into a line such as **Sentry · 4 issues**. Click the line to see previews. Click it again to collapse them.
+
+- For activity from one place, click a conversation to read the event and any replies in the chat.
+- If you see cards for several places, click a card to open that place’s conversations beside the chat on desktop.
+
+If there are more conversations than fit in the previews, choose **Show all** to see the full list for that line. Filter by **Answered** or **Not answered**. If a reply failed to reach the service, choose **Not sent** to find it.
+
+## Use Tools in a Chat
+
+In **Settings › Connectors**, open the service's **…** menu. For GitHub, choose **Agents** to control which agents can use the account. For services with **Tools**, turn the connector on if it's **Off**, then choose **Tools** to see what's available on the selected computer. Where the switches are available, you can turn individual tools on or off.
+
+Ask the bot for a specific result and give it enough context to find the right item. For example, “Find the release checklist in Notion and tell me which items are still open.” Available tools depend on the service, account permissions, and coding agent. These connections apply inside Traycer.
+
+## Pause or Disconnect
+
+- In **Edit bot › Triggers**, switch the trigger off to pause it. Switch it back on to resume, or remove it if you're done.
+- To stop one bot, open the service's menu in **Edit bot › Channels**. Use the pause option where available, or remove the bot from that service. Read what will change before you confirm.
+- For Telegram or a webhook, choose **Remove** on the bot's channel or trigger. For other connectors, open the service's menu in **Settings › Connectors** and choose **Disconnect**, or **Remove** for a custom server you want to delete. For a team, check the team name and affected bots before you confirm. Some services also require a separate uninstall.
+
+## Find Your Connector
+
+| Use | Guides |
+| --- | --- |
+| Chat | [Slack](/connectors/slack), [Teams](/connectors/teams), [Discord](/connectors/discord), [Telegram](/connectors/telegram) |
+| Code and issues | [GitHub](/connectors/github), [GitLab](/connectors/gitlab), [Linear](/connectors/linear), [Jira and Confluence](/connectors/jira) |
+| Incidents and alerts | [PagerDuty](/connectors/pagerduty), [Sentry](/connectors/sentry) |
+| Another service | [Send a webhook](/connectors/webhook) or [add a custom MCP connector](/connectors/custom) |
+
+## Tool Connectors
+
+| Category | Guides |
+| --- | --- |
+| Development | [Buildkite](/connectors/buildkite), [Cloudflare](/connectors/cloudflare), [Context7 (library docs)](/connectors/context7), [Expo](/connectors/expo), [Hugging Face](/connectors/hugging-face), [Netlify](/connectors/netlify), [Render](/connectors/render) |
+| Productivity | [Airtable](/connectors/airtable), [Asana](/connectors/asana), [Box](/connectors/box), [Canva](/connectors/canva), [ClickUp](/connectors/clickup), [Granola](/connectors/granola), [monday.com](/connectors/monday), [Notion](/connectors/notion), [Plain](/connectors/plain) |
+| Observability | [Datadog](/connectors/datadog), [Grafana Cloud](/connectors/grafana-cloud), [Honeycomb](/connectors/honeycomb), [Jam](/connectors/jam) |
+| Data | [Amplitude](/connectors/amplitude), [Mixpanel](/connectors/mixpanel), [Neon](/connectors/neon), [PlanetScale](/connectors/planetscale), [PostHog](/connectors/posthog), [Prisma Postgres](/connectors/prisma-postgres), [Statsig](/connectors/statsig), [Supabase](/connectors/supabase) |
+| Business | [HubSpot](/connectors/hubspot), [LaunchDarkly](/connectors/launchdarkly), [PayPal](/connectors/paypal), [Square](/connectors/square), [Stripe](/connectors/stripe), [Webflow](/connectors/webflow), [Zapier](/connectors/zapier) |

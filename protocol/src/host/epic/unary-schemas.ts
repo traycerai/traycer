@@ -3156,9 +3156,19 @@ const canvasPointAnchorSchemaPreNoteId = lazySchema(() =>
  * canvas's layout. `x` and `y` stay the spot that was clicked, which is all a
  * reader without the item, or without this field, has to go by.
  */
-const canvasPointAnchorSchema = lazySchema(() =>
+const canvasPointAnchorSchemaPreBoardSpot = lazySchema(() =>
   canvasPointAnchorSchemaPreNoteId.extend({ noteId: z.string().optional() }),
 );
+/**
+ * A spot on a board: its key under `boards` in the canvas's layout, and the
+ * offset from its top left corner, so that the spot moves with the board. `x`
+ * and `y` stay the spot that was clicked, for a reader without these fields.
+ */
+const boardSpotShape = {
+  board: z.string().optional(),
+  boardX: z.number().finite().optional(),
+  boardY: z.number().finite().optional(),
+};
 /**
  * 1.3 adds `canvas-point`: a spot pinned on a canvas page outside every
  * board, in canvas-space coordinates. 1.2 keeps its frozen anchor union.
@@ -3171,11 +3181,24 @@ const commentAnchorSchemaPreNoteId = lazySchema(() =>
     textAnchorSchema,
   ]),
 );
-/** The anchor a thread stores, with the drawn item a point is on. */
+/** The words on each side of a quote, "" at an end of the page. */
+const besideQuoteShape = {
+  before: z.string().optional(),
+  after: z.string().optional(),
+};
+/**
+ * The anchor a thread stores, with the drawn item or board a point is on. A comment on
+ * no element can name the HTML page it is about as `artboard`. With the words
+ * beside its quote it is marked there, for as long as the page has them once.
+ */
 export const commentAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    z.object({
+      kind: z.literal("artifact"),
+      artboard: z.string().optional(),
+      ...besideQuoteShape,
+    }),
+    canvasPointAnchorSchemaPreBoardSpot.extend(boardSpotShape),
     elementAnchorSchema,
     textAnchorSchema,
   ]),
@@ -3281,13 +3304,14 @@ const createCommentThreadAnchorSchemaPreNoteId = lazySchema(() =>
   ]),
 );
 /**
- * The anchor a create sends: {@link commentAnchorSchema} plus `insert`.
+ * The anchor a create sends: {@link commentAnchorSchema} plus `insert`, and
+ * without the places that only a comment from the shared page has.
  * `insert` is an instruction for the call, never part of the stored anchor.
  */
 export const createCommentThreadAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    canvasPointAnchorSchemaPreBoardSpot,
     insertableElementAnchorSchema,
     insertableTextAnchorSchema,
   ]),
@@ -3549,8 +3573,16 @@ const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreBesideQuote = lazySchema(() =>
   commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+const commentThreadDataSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadDataSchemaPreBesideQuote.extend(besideQuoteShape),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreBoardSpot.extend(boardSpotShape),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3570,6 +3602,16 @@ export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
 export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreNoteId,
+  }),
+);
+export const commentThreadWireSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBesideQuote,
+  }),
+);
+export const commentThreadWireSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBoardSpot,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3611,6 +3653,18 @@ export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBoardSpot = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBoardSpot),
+  }),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),

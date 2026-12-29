@@ -1,6 +1,6 @@
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 
-/** Whether a host negotiated the complete deleted-artifact recovery surface. */
+/** Whether the task’s serving peer negotiated the complete deleted-artifact recovery surface. */
 export function useDeletedArtifactsAvailable(hostId: string | null): boolean {
   const list = useHostMethodSchemaVersion(hostId, "epic.deletedArtifacts.list");
   const revive = useHostMethodSchemaVersion(

@@ -43,7 +43,7 @@ import {
   artifactObjectRefSchema,
 } from "@traycer/protocol/persistence/epic/artifacts";
 import {
-  EPIC_INDEX_PIN_FRAME_TARGET_BYTES,
+  EPIC_INDEX_QUESTION_TARGET_BYTES,
   epicIndexAncestorSchema,
   epicIndexArtifactSchema,
   epicIndexLocalObjectRefSchema,
@@ -51,7 +51,7 @@ import {
   type EpicIndexPosition,
   refineAncestorChainSpellsPaths,
   refineStrictlyAscending,
-} from "@traycer/protocol/host/epic/index-subscribe";
+} from "@traycer/protocol/host/epic/index-shapes";
 
 /** Paths one `epic.index.resolvePaths` request may name. */
 export const EPIC_INDEX_MAX_PATHS_PER_REQUEST = 200;
@@ -397,10 +397,10 @@ export type EpicIndexSearchTitlesResponse = z.infer<
 
 /** Positions one selection may name: the request bound over the shortest position, `{"kind":"root"}` and a separator. */
 export const EPIC_INDEX_MAX_SELECTION_POSITIONS =
-  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 16;
+  EPIC_INDEX_QUESTION_TARGET_BYTES / 16;
 /** Ids one of a selection's two pick lists may name: the request bound over the shortest id, `"x"` and a separator. */
 export const EPIC_INDEX_MAX_SELECTION_PICKS =
-  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 4;
+  EPIC_INDEX_QUESTION_TARGET_BYTES / 4;
 
 /**
  * Where a position sorts in a selection, so one set of positions has one
@@ -482,7 +482,7 @@ const epicIndexSelectionPositionSchema = lazySchema(() => {
  * `exclude` are each in ascending id order (`index-order.ts`'s id tie, by
  * UTF-16 code unit) with no repeats, and the two share no id. A whole request
  * that carries a selection encodes to at most
- * {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES} as UTF-8 JSON. Each list's cap is that bound over
+ * {@link EPIC_INDEX_QUESTION_TARGET_BYTES} as UTF-8 JSON. Each list's cap is that bound over
  * its shortest item, so the byte bound binds first.
  */
 export const epicIndexSelectionSchema = lazySchema(() =>
@@ -529,8 +529,8 @@ export function refineEncodedWithinFrameTarget(
   }
   if (
     encoded !== undefined &&
-    encoded.length <= EPIC_INDEX_PIN_FRAME_TARGET_BYTES &&
-    utf8.encode(encoded).length <= EPIC_INDEX_PIN_FRAME_TARGET_BYTES
+    encoded.length <= EPIC_INDEX_QUESTION_TARGET_BYTES &&
+    utf8.encode(encoded).length <= EPIC_INDEX_QUESTION_TARGET_BYTES
   ) {
     return;
   }
@@ -555,7 +555,7 @@ function withEncodedFrameTarget<Schema extends z.ZodType>(schema: Schema) {
  * of subtrees reach the byte bound before they reach the entry cap.
  */
 export const EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES =
-  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 32;
+  EPIC_INDEX_QUESTION_TARGET_BYTES / 32;
 
 /**
  * `cursor` is `null` for the first page, then the previous page's
@@ -739,7 +739,7 @@ function refineSummaryPage(
  *   from one page's subtree into a later page's is counted on both, and the
  *   earlier subtree's checked delete answers `changed`. An unchecked
  *   delete applies to the subtree the writer finds under that id.
- * - encodes, whole, to at most {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES}, and
+ * - encodes, whole, to at most {@link EPIC_INDEX_QUESTION_TARGET_BYTES}, and
  *   may be underfilled (the serving computer bounds a page's work too) or
  *   empty with a non-null cursor (a run of nested rows): the cursor records
  *   the last id walked, not the last one returned.

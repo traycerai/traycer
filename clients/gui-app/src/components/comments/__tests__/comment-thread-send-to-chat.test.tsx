@@ -196,9 +196,16 @@ describe("a comment thread's Send to", () => {
     expect(quoted).not.toContain(".md");
   });
 
-  // Without the item's key the bot could not tell which item of the canvas
-  // the discussion is about.
-  it("names the drawn item a discussion is on", async () => {
+  // Without the item's key or the board's path the bot could not tell which
+  // item or board of the canvas the discussion is about.
+  it.each([
+    { what: "drawn item", key: { noteId: "note-7" }, named: "note-7" },
+    {
+      what: "board",
+      key: { board: "boards/home.html" },
+      named: "boards/home.html",
+    },
+  ])("names the $what a discussion is on", async ({ key, named }) => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
     const onItem = thread("thread-1", "rectangle");
     renderSendTo(
@@ -211,7 +218,7 @@ describe("a comment thread's Send to", () => {
             ...onItem.data,
             anchorKind: "canvas-point",
             page: "page-1",
-            noteId: "note-7",
+            ...key,
           },
         },
       ],
@@ -223,7 +230,7 @@ describe("a comment thread's Send to", () => {
     );
 
     expect(draftOf("bot-first")).toContain(
-      "Comments on page-1 · note-7 · rectangle",
+      `Comments on page-1 · ${named} · rectangle`,
     );
   });
 
