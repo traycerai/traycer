@@ -1,4 +1,4 @@
-import { seatedLiveReplies, type FocusedTurn } from "./focused-replies";
+import { remainingLiveBlocks, type FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
@@ -13417,11 +13417,12 @@ function buildChatSessionStore(
       messages: readonly OpenMessage[],
     ): Partial<ChatSessionState> => {
       const live = get().liveAssistantMessage;
-      return window.outsideView === "focused" &&
-        live &&
-        seatedLiveReplies(live, messages)
-        ? { liveAssistantMessage: null }
-        : {};
+      if (window.outsideView !== "focused" || !live) return {};
+      const blocks = remainingLiveBlocks(live, messages);
+      if (blocks === live.blocks) return {};
+      return {
+        liveAssistantMessage: blocks.length ? { ...live, blocks } : null,
+      };
     };
 
     /** An indexed repair may replace a live copy under its own current write mark. */
@@ -15060,16 +15061,6 @@ function buildChatSessionStore(
       set({ messages, events, transcriptRowContext, transcriptWindow });
     };
 
-    // Idle state alone does not retract a reply. A settled snapshot can.
-    const snapshotOwnsTurn = (
-      state: ChatSessionState,
-      snapshot: ChatWindowedSnapshotFrame["snapshot"],
-      view: TranscriptWindow["outsideView"],
-    ) =>
-      isReplacementSnapshot(state, snapshot) ||
-      (view === "focused" &&
-        turnSettledFromStatus(snapshot.turnInProgress, snapshot.runStatus));
-
     const seatWindowedSnapshot = (
       before: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
@@ -15098,7 +15089,7 @@ function buildChatSessionStore(
           interviewAuthority: evidence?.authority,
           focusedTurn: focusedTurn(view, turn),
         },
-        snapshotOwnsTurn(state, snapshot, view)
+        isReplacementSnapshot(state, snapshot)
           ? turn
           : (state.activeTurn?.turnId ?? null),
         imageWitnesses,

@@ -30,19 +30,22 @@ function unfinished(block: Block): boolean {
 }
 
 // A range can be withheld or evicted. Check the records actually published.
-export function seatedLiveReplies(
+export function remainingLiveBlocks(
   live: { readonly blocks: readonly Block[]; readonly turnId: string },
   messages: readonly OpenMessage[],
-): boolean {
+): readonly Block[] {
   const missing = new Set(live.blocks.filter(delivered).map((b) => b.blockId));
-  if (!missing.size) return false;
+  if (!missing.size) return live.blocks;
   for (const m of messages) {
     if (m.role !== "assistant" || m.turnId !== live.turnId) continue;
     for (const block of m.blocks)
       if (!unfinished(block)) missing.delete(block.blockId);
-    if (!missing.size) return true;
+    if (!missing.size) break;
   }
-  return false;
+  const remaining = live.blocks.filter(
+    (b) => !delivered(b) || missing.has(b.blockId),
+  );
+  return remaining.length === live.blocks.length ? live.blocks : remaining;
 }
 
 interface Body {
@@ -95,35 +98,46 @@ export function carryFocusedReplies(
     if (body)
       for (const block of m.blocks) owners.set(block.blockId, { body, block });
   }
+  // A range can leave unfinished work in the live copy. Replaying a
+  // shared prefix would flush a missing reply ahead of its predecessor.
+  const ordered = new Map<
+    string,
+    { block: Block; original: Body | undefined }
+  >();
+  function collect(blocks: readonly Block[], original: Body | undefined) {
+    for (const block of blocks) {
+      const prior = ordered.get(block.blockId);
+      if (!prior || (unfinished(prior.block) && delivered(block)))
+        ordered.set(block.blockId, { block, original });
+    }
+  }
+  for (const m of held) collect(m.blocks, bodies.get(m.messageId));
+  collect(turn.live, bodies.get(records[records.length - 1].messageId));
+
   // A missing run follows its nearest known predecessor into that record.
   // Flush it before the next shared block, or after any missed progress at the end.
   let predecessor: Body | undefined;
-  function visit(blocks: readonly Block[], original: Body | undefined) {
-    for (const block of blocks) {
-      const wire = owners.get(block.blockId);
-      if (wire) predecessor = wire.body;
-      const target = predecessor ?? original;
-      if (!target) continue;
-      const existing = target.byId.get(block.blockId);
-      if (existing && target.pending.length) {
-        target.edits.set(existing, [...target.pending, existing]);
-        target.pending = [];
-      }
-      if (!delivered(block)) continue;
-      if (original && original !== target) original.edits.set(block, []);
-      if (!existing)
-        target.pending.push(
-          wire && !unfinished(wire.block) ? wire.block : block,
-        );
-      else if (unfinished(existing)) {
-        const group = target.edits.get(existing) ?? [existing];
-        group[group.length - 1] = block;
-        target.edits.set(existing, group);
-      }
+  function place(block: Block, original: Body | undefined) {
+    const wire = owners.get(block.blockId);
+    if (wire) predecessor = wire.body;
+    const target = predecessor ?? original;
+    if (!target) return;
+    const existing = target.byId.get(block.blockId);
+    if (existing && target.pending.length) {
+      target.edits.set(existing, [...target.pending, existing]);
+      target.pending = [];
+    }
+    if (!delivered(block)) return;
+    if (original && original !== target) original.edits.set(block, []);
+    if (!existing)
+      target.pending.push(wire && !unfinished(wire.block) ? wire.block : block);
+    else if (unfinished(existing)) {
+      const group = target.edits.get(existing) ?? [existing];
+      group[group.length - 1] = block;
+      target.edits.set(existing, group);
     }
   }
-  for (const m of held) visit(m.blocks, bodies.get(m.messageId));
-  visit(turn.live, bodies.get(records[records.length - 1].messageId));
+  for (const { block, original } of ordered.values()) place(block, original);
   if (![...bodies.values()].some((b) => b.edits.size || b.pending.length))
     return selected;
   return selected.map((m) => {

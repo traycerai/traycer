@@ -9,7 +9,15 @@ import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { act, cleanup, renderHook, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   COURIER_PERSON_RECIPIENT,
   botGreetingMessageId,
@@ -1261,8 +1269,21 @@ function rowTop(text: string) {
   return Number.parseFloat(node.style.top);
 }
 
+function reply(blockId: string, message: string, timestamp: number) {
+  const tool = runningReply().blocks[0];
+  if (tool.type !== "tool_call") throw new Error("Expected a send");
+  return {
+    ...tool,
+    blockId,
+    timestamp,
+    startedAt: timestamp,
+    endedAt: timestamp,
+    agentMessageSend: { ...SEND, message },
+  };
+}
 function runningBot() {
   const opened = openStore(CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+  onTestFinished(() => opened.handle.dispose());
   const callbacks = opened.callbacks();
   const get = opened.handle.store.getState;
   const address = {
@@ -1270,31 +1291,39 @@ function runningBot() {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
   } as const;
-  function publish(
-    rowCount: number,
-    indexRevision: number | null,
-    tail: Message[],
-    settlement: "idle" | "running",
-  ) {
-    const activeTurn = settlement === "idle" ? null : get().activeTurn;
-    const frame = snapshot({
-      rowCount,
-      tailFromOrdinal: rowCount - tail.length,
-      tail,
+  function publish(count: number, rev: number | null, messages: Message[]) {
+    const activeTurn = get().activeTurn;
+    const projected = projectTranscriptRows({
+      chatId: CHAT_ID,
+      messages,
+      events: [],
+      activeTurnId: activeTurn?.turnId ?? null,
+    });
+    const { rowIds } = sliceTranscriptTail(
+      projected,
+      buildTranscriptRecordLookup(messages, []),
+      TRANSCRIPT_TAIL_MAX_BYTES,
+      null,
+    );
+    const f = snapshot({
+      rowCount: count,
+      tailFromOrdinal: count - rowIds.length,
+      tail: messages,
     });
     callbacks.onWindowedSnapshot({
-      ...frame,
+      ...f,
       snapshot: {
-        ...frame.snapshot,
-        focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
-        indexRevision,
+        ...f.snapshot,
         activeTurn,
         runStatus: activeTurn ? "running" : "idle",
+        indexRevision: rev,
+        focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+        tail: { ...f.snapshot.tail, rowIds: [...rowIds] },
       },
     });
   }
   callbacks.onConnectionStatus("open", null, null, null);
-  publish(1, null, [person("p-1", 2)], "idle");
+  publish(1, null, [person("p-1", 2)]);
   callbacks.onSkeletonChunk(skeletonChunk([personEntry("p-1", 2, {})]));
   startSilentTurn(callbacks, "t");
   const queueNext = () =>
@@ -1338,6 +1367,30 @@ function runningBot() {
   const delta = (
     event: Parameters<ChatStreamCallbacks["onBlockDelta"]>[0]["event"],
   ) => callbacks.onBlockDelta({ ...address, kind: "blockDelta", event });
+  const complete = (blockId: string, message: string, timestamp: number) =>
+    delta({
+      type: "tool_call.completed",
+      timestamp,
+      blockId,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend: { ...SEND, message },
+      imageResults: [],
+    });
+  const accept = (message: Extract<Message, { role: "user" }>) =>
+    callbacks.onMessageAccepted({
+      ...address,
+      kind: "messageAccepted",
+      message,
+    });
+  const idle = () =>
+    callbacks.onTurnStateChanged({
+      ...address,
+      kind: "turnStateChanged",
+      runStatus: "idle",
+      activeTurn: null,
+      turnInProgress: false,
+      sendWouldQueue: false,
+    });
   async function shown() {
     await refresh();
     expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
@@ -1354,12 +1407,7 @@ function runningBot() {
       timestamp: 10,
       input: fields.agentMessageSend,
     });
-    delta({
-      ...fields,
-      type: "tool_call.completed",
-      timestamp: 11,
-      imageResults: [],
-    });
+    complete(blockId, message, 11);
   }
   async function send() {
     streamReply("send-t", SEND.message);
@@ -1370,41 +1418,13 @@ function runningBot() {
     if (!last) throw new Error("Expected a range request");
     return last;
   }
-  function tail(count: number, rev: number, messages: Message[]) {
-    const projected = projectTranscriptRows({
-      chatId: CHAT_ID,
-      messages,
-      events: [],
-      activeTurnId: "t",
-    });
-    const { rowIds } = sliceTranscriptTail(
-      projected,
-      buildTranscriptRecordLookup(messages, []),
-      TRANSCRIPT_TAIL_MAX_BYTES,
-      null,
-    );
-    const f = snapshot({
-      rowCount: count,
-      tailFromOrdinal: count - rowIds.length,
-      tail: messages,
-    });
-    callbacks.onWindowedSnapshot({
-      ...f,
-      snapshot: {
-        ...f.snapshot,
-        activeTurn: get().activeTurn,
-        runStatus: "running",
-        indexRevision: rev,
-        focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
-        tail: { ...f.snapshot.tail, rowIds: [...rowIds] },
-      },
-    });
-  }
   return {
     opened,
+    accept,
+    idle,
+    complete,
     get,
     publish,
-    tail,
     queueNext,
     index,
     delta,
@@ -1417,788 +1437,618 @@ function runningBot() {
 }
 
 describe("a delivered reply during a running Focused turn", () => {
-  // Reduced C6 replay. Preserve block event order, counters, UUID ownership and the two steer boundaries.
+  // Reduced C6. Keep its UUIDs, counters and two steer boundaries.
+  const one = "103ec2d7-5f72-4e73-be33-1e522fca802b";
+  const two = "1ef9f46d-6486-4023-a935-d0964111cfc6";
+  const three = "7a0577aa-3573-4363-b24c-2c1e793ab289";
+  const id = "traycer_reply:goes_on:9ffd776a-8c11-4eb4-9a21-2fa472a39c7c";
+  const slice = (part: number, at: number) => ({
+    ...turnEntry("t:part:" + part, at, "d" + part),
+    focusedClass: "pending" as const,
+  });
+  const steer = (user: Extract<Message, { role: "user" }>) =>
+    personEntry(user.messageId, user.timestamp, { focusedClass: "drawn" });
+  const read = { toolName: "Read", agentMessageSend: null };
+  const post = {
+    type: "text" as const,
+    blockId: "post",
+    timestamp: 14,
+    text: "thinking",
+    providerNotice: null,
+    status: "streaming" as const,
+  };
+
+  async function steeredTurn() {
+    const bot = runningBot();
+    const { get, index, publish, refresh, delta, accept, complete } = bot;
+    const head = {
+      ...runningReply(),
+      messageId: "e1637d83-8cbc-4754-9365-ac82aef44f69",
+      blocksVersion: 67,
+      startedAt: 6,
+      timestamp: 6,
+      blocks: [reply("a", "Update 12", 6)],
+    };
+    const mid = {
+      ...head,
+      messageId: "b06289b0-3252-4666-ad37-95e49e03d036",
+      blocksVersion: 48,
+      startedAt: 7,
+      timestamp: 8,
+      blocks: [steerBlock(one, 7), reply("b", "Update 21", 8)],
+    };
+    const u1 = person(one, 7);
+    const u2 = person(two, 13);
+    const held = () => {
+      const row = messageSchema.parse(
+        get().messages.find((m) => m.messageId === mid.messageId),
+      );
+      if (row.role !== "assistant") throw new Error("Expected an assistant");
+      return row;
+    };
+    index(4, 1, [
+      { type: "appended", entries: [slice(0, 6), steer(u1), slice(1, 7)] },
+    ]);
+    publish(4, 1, [head, mid, u1]);
+    await refresh();
+    index(4, 2, [
+      {
+        type: "updated",
+        entries: [{ ordinal: 3, entry: { ...slice(1, 7), bodyDigest: "new" } }],
+      },
+    ]);
+    const tool = { ...read, blockId: "call_bench_188_0" };
+    delta({
+      type: "text.delta",
+      blockId: "pre",
+      timestamp: 9,
+      delta: "thinking",
+    });
+    delta({ ...tool, type: "tool_call.started", timestamp: 10, input: {} });
+    delta({ type: "text.completed", blockId: "pre", timestamp: 11 });
+    delta({
+      ...tool,
+      type: "tool_call.completed",
+      timestamp: 12,
+      imageResults: [],
+    });
+    const frozen = held();
+    expect(frozen.blocksVersion).toBe(52);
+    accept(u2);
+    delta({
+      type: "text.delta",
+      blockId: "post",
+      timestamp: 14,
+      delta: "thinking",
+    });
+    complete(id, "Update 23", 15);
+    expect(held().blocksVersion).toBe(54);
+    const last = {
+      ...head,
+      messageId: "5c471a09-c24d-43b6-9d89-c645bf97635f",
+      blocksVersion: 3,
+      startedAt: 13,
+      timestamp: 15,
+      blocks: [steerBlock(two, 13), post, reply(id, "Update 23", 15)],
+    };
+    const entries = [steer(u2), slice(2, 13)];
+    return { ...bot, head, u1, u2, last, frozen, held, entries };
+  }
+
   it.each([
     "newer predecessor",
-    "confirmed",
-    "following reply",
-    "missing",
-    "started",
-    "newer text",
-    "finished Read",
-  ])(
-    "preserves the steered turn when a snapshot trails its deltas (%s)",
-    async (mode) => {
-      const { opened, get, index, refresh, delta, tail, queueNext } =
-        runningBot();
-      const c = opened.callbacks();
-      const one = "103ec2d7-5f72-4e73-be33-1e522fca802b";
-      const two = "1ef9f46d-6486-4023-a935-d0964111cfc6";
-      const id = "traycer_reply:goes_on:9ffd776a-8c11-4eb4-9a21-2fa472a39c7c";
-      const r = sendTurn("t", 6);
-      if (r.role !== "assistant" || r.blocks[0].type !== "tool_call")
-        throw new Error("Expected a send");
-      const tool = r.blocks[0];
-      const reply = (blockId: string, message: string, timestamp: number) => ({
-        ...tool,
-        blockId,
-        timestamp,
-        startedAt: timestamp,
-        endedAt: timestamp,
-        agentMessageSend: { ...SEND, message },
+    "two new slices",
+    "last slice silent",
+    "pending removed",
+    "turn goes idle",
+  ])("shows the new slices while the index is short (%s)", async (mode) => {
+    const bot = await steeredTurn();
+    const { head, u1, u2, last, frozen, entries } = bot;
+    const several = mode === "two new slices" || mode === "last slice silent";
+    const missed = {
+      ...runningPrefix().blocks[0],
+      blockId: "missed",
+      timestamp: 12,
+    };
+    const prior =
+      mode === "newer predecessor"
+        ? {
+            ...frozen,
+            blocksVersion: 55,
+            blocks: [...frozen.blocks, missed],
+          }
+        : frozen;
+    const records: Message[] = [head, prior, last];
+    const users = [u1, u2];
+    if (several) {
+      const u3 = person(three, 16);
+      bot.accept(u3);
+      if (mode === "two new slices") bot.complete("next", "Update 24", 17);
+      users.push(u3);
+      entries.push(steer(u3), slice(3, 16));
+      const extra =
+        mode === "two new slices"
+          ? reply("next", "Update 24", 17)
+          : { ...post, blockId: "quiet", timestamp: 17 };
+      records.push({
+        ...last,
+        messageId: "761aa67f-18a5-4161-99f3-e9044d8459e0",
+        startedAt: 16,
+        timestamp: 17,
+        blocksVersion: 2,
+        blocks: [steerBlock(three, 16), extra],
       });
-      const head = {
-        ...r,
-        messageId: "e1637d83-8cbc-4754-9365-ac82aef44f69",
-        blocksVersion: 67,
-        blocks: [reply("a", "Update 12", 6)],
-      };
-      const mid = {
-        ...r,
-        messageId: "b06289b0-3252-4666-ad37-95e49e03d036",
-        blocksVersion: 48,
-        blocks: [steerBlock(one, 7), reply("b", "Update 21", 8)],
-      };
-      const u1 = person(one, 7),
-        u2 = person(two, 13);
-      const rows = [
-        "assistant:t:part:0",
-        one,
-        "assistant:t:part:1",
-        two,
-        "assistant:t:part:2",
-      ];
-      const entry = (i: number) =>
-        i % 2 === 0
-          ? {
-              ...turnEntry("t:part:" + i / 2, [6, 7, 13][i / 2], "d" + i),
-              focusedClass: "pending" as const,
-            }
-          : personEntry(rows[i], i === 1 ? 7 : 13, { focusedClass: "drawn" });
-      const heldMid = () =>
-        get().messages.find((m) => m.messageId === mid.messageId);
-      try {
-        index(4, 1, [
-          { type: "appended", entries: [entry(0), entry(1), entry(2)] },
-        ]);
-        tail(4, 1, [head, mid, u1]);
-        await refresh();
-        index(4, 2, [
-          {
-            type: "updated",
-            entries: [
-              { ordinal: 3, entry: { ...entry(2), bodyDigest: "new" } },
-            ],
-          },
-        ]);
-        expect(heldMid()).toMatchObject({ blocksVersion: 48 });
-        delta({
-          type: "text.delta",
-          blockId: "pre",
-          timestamp: 9,
-          delta: "thinking",
-        });
-        delta({
-          type: "tool_call.started",
-          blockId: "call_bench_188_0",
-          toolName: "Read",
-          timestamp: 10,
-          agentMessageSend: null,
-          input: {},
-        });
-        delta({ type: "text.completed", blockId: "pre", timestamp: 11 });
-        delta({
-          type: "tool_call.completed",
-          blockId: "call_bench_188_0",
-          toolName: "Read",
-          timestamp: 12,
-          agentMessageSend: null,
-          imageResults: [],
-        });
-        const frozen = messageSchema.parse(heldMid());
-        expect(frozen).toMatchObject({ blocksVersion: 52 });
-        if (frozen.role !== "assistant") throw new Error("Expected a send");
-        c.onMessageAccepted({
-          kind: "messageAccepted",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          message: u2,
-        });
-        delta({
-          type: "text.delta",
-          blockId: "post",
-          timestamp: 14,
-          delta: "thinking",
-        });
-        delta({
-          type: "tool_call.completed",
-          blockId: id,
-          toolName: tool.toolName,
-          timestamp: 15,
-          imageResults: [],
-          agentMessageSend: { ...SEND, message: "Update 23" },
-        });
-        expect(heldMid()).toMatchObject({ blocksVersion: 54 });
-        const last = {
-          ...r,
-          messageId: "5c471a09-c24d-43b6-9d89-c645bf97635f",
-          blocksVersion: 3,
-          startedAt: 13,
-          timestamp: 15,
-          blocks: [
-            steerBlock(two, 13),
-            {
-              type: "text" as const,
-              blockId: "post",
-              timestamp: 14,
-              text: "thinking",
-              providerNotice: null,
-              status: "streaming" as const,
-            },
-            reply(id, "Update 23", 15),
-          ],
-        };
-        const next = reply("next", "Update 24", 16);
-        const third = reply("third", "Update 25", 17);
-        function trailingSnapshot(): Message {
-          let partial: Message = last;
-          if (mode === "following reply") {
-            for (const extra of [next, third])
-              delta({
-                type: "tool_call.completed",
-                blockId: extra.blockId,
-                toolName: tool.toolName,
-                timestamp: extra.timestamp,
-                imageResults: [],
-                agentMessageSend: extra.agentMessageSend,
-              });
-          } else if (mode === "missing" || mode === "started") {
-            const started = {
-              ...reply(id, "Update 23", 15),
-              status: "streaming" as const,
-              endedAt: null,
-            };
-            partial = {
-              ...last,
-              blocksVersion: mode === "started" ? 3 : 2,
-              blocks: [
-                ...last.blocks.slice(0, 2),
-                ...(mode === "started" ? [started] : []),
-              ],
-            };
-          } else if (mode === "finished Read") {
-            const fields = {
-              blockId: "read",
-              toolName: "Read",
-              agentMessageSend: null,
-            };
-            delta({
-              ...fields,
-              type: "tool_call.started",
-              timestamp: 16,
-              input: {},
-            });
-            const current = messageSchema.parse(heldMid());
-            if (current.role !== "assistant")
-              throw new Error("Expected a Read");
-            partial = {
-              ...last,
-              blocksVersion: 4,
-              blocks: [
-                ...last.blocks,
-                ...current.blocks.filter((b) => b.blockId === "read"),
-              ],
-            };
-            delta({
-              ...fields,
-              type: "tool_call.completed",
-              timestamp: 17,
-              imageResults: [],
-            });
-          } else if (mode === "newer text") {
-            delta({
-              type: "text.delta",
-              blockId: "post",
-              timestamp: 16,
-              delta: " again",
-            });
-          }
-          return partial;
-        }
-        const partial = trailingSnapshot();
-        const before = heldMid();
-        if (mode === "newer text" || mode === "finished Read") {
-          tail(6, 2, [head, frozen, partial, u1, u2]);
-          index(6, 3, [{ type: "appended", entries: [entry(3), entry(4)] }]);
-          await refresh();
-          const old = heldMid();
-          if (old?.role !== "assistant")
-            throw new Error("Expected an assistant");
-          expect(old.blocks).toContainEqual(
-            expect.objectContaining(
-              mode === "finished Read"
-                ? { blockId: "read", status: "completed" }
-                : { blockId: "post", text: "thinking again" },
-            ),
-          );
-          return;
-        }
-        const prior =
-          mode === "newer predecessor"
-            ? {
-                ...frozen,
-                blocksVersion: 55,
-                blocks: [
-                  ...frozen.blocks,
-                  {
-                    ...runningPrefix().blocks[0],
-                    blockId: "missed",
-                    timestamp: 12,
-                  },
-                ],
-              }
-            : frozen;
-        async function visible() {
-          await refresh();
-          expect(screen.queryAllByText("Update 23")).toHaveLength(1);
-          if (mode === "following reply") {
-            expect(rowTop("Update 23")).toBeLessThan(rowTop("Update 24"));
-            expect(rowTop("Update 24")).toBeLessThan(rowTop("Update 25"));
-          }
-        }
-        // A pending send ends the saved screen. The new slice comes before it.
-        queueNext();
-        await visible();
-        expect(screen.getByText("Next")).toBeDefined();
-        tail(6, 2, [head, prior, partial, u1, u2]);
-        expect(get().transcriptWindow.skeletonComplete).toBe(false);
-        await visible();
-        expect(rowTop(two)).toBeLessThan(rowTop("Update 23"));
-        expect(rowTop("Update 23")).toBeLessThan(rowTop("Next"));
-        index(6, 3, [{ type: "appended", entries: [entry(3), entry(4)] }]);
-        await visible();
-        if (mode === "newer predecessor") {
-          expect(heldMid()).toEqual(prior);
-          return;
-        }
-        const old = heldMid();
-        if (old?.role !== "assistant" || before?.role !== "assistant")
-          throw new Error("Expected an assistant");
-        expect(rowTop(two)).toBeLessThan(rowTop("Update 23"));
-        expect(old.blocksVersion).toBe(before.blocksVersion);
-        expect(old.blocks).toEqual(
-          before.blocks.filter(
-            (b) =>
-              b.blockId !== id &&
-              b.blockId !== next.blockId &&
-              b.blockId !== third.blockId,
-          ),
-        );
-        const now =
-          mode === "following reply"
-            ? {
-                ...last,
-                blocksVersion: 5,
-                timestamp: 17,
-                blocks: [...last.blocks, next, third],
-              }
-            : last;
-        tail(6, 3, [head, frozen, now, u1, u2]);
-        await visible();
-        delta({
-          type: "tool_call.completed",
-          blockId: id,
-          toolName: tool.toolName,
-          timestamp: 15,
-          imageResults: [],
-          agentMessageSend: { ...SEND, message: "Update 23" },
-        });
-        await visible();
-        expect(rowTop(two)).toBeLessThan(rowTop("Update 23"));
-      } finally {
-        opened.handle.dispose();
+    }
+    bot.queueNext();
+    await bot.refresh();
+    expect(rowTop("Update 23")).toBeLessThan(rowTop("Next"));
+    const count = 4 + entries.length;
+    bot.publish(count, 2, [...records, ...users]);
+    async function check() {
+      await bot.refresh();
+      expect(rowTop(two)).toBeLessThan(rowTop("Update 23"));
+      if (several) expect(rowTop("Update 23")).toBeLessThan(rowTop(three));
+      if (mode === "two new slices")
+        expect(rowTop(three)).toBeLessThan(rowTop("Update 24"));
+      if (bot.opened.pending.length) {
+        const lastReply = mode === "two new slices" ? "Update 24" : "Update 23";
+        expect(rowTop(lastReply)).toBeLessThan(rowTop("Next"));
       }
-    },
-  );
-  it("hands a live reply to a new slice before the index catches up with a pending send", async () => {
-    const { opened, get, send, refresh, index, tail, queueNext } = runningBot();
-    const c = opened.callbacks();
-    try {
-      const u = person("steer", 7);
-      c.onMessageAccepted({
-        kind: "messageAccepted",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        message: u,
-      });
-      queueNext();
-      await send();
-      expect(get().liveAssistantMessage).not.toBeNull();
-      expect(screen.getByText("Next")).toBeDefined();
-      const reply = runningReply();
-      const messages = [
-        runningPrefix(),
-        {
-          ...reply,
-          messageId: "last",
-          blocks: [steerBlock("steer", 7), ...reply.blocks],
-        },
-        u,
-      ];
-      tail(4, 0, messages);
-      await refresh();
-      expect(get().liveAssistantMessage).toBeNull();
-      expect(get().transcriptWindow.skeletonComplete).toBe(false);
-      expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
-      index(4, 1, [
-        {
-          type: "appended",
-          entries: [
-            turnEntry("t:part:0", 5, "d0"),
-            personEntry("steer", 7, { focusedClass: "drawn" }),
-            turnEntry("t:part:1", 7, "d2"),
-          ],
-        },
-      ]);
-      await refresh();
-      expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
-    } finally {
-      opened.handle.dispose();
     }
-  });
-  it("keeps both replies in order when the first completion repeats after a short range", async () => {
-    const { opened, delta, index, send, shown, refresh, request, streamReply } =
-      runningBot();
-    try {
-      const entry = {
-        ...turnEntry("t", 5, "d"),
-        focusedClass: "drawn" as const,
-      };
-      index(2, 1, [{ type: "appended", entries: [entry] }]);
-      await refresh();
-      await send();
-      streamReply("send-second", "Second reply.");
-      await shown();
-      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
-      answer(opened, request(), [entry.rowId], [runningReply()]);
-      await shown();
-      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
-      const order = () =>
-        screen
-          .queryAllByText(
-            (text) => text === SEND.message || text === "Second reply.",
-          )
-          .map((p) => p.textContent);
-      const original = order();
-      expect(original).toEqual([SEND.message, "Second reply."]);
-      delta({
-        type: "tool_call.completed",
-        timestamp: 11,
-        blockId: "send-t",
-        toolName: "mcp__traycer_a2a__traycer_send_message",
-        agentMessageSend: SEND,
-        imageResults: [],
+    await check();
+    if (mode === "pending removed") {
+      bot.opened.pending.length = 0;
+      bot.delta({
+        type: "text.delta",
+        blockId: "post",
+        timestamp: 18,
+        delta: ".",
       });
-      await shown();
-      expect(order()).toEqual(original);
-    } finally {
-      opened.handle.dispose();
+      await check();
     }
+    if (mode === "turn goes idle") {
+      bot.idle();
+      await check();
+    }
+    expect(bot.get().transcriptWindow.skeletonComplete).toBe(false);
+    bot.index(count, 3, [{ type: "appended", entries }]);
+    await check();
   });
 
-  it.each(["range", "inline snapshot", "idle"])(
-    "keeps one live reply through the handoff until confirmation or settlement (%s)",
-    async (source) => {
-      const {
-        opened,
-        get,
-        publish,
-        index,
-        delta,
-        send,
-        shown,
-        refresh,
-        request,
-      } = runningBot();
-      try {
-        const entry = {
-          ...turnEntry("t", 5, "d"),
-          focusedClass: "pending" as const,
-        };
-        const name = () =>
-          index(2, 1, [{ type: "appended", entries: [entry] }]);
-        const before = runningPrefix();
-        if (source === "range") {
-          name();
-          await refresh();
+  it.each(["confirmed", "following reply", "missing", "started"])(
+    "places each delivered reply once after its steer (%s)",
+    async (mode) => {
+      const bot = await steeredTurn();
+      const { head, u1, u2, last, frozen, entries, held } = bot;
+      const next = reply("next", "Update 24", 16),
+        third = reply("third", "Update 25", 17);
+      if (mode === "following reply") {
+        bot.complete("next", "Update 24", 16);
+        bot.complete("third", "Update 25", 17);
+      }
+      const started = {
+        ...reply(id, "Update 23", 15),
+        status: "streaming" as const,
+        endedAt: null,
+      };
+      const partial =
+        mode === "missing" || mode === "started"
+          ? {
+              ...last,
+              blocksVersion: mode === "missing" ? 2 : 3,
+              blocks: [
+                steerBlock(two, 13),
+                post,
+                ...(mode === "started" ? [started] : []),
+              ],
+            }
+          : last;
+      const before = held();
+      await bot.refresh();
+      expect(screen.queryAllByText("Update 23")).toHaveLength(1);
+      async function check() {
+        await bot.refresh();
+        expect(rowTop(two)).toBeLessThan(rowTop("Update 23"));
+        if (mode === "following reply") {
+          expect(rowTop("Update 23")).toBeLessThan(rowTop("Update 24"));
+          expect(rowTop("Update 24")).toBeLessThan(rowTop("Update 25"));
         }
-        await send();
-        if (source === "range") {
-          answer(opened, request(), [entry.rowId], [before]);
-        } else {
-          publish(2, 0, [before], "running");
-          await shown();
-          name();
-        }
-        await shown();
-        expect(get().liveAssistantMessage).toBeNull();
-        delta({
-          type: "text.delta",
-          timestamp: 13,
-          blockId: "after",
-          delta: "Later",
-        });
-        await shown();
-        if (source === "idle") {
-          opened.callbacks().onTurnStateChanged({
-            kind: "turnStateChanged",
-            hasBinaryPayload: false,
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-            runStatus: "idle",
-            activeTurn: null,
-            turnInProgress: false,
-            sendWouldQueue: false,
-          });
-          await shown();
-          expect(get().liveAssistantMessage).toBeNull();
-          publish(2, 1, [silentTurn("t", 5)], "idle");
-          await refresh();
-          expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
-          return;
-        }
-        publish(2, 1, [runningReply()], "running");
-        await shown();
-        expect(get().liveAssistantMessage).toBeNull();
-        delta({
-          type: "text.delta",
-          timestamp: 16,
-          blockId: "after-confirmation",
-          delta: "Next",
-        });
-        await shown();
-        expect(get().liveAssistantMessage).toBeNull();
-      } finally {
-        opened.handle.dispose();
+      }
+      bot.publish(6, 2, [head, frozen, partial, u1, u2]);
+      await check();
+      bot.index(6, 3, [{ type: "appended", entries }]);
+      await check();
+      expect(held().blocksVersion).toBe(before.blocksVersion);
+      expect(held().blocks).toEqual(
+        before.blocks.filter((b) => ![id, "next", "third"].includes(b.blockId)),
+      );
+      const current =
+        mode === "following reply"
+          ? {
+              ...last,
+              blocksVersion: 5,
+              timestamp: 17,
+              blocks: [...last.blocks, next, third],
+            }
+          : last;
+      bot.publish(6, 3, [head, frozen, current, u1, u2]);
+      await check();
+      if (mode === "following reply") {
+        bot.complete(id, "Update 23", 15);
+        await check();
       }
     },
   );
+
+  it("keeps the newer text and finished Read when a reply moves", async () => {
+    const { head, u1, u2, last, frozen, held, delta, publish, refresh } =
+      await steeredTurn();
+    const tool = { ...read, blockId: "read" };
+    delta({ ...tool, type: "tool_call.started", timestamp: 16, input: {} });
+    const partial = {
+      ...last,
+      blocksVersion: 4,
+      blocks: [
+        ...last.blocks,
+        ...held().blocks.filter((b) => b.blockId === "read"),
+      ],
+    };
+    delta({
+      type: "text.delta",
+      blockId: "post",
+      timestamp: 17,
+      delta: " again",
+    });
+    delta({
+      ...tool,
+      type: "tool_call.completed",
+      timestamp: 18,
+      imageResults: [],
+    });
+    publish(6, 2, [head, frozen, partial, u1, u2]);
+    await refresh();
+    expect(held().blocks.find((b) => b.blockId === "read")).toMatchObject({
+      status: "completed",
+    });
+    expect(held().blocks.find((b) => b.blockId === "post")).toMatchObject({
+      text: "thinking again",
+    });
+  });
+
+  it("hands a live reply to a new slice before the index catches up with a pending send", async () => {
+    const { get, send, refresh, index, publish, queueNext, accept } =
+      runningBot();
+
+    const u = person("steer", 7);
+    accept(u);
+    queueNext();
+    await send();
+    expect(get().liveAssistantMessage).not.toBeNull();
+    expect(screen.getByText("Next")).toBeDefined();
+    const reply = runningReply();
+    const messages = [
+      runningPrefix(),
+      {
+        ...reply,
+        messageId: "last",
+        blocks: [steerBlock("steer", 7), ...reply.blocks],
+      },
+      u,
+    ];
+    publish(4, 0, messages);
+    await refresh();
+    expect(get().liveAssistantMessage).toBeNull();
+    expect(get().transcriptWindow.skeletonComplete).toBe(false);
+    expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
+    index(4, 1, [
+      {
+        type: "appended",
+        entries: [slice(0, 5), steer(u), slice(1, 7)],
+      },
+    ]);
+    await refresh();
+    expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
+  });
+
+  it("retires only the seated send and visits a shared prefix once", async () => {
+    const bot = runningBot();
+
+    const entry = {
+      ...turnEntry("t", 5, "d"),
+      focusedClass: "pending" as const,
+    };
+    bot.index(2, 1, [{ type: "appended", entries: [entry] }]);
+    await bot.refresh();
+    const prefix = {
+      ...runningPrefix(),
+      blocks: [
+        { ...post, blockId: "live-text", timestamp: 6, text: "Thinking." },
+      ],
+    };
+    await bot.send();
+    bot.delta({
+      type: "tool_call.started",
+      blockId: "read",
+      toolName: "Read",
+      timestamp: 12,
+      input: {},
+      agentMessageSend: null,
+    });
+    answer(bot.opened, bot.request(), [entry.rowId], [prefix]);
+    await bot.shown();
+    expect(
+      bot.get().liveAssistantMessage?.blocks.map((b) => b.blockId),
+    ).toEqual(["live-text", "read"]);
+    // A newer read that still predates the send shares the live text.
+    bot.publish(2, 1, [
+      {
+        ...prefix,
+        blocksVersion: 2,
+        blocks: [{ ...prefix.blocks[0], text: "Thinking..." }],
+      },
+    ]);
+    await bot.shown();
+    const row = bot
+      .get()
+      .messages.find((m) => m.messageId === prefix.messageId);
+    if (row?.role !== "assistant") throw new Error("Expected a turn");
+    expect(row.blocks.map((b) => b.blockId)).toEqual(["live-text", "send-t"]);
+  });
+
+  it("keeps one live reply through an inline snapshot until confirmation", async () => {
+    const { get, publish, index, send, shown } = runningBot();
+
+    await send();
+    publish(2, 0, [runningPrefix()]);
+    await shown();
+    index(2, 1, [
+      {
+        type: "appended",
+        entries: [{ ...turnEntry("t", 5, "d"), focusedClass: "pending" }],
+      },
+    ]);
+    await shown();
+    publish(2, 1, [runningReply()]);
+    await shown();
+    expect(get().liveAssistantMessage).toBeNull();
+  });
 
   it.each(["absent", "streaming"])(
     "keeps an overtaking completion after missed replies on reconnect (%s)",
     async (mode) => {
-      const { opened, get, publish, index, delta, shown, refresh } =
+      const { opened, get, publish, index, complete, shown, refresh } =
         runningBot();
-      try {
-        const prefix = { ...runningPrefix(), blocksVersion: 48 };
-        const entry = {
-          ...turnEntry("t", 5, "d"),
-          focusedClass: "pending" as const,
-        };
-        publish(2, 0, [prefix], "running");
-        index(2, 1, [{ type: "appended", entries: [entry] }]);
-        await refresh();
-        const callbacks = opened.callbacks();
-        callbacks.onConnectionStatus("reconnecting", null, null, null);
-        callbacks.onConnectionStatus("open", null, null, null);
-        // The opening precedes deltas. A subsequent publication pass can
-        // serve the state it read while the next completion was in flight.
-        publish(2, null, [], "running");
-        callbacks.onSkeletonChunk(
-          skeletonChunk([personEntry("p-1", 2, {}), entry]),
-        );
-        const complete = (
-          blockId: string,
-          message: string,
-          timestamp: number,
-        ) =>
-          delta({
-            type: "tool_call.completed",
-            timestamp,
-            blockId,
-            toolName: "mcp__traycer_a2a__traycer_send_message",
-            agentMessageSend: { ...SEND, message },
-            imageResults: [],
-          });
-        complete("send-t", SEND.message, 11);
-        await shown();
-        const stored = () =>
-          get().messages.find((m) => m.messageId === prefix.messageId);
-        expect(stored()).toMatchObject({ blocksVersion: 49 });
-        const first = runningReply().blocks[0];
-        if (first.type !== "tool_call") throw new Error("Expected a send");
-        const missed = {
-          ...first,
-          blockId: "earlier",
-          timestamp: 9,
-          startedAt: 8,
-          endedAt: 9,
-          agentMessageSend: { ...SEND, message: "Earlier." },
-        };
-        const delayed = {
-          ...prefix,
-          blocksVersion: 52,
-          blocks: [
-            ...prefix.blocks,
-            missed,
-            ...(mode === "streaming"
-              ? [{ ...first, status: "streaming" as const, endedAt: null }]
-              : []),
-          ],
-        };
-        publish(2, 1, [delayed], "running");
-        await shown();
-        expect(rowTop("Earlier.")).toBeLessThan(rowTop(SEND.message));
-        complete("later", "Later.", 13);
-        await shown();
-        expect(screen.queryAllByText("Later.")).toHaveLength(1);
-        const last = {
-          ...first,
-          blockId: "later",
-          timestamp: 13,
-          agentMessageSend: { ...SEND, message: "Later." },
-        };
-        const current = {
-          ...delayed,
-          blocksVersion: 54,
-          blocks: [...prefix.blocks, missed, first, last],
-        };
-        publish(2, 1, [current], "running");
-        await shown();
-        expect(screen.queryAllByText("Later.")).toHaveLength(1);
-        expect(stored()).toEqual(current);
-      } finally {
-        opened.handle.dispose();
-      }
+
+      const prefix = { ...runningPrefix(), blocksVersion: 48 };
+      const entry = {
+        ...turnEntry("t", 5, "d"),
+        focusedClass: "pending" as const,
+      };
+      publish(2, 0, [prefix]);
+      index(2, 1, [{ type: "appended", entries: [entry] }]);
+      await refresh();
+      const callbacks = opened.callbacks();
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      callbacks.onConnectionStatus("open", null, null, null);
+      // The opening precedes deltas. A subsequent publication pass can
+      // serve the state it read while the next completion was in flight.
+      publish(2, null, []);
+      callbacks.onSkeletonChunk(
+        skeletonChunk([personEntry("p-1", 2, {}), entry]),
+      );
+      complete("send-t", SEND.message, 11);
+      await shown();
+      const stored = () =>
+        get().messages.find((m) => m.messageId === prefix.messageId);
+      expect(stored()).toMatchObject({ blocksVersion: 49 });
+      const first = runningReply().blocks[0];
+      if (first.type !== "tool_call") throw new Error("Expected a send");
+      const missed = reply("earlier", "Earlier.", 9);
+      const delayed = {
+        ...prefix,
+        blocksVersion: 52,
+        blocks: [
+          ...prefix.blocks,
+          missed,
+          ...(mode === "streaming"
+            ? [{ ...first, status: "streaming" as const, endedAt: null }]
+            : []),
+        ],
+      };
+      publish(2, 1, [delayed]);
+      await shown();
+      expect(rowTop("Earlier.")).toBeLessThan(rowTop(SEND.message));
+      complete("later", "Later.", 13);
+      await shown();
+      expect(screen.queryAllByText("Later.")).toHaveLength(1);
+      const last = reply("later", "Later.", 13);
+      const current = {
+        ...delayed,
+        blocksVersion: 54,
+        blocks: [...prefix.blocks, missed, first, last],
+      };
+      publish(2, 1, [current]);
+      await shown();
+      expect(screen.queryAllByText("Later.")).toHaveLength(1);
+      expect(stored()).toEqual(current);
     },
   );
 
   it("renames the stored reply on a same-stream steer restart", async () => {
     const { opened, send, shown, publish, get } = runningBot();
-    try {
-      await send();
-      publish(2, 0, [runningPrefix()], "running");
-      await shown();
-      startSilentTurn(opened.callbacks(), "t2");
-      expect(get().activeTurn?.turnId).toBe("t2");
-      expect(
-        get().messages.some(
-          (m) =>
-            m.role === "assistant" &&
-            m.turnId === "t2" &&
-            m.blocks.some((b) => b.blockId === "send-t"),
-        ),
-      ).toBe(true);
-      await shown();
-    } finally {
-      opened.handle.dispose();
-    }
+
+    await send();
+    publish(2, 0, [runningPrefix()]);
+    await shown();
+    startSilentTurn(opened.callbacks(), "t2");
+    expect(get().activeTurn?.turnId).toBe("t2");
+    expect(
+      get().messages.some(
+        (m) =>
+          m.role === "assistant" &&
+          m.turnId === "t2" &&
+          m.blocks.some((b) => b.blockId === "send-t"),
+      ),
+    ).toBe(true);
+    await shown();
   });
 
   it("resolves the stored interview once after a short snapshot", async () => {
-    const { opened, send, shown, get, publish, delta } = runningBot();
-    try {
-      delta({
-        type: "interview.requested",
-        timestamp: 7,
-        blockId: "ask",
-        toolName: "AskUserQuestion",
-        questions: [],
-      });
-      const before = runningPrefix();
-      const blocks = messageSchema.parse({
-        ...before,
-        blocks: get().liveAssistantMessage?.blocks ?? [],
-      });
-      if (blocks.role !== "assistant") throw new Error("Expected an interview");
-      await send();
-      publish(2, 0, [{ ...blocks, blocksVersion: 2 }], "running");
-      await shown();
-      delta({
-        type: "interview.resolved",
-        timestamp: 14,
-        blockId: "ask",
-        answers: [],
-      });
-      await shown();
-      const all = [
-        ...get().messages.flatMap((m) =>
-          m.role === "assistant" ? m.blocks : [],
-        ),
-        ...(get().liveAssistantMessage?.blocks ?? []),
-      ];
-      expect(
-        all.filter((b) => b.blockId === "ask").map((b) => b.status),
-      ).toEqual(["completed"]);
-    } finally {
-      opened.handle.dispose();
-    }
+    const { send, shown, get, publish, delta } = runningBot();
+
+    delta({
+      type: "interview.requested",
+      timestamp: 7,
+      blockId: "ask",
+      toolName: "AskUserQuestion",
+      questions: [],
+    });
+    const before = runningPrefix();
+    const blocks = messageSchema.parse({
+      ...before,
+      blocks: get().liveAssistantMessage?.blocks ?? [],
+    });
+    if (blocks.role !== "assistant") throw new Error("Expected an interview");
+    await send();
+    publish(2, 0, [{ ...blocks, blocksVersion: 2 }]);
+    await shown();
+    delta({
+      type: "interview.resolved",
+      timestamp: 14,
+      blockId: "ask",
+      answers: [],
+    });
+    await shown();
+    const all = [
+      ...get().messages.flatMap((m) =>
+        m.role === "assistant" ? m.blocks : [],
+      ),
+      ...(get().liveAssistantMessage?.blocks ?? []),
+    ];
+    expect(all.filter((b) => b.blockId === "ask").map((b) => b.status)).toEqual(
+      ["completed"],
+    );
   });
 
   it("keeps the chosen owner’s newer send until a higher version reports failure", async () => {
-    const { opened, get, shown, publish, streamReply, refresh } = runningBot();
-    try {
-      const msg = runningReply();
-      publish(2, 0, [msg], "running");
-      streamReply("send-second", "Second reply.");
-      await shown();
-      expect(
-        get().messages.find((m) => m.messageId === msg.messageId),
-      ).toMatchObject({ blocksVersion: 5 });
-      const failed = {
-        ...msg,
-        blocksVersion: 4,
-        blocks: msg.blocks.map((b) => ({
-          ...b,
-          status: "errored" as const,
-          error: "failed",
-        })),
-      };
-      publish(2, 0, [failed], "running");
-      await shown();
-      publish(2, 0, [{ ...failed, blocksVersion: 6 }], "running");
-      await refresh();
-      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
-      expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
-    } finally {
-      opened.handle.dispose();
-    }
+    const { get, shown, publish, streamReply, refresh } = runningBot();
+
+    const msg = runningReply();
+    publish(2, 0, [msg]);
+    streamReply("send-second", "Second reply.");
+    await shown();
+    expect(
+      get().messages.find((m) => m.messageId === msg.messageId),
+    ).toMatchObject({ blocksVersion: 5 });
+    const failed = {
+      ...msg,
+      blocksVersion: 4,
+      blocks: msg.blocks.map((b) => ({
+        ...b,
+        status: "errored" as const,
+        error: "failed",
+      })),
+    };
+    publish(2, 0, [failed]);
+    await shown();
+    publish(2, 0, [{ ...failed, blocksVersion: 6 }]);
+    await refresh();
+    expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+    expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
   });
 
-  it.each(["failure", "edit", "refusal"])(
-    "keeps the newer %s when the same record arrives late",
-    async (mode) => {
-      const { opened, get, publish, refresh, delta, shown } = runningBot();
-      try {
-        const a = runningReply();
-        const queued = {
-          ...a,
-          blocks: a.blocks.map((b) => ({
-            ...b,
-            ...(mode === "refusal"
-              ? { externalReply: { sendId: "out", status: "queued" as const } }
-              : {}),
-          })),
-        };
-        publish(2, 0, [queued], "running");
-        await shown();
-        const fields = {
-          blockId: "send-t",
-          toolName: "mcp__traycer_a2a__traycer_send_message",
-          timestamp: 13,
-          agentMessageSend: SEND,
-        };
-        if (mode === "failure")
-          delta({
-            ...fields,
-            type: "tool_call.errored",
-            terminationReason: "error",
-            error: "failed",
-          });
-        else
-          delta({
-            ...fields,
-            type: "tool_call.completed",
-            imageResults: [],
-            ...(mode === "refusal"
-              ? { externalReply: { sendId: "out", status: "refused" as const } }
-              : { agentMessageSend: { ...SEND, message: "Corrected." } }),
-          });
-        await refresh();
-        const held = () =>
-          get().messages.find((m) => m.messageId === a.messageId);
-        const after = held();
-        expect(after).toMatchObject({ blocksVersion: 4 });
-        publish(2, 0, [queued], "running");
-        await refresh();
-        if (mode !== "refusal")
-          expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
-        expect(held()).toEqual(after);
-      } finally {
-        opened.handle.dispose();
-      }
-    },
-  );
+  it("keeps a newer failure, edit and refusal on the same record", async () => {
+    const { get, publish, delta, refresh, complete } = runningBot();
+    const queued = {
+      ...runningReply(),
+      blocks: [
+        reply("failed", "First", 10),
+        reply("edit", "Original", 11),
+        {
+          ...reply("out", "Third", 12),
+          externalReply: { sendId: "out", status: "queued" as const },
+        },
+      ],
+    };
+    publish(2, 0, [queued]);
+    await refresh();
+    const toolName = queued.blocks[0].toolName;
+    delta({
+      type: "tool_call.errored",
+      timestamp: 13,
+      blockId: "failed",
+      toolName,
+      agentMessageSend: { ...SEND, message: "First" },
+      terminationReason: "error",
+      error: "failed",
+    });
+    complete("edit", "Corrected.", 14);
+    delta({
+      type: "tool_call.completed",
+      timestamp: 15,
+      blockId: "out",
+      toolName,
+      agentMessageSend: { ...SEND, message: "Third" },
+      imageResults: [],
+      externalReply: { sendId: "out", status: "refused" },
+    });
+    await refresh();
+    const held = () =>
+      get().messages.find((m) => m.messageId === queued.messageId);
+    const after = held();
+    expect(after).toMatchObject({ blocksVersion: 6 });
+    publish(2, 0, [queued]);
+    await refresh();
+    expect(held()).toEqual(after);
+    expect(screen.queryAllByText("Corrected.")).toHaveLength(1);
+    expect(screen.queryByText("First")).toBeNull();
+  });
 
   it("inserts a missing interior reply before its next surviving neighbor", async () => {
-    const { opened, publish, shown } = runningBot();
-    try {
-      const msg = runningReply();
-      const send = msg.blocks[0];
-      if (send.type !== "tool_call") throw new Error("Expected a send");
-      const later = {
-        ...send,
-        blockId: "later",
-        timestamp: 13,
-        startedAt: 12,
-        endedAt: 13,
-        agentMessageSend: { ...SEND, message: "Later." },
-      };
-      const prefix = runningPrefix().blocks;
-      publish(2, 0, [{ ...msg, blocks: [...prefix, send, later] }], "running");
-      await shown();
-      publish(
-        2,
-        0,
-        [{ ...msg, blocksVersion: 6, blocks: [...prefix, later] }],
-        "running",
-      );
-      await shown();
-      expect(rowTop(SEND.message)).toBeLessThan(rowTop("Later."));
-    } finally {
-      opened.handle.dispose();
-    }
+    const { publish, shown } = runningBot();
+
+    const msg = runningReply();
+    const send = msg.blocks[0],
+      later = reply("later", "Later.", 13);
+    const prefix = runningPrefix().blocks;
+    publish(2, 0, [{ ...msg, blocks: [...prefix, send, later] }]);
+    await shown();
+    publish(2, 0, [{ ...msg, blocksVersion: 6, blocks: [...prefix, later] }]);
+    await shown();
+    expect(rowTop(SEND.message)).toBeLessThan(rowTop("Later."));
   });
 
   it("keeps the completed send over repeated streaming copies without charging twice", async () => {
-    const { opened, send, publish, shown, get } = runningBot();
-    try {
-      await send();
-      const msg = runningReply();
+    const { send, publish, shown, get } = runningBot();
 
-      const started = {
-        ...msg,
-        blocksVersion: 2,
-        blocks: msg.blocks.map((b) => ({
-          ...b,
-          status: "streaming" as const,
-          endedAt: null,
-        })),
-      };
-      const entry = () =>
-        get().transcriptWindow.records.messages.get(msg.messageId);
-      publish(2, 0, [started], "running");
-      await shown();
-      expect(entry()?.record).toMatchObject({
-        blocks: [{ blockId: "send-t", status: "completed" }],
-      });
-      const bytes = entry()?.bytes;
-      const carried = entry()?.record;
-      if (!carried) throw new Error("Expected a stored reply");
-      expect(bytes).toBe(recordByteLength(carried));
-      publish(2, 0, [started], "running");
-      await shown();
-      expect(entry()?.bytes).toBe(bytes);
-      publish(2, 0, [msg], "running");
-      await shown();
-      expect(entry()?.bytes).toBe(recordByteLength(msg));
-    } finally {
-      opened.handle.dispose();
-    }
-  });
+    await send();
+    const msg = runningReply();
 
-  it("allows a settled snapshot to remove a stored reply directly", async () => {
-    const { opened, send, publish, refresh } = runningBot();
-    try {
-      publish(2, 0, [runningPrefix()], "running");
-      await send();
-      publish(2, 0, [silentTurn("t", 5)], "idle");
-      await refresh();
-      expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
-    } finally {
-      opened.handle.dispose();
-    }
+    const started = {
+      ...msg,
+      blocksVersion: 2,
+      blocks: msg.blocks.map((b) => ({
+        ...b,
+        status: "streaming" as const,
+        endedAt: null,
+      })),
+    };
+    const entry = () =>
+      get().transcriptWindow.records.messages.get(msg.messageId);
+    publish(2, 0, [started]);
+    await shown();
+    expect(entry()?.record).toMatchObject({
+      blocks: [{ blockId: "send-t", status: "completed" }],
+    });
+    const bytes = entry()?.bytes;
+    const carried = entry()?.record;
+    if (!carried) throw new Error("Expected a stored reply");
+    expect(bytes).toBe(recordByteLength(carried));
+    publish(2, 0, [started]);
+    await shown();
+    expect(entry()?.bytes).toBe(bytes);
+    publish(2, 0, [msg]);
+    await shown();
+    expect(entry()?.bytes).toBe(recordByteLength(msg));
   });
 });

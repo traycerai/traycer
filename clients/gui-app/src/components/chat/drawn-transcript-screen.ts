@@ -96,6 +96,34 @@ function isNewSend(row: ChatMessage, recent: boolean) {
   );
 }
 
+// The saved turn can gain several slices before the index catches up.
+// Only the last has runState, and even that goes away on idle. If no old
+// key survives, the saved screen still shows the original unsplit reply.
+function savedRunningTurn(
+  screen: DrawnScreen,
+  window: TranscriptWindow,
+  rendered: readonly ChatMessage[],
+) {
+  if (
+    window.outsideView !== "focused" ||
+    window.skeletonComplete ||
+    window.invalidated ||
+    window.indexRevisionRebuilding
+  )
+    return;
+  const running = new Set<string>();
+  for (const { model } of screen.rows)
+    if (model.runState !== null && model.turnId) running.add(model.turnId);
+  if (!running.size) return;
+  return rendered.find(
+    (row) =>
+      row.role === "assistant" &&
+      row.turnId &&
+      running.has(row.turnId) &&
+      screen.ids.has(row.id),
+  )?.turnId;
+}
+
 // Acknowledgement may rename the temporary assistant after a pending
 // send. Walk back from the newest row and insert each steer before its
 // surviving neighbour, even when the former last key no longer exists.
@@ -105,50 +133,40 @@ function tailChanges(
   window: TranscriptWindow,
   unavailable: ReadonlySet<string>,
 ) {
-  // A steer can move a reply to a new slice before a pending send. Insert
-  // it when refreshing the old owner. If its key vanished, the saved
-  // screen still shows the original reply until the index catches up.
-  function isNewSlice(row: ChatMessage) {
-    if (
-      window.outsideView !== "focused" ||
-      window.skeletonComplete ||
-      window.invalidated ||
-      window.indexRevisionRebuilding ||
-      row.runState === null ||
-      !row.turnId
-    )
-      return false;
-    const prior = screen.rows.find(
-      ({ model }) => model.turnId === row.turnId && model.runState !== null,
-    );
-    return prior && rendered.some((model) => model.id === prior.model.id);
-  }
+  const running = savedRunningTurn(screen, window, rendered);
+  const excluded = (id: string) =>
+    screen.retiredIds.has(id) || unavailable.has(id);
   const end = tailBoundary(screen, rendered);
   const first = rendered.findIndex((row) => screen.runIds.has(row.id));
   const live = liveBackingLookup(window, rendered);
+  const isSlice = (row: ChatMessage) =>
+    running && row.role === "assistant" && row.turnId === running;
+  const isSteer = (row: ChatMessage, i: number) =>
+    isPerson(row) &&
+    (i > first || row.createdAt > screen.tailTime || live(row));
+  const followsTail = (row: ChatMessage, i: number) =>
+    end >= 0 ? i > end : isNewSend(row, row.createdAt > screen.tailTime);
   const appended: ChatMessage[] = [];
   const before = new Map<string, ChatMessage[]>();
   let next: string | undefined;
+  // Refreshing a saved reply must not depend on the budget for new arrivals.
   let budget = EAGER_TAIL_ROW_COUNT;
-  for (let i = rendered.length - 1; i >= 0 && budget > 0; i--) {
+  for (let i = rendered.length - 1; i >= 0 && (running || budget > 0); i--) {
     const row = rendered[i];
     if (screen.ids.has(row.id)) {
       if (screen.runIds.has(row.id)) next = row.id;
       continue;
     }
-    if (screen.retiredIds.has(row.id) || unavailable.has(row.id)) continue;
-    const recent = row.createdAt > screen.tailTime;
-    if (
-      next &&
-      (isNewSlice(row) || (isPerson(row) && (i > first || recent || live(row))))
-    ) {
+    if (excluded(row.id)) continue;
+    const slice = isSlice(row);
+    if (!slice && budget === 0) continue;
+    if (next && (slice || isSteer(row, i))) {
       const batch = before.get(next) ?? [];
       batch.push(row);
       before.set(next, batch);
-    } else if (end >= 0 ? i > end : isNewSend(row, recent)) {
-      appended.push(row);
-    } else continue;
-    budget--;
+    } else if (slice || followsTail(row, i)) appended.push(row);
+    else continue;
+    if (!slice) budget--;
   }
   return { before, appended: appended.reverse() };
 }
