@@ -202,6 +202,23 @@ async function letTheRestoreRun(): Promise<void> {
 }
 
 describe("reopening an old chat whose saved place is in the closed fold", () => {
+  it("keeps the fold at the top when the list grows beyond the viewport during restore", async () => {
+    savePositionOn("message-12", 12, HOST);
+    setLegendListViewportSize(800, 700);
+    setLegendListScrollContainerScrollHeightOverride(700);
+    mount(scene(FOLDED_AT_HER_ROW, ROWS));
+    expect(scroller().scrollHeight).toBe(scroller().clientHeight);
+
+    setLegendListScrollContainerScrollHeightOverride(
+      firstRender.currentRowCount * ITEM_HEIGHT_PX + 80,
+    );
+    await letTheRestoreRun();
+
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    expect(scroller().scrollTop).toBeLessThanOrEqual(2);
+    expect(foldToggle().getAttribute("data-state")).toBe("closed");
+  });
+
   it("sets the reader down on the fold, not at the end, on a windowed transcript with a complete skeleton", async () => {
     savePositionOn("message-12", 12, null);
 
