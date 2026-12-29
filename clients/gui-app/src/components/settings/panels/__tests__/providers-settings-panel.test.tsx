@@ -5777,46 +5777,76 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(action("Sign in").disabled).toBe(true);
   });
 
+  function kiroWithKeyAndProfiles(): ProvidersListEnvelope["providers"][number] {
+    return {
+      ...kiroWithManagedAccount(),
+      apiKey: { supported: true, configured: false, source: null },
+      nativeCapabilities: FULL_TABS,
+      loginCapability: {
+        oauthArgs: ["login"],
+        terminalLogin: {},
+        remoteSafe: null,
+        codePaste: null,
+        token: null,
+        selfOpensBrowser: null,
+      },
+    };
+  }
+
   it.each([
-    { kind: "ambient", profileId: "ambient", target: null },
-    { kind: "managed", profileId: "managed-1", target: "managed-1" },
+    { target: null, report: "signed-in", tab: null },
+    { target: "managed-1", report: "signed-in", tab: null },
+    { target: null, report: "legacy signed-out", tab: "usage" },
+    { target: null, report: "signed-out", tab: null },
+    { target: "managed-1", report: "signed-out", tab: "usage" },
   ] as const)(
-    "opens a focused Kiro terminal on the selected computer for the $kind account",
-    async ({ kind, profileId, target }) => {
-      const hostId = hostScopeMocks.hostId;
-      useProvidersFocusStore.getState().setProfileFocus({
+    "opens one focused Kiro terminal for target $target with a $report local account",
+    async ({ target, report, tab }) => {
+      const focus = useProvidersFocusStore.getState();
+      focus.setProfileFocus({
         harnessId: "kiro",
-        hostId,
-        profileId,
+        hostId: hostScopeMocks.hostId,
+        profileId: target ?? "ambient",
         startSignIn: true,
       });
+      if (tab !== null) focus.setFocusTab(tab);
+      const state = kiroWithKeyAndProfiles();
+      const ambient = profile({
+        kind: "ambient",
+        profileId: "ambient",
+        label: "Local sign-in",
+        email: null,
+        tier: null,
+        authStatus:
+          report === "signed-in" ? "authenticated" : "unauthenticated",
+        duplicateOfProfileId: null,
+        ambientDriftNotice: null,
+      });
       const { messenger } = renderKiroAccounts({
-        ...kiroWithManagedAccount(),
-        loginCapability: {
-          oauthArgs: ["login"],
-          terminalLogin: {},
-          remoteSafe: null,
-          codePaste: null,
-          token: null,
-          selfOpensBrowser: null,
-        },
-        profiles: [
-          profile({
-            kind,
-            profileId,
-            label: "Work",
-            email: null,
-            tier: null,
-            authStatus: "authenticated",
-            duplicateOfProfileId: null,
-            ambientDriftNotice: null,
-          }),
-        ],
+        ...state,
+        ...(report === "legacy signed-out"
+          ? {}
+          : {
+              localSignIn: {
+                status: report,
+                needsSignIn: report === "signed-out",
+              },
+            }),
+        profiles:
+          report === "signed-out"
+            ? state.profiles
+            : [ambient, ...state.profiles],
       });
-      const dialog = await screen.findByRole("dialog", {
-        name: "Sign in on dev-box",
-      });
-      await within(dialog).findByRole("button", { name: "Try again" });
+      await screen.findAllByRole("button", { name: "Try again" });
+      expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
+      expect(
+        screen.getByRole("dialog", { name: "Sign in on dev-box" }),
+      ).toBeDefined();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(
+        screen.getByRole("tab", { name: "Profiles & Limits", selected: true }),
+      ).toBeDefined();
+      expect(screen.queryByLabelText("API key")).toBeNull();
       expect(
         messenger.calls
           .filter((call) => call.method === "providers.startTerminalLogin")
@@ -5828,15 +5858,104 @@ describe("<ProvidersSettingsPanel />", () => {
     },
   );
 
-  function renderKiroAccounts(state: ProviderCliState) {
+  it("opens a focused Kiro terminal when an older host only reports provider authentication", async () => {
+    settingsFileMocks.unsupportedMethods.add("providers.createKiroProfile");
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "kiro",
+      hostId: hostScopeMocks.hostId,
+      profileId: "ambient",
+      startSignIn: true,
+    });
+    const state = kiroWithKeyAndProfiles();
+    const { messenger } = renderKiroAccounts({
+      ...state,
+      profiles: [],
+      auth: { ...state.auth, status: "unauthenticated" },
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in on dev-box",
+    });
+    await within(dialog).findByRole("button", { name: "Try again" });
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "providers.startTerminalLogin",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps an ordinary Kiro Account link on the key form until a profile sign-in arrives", async () => {
+    const focus = useProvidersFocusStore.getState();
+    const hostId = hostScopeMocks.hostId;
+    focus.setProfileFocus({
+      harnessId: "kiro",
+      hostId,
+      profileId: "ambient",
+      startSignIn: false,
+    });
+    focus.setFocusTab("account");
+    const { messenger } = renderKiroAccounts(kiroWithKeyAndProfiles());
+    await screen.findByLabelText("API key");
+    expect(
+      screen.getByRole("tab", { name: "Account", selected: true }),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() =>
+      focus.setProfileFocus({
+        harnessId: "kiro",
+        hostId,
+        profileId: "managed-1",
+        startSignIn: true,
+      }),
+    );
+    await screen.findByRole("button", { name: "Try again" });
+    expect(
+      messenger.calls.find(
+        (call) => call.method === "providers.startTerminalLogin",
+      )?.params,
+    ).toMatchObject({ profileId: "managed-1" });
+  });
+
+  it.each([
+    { harnessId: "codex", profileId: "managed-1" },
+    { harnessId: "kiro", profileId: "missing" },
+  ] as const)(
+    "does not reuse a $harnessId profile focus for another Kiro account",
+    async ({ harnessId, profileId }) => {
+      const focus = useProvidersFocusStore.getState();
+      focus.setProfileFocus({
+        harnessId,
+        hostId: hostScopeMocks.hostId,
+        profileId,
+        startSignIn: true,
+      });
+      focus.setFocusTab("usage");
+      const { messenger } = renderKiroAccounts(kiroWithKeyAndProfiles());
+      await screen.findByRole("button", { name: "Add a profile" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        messenger.calls.some(
+          (call) => call.method === "providers.startTerminalLogin",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  function renderKiroAccounts(
+    state: ProvidersListEnvelope["providers"][number],
+  ) {
     const creating = Promise.withResolvers<void>();
     const sent = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
-    recordNegotiatedHostManifest(hostScopeMocks.hostId, {
-      "providers.createKiroProfile": { major: 1, minor: 0 },
-      "providers.startTerminalLogin": { major: 3, minor: 0 },
-      "providers.setProfileApiKey": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(
+      hostScopeMocks.hostId,
+      settingsFileMocks.unsupportedMethods.has("providers.createKiroProfile")
+        ? { "providers.startTerminalLogin": { major: 2, minor: 0 } }
+        : {
+            "providers.createKiroProfile": { major: 1, minor: 0 },
+            "providers.startTerminalLogin": { major: 3, minor: 0 },
+            "providers.setProfileApiKey": { major: 1, minor: 0 },
+          },
+    );
     const { client, messenger } = buildEnvironmentClient({
       hostId: hostScopeMocks.hostId,
       handlers: {
@@ -10258,7 +10377,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
     expect(
-      screen.getByRole("dialog", { name: "Sign in on Unnamed computer" }),
+      screen.getByRole("dialog", { name: "Sign in on dev-box" }),
     ).toBeDefined();
     expect(providerMocks.awaitLoginMutate).toHaveBeenCalledTimes(
       AMBIENT_AUTH_PENDING_REPOLL_CAP + 1,
@@ -10287,7 +10406,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(
       await screen.findByRole("dialog", {
-        name: "Sign in on Unnamed computer",
+        name: "Sign in on dev-box",
       }),
     ).toBeDefined();
     await waitFor(() => {
@@ -10317,7 +10436,7 @@ describe("<ProvidersSettingsPanel />", () => {
     await waitFor(() => {
       expect(
         screen.queryByRole("dialog", {
-          name: "Sign in on Unnamed computer",
+          name: "Sign in on dev-box",
         }),
       ).toBeNull();
     });
@@ -10334,7 +10453,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByRole("dialog", {
-        name: "Sign in on Unnamed computer",
+        name: "Sign in on dev-box",
       }),
     ).toBeNull();
   });
@@ -11261,7 +11380,7 @@ describe("<ProvidersSettingsPanel />", () => {
       railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      screen.getByRole("dialog", { name: "Sign in on Unnamed computer" }),
+      screen.getByRole("dialog", { name: "Sign in on dev-box" }),
     ).toBeDefined();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(

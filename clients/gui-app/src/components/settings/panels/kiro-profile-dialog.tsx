@@ -9,9 +9,7 @@ import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { providersMutationKeys } from "@/lib/query-keys";
-import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
-import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
-import { computerNameFromLabel } from "@/lib/host/host-name";
+import { useProviderSignInComputerName } from "./use-local-provider-sign-in-mode";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,15 +52,6 @@ function useKiroProfileAdmission(
     });
 }
 
-function useKiroComputerName(hostId: string): string {
-  const pick = useEnvironmentPick();
-  const personalName = usePersonalHostName();
-  return computerNameFromLabel(
-    pick.kind === "local" ? pick.hostName : personalName,
-    hostId,
-  );
-}
-
 interface KiroSignInProps {
   readonly canStart: boolean;
   readonly hostId: string;
@@ -73,7 +62,7 @@ interface KiroSignInProps {
 export function KiroProfileSignIn(
   props: KiroSignInProps & { readonly profileId?: string },
 ): ReactNode {
-  const hostName = useKiroComputerName(props.hostId);
+  const hostName = useProviderSignInComputerName(props.hostId);
   const admitStart = useKiroProfileAdmission(props.hostId);
   return (
     <LocalProviderSignInDialog
@@ -92,7 +81,7 @@ export function KiroProfileDialog(
     readonly onCreated: (profileId: string) => void;
   },
 ): ReactNode {
-  const hostName = useKiroComputerName(props.hostId);
+  const hostName = useProviderSignInComputerName(props.hostId);
   const [label, setLabel] = useState("");
   const [profileId, setProfileId] = useState<string | null>(null);
   const [terminal, setTerminal] = useState(false);
