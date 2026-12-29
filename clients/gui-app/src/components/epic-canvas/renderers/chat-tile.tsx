@@ -9553,6 +9553,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: showingCopy,
+      noticeOffersMove: !isCopy,
       reserveComposer,
       awayDraft,
       isViewer: readsOnly,
@@ -9570,6 +9571,7 @@ function useChatTileSessionViewModel(
     }),
     [
       showingCopy,
+      isCopy,
       reserveComposer,
       awayDraft,
       readsOnly,

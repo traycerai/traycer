@@ -203,12 +203,19 @@ export interface Mounted {
 }
 
 export function mount(initial: SceneProps): Mounted {
+  return mountChat(initial, "bot");
+}
+
+export function mountChat(
+  initial: SceneProps,
+  chatKind: "bot" | "agent",
+): Mounted {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Old bot",
       userId: "me",
       hostId: HOST,
-      chatKind: "bot",
+      chatKind,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);

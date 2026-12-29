@@ -97,6 +97,12 @@ const harness = vi.hoisted(() => ({
   clone: vi.fn(),
   finishClone: null as (() => void) | null,
   scope: { kind: "unknown", teamId: null } as TaskSandboxScope,
+  olderHostId: null as string | null,
+}));
+
+vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
+  useHostReportsOlderTraycer: (hostId: string | null) =>
+    hostId !== null && hostId === harness.olderHostId,
 }));
 
 vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
@@ -898,6 +904,25 @@ describe("a refused move", () => {
       expect(screen.getByRole("dialog").textContent).not.toContain(
         "KIND_UNSTATED",
       );
+    },
+  );
+
+  it.each(HELD)(
+    "asks to update a source on an older Traycer, and offers Clone: %s",
+    async (_, arrange) => {
+      harness.olderHostId = SOURCE_HOST_ID;
+      onTestFinished(() => {
+        harness.olderHostId = null;
+      });
+      arrange();
+      moveToPicked();
+
+      expect(
+        await screen.findByText(
+          "Update Traycer on Old Mac and open this task there first. Then this agent can move. You can clone it instead.",
+        ),
+      ).toBeTruthy();
+      expect(button("Clone")).toBeTruthy();
     },
   );
 
