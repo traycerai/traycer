@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -198,6 +199,18 @@ const READ_ONLY_ROWS = [
 ] as const;
 
 describe("a bot row on the hover card of an open task", () => {
+  it("shows Moving in place of a read-only reason without enabling New thread", () => {
+    openTaskWithBot(null);
+    renderCard(OPEN_TASK);
+    const { result, line } = READ_ONLY_ROWS[0];
+    setResult(result);
+    expect(screen.getByText(line)).toBeTruthy();
+    moveRow(OPEN_TASK, "bot-1");
+    expect(screen.getByTestId("bot-activity-word").textContent).toBe("Moving");
+    expect(screen.queryByText(line)).toBeNull();
+    expect(offersNewThread()).toBe(false);
+  });
+
   it.each(READ_ONLY_ROWS)(
     "says the Bots tab's line with a lock in place of its state word, and offers no New thread, for a kind-less bot with $why",
     ({ result, line }) => {
