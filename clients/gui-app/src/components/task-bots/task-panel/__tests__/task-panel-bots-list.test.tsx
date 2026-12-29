@@ -1,4 +1,3 @@
-import * as chatPowers from "@/lib/bots-in-tasks/use-chat-powers";
 import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
@@ -470,25 +469,47 @@ describe("the Bots panel lists bots and threads only", () => {
     return handle;
   }
 
-  it("shows Moving for a read-only bot and thread without giving them more powers", () => {
-    const powers = vi
-      .spyOn(chatPowers, "useChatRowPowers")
-      .mockReturnValue("updating");
-    try {
-      mountBotsList(SEED);
-      moveRow(EPIC_ID, "botA");
-      moveRow(EPIC_ID, "th1");
-      for (const row of [
-        botRow("botA"),
-        screen.getByTestId("task-panel-thread-row"),
-      ]) {
-        expect(row.getAttribute("data-chat-powers")).toBe("updating");
-        expect.soft(row.textContent).toContain("Moving");
-        expect.soft(row.textContent).not.toContain("Read-only until updated");
-      }
-    } finally {
-      powers.mockRestore();
-    }
+  it("shows Moving without lifting the restrictions on an updating bot and a set-aside thread", () => {
+    mountBotsList([
+      chatProjection("botA", { title: "Bot A", userId: OWNER, hostId: HOST }),
+      thread("th1", "botA", 760),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: true,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: OWNER, chatId: "th1" }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 1 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+    expect(botRow("botA").textContent).toContain("Read-only until updated");
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Couldn't be updated",
+    );
+    moveRow(EPIC_ID, "botA");
+    moveRow(EPIC_ID, "th1");
+    const movingBot = botRow("botA");
+    expect(movingBot.dataset.chatPowers).toBe("updating");
+    expect(movingBot.textContent).toContain("Moving");
+    expect(movingBot.textContent).not.toContain("Read-only until updated");
+    const movingThread = screen.getByTestId("task-panel-thread-row");
+    expect(movingThread.dataset.chatPowers).toBe("set-aside");
+    expect(movingThread.textContent).toContain("Moving");
+    expect(movingThread.textContent).not.toContain("Couldn't be updated");
   });
 
   it.each(["stream-first", "parsed-list-1.13-first"] as const)(
