@@ -52,6 +52,7 @@ import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import * as coarsePointer from "@/hooks/ui/use-coarse-pointer";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 
@@ -246,6 +247,30 @@ function optionIds(): Array<string | undefined> {
   return screen
     .queryAllByRole("option")
     .map((option) => option.dataset.draftRowId);
+}
+
+function highlightedOptionId(): string | undefined {
+  return screen.getByRole("option", { selected: true }).dataset.draftRowId;
+}
+
+/** The real inventory over the store, so a deleted row leaves the list. */
+function renderDialogOfStoredDrafts(ids: ReadonlyArray<string>): void {
+  inventoryMock.real = true;
+  useLandingDraftStore.setState({
+    drafts: ids.map((id, index) =>
+      landingTab({ id, lastTouchedAt: 4_000 - index }),
+    ),
+    activeDraftId: null,
+  });
+  onTestFinished(() => {
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+  actionsMock.deleteRow.mockImplementation((row) => {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((draft) => draft.id !== row.id),
+    }));
+  });
+  renderDialog({ activeEpicId: null, onClose: noop });
 }
 
 describe("<DraftsDialog />", () => {
@@ -458,6 +483,75 @@ describe("<DraftsDialog />", () => {
     expect(actionsMock.copyRow.mock.calls[0]?.[0]).toBe(row);
     expect(actionsMock.openRow).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("Enter on a row's Delete moves focus to the next highlighted row's Delete, then to the search box", async () => {
+    renderDialogOfStoredDrafts(["d-a", "d-b", "d-c"]);
+    const user = userEvent.setup();
+    act(() => deleteButtonOf("d-b").focus());
+
+    await user.keyboard("{Enter}");
+
+    expect(highlightedOptionId()).toBe("d-c");
+    expect(document.activeElement).toBe(deleteButtonOf("d-c"));
+
+    // The last row has none after it, so the one before takes over.
+    await user.keyboard("{Enter}");
+
+    expect(highlightedOptionId()).toBe("d-a");
+    expect(document.activeElement).toBe(deleteButtonOf("d-a"));
+
+    await user.keyboard("{Enter}");
+
+    expect(optionIds()).toEqual([]);
+    expect(document.activeElement).toBe(searchBox());
+  });
+
+  it("deletes one draft for an Enter held on a row's Delete", async () => {
+    renderDialogOfStoredDrafts(["d-a", "d-b", "d-c"]);
+    const user = userEvent.setup();
+    act(() => deleteButtonOf("d-a").focus());
+
+    await user.keyboard("{Enter>3/}");
+
+    expect(optionIds()).toEqual(["d-b", "d-c"]);
+  });
+
+  it.each([
+    { pointer: "mouse", coarse: false },
+    { pointer: "finger", coarse: true },
+  ])(
+    "a $pointer on Delete never focuses the next row's Delete",
+    async ({ coarse }) => {
+      vi.spyOn(coarsePointer, "isCoarsePointer").mockReturnValue(coarse);
+      renderDialogOfStoredDrafts(["d-a", "d-b"]);
+      // The modal marks `body` inert to the pointer.
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+      await user.click(deleteButtonOf("d-a"));
+
+      expect(highlightedOptionId()).toBe("d-b");
+      expect(document.activeElement).not.toBe(deleteButtonOf("d-b"));
+      // A finger's focus there would raise the phone's keyboard.
+      expect(document.activeElement === searchBox()).toBe(!coarse);
+    },
+  );
+
+  it("moves the highlight by the arrows from a row's button and puts focus in the search box", async () => {
+    renderDialogOfStoredDrafts(["d-a", "d-b"]);
+    const user = userEvent.setup();
+    act(() => deleteButtonOf("d-a").focus());
+
+    await user.keyboard("{ArrowDown}");
+
+    expect(highlightedOptionId()).toBe("d-b");
+    expect(document.activeElement).toBe(searchBox());
+
+    act(() => deleteButtonOf("d-b").focus());
+    await user.keyboard("{ArrowUp}");
+
+    expect(highlightedOptionId()).toBe("d-a");
+    expect(document.activeElement).toBe(searchBox());
   });
 
   it("filters rows by their text and their source chip, case-insensitively", () => {
