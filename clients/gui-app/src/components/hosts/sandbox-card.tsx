@@ -865,7 +865,7 @@ function SandboxDiskWarning({
           type="button"
           variant="outline"
           size="sm"
-          className="shrink-0 border-warning/40 text-inherit"
+          className="text-current"
           disabled={patch.isPending}
           onClick={() =>
             patch.mutate({
@@ -876,6 +876,13 @@ function SandboxDiskWarning({
             })
           }
         >
+          {patch.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="sandbox-card-hide-warning-spinner"
+              variant={undefined}
+            />
+          ) : null}
           Hide
         </Button>
       )}

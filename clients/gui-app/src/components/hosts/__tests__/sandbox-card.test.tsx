@@ -18,7 +18,10 @@ import {
 } from "@testing-library/react";
 const hideWarning = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
-  useSandboxPatch: () => ({ mutate: hideWarning, isPending: false }),
+  useSandboxPatch: () => ({
+    mutate: hideWarning,
+    isPending: mocks.hidePending,
+  }),
 }));
 
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
@@ -98,6 +101,7 @@ const mocks = vi.hoisted(() => ({
   /** What `useHostSupportsMethod` answers for every method. */
   supportsMethod: false,
   useSupportsMethod: vi.fn<(hostId: string | null, method: string) => void>(),
+  hidePending: false,
   repairPending: false,
   repairMutate:
     vi.fn<(variables: object, options: RepairGuestOptions) => void>(),
@@ -407,6 +411,7 @@ beforeEach(() => {
     applied: null,
   };
   mocks.supportsMethod = false;
+  mocks.hidePending = false;
   mocks.repairPending = false;
   mocks.grantsData = undefined;
   mocks.grantsError = false;
@@ -875,6 +880,9 @@ describe("per state", () => {
           "A disk error may have damaged some files, so check them before continuing.",
         ),
       ).toBeTruthy();
+      expect(
+        screen.queryByTestId("sandbox-card-hide-warning-spinner"),
+      ).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Hide" }));
       expect(hideWarning).toHaveBeenCalledWith({
         hideDiskWarningForStopId: "stop-a",
@@ -885,6 +893,23 @@ describe("per state", () => {
       expect(screen.getByRole("button", { name: "Hide" })).toBeTruthy();
     },
   );
+
+  it("keeps Hide disabled with inline dots while dismissal is pending", () => {
+    mocks.hidePending = true;
+    renderCard(
+      sandboxOf("stopped", false, {
+        diskWritesUncertain: true,
+        diskWarningStopId: "stop-a",
+      }),
+    );
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Hide",
+    });
+    expect(button.disabled).toBe(true);
+    expect(
+      within(button).getByTestId("sandbox-card-hide-warning-spinner"),
+    ).toBeTruthy();
+  });
 
   it("shows the warning without a button to a reader", () => {
     renderCard(sandboxOf("stopped", false, { diskWritesUncertain: true }));
