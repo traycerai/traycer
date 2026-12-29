@@ -16255,6 +16255,8 @@ describe("<ChatTile />", () => {
       });
       expect(highlighted()).toBe("true");
 
+      // Only this test moves the clock from here, not the time its steps take.
+      vi.setTimerTickMode("manual");
       rerender(tree(true));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500);
