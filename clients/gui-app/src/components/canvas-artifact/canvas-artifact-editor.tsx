@@ -2438,6 +2438,7 @@ function CanvasEditorSurface({
                         <CanvasCursors
                           presence={store.presence}
                           page={page}
+                          viewer={user}
                           viewport={viewport}
                         />
                         {commentSurfaces.pointPins}

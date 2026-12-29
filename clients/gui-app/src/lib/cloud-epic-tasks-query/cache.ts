@@ -427,7 +427,9 @@ export function reconcileAuthoritativeEpicTitleInCloudTaskCaches(
   title: string,
 ): void {
   if (normalizeEpicTitle(title) === null) return;
-  applyTabTitles(scope.userId, new Map([[epicId, title]]), null);
+  applyTabTitles(scope.userId, (tab) =>
+    tab.epicId === epicId ? title : undefined,
+  );
   updateEpicTitleInCloudTaskCaches(queryClient, scope, epicId, title);
   void restartCurrentTasksPinReads(queryClient, scope);
 }

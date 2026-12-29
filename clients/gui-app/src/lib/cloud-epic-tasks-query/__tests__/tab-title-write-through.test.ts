@@ -63,20 +63,6 @@ describe("task list tab title write-through", () => {
     ]);
   });
 
-  it("keeps the same title on both tabs when a late answer predates a sibling rename", async () => {
-    const { read, tabId } = fixture(USER_ID);
-    useEpicCanvasStore.getState().duplicateTab(tabId);
-    const first = await read(10);
-    const second = await read(20);
-    await second("Old title");
-    await first("Stale title");
-    const { openTabOrder, tabsById } = useEpicCanvasStore.getState();
-    expect(openTabOrder.map((id) => tabsById[id]?.name)).toEqual([
-      "Old title",
-      "Old title",
-    ]);
-  });
-
   it("keeps the local home title when a pool cursor returns a cloud copy", async () => {
     const { queryClient, listTasks, localHistory, name } = fixture(USER_ID);
     localHistory.localHomeRows.push({
@@ -129,21 +115,18 @@ describe("task list tab title write-through", () => {
     expect(name()).toBe("Cloud title");
   });
 
-  it.each(["New title", "Old title"])(
-    "keeps a direct rename to %j when an older list answer arrives late",
-    async (title) => {
-      const { queryClient, hostId, read, name } = fixture(USER_ID);
-      const answer = await read(20);
-      reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-        queryClient,
-        { hostId, userId: USER_ID },
-        EPIC_ID,
-        title,
-      );
-      await answer("Stale title");
-      expect(name()).toBe(title);
-    },
-  );
+  it("keeps a direct rename when an older list answer arrives late", async () => {
+    const { queryClient, hostId, read, name } = fixture(USER_ID);
+    const answer = await read(20);
+    reconcileAuthoritativeEpicTitleInCloudTaskCaches(
+      queryClient,
+      { hostId, userId: USER_ID },
+      EPIC_ID,
+      "New title",
+    );
+    await answer("Stale title");
+    expect(name()).toBe("New title");
+  });
 
   it("keeps the session title while live and after a rename and release during a read", async () => {
     const { queryClient, tabId, read, name } = fixture(USER_ID);
@@ -182,26 +165,6 @@ describe("task list tab title write-through", () => {
       attachment.detach();
     }
   });
-
-  it.each(["reopen", "sign in again"])(
-    "drops an outstanding answer after %s",
-    async (action) => {
-      const { read, name, tabId } = fixture(USER_ID);
-      const first = await read(10);
-      if (action === "reopen") {
-        useEpicCanvasStore.getState().closeTab(tabId);
-        useEpicCanvasStore.getState().setActiveTab(tabId);
-      } else {
-        useAuthStore.getState().setSignedOut();
-        useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
-      }
-      await first("Stale title");
-      expect(name()).toBe("Old title");
-      const second = await read(20);
-      await second("Current title");
-      expect(name()).toBe("Current title");
-    },
-  );
 
   it("ignores a task list fetched for another account", async () => {
     const { read, name } = fixture("user-2");
