@@ -208,7 +208,7 @@ export const recordPartSchema = lazySchema(() =>
     .refine(({ data, offset, totalBytes }) => {
       const padding = data.endsWith("==") ? 2 : Number(data.endsWith("="));
       const bytes = (data.length / 4) * 3 - padding;
-      return bytes > 0 && bytes <= totalBytes - offset;
+      return bytes > 0 && bytes <= 512 * 1024 && bytes <= totalBytes - offset;
     }),
 );
 export type PartFrame = z.infer<typeof recordPartSchema>;

@@ -290,5 +290,14 @@ for (const [name, schema] of [
     };
     expect(schema.safeParse(part).success).toBe(false);
     expect(schema.safeParse({ ...part, totalBytes: 3 }).success).toBe(true);
+    const maximum = {
+      ...part,
+      totalBytes: 600000,
+      data: "A".repeat(699051) + "=",
+    };
+    expect(schema.safeParse(maximum).success).toBe(true);
+    expect(
+      schema.safeParse({ ...maximum, data: "A".repeat(699052) }).success,
+    ).toBe(false);
   });
 }
