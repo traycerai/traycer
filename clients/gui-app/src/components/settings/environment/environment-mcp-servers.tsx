@@ -40,6 +40,7 @@ import { ConnectorMark } from "@/components/settings/environment/connector-mark"
 import {
   CONNECTOR_CATALOGUE,
   connectorCatalogueName,
+  connectorOffered,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
@@ -1855,7 +1856,11 @@ function EnvironmentMcpServers({
           name={name}
           environmentId={environmentId}
           services={services}
-          rows={combined.rows}
+          rows={combined.rows.filter(
+            ({ catalogueId }) =>
+              connectorOffered(catalogueId) ||
+              listings.some((listing) => listing.catalogueId === catalogueId),
+          )}
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}

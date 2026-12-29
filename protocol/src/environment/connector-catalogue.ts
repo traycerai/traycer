@@ -364,8 +364,8 @@ const SERVICE_ONLY_PLACES = {
 >;
 
 /**
- * Services that sign in only the apps on their own list, which Traycer isn't
- * on yet: connecting one always fails.
+ * These services haven't approved Traycer for new connections. In particular,
+ * PagerDuty's app for Traycer isn't open to other accounts yet.
  */
 const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
   "vercel",
@@ -373,6 +373,7 @@ const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
   "intercom",
   "circleci",
   "dropbox",
+  "pagerduty",
 ]);
 
 /** Whether a service may be offered to somebody who hasn't connected it. */
