@@ -8630,6 +8630,7 @@ describe("<ChatTile />", () => {
         "This bot lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
       ),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
