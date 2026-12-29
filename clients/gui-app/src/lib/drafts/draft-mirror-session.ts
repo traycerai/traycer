@@ -1,3 +1,4 @@
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -273,7 +274,7 @@ export interface DraftMirrorSink {
   }): DraftListing;
   /** Write what the draft's editor still holds, so that `isDirty` counts it. */
   flushEdit(draftId: string): void;
-  protectLandingDelete?(draftId: string, current: () => boolean): boolean;
+  protectLandingDelete?(draftId: string): boolean;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
   applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
@@ -384,7 +385,7 @@ type PendingFlush = {
 /** One active write and at most one latest, not-yet-started snapshot. */
 type CollectedWrite = DraftDirtyWrite & { readonly changed: Set<string> };
 type PendingSend = {
-  readonly landing: boolean;
+  readonly landing: AbortController | null;
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
@@ -782,6 +783,9 @@ export class DraftMirrorSession {
   async drainWrites(draftIds: readonly string[]): Promise<void> {
     const writes = draftIds.flatMap((id) => {
       const pending = this.sendChain.get(id);
+      // A delivered Send can itself be waiting for this drain. Cancel
+      // editor waits only, leaving any dispatched write in the chain.
+      if (pending?.landing && this.writeIsRetired(id)) pending.landing.abort();
       return pending === undefined ? [] : [pending.promise];
     });
     await Promise.all(writes);
@@ -1050,9 +1054,7 @@ export class DraftMirrorSession {
     // line. Only unconditional deletes retire it for the session.
     if (!selection?.checked) this.retiredDraftIds.add(draftId);
     this.touchedSinceListing?.add(draftId);
-    this.clearTimer(draftId);
-    const pending = this.sendChain.get(draftId);
-    if (pending !== undefined) pending.next = null;
+    this.cancelPendingWrite(draftId);
     const removing = run();
     const entry = { operation, selection, promise: removing };
     const release = (): void => {
@@ -2052,14 +2054,32 @@ export class DraftMirrorSession {
     }
     const deleted: HeldDraft = { kind: "tombstone", revision, storeSeq };
     this.held.set(draftId, deleted);
-    if (
-      this.sink.protectLandingDelete?.(
-        draftId,
-        () => !this.isAbandoned() && this.held.get(draftId) === deleted,
-      )
-    )
+    if (!draftRuntimeRegistry.workInFlight(draftId)) {
+      this.installTombstone(draftId, revision, dirty);
       return;
-    if (dirty) return;
+    }
+    const signal = draftMirrorWriteSignal();
+    void draftRuntimeRegistry
+      .afterEditorWork(draftId, this.editorSignal(draftId, signal), () => {
+        if (
+          this.held.get(draftId) !== deleted ||
+          !this.isCurrentWrite(signal) ||
+          this.writeIsRetired(draftId)
+        )
+          return;
+        this.installTombstone(draftId, revision, this.sink.isDirty(draftId));
+      })
+      .catch((error: unknown) => {
+        appLogger.warn("[draft-mirror] deferred delete failed", {
+          draftId,
+          error: describeLogError(error),
+        });
+        this.retryListing();
+      });
+  }
+
+  private installTombstone(draftId: string, revision: number, dirty: boolean) {
+    if (this.sink.protectLandingDelete?.(draftId) || dirty) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }
@@ -2240,7 +2260,7 @@ export class DraftMirrorSession {
       return outstanding.promise;
     }
     const pending: PendingSend = {
-      landing: entry.write.kind === "landing",
+      landing: entry.write.kind === "landing" ? new AbortController() : null,
       promise: Promise.resolve(),
       highestGeneration: entry.generation,
       signal,
@@ -2405,6 +2425,15 @@ export class DraftMirrorSession {
       });
   }
 
+  private editorSignal(id: string, signal: AbortSignal) {
+    const editor = this.sendChain.get(id)?.landing;
+    return AbortSignal.any([
+      signal,
+      this.landingInstalls.signal,
+      ...(editor ? [editor.signal] : []),
+    ]);
+  }
+
   private separateLandingEdit(
     entry: CollectedWrite,
     refusal: DraftSaveRefusal | undefined,
@@ -2435,10 +2464,16 @@ export class DraftMirrorSession {
     void this.refresh();
   }
 
-  private stopLandingWrite(draftId: string) {
+  private cancelPendingWrite(draftId: string) {
     this.clearTimer(draftId);
     const pending = this.sendChain.get(draftId);
-    if (pending) pending.next = null;
+    if (!pending) return;
+    pending.next = null;
+    pending.landing?.abort();
+  }
+
+  private stopLandingWrite(draftId: string) {
+    this.cancelPendingWrite(draftId);
     forgetLandingSave(draftId, this.hostId);
   }
 
@@ -2543,7 +2578,6 @@ export class DraftMirrorSession {
     signal: AbortSignal,
     refusal: DraftSaveRefusal | undefined,
   ): Promise<CollectedWrite | null> {
-    const { draftId } = entry.write;
     const collected = this.landingWriteFacts(entry, refusal);
     if (!collected) return null;
     let { facts } = collected;
@@ -2575,18 +2609,60 @@ export class DraftMirrorSession {
         );
         return null;
       case "take":
-        if (await this.retryLandingView(entry, facts.incoming, signal))
-          return null;
-        if (!facts.checked && this.held.get(draftId)?.kind !== "tombstone")
-          return null;
-        break;
       case "separate":
-        break;
+        await this.finishLandingConflict(entry, facts, signal, refusal);
+        return null;
       default:
         return null;
     }
-    this.separateLandingEdit(entry, refusal);
-    return null;
+  }
+
+  private async finishLandingConflict(
+    entry: CollectedWrite,
+    facts: LandingWriteFacts,
+    signal: AbortSignal,
+    refusal: DraftSaveRefusal | undefined,
+  ): Promise<void> {
+    const { draftId } = entry.write;
+    const lifetime = this.editorSignal(draftId, signal);
+    const current = () =>
+      !lifetime.aborted &&
+      this.isCurrentWrite(signal) &&
+      !this.writeIsRetired(draftId);
+    await draftRuntimeRegistry.afterEditorWork(draftId, lifetime, async () => {
+      if (!current()) return;
+      const local = entry.readLanding?.();
+      if (!local) return;
+      if (facts.storeId !== this.listedStoreId) {
+        this.recollectLandingWrite(draftId, signal);
+        return;
+      }
+      const decision = decideLandingWrite({
+        ...facts,
+        local,
+        supersededView:
+          facts.phase === "reply" &&
+          !!facts.incoming &&
+          supersededLandingView(
+            local,
+            this.hostId,
+            facts.storeId,
+            facts.incoming.revision,
+          ),
+      });
+      if (decision.kind === "take") {
+        if (await this.retryLandingView(entry, facts.incoming, signal)) return;
+        if (!facts.checked && this.held.get(draftId)?.kind !== "tombstone")
+          return;
+      } else if (decision.kind !== "separate") {
+        this.recollectLandingWrite(draftId, signal);
+        return;
+      }
+      if (!current()) return;
+      if (draftRuntimeRegistry.workInFlight(draftId))
+        return this.finishLandingConflict(entry, facts, signal, refusal);
+      this.separateLandingEdit(entry, refusal);
+    });
   }
 
   private readyLandingWrite(
@@ -2982,8 +3058,20 @@ export class DraftMirrorSession {
       });
       return;
     }
-    const copy = this.sink.copySpentDraft(draftId);
-    if (copy !== null) this.noteDirty(copy);
+    await draftRuntimeRegistry.afterEditorWork(
+      draftId,
+      this.editorSignal(draftId, signal),
+      () => {
+        if (
+          !this.isCurrentWrite(signal) ||
+          this.writeIsRetired(draftId) ||
+          !this.sink.isDirty(draftId)
+        )
+          return;
+        const copy = this.sink.copySpentDraft(draftId);
+        if (copy !== null) this.noteDirty(copy);
+      },
+    );
   }
 
   private async retryLandingView(
@@ -3012,7 +3100,7 @@ export class DraftMirrorSession {
       stillCurrent: current,
       sessionOwner: this.sessionOwner,
       storeId,
-      landingConflict: AbortSignal.any([signal, this.landingInstalls.signal]),
+      landingConflict: this.editorSignal(draftId, signal),
     });
     if (!current()) {
       this.recollectLandingWrite(draftId, signal);
