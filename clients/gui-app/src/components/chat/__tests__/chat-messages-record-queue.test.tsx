@@ -1,3 +1,4 @@
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { it, expect } from "vitest";
 import { screen } from "@testing-library/react";
 import { mountOverStore } from "./chat-messages-bots-store-helpers";
@@ -188,6 +189,78 @@ it.each(["detailed", "focused"] as const)(
       side.onRecordFrame?.(assembled);
       await check();
       expect(views.storeOf(second).getState().drainingQueueItems).toEqual([]);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
+
+it.each(["detailed", "focused"] as const)(
+  "keeps an accepted direct send until each window has its own row (%s first)",
+  async (first) => {
+    const { harness, main, side, views, second } = openBoth(first);
+    try {
+      const primary = harness.handle.store;
+      const selected = views.storeOf(second);
+      const content = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Next prompt" }],
+          },
+        ],
+      };
+      primary.getState().sendMessage({
+        content: sendable(content),
+        sender: { type: "user", userId: OWNER_ID },
+        settings: {
+          harnessId: "claude",
+          model: "claude-sonnet",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+          ultracode: false,
+        },
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+      });
+      const [pending] = primary.getState().pendingUserMessages;
+      const { messageId } = pending;
+      const saved = { ...message, messageId };
+      const frame: TurnFrame = {
+        ...turn,
+        turns: [group(messageId, null)],
+        bodies: {
+          ...turn.bodies,
+          messages: [saved],
+          recordTags: { messages: { [messageId]: "v" }, events: {} },
+        },
+      };
+      const refresh = mountOverStore(
+        { handle: { store: selected }, primary, pending: [] },
+        second === "focused",
+      );
+      async function check() {
+        await refresh();
+        expect(screen.queryAllByText("Next prompt")).toHaveLength(1);
+      }
+      await check();
+      if (first === "detailed") main.onRecordFrame?.(frame);
+      main.onMessageAccepted({
+        ...base,
+        kind: "messageAccepted",
+        message: saved,
+      });
+      expect(primary.getState().pendingUserMessages).toHaveLength(0);
+      await check();
+      if (first === "focused") main.onRecordFrame?.(frame);
+      await check();
+      side.onRecordFrame?.(frame);
+      await check();
     } finally {
       harness.handle.dispose();
     }

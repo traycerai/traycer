@@ -259,7 +259,7 @@ function createTranscriptViewStore(
         nextWindow?.transcriptWindow.turns && !next.fatalClose
           ? {
               ...next,
-              drainingQueueItems: drainingPromptsForWindow(state, next),
+              ...drainingPromptsForWindow(state, next, nextSession),
             }
           : next;
     }

@@ -170,15 +170,23 @@ export function reconcileSendState(
   return new SendStateReconciler(previous, next, userId).reconcile();
 }
 
-/** The queue belongs to the session, but another view's rows can arrive
- * later. Reuse only the drain calculation, without moving send custody. */
+/** The session keeps custody. Its window and the other view can publish
+ * the same prompt in either order. Only a confirmed send may outlive custody. */
 export function drainingPromptsForWindow(
   previous: ChatSessionState,
   next: ChatSessionState,
+  session: ChatSessionState,
 ) {
-  if (!previous.queue.items.length && !previous.drainingQueueItems?.length)
-    return next.drainingQueueItems;
-  return new SendStateReconciler(previous, next, null).windowDrain();
+  if (
+    !previous.queue.items.length &&
+    !previous.drainingQueueItems?.length &&
+    !next.drainingQueueItems?.length &&
+    !previous.pendingUserMessages.length &&
+    !previous.drainingUserMessages?.length &&
+    !next.drainingUserMessages?.length
+  )
+    return {};
+  return new SendStateReconciler(previous, next, null).windowDrain(session);
 }
 
 class SendStateReconciler {
@@ -215,6 +223,8 @@ class SendStateReconciler {
     this.observeTurn();
     this.placeBufferedSends();
     this.retainDrainingPrompts(this.next.drainingQueueItems);
+    if (this.next.drainingUserMessages?.length)
+      this.retainDirectSends(this.next);
     this.keepComposerAcrossDrain();
     this.reconcilePendingTurn();
     return this.patch;
@@ -383,9 +393,62 @@ class SendStateReconciler {
     );
   }
 
-  windowDrain() {
+  windowDrain(session: ChatSessionState) {
     this.retainDrainingPrompts(this.previous.drainingQueueItems);
-    return this.patch.drainingQueueItems ?? this.previous.drainingQueueItems;
+    if (
+      this.previous.drainingUserMessages?.length ||
+      this.previous.pendingUserMessages.length
+    )
+      this.retainDirectSends(session);
+    return {
+      drainingQueueItems:
+        this.patch.drainingQueueItems ?? this.previous.drainingQueueItems,
+      drainingUserMessages:
+        this.patch.drainingUserMessages ?? this.previous.drainingUserMessages,
+    };
+  }
+
+  private collectAcceptedSends(
+    session: ChatSessionState,
+    rows: Set<PendingUserMessage>,
+  ): void {
+    if (session.pendingUserMessages === this.previous.pendingUserMessages)
+      return;
+    for (const row of this.previous.pendingUserMessages) {
+      if (
+        session.pendingUserMessages.some((p) => p.messageId === row.messageId)
+      )
+        continue;
+      if (
+        session.drainingUserMessages?.includes(row) ||
+        session.transcriptWindow.records.messages.get(row.messageId)?.record
+          .role === "user"
+      )
+        rows.add(row);
+    }
+  }
+
+  private retainDirectSends(session: ChatSessionState) {
+    const held =
+      session === this.next
+        ? this.next.drainingUserMessages
+        : this.previous.drainingUserMessages;
+    const rows = new Set(held);
+    if (session !== this.next) this.collectAcceptedSends(session, rows);
+    for (const row of rows) {
+      if (
+        !this.next.transcriptWindow.turns ||
+        this.hasSavedRow(row.messageId) ||
+        this.withdrawn(row.messageId) ||
+        this.queued(row.messageId)
+      )
+        rows.delete(row);
+    }
+    if (
+      rows.size !== (held?.length ?? 0) ||
+      held?.some((row) => !rows.has(row))
+    )
+      Object.assign(this.patch, { drainingUserMessages: [...rows] });
   }
 
   private retainDrainingPrompts(

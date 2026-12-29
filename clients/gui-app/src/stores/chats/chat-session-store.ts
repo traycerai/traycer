@@ -19185,10 +19185,21 @@ function buildChatSessionStore(
             windowedLine ||
             messageExists(state.messages, frame.message.messageId)
           ) {
+            const echo =
+              session &&
+              state.pendingUserMessages.find(
+                (row) => row.messageId === frame.message.messageId,
+              );
             return {
               acceptedActions,
               pendingActions,
               pendingUserMessages,
+              ...(echo && {
+                drainingUserMessages: [
+                  ...(state.drainingUserMessages ?? []),
+                  echo,
+                ],
+              }),
               queue: removeOptimisticQueuedItemByMessageId(
                 state.queue,
                 frame.message.messageId,
