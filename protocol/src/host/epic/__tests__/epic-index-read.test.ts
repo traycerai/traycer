@@ -245,6 +245,32 @@ describe("epic.index.read@1.0", () => {
     },
   );
 
+  it.each([
+    { offset: 1, rowCount: 1, valid: true },
+    { offset: 1, rowCount: 2, valid: false },
+    { offset: 2, rowCount: 0, valid: true },
+    { offset: 3, rowCount: 0, valid: true },
+    { offset: 3, rowCount: 1, valid: false },
+  ])(
+    "checks $rowCount rows at offset $offset against the level total",
+    ({ offset, rowCount, valid }) => {
+      const asked = requestSchema.parse({
+        ...request,
+        windows: [{ ...window, offset, limit: 2 }],
+      });
+      const level = answer.windows[0];
+      const reply = parseReadAnswer({
+        ...answer,
+        ids: [],
+        reveal: null,
+        windows: [
+          { ...level, points: [], rows: level.rows.slice(0, rowCount) },
+        ],
+      });
+      expect(epicIndexReadAnswersRequest(asked, reply)).toBe(valid);
+    },
+  );
+
   it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
     const withPoints = { ...window, points: [artifactPoint, folderPoint] };
     for (const input of [
@@ -467,7 +493,12 @@ describe("epic.index.read@1.0", () => {
       artifactId: id,
       result: "live",
       row: {
-        artifact: { ...artifact, id, relativePath: "docs/nested/" + id },
+        artifact: {
+          ...artifact,
+          id,
+          parentId: owner.id,
+          relativePath: "docs/nested/" + id,
+        },
         childCount: 0,
         parent: 2,
         refs: null,
@@ -482,7 +513,22 @@ describe("epic.index.read@1.0", () => {
     const matches = (value: unknown) =>
       epicIndexReadAnswersRequest(asked, parseReadAnswer(value));
     expect(matches(response)).toBe(true);
+    const roots = ids.map((id) => ({
+      ...id,
+      row: { ...id.row, artifact: { ...id.row.artifact, parentId: null } },
+    }));
+    expect(
+      matches({
+        ...response,
+        ancestors: [
+          [docs, null],
+          [nested, 0],
+        ],
+        ids: roots.map((id) => ({ ...id, row: { ...id.row, parent: 1 } })),
+      }),
+    ).toBe(true);
     for (const invalid of [
+      { ...response, ids: roots },
       { ...response, ancestors: ancestors.slice(0, 2) },
       {
         ...response,

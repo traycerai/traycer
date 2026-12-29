@@ -535,7 +535,7 @@ describe("RequestQuestionCard settled", () => {
       "the owner answered under a name",
       { ...answeredUsd, byName: "Mia Chen" },
       "Answered",
-      " · answered by Mia Chen",
+      " · by Mia Chen",
     ],
     ["the owner answered under no name", answeredUsd, "You answered", ""],
     [
@@ -561,7 +561,7 @@ describe("RequestQuestionCard settled", () => {
 
       const line = screen.getByRole("button", { expanded: false });
       expect(within(line).getByText(verdict)).toBeDefined();
-      expect(/ · answered by \D+/.exec(line.textContent)?.[0] ?? "").toBe(
+      expect(/ · (?:answered )?by \D+/.exec(line.textContent)?.[0] ?? "").toBe(
         named,
       );
     },
@@ -794,6 +794,15 @@ describe("RequestQuestionCard settled", () => {
           "The agent gets this when it finishes its current step.",
         ),
       ).toBeDefined();
+      expect(
+        screen.getByRole("button", { expanded: false }).textContent,
+      ).toContain("answered by Mia Chen");
+      expect(
+        screen
+          .getByRole("button", { expanded: false })
+          .querySelector("svg")
+          ?.classList.contains("lucide-clock"),
+      ).toBe(true);
       expect(screen.queryByText(/Your answer/)).toBeNull();
     });
 
@@ -832,8 +841,9 @@ describe("RequestQuestionCard settled", () => {
         });
       });
       expect(
-        screen.getByRole("button", { name: /^Delivered\s*US dollars$/ }),
+        screen.getByRole("button", { name: /^Answered\s*US dollars$/ }),
       ).toBe(toggle);
+      expect(toggle.textContent).not.toContain("Delivered");
       expect(screen.queryByText("Interrupt now")).toBeNull();
     });
   });

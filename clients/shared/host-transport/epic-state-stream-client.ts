@@ -167,7 +167,9 @@ function reportsStateRedeclaration(
 export class EpicStateStreamClient {
   private readonly session: IStreamSession | undefined;
   private readonly callbacks: EpicStateStreamCallbacks;
-  private readonly requiredMajor: number | undefined;
+  private readonly requiredVersion:
+    | { major: number; minor: number }
+    | undefined;
   private closed = false;
 
   constructor(options: EpicStateStreamClientOptions) {
@@ -181,7 +183,7 @@ export class EpicStateStreamClient {
           : taskSelection.pair === "state2Read1"
             ? epicStateSubscribeV21.schemaVersion
             : epicStateSubscribeV20.schemaVersion;
-    this.requiredMajor = required?.major;
+    this.requiredVersion = required;
     const readParams: StreamParamsProvider<
       HostStreamRpcRegistry,
       typeof EPIC_STATE_SUBSCRIBE_METHOD
@@ -265,8 +267,9 @@ export class EpicStateStreamClient {
     if (binaryPayload !== null) return;
     const version = this.session?.getNegotiatedSchemaVersion();
     if (
-      this.requiredMajor !== undefined &&
-      version?.major !== this.requiredMajor
+      this.requiredVersion !== undefined &&
+      (version?.major !== this.requiredVersion.major ||
+        version.minor < this.requiredVersion.minor)
     )
       return;
     if (version?.major === 2) {
@@ -280,7 +283,7 @@ export class EpicStateStreamClient {
     // metadata and whole comment anchors. Trying an older schema first can
     // reject new values or silently strip metadata.
     const parsed =
-      this.requiredMajor === undefined
+      this.requiredVersion === undefined
         ? parseLegacyStateFrame(envelope)
         : STATE_V1_FRAMES_BY_MINOR[version.minor]?.safeParse(envelope);
     // A frame this build cannot parse is dropped rather than guessed at. The

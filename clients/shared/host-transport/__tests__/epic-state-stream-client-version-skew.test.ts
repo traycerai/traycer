@@ -664,33 +664,36 @@ describe("the epic state stream client across host minors", () => {
     );
   });
 
-  it("keeps the words beside a quote and the board of a spot on state 2.0", () => {
-    const client = open();
-    const snapshot = {
-      kind: "snapshot",
-      authorityEpoch: "epoch-1",
-      position: 0,
-      basis: "cold",
-      reconciledWithCloud: false,
-      epicMeta: SNAPSHOT_V11.epicMeta,
-      commentThreads: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
-      hasBinaryPayload: false,
-    };
-    const delta = {
-      kind: "delta",
-      authorityEpoch: "epoch-1",
-      seq: 1,
-      commentThreadUpserts: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
-      commentThreadRemovals: [],
-      epicMeta: null,
-      hasBinaryPayload: false,
-    };
-    client.setVersion({ major: 2, minor: 0 });
-    client.emit(snapshot);
-    client.emit(delta);
+  it.each([0, 1])(
+    "keeps the words beside a quote and the board of a spot on state 2.%i",
+    (minor) => {
+      const client = open();
+      const snapshot = {
+        kind: "snapshot",
+        authorityEpoch: "epoch-1",
+        position: 0,
+        basis: "cold",
+        reconciledWithCloud: false,
+        epicMeta: SNAPSHOT_V11.epicMeta,
+        commentThreads: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
+        hasBinaryPayload: false,
+      };
+      const delta = {
+        kind: "delta",
+        authorityEpoch: "epoch-1",
+        seq: 1,
+        commentThreadUpserts: [THREAD_ON_QUOTE, THREAD_ON_BOARD],
+        commentThreadRemovals: [],
+        epicMeta: null,
+        hasBinaryPayload: false,
+      };
+      client.setVersion({ major: 2, minor });
+      client.emit(snapshot);
+      client.emit(delta);
 
-    expect(client.v2Frames).toEqual([snapshot, delta]);
-  });
+      expect(client.v2Frames).toEqual([snapshot, delta]);
+    },
+  );
 
   it("keeps the board of a spot on a task-bound @1.11 stream, and the spot alone at @1.10", () => {
     const transport = new FakeStreamClient(true);
