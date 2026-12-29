@@ -5,7 +5,6 @@ import {
   fireEvent,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import type {
   MigrationChatChoicesRequest,
@@ -17,7 +16,6 @@ import {
   choosingChats,
   choosingLine,
   keepsChoices,
-  openList,
   openChoosingTask,
 } from "@/components/chat-choices/test-support/choosing-rig";
 import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
@@ -281,49 +279,4 @@ it("keeps a folded destination group folded on a later unchanged read", async ()
   });
   await waitFor(() => expect(task.chatChoicesCalls()).toBeGreaterThan(reads));
   expect(groupButton.getAttribute("aria-expanded")).toBe("false");
-});
-
-it("keeps Load test's open list and follows another device's moved choice", async () => {
-  const task = await openChoosingTask({
-    chats: choosingChats(),
-    chatChoicesAnswer: keepsChoices({ initial: [] }),
-  });
-  await openList("Load test");
-  task.setChatChoicesAnswer(() =>
-    Promise.resolve(
-      choicesAnswer(
-        "m2",
-        [
-          {
-            chatId: "load",
-            place: { kind: "agent", botChatId: "stripe" },
-            parentChatId: "stripe",
-            status: "waiting",
-          },
-        ],
-        true,
-      ),
-    ),
-  );
-  const reads = task.chatChoicesCalls();
-  act(() => {
-    for (const listener of listeners) listener("reconnect");
-  });
-  await waitFor(() => expect(task.chatChoicesCalls()).toBeGreaterThan(reads));
-  const reopenedList = screen.getByRole("listbox", { name: "Change to" });
-  expect(reopenedList.isConnected).toBe(true);
-  expect(
-    within(reopenedList)
-      .getByRole("option", { name: "Plan the Stripe move" })
-      .getAttribute("data-checked"),
-  ).toBe("true");
-  expect(
-    screen
-      .getAllByRole("button")
-      .filter((button) => button.textContent.includes("Load test"))
-      .some(
-        (button) =>
-          button.closest<HTMLElement>("[data-lit]")?.dataset.lit === "true",
-      ),
-  ).toBe(false);
 });

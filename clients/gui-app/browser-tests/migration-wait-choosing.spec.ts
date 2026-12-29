@@ -22,6 +22,7 @@ interface ComputerChat {
 declare global {
   interface Window {
     migrationWaitChoosing: {
+      externalThread: () => void;
       answer(
         chats: readonly SeedChat[],
         computerChats: readonly ComputerChat[],
@@ -301,13 +302,45 @@ test.describe("phone touch", () => {
   });
 });
 
+test("keeps an open list focused on another device's thread choice", async ({
+  page,
+}) => {
+  await open(page, 1280, 800);
+  const data = bots(3, false);
+  await answer(page, data.chats, data.computers);
+  await hoverRow(page, "Bot 0");
+  await page.getByRole("button", { name: "Change to… Bot 0" }).click();
+  const list = page.getByRole("listbox", { name: "Change to" });
+  await list.waitFor();
+  await page.evaluate(() => window.migrationWaitChoosing.externalThread());
+  await expect(list.getByRole("tab", { name: "A thread of" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+    { timeout: 7_000 },
+  );
+  await expect(list.getByRole("option", { name: "Bot 1" })).toHaveAttribute(
+    "data-checked",
+    "true",
+  );
+  await expect(list).toBeFocused();
+  const dialog = page.getByTestId("epic-migration-modal");
+  const [around, box] = await Promise.all([boxOf(dialog), boxOf(list)]);
+  expect(box.x).toBeGreaterThanOrEqual(around.x - 1);
+  expect(box.x + box.width).toBeLessThanOrEqual(around.x + around.width + 1);
+});
+
 async function textLeft(
   page: Page,
   rowName: string,
   wanted: string,
 ): Promise<number> {
   const textContainer = wanted.startsWith("Couldn't")
-    ? page.getByRole("status").filter({ hasText: "Couldn't change" }).first()
+    ? page
+        .getByRole("button", { name: rowName, exact: true })
+        .last()
+        .locator("xpath=..")
+        .getByRole("status")
+        .filter({ hasText: "Couldn't change" })
     : page.getByRole("button", { name: rowName, exact: true }).last();
   return textContainer.evaluate((element, target) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);

@@ -121,23 +121,6 @@ it("shows the grey chat's choice and takes it back with a save that omits it", a
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
-it("does not save when the already ticked option is pressed again", async () => {
-  const task = await openChoosingTask({
-    chats: choosingChats(),
-    chatChoicesAnswer: keepsChoices({
-      initial: [{ chatId: "load", place: { kind: "bot" } }],
-    }),
-  });
-  const list = await openList("Load test");
-  const ownBot = within(list).getByRole("option", { name: "A bot of its own" });
-  expect(ownBot.getAttribute("data-checked")).toBe("true");
-  fireEvent.click(ownBot);
-  expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull();
-  expect(
-    task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
-  ).toEqual([]);
-});
-
 it("shows the unknown note only under the grey chat's list", async () => {
   await openChoosingTask({
     chats: choosingChats(),

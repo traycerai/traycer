@@ -60,6 +60,7 @@ declare global {
         computerChats: readonly ChatDuringMigration[],
       ) => void;
       lesson: (chats: readonly SeedChat[]) => void;
+      externalThread: () => void;
       status: (status: "running" | "failed") => void;
       kept: {
         requests: number;
@@ -254,6 +255,12 @@ Object.assign(window, {
     answer,
     lesson: showLesson,
     kept,
+    externalThread: () => {
+      kept.choices = [
+        { chatId: "bot-0", place: { kind: "thread", botChatId: "bot-1" } },
+      ];
+      kept.mark += 1;
+    },
     status: (status: "running" | "failed") => {
       handle.store.setState({
         migration:
