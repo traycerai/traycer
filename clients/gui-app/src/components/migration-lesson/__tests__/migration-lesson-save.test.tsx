@@ -503,11 +503,34 @@ describe("the box and the save of the migration lesson", () => {
 
   it("always writes the current box value with Continue", async () => {
     const cases = [
-      { tick: "unset", expected: "off", migratedAt: FIRST_MIGRATED_AT + 25 },
-      { tick: "off", expected: "off", migratedAt: FIRST_MIGRATED_AT + 26 },
+      {
+        tick: "unset",
+        ticks: false,
+        expected: "off",
+        migratedAt: FIRST_MIGRATED_AT + 25,
+      },
+      {
+        tick: "off",
+        ticks: false,
+        expected: "off",
+        migratedAt: FIRST_MIGRATED_AT + 26,
+      },
+      {
+        tick: "unset",
+        ticks: true,
+        expected: "on",
+        migratedAt: FIRST_MIGRATED_AT + 63,
+      },
     ] as const;
-    for (const { tick, expected, migratedAt } of cases) {
+    for (const { tick, ticks, expected, migratedAt } of cases) {
       const task = await dueTask(migratedAt, tick);
+      if (ticks) {
+        fireEvent.click(
+          screen.getByRole("checkbox", {
+            name: "Close when done in other tasks",
+          }),
+        );
+      }
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
       expect(task.closeCalls()[0]?.params).toEqual({

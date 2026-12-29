@@ -1,4 +1,5 @@
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
+import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
 import { toast } from "sonner";
 import type {
@@ -12,6 +13,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -167,9 +169,6 @@ vi.mock("@/components/settings/move/use-this-computers-move", () => ({
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => vi.fn(() => Promise.resolve()),
 }));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
-}));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
@@ -189,12 +188,8 @@ function migrated(hasMigratedTask: boolean): MigrationLessonSettingsResponse {
   return answered(hasMigratedTask, "unset");
 }
 
-function renderPanel(peers: AccountWidePeers) {
-  peers.queryClient.setDefaultOptions({
-    queries: { retry: false, staleTime: 60_000 },
-    mutations: { retry: false },
-  });
-  const runnerHost = new MockRunnerHost({
+function mockRunnerHost(): MockRunnerHost {
+  return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
     localHost: null,
@@ -203,6 +198,14 @@ function renderPanel(peers: AccountWidePeers) {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+}
+
+function renderPanel(peers: AccountWidePeers) {
+  peers.queryClient.setDefaultOptions({
+    queries: { retry: false, staleTime: 60_000 },
+    mutations: { retry: false },
+  });
+  const runnerHost = mockRunnerHost();
   function App() {
     return (
       <QueryClientProvider client={peers.queryClient}>
@@ -1033,11 +1036,13 @@ describe("Getting started migration lesson card", () => {
     const box = await screen.findByRole("checkbox", {
       name: "Close when done in other tasks",
     });
+    const toastError = vi.spyOn(toast, "error");
     fireEvent.click(box);
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't save. Try again.",
     );
+    expect(toastError).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(box.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1237,6 +1242,41 @@ describe("Close migration window setting", () => {
       resetNegotiatedManifests();
       resetAccountWidePeerFixture();
     }
+  });
+
+  it("stands in the Agents group of General with the saved tick, and shows a spinner while it saves", async () => {
+    const host = createLessonHost(answered(true, "on"));
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    cleanup();
+    render(
+      <QueryClientProvider client={peers.queryClient}>
+        <RunnerHostProvider runnerHost={mockRunnerHost()}>
+          <GeneralSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    const agents = within(screen.getByTestId("settings-general-agents"));
+    const control = await agents.findByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    // The first frame of the spinner's dots.
+    expect(agents.queryByText("⠋")).toBeNull();
+    const reread = deferredAnswer();
+    host.queueRead(reread.promise);
+    fireEvent.click(control);
+    await agents.findByText("⠋");
+    expect(control.hasAttribute("disabled")).toBe(true);
+    await waitFor(() =>
+      expect(peers.messenger.calls.map(({ params }) => params)).toContainEqual({
+        action: "set",
+        hideForOtherTasks: "off",
+      }),
+    );
+    reread.resolve(answered(true, "off"));
+    await waitFor(() => expect(agents.queryByText("⠋")).toBeNull());
+    expect(control.getAttribute("aria-checked")).toBe("false");
   });
 
   it("sends switch changes and keeps the saved value after a refused save", async () => {

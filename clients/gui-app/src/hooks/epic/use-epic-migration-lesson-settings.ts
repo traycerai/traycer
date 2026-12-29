@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { MigrationLessonSettingsRequest } from "@traycer/protocol/host/epic/migration-lesson";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -9,10 +10,12 @@ import {
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 
 const METHOD = "epic.migrationLessonSettings";
 const READ: MigrationLessonSettingsRequest = { action: "read" };
+const NOT_SAVED = "Couldn't save. Try again.";
 
 /** What is saved of "Close when done in other tasks", `unset` for never chosen. */
 export type MigrationLessonTick = "on" | "off" | "unset";
@@ -58,8 +61,11 @@ export function useEpicMigrationLessonSettings(): {
  * Saves the tick, and then reads again what is saved, for the computer and the
  * person it was pressed on. The save is pending until that read is in. Their
  * saves go out one after the other, in the order they were pressed.
+ *
+ * `failure` is where the person reads that it was not saved: `inline` leaves it
+ * to the caller, `toast` says it here, also after the caller has unmounted.
  */
-export function useSaveMigrationLessonTick() {
+export function useSaveMigrationLessonTick(failure: "inline" | "toast") {
   const client = useOptionalHostClient();
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
@@ -82,9 +88,15 @@ export function useSaveMigrationLessonTick() {
         mutationKey: epicMutationKeys.saveMigrationLessonTick(),
         scope: { id: JSON.stringify([METHOD, hostId, viewerUserId]) },
         onSuccess: async (answer) => {
-          if (answer.outcome !== "answered") return;
+          if (answer.outcome !== "answered") {
+            if (failure === "toast") toast.error(NOT_SAVED);
+            return;
+          }
           // Not `answer` itself: a newer read can have come in since the press.
           await queryClient.invalidateQueries({ queryKey });
+        },
+        onError: (error) => {
+          if (failure === "toast") toastFromHostError(error, NOT_SAVED);
         },
       },
     },

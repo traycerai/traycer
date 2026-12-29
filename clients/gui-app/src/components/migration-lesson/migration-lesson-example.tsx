@@ -88,7 +88,7 @@ function BottomLine(props: {
   // `null` until the person changes the box. Till then it shows what is saved.
   const [changedTo, setChangedTo] = useState<boolean | null>(null);
   const hide = changedTo ?? savedTick === "on";
-  const save = useSaveMigrationLessonTick();
+  const save = useSaveMigrationLessonTick("inline");
   const done = (): void => {
     // Held as pressed: an earlier save can change what is saved meanwhile.
     setChangedTo(hide);
