@@ -1,18 +1,14 @@
-// Nothing here is imported, as a page's own frame runs two of these functions:
-// they are put into it as text, so each keeps all it needs inside.
+// Nothing is imported here, so a page's own frame can take from this file
+// without the parser.
 
 /** A quote, and the words on each side of it. */
 export interface Passage {
+  /** Without white space at its ends: that is beside it. */
   readonly quote: string;
   /** "" where the quote starts the page. */
   readonly before: string;
   /** "" where the quote ends the page. */
   readonly after: string;
-}
-
-/** A passage of a page, and how often the page has its quote. */
-export interface CountedPassage extends Passage {
-  readonly quoteCount: number;
 }
 
 /** Some of a page's running text. */
@@ -34,17 +30,18 @@ export interface FoundPassage<Piece> {
   /** The words beside it, as the page has them: a space for each gap. */
   readonly before: string;
   readonly after: string;
-  readonly quoteCount: number;
+  /** Where those words start and end. */
+  readonly from: PassageEnd<Piece>;
+  readonly to: PassageEnd<Piece>;
 }
 
 /**
  * Where the words beside a quote are from. They are `told` by a browser, which
- * has no space where only a line ends, or were `kept` as they were found. With
- * `edited` they were kept too, and the page may have changed since: then a
- * quote is found that is there once, if it is long or if the words on one side
- * still stand.
+ * has no space where only a line ends. Or they were kept as they were found, and
+ * the page may have been `edited` since: then a quote is found that is there
+ * once, if it is long or if the words on one side still stand.
  */
-export type PassageWords = "told" | "kept" | "edited";
+export type PassageWords = "told" | "edited";
 
 /** Finds the one place where a quote stands with the words on both sides. */
 export type FindPassage<Piece> = (
@@ -54,6 +51,21 @@ export type FindPassage<Piece> = (
 
 /** A longer page is not searched: neither its file nor its text. */
 export const SEARCHED_PAGE_MAX_CHARS = 1024 * 1024;
+
+/** U+FEFF is white space to JavaScript, and to no browser. */
+const WHITE_SPACE = /[^\S\uFEFF]+/g;
+const WORDS = /[\S\uFEFF]+/g;
+/** What nobody sees and is no white space. */
+const UNSEEN = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu;
+
+function seen(text: string): string {
+  return text.replace(UNSEEN, "");
+}
+
+/** A text as a reader sees it: a space for each gap, and nothing unseen. */
+export function shownText(text: string): string {
+  return seen(text.replace(WHITE_SPACE, " ")).replace(/ +/g, " ");
+}
 
 export interface PageTextRules {
   /** Elements whose text is not part of the page's running text. */
@@ -82,7 +94,10 @@ export const PAGE_TEXT_RULES: PageTextRules = {
     ),
 };
 
-/** The running text under a node, by its text nodes. */
+/**
+ * The running text under a node, by its text nodes. A page's own frame gets this
+ * function as text, so it keeps all it needs inside.
+ */
 export function* textPiecesIn(
   root: Node,
   rules: PageTextRules,
@@ -136,8 +151,6 @@ export function passageFinder<Piece extends TextPiece>(
    * so a page made for it can't make one search long. */
   const PROBE_CHARS = 128;
   const PROBES_MAX = 256;
-  /** More of a quote are not counted, and it has no place then. */
-  const COUNTED_MAX = 4096;
 
   interface Word {
     /** Its place in all letters. */
@@ -154,14 +167,6 @@ export function passageFinder<Piece extends TextPiece>(
     readonly gaps: Uint8Array;
   }
 
-  const seen = (text: string): string =>
-    text.replace(
-      /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu,
-      "",
-    );
-  // U+FEFF is no white space to a browser.
-  const spaced = (text: string): string =>
-    seen(text.replace(/[^\S\uFEFF]+/g, " "));
   const lettersOf = (word: string): string =>
     /^[!-~]*$/.test(word)
       ? word.toLowerCase()
@@ -171,10 +176,10 @@ export function passageFinder<Piece extends TextPiece>(
           .toLowerCase()
           // Lower case depends on what follows for this letter alone.
           .replace(/ς/g, "σ");
-  const wordsOf = (text: string) => text.matchAll(/[\S\uFEFF]+/g);
+  const wordsOf = (text: string) => text.matchAll(WORDS);
   /** By characters as they are written, before their case is changed. */
   const sizeOf = (text: string): number =>
-    Array.from(seen(text.replace(/\s/g, ""))).length;
+    Array.from(seen(text.replace(WHITE_SPACE, ""))).length;
 
   const readPage = ():
     | (Letters & { readonly words: readonly Word[] })
@@ -230,8 +235,8 @@ export function passageFinder<Piece extends TextPiece>(
     joined: number,
   ): Letters => {
     const { letters, gaps } = soughtOf(quote, NOTHING);
-    gaps[0] = /\S$/.test(spaced(before)) ? joined : SPACE | LINE_END;
-    gaps[letters.length] = /^\S/.test(spaced(after))
+    gaps[0] = /\S$/.test(shownText(before)) ? joined : SPACE | LINE_END;
+    gaps[letters.length] = /^\S/.test(shownText(after))
       ? joined
       : SPACE | LINE_END;
     return { letters, gaps };
@@ -256,20 +261,16 @@ export function passageFinder<Piece extends TextPiece>(
     place >= 0 &&
     letters.startsWith(sought.letters, place) &&
     sought.gaps.every((gap, index) => (gap & gaps[place + index]) !== 0);
-  /** Where the first letters of it are, up to as many as are searched for. */
-  function* placesToTry(sought: Letters): Generator<number> {
-    const probe = sought.letters.slice(0, PROBE_CHARS);
-    let place = letters.indexOf(probe);
-    while (place !== -1) {
-      yield place;
-      place = letters.indexOf(probe, place + 1);
-    }
-  }
   /** Null for nowhere, for more than one place and for too many to tell. */
   const onlyPlaceOf = (sought: Letters): number | null => {
+    const probe = sought.letters.slice(0, PROBE_CHARS);
     let only: number | null = null;
     let probes = 0;
-    for (const place of placesToTry(sought)) {
+    for (
+      let place = letters.indexOf(probe);
+      place !== -1;
+      place = letters.indexOf(probe, place + 1)
+    ) {
       probes += 1;
       if (probes > PROBES_MAX) return null;
       if (!standsAt(sought, place)) continue;
@@ -277,21 +278,6 @@ export function passageFinder<Piece extends TextPiece>(
       only = place;
     }
     return only;
-  };
-  /** By its first letters, so a long quote is counted as fast as a short one. */
-  const countOf = (quote: Letters): number | null => {
-    const start: Letters = {
-      letters: quote.letters.slice(0, PROBE_CHARS),
-      gaps: quote.gaps.slice(0, PROBE_CHARS + 1),
-    };
-    let count = 0;
-    let probes = 0;
-    for (const place of placesToTry(start)) {
-      probes += 1;
-      if (probes > COUNTED_MAX) return null;
-      if (standsAt(start, place)) count += 1;
-    }
-    return count;
   };
 
   const placeOf = (
@@ -365,36 +351,31 @@ export function passageFinder<Piece extends TextPiece>(
     if (quote.letters === "") return null;
     const place = placeOf(passage, quote, wordsAre, joined);
     if (place === null) return null;
-    const quoteCount = countOf(quote);
-    if (quoteCount === null) return null;
     const start = characterAt(place);
     const end = characterAt(place + quote.letters.length - 1);
     let before = seen(
       start.piece.text.slice(words[start.index].from, start.start),
     );
-    for (
-      let index = start.index;
-      index > 0 && sizeOf(before) < SIDE_CHARS;
-      index--
-    ) {
-      if (words[index].gap !== NOTHING) before = ` ${before}`;
-      before = textOf(words[index - 1]) + before;
+    let first = start.index;
+    while (first > 0 && sizeOf(before) < SIDE_CHARS) {
+      if (words[first].gap !== NOTHING) before = ` ${before}`;
+      first -= 1;
+      before = textOf(words[first]) + before;
     }
     let after = seen(end.piece.text.slice(end.end, words[end.index].to));
-    for (
-      let index = end.index + 1;
-      index < words.length && sizeOf(after) < SIDE_CHARS;
-      index++
-    ) {
-      if (words[index].gap !== NOTHING) after += " ";
-      after += textOf(words[index]);
+    let last = end.index;
+    while (last < words.length - 1 && sizeOf(after) < SIDE_CHARS) {
+      last += 1;
+      if (words[last].gap !== NOTHING) after += " ";
+      after += textOf(words[last]);
     }
     return {
       start: { piece: start.piece, at: start.start },
       end: { piece: end.piece, at: end.end },
       before: [...nearest(Array.from(before).reverse())].reverse().join(""),
       after: nearest(Array.from(after)).join(""),
-      quoteCount,
+      from: { piece: words[first].piece, at: words[first].from },
+      to: { piece: words[last].piece, at: words[last].to },
     };
   };
 }

@@ -276,7 +276,7 @@ export function CanvasCommentPins(props: {
         source === null || sourceSha256 !== sha256 || thread === undefined
           ? null
           : locateQuote(source, thread);
-      if (quote !== null) return { kind: "passage", passage: quote.passage };
+      if (quote !== null) return { kind: "passage", passage: quote.place };
       const picked = readPendingComment(epicId, threadId)?.draft.selection;
       if (picked === undefined || picked === null) return null;
       const marker = followInsertedIds(picked, sha256)?.element.marker ?? null;

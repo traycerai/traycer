@@ -1,11 +1,8 @@
 import {
   PAGE_TEXT_RULES,
-  passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
   textPiecesIn,
-  type FindPassage,
   type PageTextRules,
-  type TextPiece,
 } from "@traycer/html-source";
 import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
@@ -29,20 +26,15 @@ export interface CanvasBootstrapConfig {
   readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
   readonly pageTextRules: PageTextRules;
-  readonly searchedPageMaxChars: number;
-}
-/** How a page's text is read and searched, as its file is in the app. */
-interface PassageReading {
-  readonly textPiecesIn: typeof textPiecesIn;
-  readonly passageFinder: typeof passageFinder;
+  readonly readPageMaxChars: number;
 }
 /**
- * Serialized into canvas documents only, with the two functions of `reading`.
- * Keep every other runtime helper inside.
+ * Serialized into canvas documents only, with `readText`. Keep every other
+ * runtime helper inside.
  */
 export function canvasBootstrap(
   config: CanvasBootstrapConfig,
-  reading: PassageReading,
+  readText: typeof textPiecesIn,
 ): void {
   document.currentScript?.remove();
   const host = window.parent;
@@ -309,24 +301,19 @@ export function canvasBootstrap(
       ),
     };
   };
-  // Passages of the page's text, looked for again only once it has changed.
-  let findPassage: FindPassage<TextPiece & { readonly node: Text }> | null =
-    null;
-  const passageRanges = new Map<string, Range | null>();
+  // The page's text and where each of its nodes starts in it, read again only
+  // once a text has changed.
+  let shownText: {
+    readonly text: string;
+    readonly nodes: readonly Text[];
+    readonly starts: readonly number[];
+    readonly startOf: ReadonlyMap<Text, number>;
+  } | null = null;
   const textChanges = new MutationObserver(() => {
-    findPassage = null;
-    passageRanges.clear();
+    shownText = null;
   });
   let watchesText = false;
-  const passageRange = (params: Record<string, unknown>): Range | null => {
-    const { quote, before, after, quoteCount } = params;
-    if (
-      typeof quote !== "string" ||
-      typeof before !== "string" ||
-      typeof after !== "string" ||
-      typeof quoteCount !== "number"
-    )
-      return null;
+  const readShownText = () => {
     if (!watchesText) {
       watchesText = true;
       textChanges.observe(document, {
@@ -335,23 +322,67 @@ export function canvasBootstrap(
         subtree: true,
       });
     }
-    const key = JSON.stringify([quote, before, after, quoteCount]);
-    const known = passageRanges.get(key);
-    if (known !== undefined) return known;
-    findPassage ??= reading.passageFinder(
-      reading.textPiecesIn(document, config.pageTextRules),
-      config.searchedPageMaxChars,
-    );
-    const found = findPassage({ quote, before, after }, "kept");
-    let range: Range | null = null;
-    // A script can copy a passage and part the first one from its words. The
-    // copy is then the only one, but there is one quote more than in the file.
-    if (found !== null && found.quoteCount === quoteCount) {
-      range = document.createRange();
-      range.setStart(found.start.piece.node, found.start.at);
-      range.setEnd(found.end.piece.node, found.end.at);
+    if (shownText !== null) return shownText;
+    const chunks: string[] = [];
+    const startOf = new Map<Text, number>();
+    let length = 0;
+    for (const { node, text } of readText(document, config.pageTextRules)) {
+      if (length > config.readPageMaxChars) break;
+      chunks.push(text);
+      startOf.set(node, length);
+      length += text.length;
     }
-    passageRanges.set(key, range);
+    shownText = {
+      text: chunks.join(""),
+      nodes: Array.from(startOf.keys()),
+      starts: Array.from(startOf.values()),
+      startOf,
+    };
+    return shownText;
+  };
+  /**
+   * A passage of the page's file, in the page as it is now: in the element that
+   * was served for it, while that and the words beside the passage are as they
+   * were. It is looked for nowhere else, as a script can put a copy anywhere.
+   */
+  const passageRange = (params: Record<string, unknown>): Range | null => {
+    const { marker, text, elementStart, elementEnd, start, end } = params;
+    if (
+      typeof text !== "string" ||
+      typeof elementStart !== "number" ||
+      typeof elementEnd !== "number" ||
+      typeof start !== "number" ||
+      typeof end !== "number"
+    )
+      return null;
+    const element = marker === null ? document.body : locate({ marker });
+    if (element === null) return null;
+    const shown = readShownText();
+    let textStart = -1;
+    for (const { node } of readText(element, config.pageTextRules)) {
+      textStart = (shown.startOf.get(node) ?? -1) - elementStart;
+      break;
+    }
+    if (textStart < 0 || !shown.text.startsWith(text, textStart)) return null;
+    const placeAt = (offset: number): { node: Text; at: number } | null => {
+      const place = textStart + offset;
+      if (place >= shown.text.length) return null;
+      const index = shown.starts.findLastIndex((from) => from <= place);
+      return { node: shown.nodes[index], at: place - shown.starts[index] };
+    };
+    const from = placeAt(start);
+    const to = placeAt(end - 1);
+    const next = placeAt(elementEnd);
+    // Text put at the element's end changes it too.
+    if (
+      from === null ||
+      to === null ||
+      (next !== null && element.contains(next.node))
+    )
+      return null;
+    const range = document.createRange();
+    range.setStart(from.node, from.at);
+    range.setEnd(to.node, to.at + 1);
     return range;
   };
   const scrollToRange = (range: Range): void => {
@@ -1692,7 +1723,7 @@ const PRELUDE_LIMITS = {
   scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
   pageTextRules: PAGE_TEXT_RULES,
-  searchedPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
+  readPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
@@ -1718,6 +1749,5 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  const reading = `{textPiecesIn:${textPiecesIn.toString()},passageFinder:${passageFinder.toString()}}`;
-  return `<script>(${canvasBootstrap.toString()})(${json},${reading});</script>`;
+  return `<script>(${canvasBootstrap.toString()})(${json},${textPiecesIn.toString()});</script>`;
 }

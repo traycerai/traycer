@@ -1,4 +1,4 @@
-import type { CountedPassage } from "@traycer/html-source";
+import type { PassagePlace } from "@traycer/html-source";
 import {
   parseCanvasPanGesture,
   parseCanvasZoomGesture,
@@ -702,11 +702,11 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Where the page has this text with these words beside it, brought into view
-   * with `reveal`. Null unless there is one such place in the page as it is now.
+   * Where a passage of the page's file is on show, brought into view with
+   * `reveal`. Null once the page has changed its element or the words beside it.
    */
   passageBox(
-    passage: CountedPassage,
+    passage: PassagePlace,
     reveal: boolean,
   ): Promise<CanvasBox | null> {
     return this.canvasRequest("passage-box", { ...passage, reveal }).then(

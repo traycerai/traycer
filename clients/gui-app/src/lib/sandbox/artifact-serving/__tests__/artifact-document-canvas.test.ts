@@ -1,3 +1,4 @@
+import { HtmlSource, locatePassage } from "@traycer/html-source";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
@@ -2254,12 +2255,13 @@ describe("startup errors in a real composed document", () => {
 describe("passage-box", () => {
   const MARKUP =
     '<p>Plans start at <b style="scroll-margin-top: 7px; color: red">$10</b> a month</p>';
-  const PASSAGE = {
+  const located = locatePassage(new HtmlSource(MARKUP), {
     quote: "$10",
     before: "Plans start at ",
     after: " a month",
-    quoteCount: 1,
-  };
+  });
+  if (located === null) throw new Error("the file has no quote");
+  const PASSAGE = located.place;
 
   interface Box {
     readonly x: number;
@@ -2349,17 +2351,42 @@ describe("passage-box", () => {
   const AROUND: Box = { x: 0, y: 50, width: 400, height: 200 };
   const QUOTED: Box = { x: 10, y: 100, width: 30, height: 20 };
 
-  const { quote, before, after, quoteCount } = PASSAGE;
+  const { marker, text, elementStart, elementEnd, start, end } = PASSAGE;
 
   it.each([
-    { what: "no quote", params: { before, after, quoteCount } },
-    { what: "a number for a side", params: { ...PASSAGE, before: 1 } },
-    { what: "no words after", params: { quote, before, quoteCount } },
-    { what: "no count of the quote", params: { quote, before, after } },
-    { what: "a count that is text", params: { ...PASSAGE, quoteCount: "1" } },
     {
-      what: "a count the page does not have",
-      params: { ...PASSAGE, quoteCount: 2 },
+      what: "no marker",
+      params: { text, elementStart, elementEnd, start, end },
+    },
+    { what: "a marker that is text", params: { ...PASSAGE, marker: "1" } },
+    {
+      what: "a marker the page does not have",
+      params: { ...PASSAGE, marker: Number(marker) + 1 },
+    },
+    {
+      what: "no text",
+      params: { marker, elementStart, elementEnd, start, end },
+    },
+    { what: "a number for the text", params: { ...PASSAGE, text: 1 } },
+    {
+      what: "a text the page does not have",
+      params: { ...PASSAGE, text: text.replace("month", "year.") },
+    },
+    {
+      what: "no start of the element",
+      params: { marker, text, elementEnd, start, end },
+    },
+    {
+      what: "an end of the element that is text",
+      params: { ...PASSAGE, elementEnd: "18" },
+    },
+    {
+      what: "no start of the quote",
+      params: { marker, text, elementStart, elementEnd, end },
+    },
+    {
+      what: "an end of the quote past the page's text",
+      params: { ...PASSAGE, end: text.length + 1 },
     },
   ])("has no box for a question with $what", ({ params }) => {
     const { ask, scrolledBy, broughtIntoView } = passagePage(AROUND, QUOTED);

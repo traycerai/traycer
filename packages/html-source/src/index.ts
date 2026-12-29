@@ -29,18 +29,17 @@ export { insertTid, setAttribute, setTextContent, setTextNode } from "./edits";
 export { setStyleDeclaration } from "./style";
 export { findLiteralText, textInSourceRange } from "./text";
 export { commentAnchorStatus, type CommentAnchorQuery } from "./comment-anchor";
-export { locatePassage, type LocatedPassage } from "./passage";
+export {
+  locatePassage,
+  type LocatedPassage,
+  type PassagePlace,
+} from "./passage";
 export {
   PAGE_TEXT_RULES,
-  passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
   textPiecesIn,
-  type CountedPassage,
-  type FindPassage,
-  type FoundPassage,
   type PageTextRules,
   type Passage,
-  type TextPiece,
 } from "./passages";
 export { hasSafeStyleUrls } from "./style-urls";
 export {

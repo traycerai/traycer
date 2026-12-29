@@ -1,41 +1,39 @@
+import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
+import { HtmlSource } from "../html-source";
+import { locatePassage, type PassagePlace } from "../passage";
+import { pageText } from "../page-text";
 import {
-  HtmlSource,
-  locatePassage,
   passageFinder,
   SEARCHED_PAGE_MAX_CHARS,
+  shownText,
   type Passage,
-} from "../index";
-import type { PassageWords } from "../passages";
-import { pageText } from "../page-text";
+  type PassageWords,
+} from "../passages";
+import { stampPositions } from "../source";
 
 const locate = (page: string, passage: Passage) =>
   locatePassage(new HtmlSource(page), passage);
 
 /** The one place of a passage in a page's file, as `wordsAre` reads it. */
 function find(html: string, passage: Passage, wordsAre: PassageWords) {
-  const pieces = pageText(html);
-  if (pieces === null) return null;
+  const pieces = pageText(new HtmlSource(html).document);
   const found = passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS)(
     passage,
     wordsAre,
   );
   return (
     found && {
-      offset: found.start.piece.offset + found.start.at,
+      offset: found.start.piece.node.range.start + found.start.at,
       passage: {
         quote: passage.quote,
         before: found.before,
         after: found.after,
       },
-      quoteCount: found.quoteCount,
     }
   );
 }
-
-const findKept = (html: string, passage: Passage) =>
-  find(html, passage, "kept");
 
 describe("finding a passage in a page", () => {
   it.each([
@@ -70,7 +68,7 @@ describe("finding a passage in a page", () => {
       from: "co\u00AD",
     },
   ])("finds a quote past $what", ({ page, quote, from }) => {
-    expect(findKept(page, { quote, before: "", after: "" })?.offset).toBe(
+    expect(find(page, { quote, before: "", after: "" }, "told")?.offset).toBe(
       page.indexOf(from),
     );
   });
@@ -79,11 +77,10 @@ describe("finding a passage in a page", () => {
     const page = "<p>Ship the <b>new</b> flow</p>";
 
     expect(
-      findKept(page, { quote: "new flow", before: "Ship the ", after: "" }),
+      find(page, { quote: "new flow", before: "Ship the ", after: "" }, "told"),
     ).toEqual({
       offset: page.indexOf("new"),
       passage: { quote: "new flow", before: "Ship the ", after: "" },
-      quoteCount: 1,
     });
   });
 
@@ -92,14 +89,14 @@ describe("finding a passage in a page", () => {
     { quote: "now here", page: "<p><b>now</b>here</p>" },
     { quote: "nowhere", page: "<p>now</p><p>here</p>" },
   ])("does not find $quote in $page", ({ quote, page }) => {
-    expect(findKept(page, { quote, before: "", after: "" })).toBeNull();
+    expect(find(page, { quote, before: "", after: "" }, "told")).toBeNull();
   });
 
   it.each(["<p>now</p><p>here</p>", "<p>now<br>here</p>"])(
     "finds two words where a line ends between them: %s",
     (page) => {
       expect(
-        findKept(page, { quote: "now here", before: "", after: "" }),
+        find(page, { quote: "now here", before: "", after: "" }, "told"),
       ).not.toBeNull();
     },
   );
@@ -118,7 +115,7 @@ describe("finding a passage in a page", () => {
       before: "One Two ",
       after: " Three Four",
     });
-    expect(findKept(page, told)).toBeNull();
+    expect(find(page, told, "edited")).toBeNull();
   });
 
   it.each([
@@ -143,7 +140,6 @@ describe("finding a passage in a page", () => {
       as: "told",
       read: (passage: Passage) => find(ONLINE, passage, "told"),
     },
-    { as: "kept", read: (passage: Passage) => findKept(ONLINE, passage) },
     { as: "located", read: (passage: Passage) => locate(ONLINE, passage) },
   ];
 
@@ -173,22 +169,14 @@ describe("finding a passage in a page", () => {
     },
   );
 
-  it("counts how often the page has the quote, and not the same letters in another word", () => {
-    const page = "<p>a cat sat by a bobcat and a catalog, as a cat does</p>";
-    const passage = { quote: "cat", before: "a ", after: " sat" };
-
-    expect(findKept(page, passage)?.quoteCount).toBe(2);
-    expect(locate(page, passage)?.passage.quoteCount).toBe(2);
-  });
-
   it("answers with at most 64 letters of the words on each side", () => {
     const side = "abcdefghij ".repeat(10);
 
-    const found = findKept(`<p>${side}Order ${side}</p>`, {
-      quote: "Order",
-      before: side,
-      after: ` ${side}`,
-    });
+    const found = find(
+      `<p>${side}Order ${side}</p>`,
+      { quote: "Order", before: side, after: ` ${side}` },
+      "told",
+    );
 
     expect(found?.passage.before.replaceAll(" ", "")).toHaveLength(64);
     expect(found?.passage.after.replaceAll(" ", "")).toHaveLength(64);
@@ -199,21 +187,21 @@ describe("finding a passage in a page", () => {
 
   it("tells a quote that is there twice by the side that differs", () => {
     expect(
-      findKept(TWICE, {
-        quote: "Order now",
-        before: "Buy it. ",
-        after: " to wait.",
-      })?.offset,
+      find(
+        TWICE,
+        { quote: "Order now", before: "Buy it. ", after: " to wait." },
+        "told",
+      )?.offset,
     ).toBe(TWICE.lastIndexOf("Order"));
   });
 
   it("finds no place for the same passage twice", () => {
     expect(
-      findKept("<p>Buy. Order now. Bye.</p>".repeat(2), {
-        quote: "Order now",
-        before: "Buy. ",
-        after: ". Bye.",
-      }),
+      find(
+        "<p>Buy. Order now. Bye.</p>".repeat(2),
+        { quote: "Order now", before: "Buy. ", after: ". Bye." },
+        "told",
+      ),
     ).toBeNull();
   });
 
@@ -225,9 +213,9 @@ describe("finding a passage in a page", () => {
   ])(
     "takes an empty side $side only at that end of the page",
     ({ quote, before, after }) => {
-      expect(findKept(ONCE, { quote, before, after })).toBeNull();
+      expect(find(ONCE, { quote, before, after }, "told")).toBeNull();
       expect(
-        findKept("<p>Order now</p>", { quote, before: "", after: "" }),
+        find("<p>Order now</p>", { quote, before: "", after: "" }, "told"),
       ).not.toBeNull();
     },
   );
@@ -262,7 +250,7 @@ describe("locatePassage on a page edited since", () => {
       const passage = { quote: "Order", before, after };
 
       expect(locate(PAGE, passage)?.offset).toBe(PAGE.indexOf("Order"));
-      expect(findKept(PAGE, passage)).toBeNull();
+      expect(find(PAGE, passage, "told")).toBeNull();
     },
   );
 
@@ -292,7 +280,7 @@ describe("locatePassage on a page edited since", () => {
     const passage = { quote: LONG, ...CHANGED };
 
     expect(locate(page, passage)?.offset).toBe(page.indexOf(LONG));
-    expect(findKept(page, passage)).toBeNull();
+    expect(find(page, passage, "told")).toBeNull();
     expect(locate(page, { quote: LONG.slice(1), ...CHANGED })).toBeNull();
     expect(locate(page + page, passage)).toBeNull();
   });
@@ -308,7 +296,7 @@ describe("locatePassage on a page edited since", () => {
       const passage = { quote: JOINED, before: "Some ", after: " there" };
 
       expect(locate(page, passage)).toBeNull();
-      expect(findKept(page, passage)).toBeNull();
+      expect(find(page, passage, "told")).toBeNull();
     },
   );
 
@@ -333,6 +321,168 @@ describe("locatePassage on a page edited since", () => {
 
     expect(first).not.toBeNull();
     expect(locatePassage(source, { ...passage })).toBe(first);
+  });
+});
+
+describe("where a quote stands for a page on show", () => {
+  /** A place with its text cut at the places it names. */
+  const cut = ({ text, ...place }: PassagePlace) => ({
+    marker: place.marker,
+    text,
+    element: text.slice(place.elementStart, place.elementEnd),
+    quote: text.slice(place.start, place.end),
+  });
+  const alone = (quote: string) => ({ quote, before: "", after: "" });
+  const placeOf = (page: string, passage: Passage) => {
+    const located = locate(page, passage);
+    if (located === null) throw new Error("the file has no such passage");
+    return cut(located.place);
+  };
+
+  const INLINE = "<p>Plans <b>start at $10</b> a month</p><p>Cancel</p>";
+  const RECONSTRUCTED = "<p><b>one<p>two";
+  const LIST = "<ul><li>Basic $10<li>Teams $20</ul>";
+  const PARAGRAPHS = "<p>one</p><p>two</p>";
+
+  it.each([
+    {
+      what: "the smallest element around it, with the words beside outside",
+      page: INLINE,
+      passage: {
+        quote: "$10",
+        before: "Plans start at ",
+        after: " a month Cancel",
+      },
+      tag: "<b>",
+      text: "Plans start at $10 a monthCancel",
+      element: "start at $10",
+    },
+    {
+      what: "its paragraph, where it crosses an inline tag",
+      page: "<p>Plans <b>start</b> today</p>",
+      passage: { quote: "start today", before: "Plans ", after: "" },
+      tag: "<p>",
+      text: "Plans start today",
+      element: "Plans start today",
+    },
+    {
+      what: "the paragraph around a tag that the parser repeated",
+      page: RECONSTRUCTED,
+      passage: { quote: "two", before: "one ", after: "" },
+      tag: "<p>two",
+      text: "onetwo",
+      element: "two",
+    },
+    {
+      what: "a list item that has no end tag",
+      page: LIST,
+      passage: { quote: "$20", before: "Teams ", after: "" },
+      tag: "<li>Teams",
+      text: "Basic $10Teams $20",
+      element: "Teams $20",
+    },
+  ])("is $what", ({ page, passage, tag, text, element }) => {
+    expect(placeOf(page, passage)).toEqual({
+      marker: page.indexOf(tag),
+      text,
+      element,
+      quote: passage.quote,
+    });
+  });
+
+  it.each([PARAGRAPHS, `<body>${PARAGRAPHS}</body>`])(
+    "is the page's body for a quote across two paragraphs: %s",
+    (page) => {
+      expect(placeOf(page, alone("one two"))).toEqual({
+        marker: null,
+        text: "onetwo",
+        element: "onetwo",
+        quote: "onetwo",
+      });
+    },
+  );
+
+  it.each([
+    {
+      page: INLINE,
+      passage: {
+        quote: "$10",
+        before: "Plans start at ",
+        after: " a month Cancel",
+      },
+    },
+    {
+      page: RECONSTRUCTED,
+      passage: { quote: "two", before: "one ", after: "" },
+    },
+    { page: LIST, passage: { quote: "$20", before: "Teams ", after: "" } },
+  ])(
+    "names the element by the position a served page stamps on it: $page",
+    ({ page, passage }) => {
+      const place = locate(page, passage)?.place;
+      if (place === undefined) throw new Error("the file has no such quote");
+      const served = stampPositions(page, { attributeName: "data-pos" }).text;
+      const { document } = new JSDOM(served).window;
+      const stamped = document.querySelectorAll(`[data-pos="${place.marker}"]`);
+
+      expect(Array.from(stamped, (element) => element.textContent)).toEqual([
+        place.text.slice(place.elementStart, place.elementEnd),
+      ]);
+    },
+  );
+});
+
+describe("a character nobody sees beside a quote", () => {
+  const LONG_AFTER = ` ${"and more words stand here ".repeat(4)}`;
+  const PAGE = `<p>on&#xFEFF;line${LONG_AFTER}</p><p>on line${LONG_AFTER}</p>`;
+
+  it.each([
+    { before: "on", paragraph: PAGE.indexOf("<p>") },
+    { before: "on ", paragraph: PAGE.lastIndexOf("<p>") },
+  ])(
+    "tells the joined word from two words: before $before",
+    ({ before, paragraph }) => {
+      const passage = { quote: "line", before, after: LONG_AFTER };
+
+      expect(locate(PAGE, passage)?.place.marker).toBe(paragraph);
+      const told = find(PAGE, passage, "told");
+      if (told === null) throw new Error("the file has no such passage");
+      expect(PAGE.lastIndexOf("<p>", told.offset)).toBe(paragraph);
+    },
+  );
+});
+
+describe("the words of a page as they are shown", () => {
+  const NO_BREAK_MARK = "\uFEFF";
+  const characters = Array.from({ length: 0x110000 }, (_, code) =>
+    String.fromCodePoint(code),
+  );
+  const unseen = characters.filter(
+    (c) =>
+      /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/u.test(c) &&
+      (c === NO_BREAK_MARK || !/\s/.test(c)),
+  );
+  const white = characters.filter((c) => c !== NO_BREAK_MARK && /\s/.test(c));
+  const notShownAs = (
+    all: readonly string[],
+    text: (character: string) => string,
+    shown: string,
+  ) =>
+    all
+      .filter((c) => shownText(text(c)) !== shown)
+      .map((c) => c.codePointAt(0)?.toString(16));
+
+  it("drop every character nobody sees", () => {
+    expect(unseen).toContain(NO_BREAK_MARK);
+    expect(notShownAs(unseen, (c) => `a${c}b`, "ab")).toEqual([]);
+  });
+
+  it("have one space for any other white space", () => {
+    expect(white).toContain("\u00A0");
+    expect(notShownAs(white, (c) => `a${c}b`, "a b")).toEqual([]);
+    expect(notShownAs([...unseen, ...white], (c) => `a ${c} b`, "a b")).toEqual(
+      [],
+    );
   });
 });
 

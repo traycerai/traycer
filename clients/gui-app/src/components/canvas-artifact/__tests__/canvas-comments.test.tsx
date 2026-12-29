@@ -732,13 +732,15 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     const READ = "1".repeat(64);
     const ADOPTED = "2".repeat(64);
     const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
-    // The words beside the quote are the file's own, so they take in the
-    // heading before it.
+    // The quote in its paragraph, with the words beside it as the file has
+    // them: those before take in the heading.
     const PASSAGE = {
-      quote: "$10",
-      before: "Plans Plans start at ",
-      after: " a month",
-      quoteCount: 1,
+      marker: HTML.indexOf("<p>"),
+      text: "PlansPlans start at $10 a month",
+      elementStart: 5,
+      elementEnd: 31,
+      start: 20,
+      end: 23,
     };
     const PLACE = { kind: "passage", passage: PASSAGE };
 
@@ -796,7 +798,11 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
         }),
       );
 
-      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual(PLACE);
+      // The id moved the paragraph's start tag, so the place names it anew.
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual({
+        ...PLACE,
+        passage: { ...PASSAGE, marker: text.indexOf("<p>") },
+      });
       expect(board.passageBox).toHaveBeenCalledTimes(1);
       expect(board.revealElement).not.toHaveBeenCalled();
     });

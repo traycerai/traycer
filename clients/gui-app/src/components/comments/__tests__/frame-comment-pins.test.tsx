@@ -24,6 +24,7 @@ import {
 } from "vitest";
 import {
   HtmlSource,
+  locatePassage,
   SEARCHED_PAGE_MAX_CHARS,
   type Passage,
 } from "@traycer/html-source";
@@ -598,7 +599,7 @@ function showPins(
         const found = thread === undefined ? null : locateQuote(source, thread);
         return found === null
           ? null
-          : { kind: "passage", passage: found.passage };
+          : { kind: "passage", passage: found.place };
       }}
       onUnplaced={onUnplaced}
       onActivate={() => undefined}
@@ -656,14 +657,18 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     expect(new Set(page.measured)).toEqual(new Set(["$10"]));
   });
 
-  // The page now has the price once more than its file: which one was quoted
-  // is no longer told.
-  it("has no pin once a script adds the same price before it", async () => {
-    const { page, onUnplaced } = showPrice(PRICE_PAGE);
+  it("has no pin once a script puts text before the second of two equal prices", async () => {
+    const { page, onUnplaced } = showPins("<p>Basic $10. Teams $10.</p>", [
+      quoteThread("price", {
+        quote: "$10",
+        before: "Basic $10. Teams ",
+        after: ".",
+      }),
+    ]);
     await nextReading();
-    expect(pinButton()).not.toBeNull();
+    expect(pinLeft()).toBe(endOf(page, "$10"));
 
-    first(page, "p").prepend("Add-ons are $10 once. ");
+    first(page, "p").prepend("SALE! ");
     await nextReading();
 
     expect(pinButton()).toBeNull();
@@ -712,7 +717,7 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
-  // The copy is the one place with all the words; the file has one price.
+  // The copy stands between the quote's paragraph and the words that follow.
   it("has no pin once a script copies its paragraph in before the words that follow", async () => {
     const { page, onUnplaced } = showPrice(PRICE_PAGE);
     await nextReading();
@@ -738,24 +743,232 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     await nextReading();
     expect(pinButton()).toBeNull();
 
-    first(page, "p").textContent = "New! Plans start at $10 a month";
+    first(page, "p").textContent = "Plans start at $10 a month";
     await nextReading();
     expect(pinLeft()).toBe(endOf(page, "$10"));
   });
 
-  it("has no pin once the page's text is too long to search", async () => {
-    const { page, onUnplaced } = showPrice(LONG_PAGE);
+  it("has no pin once a script copies the quoted element beside itself", async () => {
+    const { page, onUnplaced } = showPrice(
+      '<p><span style="display:block">Plans start at $10</span> a month</p><p>Cancel any time</p>',
+    );
     await nextReading();
     expect(pinButton()).not.toBeNull();
 
-    first(page, "footer").textContent = "x".repeat(SEARCHED_PAGE_MAX_CHARS);
+    const quoted = first(page, "span");
+    quoted.after(quoted.cloneNode(true));
     await nextReading();
 
     expect(pinButton()).toBeNull();
     expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
   });
 
-  it("reads the page once for many comments and many readings", async () => {
+  const TWO_PRICES = `<p>Plans start at $10 a month</p><p>${"Cancel any time you like. ".repeat(4)}</p><footer>Setup is $10</footer>`;
+
+  /** Puts a copy of the quoted paragraph and takes the other price away. */
+  const copyPrice = (page: LivePage, copy: (quoted: Element) => void): void => {
+    copy(first(page, "p"));
+    first(page, "footer").textContent = "Trial is now free";
+  };
+  const showFirstPrice = (): ShownPins =>
+    showPins(TWO_PRICES, [
+      quoteThread("price", {
+        quote: "$10",
+        before: "Plans start at ",
+        after: " a month Cancel any time you like.",
+      }),
+    ]);
+
+  it("has no pin once a script copies the quoted paragraph with its position", async () => {
+    const { page, onUnplaced } = showFirstPrice();
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    copyPrice(page, (quoted) => quoted.after(quoted.cloneNode(true)));
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  // The paragraph has all the words beside the quote in itself, so its copy is
+  // like it in everything.
+  it("has no pin once two elements have the quoted one's position", async () => {
+    const { page, onUnplaced } = showPrice(
+      `<p>${"Every plan has all of this. ".repeat(4)}Plans start at $10 a month ${"Cancel any time you like. ".repeat(4)}</p>`,
+    );
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    const quoted = first(page, "p");
+    quoted.before(quoted.cloneNode(true));
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("stays on the original when a copy without positions comes before it", async () => {
+    const { page } = showFirstPrice();
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    copyPrice(page, (quoted) => {
+      const copy = page.window.document.createElement("p");
+      copy.textContent = quoted.textContent;
+      quoted.before(copy);
+    });
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "$10"));
+  });
+
+  it("has no pin once a script swaps the names of two items with one price", async () => {
+    const { page, onUnplaced } = showPins(
+      "<ul><li>Basic <b>$10</b></li><li>Teams <b>$10</b></li></ul>",
+      [
+        quoteThread("price", {
+          quote: "$10",
+          before: "Basic $10 Teams ",
+          after: "",
+        }),
+      ],
+    );
+    await nextReading();
+    expect(pinLeft()).toBe(endOf(page, "$10"));
+
+    const [basic, teams] = page.window.document.querySelectorAll("li");
+    basic.childNodes[0].textContent = "Teams ";
+    teams.childNodes[0].textContent = "Basic ";
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it.each([
+    {
+      what: "replaced by its own clone",
+      change: (page: LivePage) => {
+        const quoted = first(page, "p");
+        quoted.replaceWith(quoted.cloneNode(true));
+      },
+    },
+    {
+      what: "moved together with the words beside it",
+      change: (page: LivePage) => {
+        const [price, words] = page.window.document.querySelectorAll("p");
+        first(page, "footer").after(price, words);
+      },
+    },
+  ])("keeps its pin when the paragraph is $what", async ({ change }) => {
+    const { page } = showPrice(LONG_PAGE);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    change(page);
+    await nextReading();
+
+    expect(pinLeft()).toBe(endOf(page, "$10"));
+  });
+
+  it.each([
+    {
+      what: "moved alone to the end",
+      change: (page: LivePage) => {
+        first(page, "footer").after(first(page, "p"));
+      },
+    },
+    {
+      what: "stripped of its position",
+      change: (page: LivePage) => {
+        first(page, "p").removeAttribute("data-traycer-pos");
+      },
+    },
+  ])("has no pin once the paragraph is $what", async ({ change }) => {
+    const { page, onUnplaced } = showPrice(LONG_PAGE);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    change(page);
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("has no pin once text is added at the end of the quoted element", async () => {
+    const { page, onUnplaced } = showPins("<p>Plans start at $10</p>", [
+      quoteThread("price", {
+        quote: "$10",
+        before: "Plans start at ",
+        after: "",
+      }),
+    ]);
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    // "$100" now, with every word the file has still where it was.
+    first(page, "p").append("0");
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it.each([
+    {
+      where: "between them",
+      change: (page: LivePage) => {
+        first(page, "p").after("Soon: ");
+      },
+    },
+    {
+      where: "in one of them",
+      change: (page: LivePage) => {
+        first(page, "p").textContent = "Ship the new plan";
+      },
+    },
+  ])(
+    "pins a quote across two paragraphs until a script changes text $where",
+    async ({ change }) => {
+      const { page, onUnplaced } = showPins(
+        "<p>Ship the new flow</p><p>before Friday</p>",
+        [
+          quoteThread("price", {
+            quote: "flow before",
+            before: "Ship the new ",
+            after: " Friday",
+          }),
+        ],
+      );
+      await nextReading();
+      expect(pinLeft()).toBe(endOf(page, "before"));
+
+      change(page);
+      await nextReading();
+
+      expect(pinButton()).toBeNull();
+      expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+    },
+  );
+
+  it("has no pin once the text before the quote is too long to search", async () => {
+    const { page, onUnplaced } = showPrice(
+      `<header>Updated today</header><p>${"Read this before you buy. ".repeat(4)}</p>${PRICE_PAGE}`,
+    );
+    await nextReading();
+    expect(pinButton()).not.toBeNull();
+
+    // Too far from the price to be among its words.
+    first(page, "header").textContent = "x".repeat(SEARCHED_PAGE_MAX_CHARS);
+    await nextReading();
+
+    expect(pinButton()).toBeNull();
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("reads the page's text once for many comments and many readings", async () => {
     const threads = [
       quoteThread("price", PRICE),
       quoteThread("cancel", {
@@ -787,21 +1000,23 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
     await nextReading();
     const asked = questions();
     expect(asked).toBeGreaterThanOrEqual(3);
-    // Each of the page's two text nodes, once.
-    expect(reads).toBe(2);
+    const read = reads;
 
     await nextReading();
     await nextReading();
     await nextReading();
 
     expect(questions()).toBe(asked + 9);
-    expect(reads).toBe(2);
+    // One look at the first text of each question's element, and no new
+    // reading of the page's text.
+    expect(reads).toBe(read + 9);
   });
 
   it("still measures an app's comment by its element", async () => {
-    const page = livePage(
-      `<p data-tid="open-tid">one</p><p>Plans start at $10 a month</p>`,
-    );
+    const markup = `<p data-tid="open-tid">one</p>${PRICE_PAGE}`;
+    const page = livePage(markup);
+    const located = locatePassage(new HtmlSource(markup), PRICE);
+    if (located === null) throw new Error("the file has no price");
     render(
       <FrameCommentPins
         epicId={EPIC_ID}
@@ -814,7 +1029,7 @@ describe("<FrameCommentPins /> on a quote, asking the page's own script", () => 
         frame={document.createElement("iframe")}
         locateWithoutId={() => ({
           kind: "passage",
-          passage: { ...PRICE, quoteCount: 1 },
+          passage: located.place,
         })}
         onUnplaced={() => undefined}
         onActivate={() => undefined}

@@ -1,40 +1,13 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  PAGE_TEXT_RULES,
-  passageFinder,
-  SEARCHED_PAGE_MAX_CHARS,
-  textPiecesIn,
-  type Passage,
-} from "../index";
-import type { PassageWords } from "../passages";
+import { HtmlSource } from "../html-source";
 import { pageText } from "../page-text";
+import { PAGE_TEXT_RULES, textPiecesIn } from "../passages";
 
-const alone = (quote: string) => ({ quote, before: "", after: "" });
-
-/** The one place of a passage in a page's file, as `wordsAre` reads it. */
-function find(html: string, passage: Passage, wordsAre: PassageWords) {
-  const pieces = pageText(html);
-  if (pieces === null) return null;
-  const found = passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS)(
-    passage,
-    wordsAre,
-  );
-  return (
-    found && {
-      offset: found.start.piece.offset + found.start.at,
-      passage: {
-        quote: passage.quote,
-        before: found.before,
-        after: found.after,
-      },
-    }
-  );
-}
-
-const findKept = (html: string, passage: Passage) =>
-  find(html, passage, "kept");
+const piecesOf = (html: string) =>
+  Array.from(pageText(new HtmlSource(html).document));
+const textsOf = (html: string) => piecesOf(html).map(({ text }) => text);
 
 describe("what is read of a page's file", () => {
   it.each([
@@ -48,72 +21,13 @@ describe("what is read of a page's file", () => {
     { where: "a comment", markup: "<!-- hidden -->" },
     { where: "an attribute", markup: '<img alt="hidden">' },
   ])("leaves out the text of $where", ({ markup }) => {
-    const page = `<p>one</p>${markup}<p>two</p>`;
-
-    expect(
-      findKept(page, { quote: "hidden", before: "one ", after: " two" }),
-    ).toBeNull();
-    expect(
-      findKept(page, { quote: "one", before: "", after: " two" })?.passage,
-    ).toEqual({ quote: "one", before: "", after: " two" });
+    expect(textsOf(`<p>one</p>${markup}<p>two</p>`)).toEqual(["one", "two"]);
   });
 
-  const QUOTED = "<p>one</p><p>Ship today</p><p>two</p>";
-
-  it.each([
-    { why: "CDATA in a drawing", markup: "<svg><![CDATA[x]]></svg>" },
-    {
-      why: "text in a table between its cells",
-      markup: "<table><tr><td>a</td>stray</tr></table>",
-    },
-    { why: "a set of frames", markup: "<frameset></frameset>" },
-    {
-      why: "a template in a drawing",
-      markup: "<svg><template></template></svg>",
-    },
-    {
-      why: "a script in a list to choose from",
-      markup: "<select><script>go()</script></select>",
-    },
-  ])("finds no place anywhere on a page with $why", ({ markup }) => {
-    const passage = { quote: "Ship today", before: "one ", after: " two" };
-
-    expect(findKept(QUOTED, passage)).not.toBeNull();
-    expect(findKept(`${QUOTED}${markup}`, passage)).toBeNull();
-  });
-
-  it.each([
-    { deep: 32, read: true },
-    { deep: 33, read: false },
-  ])(
-    "reads a page with $deep drawings inside each other: $read",
-    ({ deep, read }) => {
-      const page = `${"<svg>".repeat(deep)}${"</svg>".repeat(deep)}<p>Ship today</p>`;
-
-      expect(findKept(page, alone("Ship today")) !== null).toBe(read);
-    },
-  );
-
-  it.each([
-    {
-      what: "paragraphs and list items left open",
-      page: "<p>one<p>two<ul><li>three<li>four</ul>",
-      quote: "one two three four",
-    },
-    { what: "a less-than sign", page: "<p>if a < b</p>", quote: "if a < b" },
-    { what: "a written less-than", page: "<p>&lt;b></p>", quote: "<b>" },
-    {
-      what: "white space between cells",
-      page: "<table>\n <tbody>\n <tr>\n <td>one</td>\n <td>two</td>\n </tr>\n </tbody>\n </table>",
-      quote: "one two",
-    },
-    {
-      what: "a comment that is never closed",
-      page: "<p>Ship today</p><!-- hidden",
-      quote: "Ship today",
-    },
-  ])("reads a page with $what", ({ page, quote }) => {
-    expect(findKept(page, alone(quote))).not.toBeNull();
+  it("has text that is misplaced in a table before the table, as a browser does", () => {
+    expect(
+      textsOf("<p>one</p><table><tr><td>cell</td>stray</tr></table>"),
+    ).toEqual(["one", "stray", "cell"]);
   });
 });
 
@@ -122,68 +36,52 @@ describe("a page's file and the page a browser makes of it", () => {
     vi.unstubAllGlobals();
   });
 
-  const QUOTE = "the kitchen closes at eleven on Sunday";
-  const around = (before: string, after: string) =>
-    `${before}<p>${QUOTE}</p>${after}`;
-
   it.each([
-    around("<p>Buy now</p>", "<p>Bye now</p>"),
-    around("<p>Fish &amp; chips</p>", "<p>Caf&eacute;s</p>"),
-    around("<p>Ship the <b>new</b> flow</p>", "<p><i>now</i>here</p>"),
-    around("<p>a<!-- no -->b</p>", "<p>c<!-- no -->d</p>"),
-    around("<script>a()</script><style>b{}</style>x", "y<script>c()</script>"),
-    around("<!doctype html><head><title>No</title></head>one", "two"),
-    around("<template><p>no</p></template>one", "<noscript>no</noscript>two"),
-    around("<iframe>no</iframe>one", "<textarea>no</textarea>two"),
-    around("<table><tr>\n<td>one</td>\n</tr></table>", "<p>two</p>"),
-    around("<p>one<p>two<ul><li>three<li>four</ul>", "<p>five"),
-    around("<p>if a < b &lt; c</p>", "<p>done</p><!-- never closed"),
-    around("<select><option>one<option>two</select>", "<p>three</p>"),
-    around("<svg><text>one</text></svg>", "<p>two<br>three</p>"),
-    around("<pre>\none\r\ntwo</pre>", "<p>three&nbsp;four</p>"),
-    around('<img alt="no"><div>one</div>', "<div>two</div>three"),
-  ])("have the same words beside a quote: %s", (page) => {
+    "<p>Buy now</p><p>Bye now</p>",
+    "<p>Fish &amp; chips</p><p>Caf&eacute;s</p>",
+    "<p>Ship the <b>new</b> flow</p><p><i>now</i>here</p>",
+    "<p>a<!-- no -->b</p><p>c<!-- no -->d</p>",
+    "<script>a()</script><style>b{}</style>x<p>one</p>y<script>c()</script>",
+    "<!doctype html><head><title>No</title></head>one<p>two</p>",
+    "<template><p>no</p></template>one<noscript>no</noscript>two",
+    "<iframe>no</iframe>one<textarea>no</textarea>two",
+    "<xmp>no</xmp><noembed>no</noembed><noframes>no</noframes>one",
+    "<p>one</p><plaintext><p>no</p>",
+    "<table><tr>\n<td>one</td>\n</tr></table><p>two</p>",
+    "<table><tr><td>a</td>stray</tr></table><p>two</p>",
+    "<table><b>one<tr><td>two</td></tr>three</table>",
+    "<p>one<p>two<ul><li>three<li>four</ul><p>five",
+    "<p><b>one<p>two",
+    "<b>one<p>two</b>three</p>",
+    "<p>if a < b &lt; c</p><p>done</p><!-- never closed",
+    "<select><option>one<option>two</select><p>three</p>",
+    "<select><script>go()</script><option>one</select>",
+    "<svg><text>one</text></svg><p>two<br>three</p>",
+    "<svg><![CDATA[x]]></svg><p>one</p>",
+    "<svg><template></template><text>one</text></svg>two",
+    "<svg><style>no</style><script>no</script></svg>one",
+    `${"<svg>".repeat(40)}${"</svg>".repeat(40)}<p>one</p>`,
+    "<frameset></frameset>",
+    "<pre>\none\r\ntwo</pre><p>three&nbsp;four</p>",
+    '<img alt="no"><div>one</div><div>two</div>three',
+    "one</p>two</br>three</body>four</html>five",
+  ])("is read the same: %s", (page) => {
     const { window } = new JSDOM(page);
     vi.stubGlobal("Text", window.Text);
     vi.stubGlobal("Element", window.Element);
-
-    const live = passageFinder(
+    const live = Array.from(
       textPiecesIn(window.document, PAGE_TEXT_RULES),
-      SEARCHED_PAGE_MAX_CHARS,
-    )(alone(QUOTE), "edited");
+      ({ text, onNewLine }) => ({ text, onNewLine }),
+    );
 
-    if (live === null) throw new Error("the live page has no such quote");
-    const passage = { quote: QUOTE, before: live.before, after: live.after };
-    expect(find(page, passage, "told")?.passage).toEqual(passage);
+    expect(
+      piecesOf(page).map(({ text, onNewLine }) => ({ text, onNewLine })),
+    ).toEqual(live);
   });
-});
 
-describe("a page that is read in steps of 8 KB", () => {
-  const STEP = 8 * 1024;
-  const paddings = Array.from({ length: 41 }, (_, index) => STEP - 32 + index);
+  it("says where each piece starts in all the text that is read", () => {
+    const pieces = piecesOf("<p>one</p><script>no</script><p><b>two</b>3</p>");
 
-  it("finds a quote, a tag and an entity at the right place across a step", () => {
-    for (const padding of paddings) {
-      const first = "<p>Buy: <b>Ship</b> &amp; save today</p>";
-      const second = "<p>Get: <b>Send</b> &amp; hold later</p>";
-      const open = `<p>${"x".repeat(padding - 7)}</p>`;
-      const between = `<p>${"y".repeat(STEP - first.length - 7)}</p>`;
-      const page = `${open}${first}${between}${second}`;
-
-      expect(
-        findKept(page, {
-          quote: "Ship & save",
-          before: "Buy: ",
-          after: " today",
-        })?.offset,
-      ).toBe(page.indexOf("Ship"));
-      expect(
-        findKept(page, {
-          quote: "Send & hold",
-          before: "Get: ",
-          after: " later",
-        })?.offset,
-      ).toBe(page.indexOf("Send"));
-    }
+    expect(pieces.map(({ start }) => start)).toEqual([0, 3, 6]);
   });
 });
