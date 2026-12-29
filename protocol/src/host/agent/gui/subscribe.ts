@@ -1,4 +1,13 @@
 import {
+  closedRecordFrames,
+  openRecordFrames,
+  readTurnSchema,
+  releaseTurnSchema,
+  exactTags,
+  completeRoster,
+  turnBatchFields,
+} from "./subscribe-records";
+import {
   compactIndexSuffixSchema,
   type CompactIndexSuffix,
 } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
@@ -29,6 +38,7 @@ import {
   CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -265,6 +275,7 @@ import {
   chatIndexChangeSchemaV176,
   chatLoadRangeRequestSchema,
   chatLoadRangeRequestSchemaV178,
+  transcriptRecordTagsSchema,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -12410,3 +12421,95 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );
+
+// 1.82 keeps the 1.81 control frames. Only the three body carriers change.
+function controlFrame<T extends { shape: { kind: { value: string } } }>(
+  frame: T,
+): frame is Exclude<
+  T,
+  { shape: { kind: { value: "snapshot" | "range" | "openingTranscript" } } }
+> {
+  const kind = frame.shape.kind.value;
+  return (
+    kind !== "snapshot" && kind !== "range" && kind !== "openingTranscript"
+  );
+}
+const taggedFields = { recordTags: transcriptRecordTagsSchema };
+export const openChatSubscribeWindowedServerFrameSchemaV182 = lazySchema(() => {
+  const tail = openChatTranscriptWindowSchema
+    .extend(taggedFields)
+    .refine(exactTags);
+  const snapshot = providerUsageFrames.options[0].shape.snapshot
+    .safeExtend({
+      ...turnBatchFields,
+      tail,
+      openingRows: z
+        .array(tail)
+        .min(1)
+        .max(MAX_OPENING_ROWS)
+        .refine(orderedOpeningRows)
+        .optional(),
+    })
+    .refine(completeRoster);
+  return z.discriminatedUnion("kind", [
+    providerUsageFrames.options[0].extend({ snapshot }),
+    openOpeningTranscriptWithUsage.extend({ tail }),
+    chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
+      range: openChatRangeResponseSchema
+        .safeExtend(taggedFields)
+        .refine(exactTags),
+    }),
+    ...openRecordFrames.options,
+    ...chatSubscribeV181.serverFrameSchema.options.filter(controlFrame),
+  ]);
+});
+export const chatSubscribeWindowedServerFrameSchemaV182 = lazySchema(() => {
+  const tail = chatTranscriptWindowSchema
+    .extend(taggedFields)
+    .refine(exactTags);
+  return z.discriminatedUnion("kind", [
+    chatSubscribeWindowedSnapshotServerFrameSchema.extend({
+      snapshot: chatWindowedSnapshotSchema
+        .safeExtend({
+          ...turnBatchFields,
+          tail,
+          openingRows: z
+            .array(tail)
+            .min(1)
+            .max(MAX_OPENING_ROWS)
+            .refine(orderedOpeningRows)
+            .optional(),
+        })
+        .refine(completeRoster),
+    }),
+    chatSubscribeOpeningTranscriptServerFrameSchema.extend({ tail }),
+    chatSubscribeRangeServerFrameSchema.extend({
+      range: chatRangeResponseSchema.safeExtend(taggedFields).refine(exactTags),
+    }),
+    ...closedRecordFrames.options,
+    ...chatSubscribeWindowedServerFrameSchema.options.filter(controlFrame),
+  ]);
+});
+export type OpenChatSubscribeWindowedServerFrameV182 = z.infer<
+  typeof openChatSubscribeWindowedServerFrameSchemaV182
+>;
+export type ChatSubscribeWindowedServerFrameV182 = z.infer<
+  typeof chatSubscribeWindowedServerFrameSchemaV182
+>;
+
+export const chatSubscribeV182 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR },
+  openRequestSchema: chatSubscribeV181.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV182,
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeV181.clientFrameSchema.options,
+      readTurnSchema,
+      releaseTurnSchema,
+    ]),
+  ),
+});
+export type ChatSubscribeWindowedClientFrameV182 = z.infer<
+  typeof chatSubscribeV182.clientFrameSchema
+>;

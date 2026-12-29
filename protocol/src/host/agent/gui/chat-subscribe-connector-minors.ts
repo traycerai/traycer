@@ -130,3 +130,6 @@ export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 80;
 
 /** turn.completed can carry provider readings without token counts. */
 export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 81;
+
+/** Ordered manifests and tagged record changes, including the active turn. */
+export const CHAT_SUBSCRIBE_RECORDS_MINOR = 82;
