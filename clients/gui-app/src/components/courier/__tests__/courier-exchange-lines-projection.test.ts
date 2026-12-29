@@ -1199,6 +1199,7 @@ describe("Focused bot exchange line projection", () => {
       failed: 0,
       failedPeers: [],
       messageId: first.id,
+      receiptPeer: { agentId: "agent-a", direction: "received" },
     });
   });
 
