@@ -31,6 +31,52 @@ for (const width of [1024, 416]) {
   );
 }
 
+for (const width of [1024, 416]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`fits the older-host folder notice at ${width}px in ${colorScheme} mode`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 1050 });
+      await page.emulateMedia({ colorScheme });
+      await page.goto(fixture("move-dialog") + "?older");
+      const dialog = await settledLayer(
+        page,
+        page.getByRole("dialog", { name: "Move bot" }),
+      );
+      const notice = dialog.getByText(
+        "Update Office Linux to choose folders on it.",
+      );
+      await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
+      await expect(notice).toHaveCSS("border-top-style", "dashed");
+      const noticeBox = await boxOf(notice);
+      const source = await boxOf(dialog.getByText("Now on"));
+      const target = await boxOf(
+        dialog.getByRole("button", { name: "Move to" }),
+      );
+      expect(Math.abs(noticeBox.x - source.x)).toBeLessThan(1);
+      expect(
+        Math.abs(noticeBox.x + noticeBox.width - target.x - target.width),
+      ).toBeLessThan(1);
+      expect(noticeBox.y).toBeGreaterThan(target.y + target.height);
+      expect(
+        await dialog.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      ).toBeLessThanOrEqual(1);
+      await dialog.screenshot({
+        path: testInfo.outputPath(
+          `move-dialog-older-${width}-${colorScheme}.png`,
+        ),
+      });
+    });
+  }
+}
+
 test("a second press where a computer was picked cannot choose the late arrival", async ({
   page,
 }) => {

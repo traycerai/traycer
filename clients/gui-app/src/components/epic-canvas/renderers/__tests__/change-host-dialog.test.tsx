@@ -395,6 +395,9 @@ describe("choosing a computer", () => {
     pickHost(/This Mac/);
 
     const confirmation = screen.getByRole("dialog", { name: "Move agent" });
+    expect(
+      screen.getByText("Update This Mac to choose folders on it."),
+    ).toBeTruthy();
     expect(button("Move to")).toBeTruthy();
     expect(confirmation.textContent).toContain(
       "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.",

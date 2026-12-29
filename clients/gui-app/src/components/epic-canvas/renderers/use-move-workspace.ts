@@ -35,6 +35,7 @@ interface MoveWorkspaceInput {
 
 export interface MoveWorkspace {
   readonly pairs: readonly MovePair[] | null;
+  readonly needsUpdate: boolean;
   readonly target: Client | null;
   readonly intent: WorktreeIntent | undefined;
   readonly checking: boolean;
@@ -231,12 +232,14 @@ function useMoveTarget(targetHostId: string | null) {
   );
   const versions = useHostNegotiatedMethodVersions(ids, "chat.continueHere");
   const version = targetHostId === null ? false : versions.get(targetHostId);
-  const supported = !!version && version.major === 1 && version.minor >= 3;
+  const minor = version && version.major === 1 ? version.minor : null;
+  const supported = minor !== null && minor >= 3;
+  const needsUpdate = minor !== null && minor < 3;
   // A directory entry need not have been dialled. The first target read also
   // establishes its negotiated method versions.
   const target =
     targetHostId !== null && (supported || version === null) ? named : null;
-  return { target, supported, negotiating: version === null };
+  return { target, supported, needsUpdate, negotiating: version === null };
 }
 
 function targetPaths(
@@ -351,7 +354,7 @@ function useMovePreview(
   draft: { visit: string; edits: MoveEdits },
 ) {
   const { visit } = draft;
-  const { target, supported, negotiating } = useMoveTarget(
+  const { target, supported, needsUpdate, negotiating } = useMoveTarget(
     input.unavailable ? null : input.targetHostId,
   );
   const source = useSource(input, supported, visit);
@@ -373,6 +376,7 @@ function useMovePreview(
   return {
     pairs,
     target,
+    needsUpdate,
     checking,
     failed: (supported || negotiating) && failed,
   };
@@ -383,11 +387,15 @@ export function useMoveWorkspace(
 ): MoveWorkspace & { reset: () => void } {
   const draft = useMoveDraft(input.targetHostId);
   const { retry, reset, update, prepare, preparing } = draft;
-  const { pairs, target, checking, failed } = useMovePreview(input, draft);
+  const { pairs, target, needsUpdate, checking, failed } = useMovePreview(
+    input,
+    draft,
+  );
   const missingDraft = draft.edits.size > 0 && pairs === null;
   return {
     pairs,
     target,
+    needsUpdate,
     intent: pairs === null || preparing ? undefined : moveIntent(pairs),
     checking,
     blocked: preparing || missingDraft,

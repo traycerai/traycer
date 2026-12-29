@@ -2,9 +2,11 @@ import { MoveFolderPairs } from "@/components/epic-canvas/renderers/move-folder-
 import { MoveDialog } from "@/components/epic-canvas/renderers/move-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRemoteFolderPickerStore } from "@/stores/workspace/remote-folder-picker-store";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +49,7 @@ const TARGET_PATH = "/work/app";
 const harness = vi.hoisted(() => ({
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   failTargetBinding: false,
+  sourceBindingReads: 0,
   failBranches: false,
   absentPaths: new Set<string>(),
   repoByPath: new Map<string, typeof REPO>(),
@@ -156,6 +159,7 @@ function makeClient(
         if (target && harness.failTargetBinding)
           throw new Error("binding read failed");
         if (target) return harness.readTarget();
+        harness.sourceBindingReads += 1;
         return {
           binding: { entries: harness.sourceEntries },
           missingWorktreePaths: [],
@@ -212,11 +216,12 @@ function setup(): {
   harness.targets = [TARGET_PATH];
   harness.branch = "feature";
   harness.git = true;
+  harness.sourceBindingReads = 0;
   harness.prepareGate = null;
   harness.checkedOut = null;
   harness.absentPaths.clear();
   harness.failBranches = false;
-  vi.mocked(readLastLiveChat).mockReturnValue(null);
+  vi.mocked(readLastLiveChat).mockClear().mockReturnValue(null);
   recordNegotiatedHostManifest(TARGET_HOST, {
     "chat.continueHere": { major: 1, minor: 3 },
     "workspace.prepareFolders": { major: 1, minor: 4 },
@@ -299,16 +304,24 @@ const targetOption = hostScopeOptionFixture({
 });
 const movePressed = vi.fn<(intent: unknown) => void>();
 
-function MoveSurface() {
-  const workspace = useMoveWorkspace(params);
+function MoveSurface(props: {
+  readonly target?: HostScopeOption;
+  readonly unavailable?: boolean;
+}) {
+  const target = props.target ?? targetOption;
+  const workspace = useMoveWorkspace({
+    ...params,
+    targetHostId: target.hostId,
+    unavailable: props.unavailable ?? false,
+  });
   return (
     <TooltipProvider>
       <MoveDialog
         title="Move agent"
         description="Choose where to move this agent."
         source={null}
-        target={targetOption}
-        hosts={[targetOption]}
+        target={target}
+        hosts={[target]}
         showPicker
         checking={workspace.checking}
         note={null}
@@ -326,6 +339,62 @@ function MoveSurface() {
 }
 
 describe("move worktree pairing", () => {
+  it("replaces all folder controls on a 1.2 computer and never carries edits across computers", async () => {
+    const fixture = setup();
+    const older = hostScopeOptionFixture({ hostId: "older", name: "Home Mac" });
+    recordNegotiatedHostManifest(older.hostId, {
+      "chat.continueHere": { major: 1, minor: 2 },
+    });
+    const view = render(<MoveSurface target={older} />, {
+      wrapper: fixture.Wrapper,
+    });
+    const notice = "Update Home Mac to choose folders on it.";
+    await screen.findByText(notice);
+    expect(screen.queryByRole("button", { name: "Add folder" })).toBeNull();
+    expect(harness.sourceBindingReads).toBe(0);
+    expect(readLastLiveChat).not.toHaveBeenCalled();
+
+    view.rerender(<MoveSurface />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Move without app" }),
+    );
+    await screen.findByText("Move without this folder");
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.getByText(SOURCE_PATH)).toBeTruthy();
+
+    view.rerender(<MoveSurface target={older} />);
+    expect(screen.getByText(notice)).toBeTruthy();
+    expect(screen.queryByText(SOURCE_PATH)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Locate on this host…" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add folder" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).toHaveBeenCalledWith(undefined);
+
+    view.rerender(<MoveSurface />);
+    await screen.findByRole("button", { name: "Move without app" });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it("does not ask for an update when the target is unavailable or its version is unknown", async () => {
+    const fixture = setup();
+    recordNegotiatedHostManifest(TARGET_HOST, {
+      "chat.continueHere": { major: 1, minor: 2 },
+    });
+    const view = render(<MoveSurface unavailable />, {
+      wrapper: fixture.Wrapper,
+    });
+    const notice = "Update Office Linux to choose folders on it.";
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => recordNegotiatedHostMethods(TARGET_HOST, ["chat.continueHere"]));
+    view.rerender(<MoveSurface />);
+    await waitFor(() => expect(harness.readTarget).toHaveBeenCalled());
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add folder" })).toBeNull();
+  });
+
   it("pairs a kept Local folder without a saved repository ID exactly once using its live identity", async () => {
     const fixture = setup();
     harness.readTarget.mockResolvedValue({

@@ -56,6 +56,9 @@ export function Fixture() {
   const [selected, choose] = useState(checking ? "" : office.hostId);
   const hosts = checking ? [office] : [other, office];
   const target = hosts.find((h) => h.hostId === selected) ?? null;
+  const needsUpdate =
+    selected === office.hostId &&
+    new URLSearchParams(location.search).has("older");
   const summaries = new Map<string, Summary>();
   for (const mapping of mappings) {
     summaries.set(mapping.workspacePath, {
@@ -93,7 +96,7 @@ export function Fixture() {
       intent: summary === null ? null : rowIntent(row, summary, branches),
     };
   });
-  const intent = moveIntent(pairs);
+  const intent = needsUpdate ? undefined : moveIntent(pairs);
   return (
     <MoveDialog
       title="Move bot"
@@ -109,7 +112,8 @@ export function Fixture() {
         target === null
           ? null
           : {
-              pairs,
+              pairs: needsUpdate ? null : pairs,
+              needsUpdate,
               update: (changes) =>
                 update((old) => new Map([...old, ...changes])),
               checking: false,
