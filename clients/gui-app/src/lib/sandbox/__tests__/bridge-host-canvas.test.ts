@@ -620,12 +620,19 @@ describe("an element's drawing", () => {
     });
   });
 
-  it("is heard past the limit on what a page may say, which holds for every other answer", async () => {
-    const long = "A".repeat(MAX_INBOUND_MESSAGE_BYTES);
-    const { harness, drawing, question } = askToDraw(PARAGRAPH);
-    harness.host.receive(respond(question, { picture: long, nonce: NONCE }));
-    await expect(drawing).resolves.toBe(long);
+  /** An answer that counts how often it is written out as text. */
+  function counted(result: Record<string, unknown>) {
+    const written = vi.fn(() => "written");
+    return { written, result: { ...result, extra: { toJSON: written } } };
+  }
 
+  it("takes a picture up to its own limit, which is past what a page may otherwise say", async () => {
+    const picture = "A".repeat(CANVAS_PICTURE.maxChars);
+    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    harness.host.receive(respond(question, { picture, nonce: NONCE }));
+    await expect(drawing).resolves.toBe(picture);
+
+    const long = "A".repeat(MAX_INBOUND_MESSAGE_BYTES);
     const box = harness.host.elementBox({ marker: 7 });
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/element-box"), {
@@ -638,24 +645,78 @@ describe("an element's drawing", () => {
     await expect(box).resolves.toBeNull();
   });
 
-  it("is not heard past its own limit", async () => {
+  it("gives none at once for a picture past its limit", async () => {
+    const picture = "A".repeat(CANVAS_PICTURE.maxChars + 1);
     const { harness, drawing, question } = askToDraw(PARAGRAPH);
-    const picture = "A".repeat(
-      CANVAS_PICTURE.maxChars + MAX_INBOUND_MESSAGE_BYTES,
-    );
 
     harness.host.receive(respond(question, { picture, nonce: NONCE }));
 
-    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
     await expect(drawing).resolves.toBeNull();
   });
 
-  it("is given up on when it has not come within a second", async () => {
+  it("never writes a picture's answer out as text, as it does every other answer", async () => {
+    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const picture = counted({ picture: "AAAA", nonce: NONCE });
+    harness.host.receive(respond(question, picture.result));
+    await expect(drawing).resolves.toBe("AAAA");
+
+    const box = harness.host.elementBox({ marker: 7 });
+    const other = counted({ box: BOX, nonce: NONCE });
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/element-box"), other.result),
+    );
+    await expect(box).resolves.toEqual(BOX);
+
+    expect(picture.written).not.toHaveBeenCalled();
+    expect(other.written).toHaveBeenCalled();
+  });
+
+  it("leaves its question open for an answer under another nonce", async () => {
+    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+
+    harness.host.receive(
+      respond(question, { picture: "forged", nonce: "not-the-nonce" }),
+    );
+    harness.host.receive(respond(question, { picture: "AAAA", nonce: NONCE }));
+
+    await expect(drawing).resolves.toBe("AAAA");
+  });
+
+  it("drops a second answer and a late one unread, and answers the next question", async () => {
+    const first = askToDraw(PARAGRAPH);
+    const { harness } = first;
+    harness.host.receive(
+      respond(first.question, { picture: "AAAA", nonce: NONCE }),
+    );
+    const second = counted({ picture: "BBBB", nonce: NONCE });
+    harness.host.receive(respond(first.question, second.result));
+    await expect(first.drawing).resolves.toBe("AAAA");
+
+    const unanswered = harness.host.drawElement(PARAGRAPH, BEHIND);
+    const unansweredQuestion = harness.requestOf("traycer/canvas/draw-element");
+    await vi.advanceTimersByTimeAsync(CANVAS_PICTURE.timeoutMs);
+    await expect(unanswered).resolves.toBeNull();
+    const late = counted({ picture: "CCCC", nonce: NONCE });
+    harness.host.receive(respond(unansweredQuestion, late.result));
+
+    const next = harness.host.drawElement(PARAGRAPH, BEHIND);
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/draw-element"), {
+        picture: "DDDD",
+        nonce: NONCE,
+      }),
+    );
+    await expect(next).resolves.toBe("DDDD");
+    expect(second.written).not.toHaveBeenCalled();
+    expect(late.written).not.toHaveBeenCalled();
+  });
+
+  it("is given up on when it has not come in half a second", async () => {
     const { drawing } = askToDraw(PARAGRAPH);
     const settled = vi.fn<(picture: string | null) => void>();
     void drawing.then(settled);
 
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(499);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toHaveBeenCalledExactlyOnceWith(null);

@@ -5,13 +5,10 @@ import type {
   CanvasElementCapture,
 } from "@traycer/protocol/persistence/epic/messages";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
-import type { ImageBytes } from "@/lib/attachments/image-bytes";
-import {
-  createComposerImagePreparationSession,
-  prepareComposerImageBytesOrRefuse,
-} from "@/lib/composer/composer-image-preparation";
+import type { PreparedImage } from "@/lib/composer/composer-image-preparation-session";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
+import { untilAborted } from "@/lib/until-aborted";
 import {
   draftOwnerLifetimeCurrent,
   type DraftOwnerLifetime,
@@ -124,19 +121,24 @@ export function nextPresentedFrame(): Promise<void> {
  * dragged while the picker closes, and a rectangle measured at the pick
  * would then crop the old place. `null` when there is nothing left to
  * photograph by then, less than one whole pixel of it, or no photograph.
+ * Rejects once `signal` ends the wait, with the chrome back.
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
-  captureRect: () => CanvasBox | null,
+  captureRect: () => Promise<CanvasBox | null>,
+  signal: AbortSignal,
 ): Promise<ArrayBuffer | null> {
   useCanvasSelectionStore.getState().setCapturing(true);
   try {
-    await nextPresentedFrame();
-    const rect = captureRect();
+    await untilAborted(nextPresentedFrame(), signal);
+    const rect = await untilAborted(captureRect(), signal);
     if (rect === null) return null;
     // The rectangle ends at the pane, and what is past it can be another
     // person's: not even a part of a pixel of that may be in the picture.
-    const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
+    const crop = await untilAborted(
+      bridge.captureRegion({ ...rect, edges: "inside" }),
+      signal,
+    );
     return crop === null || crop.byteLength === 0 ? null : crop;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
@@ -166,14 +168,14 @@ export function canvasWindowCaptureBridge(): WindowCaptureBridge | null {
 export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
-  readonly crop: ImageBytes | null;
+  readonly picture: PreparedImage | null;
   readonly lifetime: DraftOwnerLifetime | null;
 }): Promise<CanvasAnnotationRecord | null> {
   const { lifetime } = input;
   if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
-  return placeCanvasAnnotationCrop(
+  return placeCanvasAnnotation(
     input.record,
-    input.crop,
+    input.picture,
     (record) => {
       useComposerDraftStore
         .getState()
@@ -184,41 +186,32 @@ export async function attachCanvasAnnotation(input: {
   );
 }
 
+export function pictureFileName(record: CanvasAnnotationRecord): string {
+  return `canvas-selection-${record.annotationId}.png`;
+}
+
 /**
- * Puts the crop into this window's image store, points the record at it and
+ * Puts the picture into this window's image store, points the record at it and
  * answers what `place` answers for it. `place` puts the record into a
  * composer, an existing chat's sidecar or the new-conversation modal's, or
- * gives it up; the crop is held until it returns.
+ * gives it up; the picture is held until it returns.
  */
-export async function placeCanvasAnnotationCrop<Placed>(
+export async function placeCanvasAnnotation<Placed>(
   record: CanvasAnnotationRecord,
-  crop: ImageBytes | null,
+  picture: PreparedImage | null,
   place: (record: CanvasAnnotationRecord) => Placed,
   isCurrent: () => boolean,
 ): Promise<Placed | null> {
   if (!isCurrent()) return null;
-  if (crop === null) return place(record);
+  if (picture === null) return place(record);
   const write = startImageWrite();
   try {
-    const prepared = await prepareComposerImageBytesOrRefuse(
-      createComposerImagePreparationSession(),
-      crop,
-      `canvas-selection-${record.annotationId}.png`,
-      "image/png",
-    );
-    if (!isCurrent()) return null;
-    if (prepared.kind === "refused")
-      throw new Error("The selected region could not be attached.");
-    const imageHash = await write.put(prepared.image.bytes);
+    const imageHash = await write.put(picture.bytes);
     if (!isCurrent()) {
       scheduleLandingImageReconcile();
       return null;
     }
-    return place({
-      ...record,
-      imageHash,
-      imageFileName: prepared.image.fileName,
-    });
+    return place({ ...record, imageHash, imageFileName: picture.fileName });
   } finally {
     write.end();
   }

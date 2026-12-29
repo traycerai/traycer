@@ -1,7 +1,15 @@
 /** What the element drawing page does for its browser spec, which reads this too. */
 export interface DrawingFixture {
-  /** The document the app serves for this HTML: a board, or an html page. */
-  readonly documentOf: (html: string, kind: "board" | "page") => string;
+  /**
+   * The document the app serves for this HTML: a board, or an html page. Its
+   * page gives a drawing the app's time limit, or so long that a busy machine
+   * cannot turn a drawing into a refusal.
+   */
+  readonly documentOf: (
+    html: string,
+    kind: "board" | "page",
+    limit: "app" | "unhurried",
+  ) => string;
   /** Frames the address in the app's sandbox, and waits until it has loaded. */
   readonly show: (
     url: string,

@@ -13,11 +13,13 @@ import {
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
 import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
-  canvasElementPicture,
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
-  type CanvasElementPicture,
 } from "./canvas-annotation-send";
+import {
+  canvasElementPicture,
+  type CanvasElementPicture,
+} from "./canvas-element-picture";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
 import type { CanvasSelection } from "./canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "./use-canvas-annotation-new-chat";
@@ -55,10 +57,9 @@ export function CanvasSelectionAction(props: {
           "",
         )
       }
-      picture={canvasElementPicture(
-        props.mountedBoard,
-        props.selection.element,
-      )}
+      picture={() =>
+        canvasElementPicture(props.mountedBoard, props.selection.element)
+      }
     />
   );
 }
@@ -66,7 +67,8 @@ export function CanvasSelectionAction(props: {
 export function CanvasAnnotationAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly record: () => CanvasAnnotationRecord;
-  readonly picture: CanvasElementPicture;
+  /** Asked at the press, of the page that is there then. */
+  readonly picture: () => CanvasElementPicture;
 }) {
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
@@ -86,19 +88,18 @@ export function CanvasAnnotationAction(props: {
     mutationFn: async (chatId: string | null) => {
       // Capture on the explicit action, before revealing another tile.
       const annotation = props.record();
+      const capture = {
+        ...props.picture(),
+        awaitPickerClosed: menuClosed.awaitClosed,
+      };
       if (chatId === null) {
-        await newChat.send({
-          ...props.picture,
-          record: annotation,
-          awaitPickerClosed: menuClosed.awaitClosed,
-        });
+        await newChat.send({ ...capture, record: annotation });
         return null;
       }
       const record = await captureAndAttachCanvasAnnotation({
-        ...props.picture,
+        ...capture,
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
-        awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;
       return { chatId, record };

@@ -208,6 +208,11 @@ export function quotedSelection(
   };
 }
 
+/** The address a page answers with when it has drawn these bytes. */
+export function drawingOf(bytes: Uint8Array): string {
+  return `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
+}
+
 const bridges: SandboxBridgeHost[] = [];
 
 function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {

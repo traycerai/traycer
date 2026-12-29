@@ -6,8 +6,8 @@ import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipien
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { commentDraftText } from "@/lib/comments/comment-draft-text";
 import type { CanvasAnnotationScope } from "@/components/canvas-artifact/canvas-annotation-action";
+import { canvasElementPicture } from "@/components/canvas-artifact/canvas-element-picture";
 import {
-  canvasElementPicture,
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
 } from "@/components/canvas-artifact/canvas-annotation-send";

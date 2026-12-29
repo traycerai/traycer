@@ -284,9 +284,6 @@ export const MAX_INBOUND_MESSAGE_BYTES = 256 * 1024;
  */
 const MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES =
   6 * MAX_EMBEDDED_DOWNLOAD_BYTES + MAX_INBOUND_MESSAGE_BYTES;
-/** The picture of an element, asked for by the app, with its envelope. */
-const MAX_INBOUND_PICTURE_MESSAGE_BYTES =
-  CANVAS_PICTURE.maxChars + MAX_INBOUND_MESSAGE_BYTES;
 export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 /** The app's own questions to a canvas page that are open at one time. */
 const MAX_OPEN_CANVAS_REQUESTS = 32;
@@ -295,8 +292,6 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
-/** A person waits for it with their message, and there is another way. */
-const DRAWING_TIMEOUT_MS = 1_000;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -368,6 +363,9 @@ interface InboundMessage {
   readonly params: unknown;
   readonly isResponse: boolean;
 }
+
+/** What a canvas page is asked for: a small JSON answer, or one large picture. */
+type CanvasAnswer = "json" | "picture";
 
 type Phase = "awaiting-proxy" | "delivered" | "ready" | "disposed";
 
@@ -591,7 +589,7 @@ export class SandboxBridgeHost {
     RequestId,
     {
       readonly timer: number;
-      readonly maxBytes: number;
+      readonly answer: CanvasAnswer;
       readonly settle: (result: Record<string, unknown> | null) => void;
     }
   >();
@@ -756,11 +754,15 @@ export class SandboxBridgeHost {
         tagName,
         ...behind,
       },
-      DRAWING_TIMEOUT_MS,
-      MAX_INBOUND_PICTURE_MESSAGE_BYTES,
-    ).then((result) =>
-      typeof result?.picture === "string" ? result.picture : null,
-    );
+      CANVAS_PICTURE.timeoutMs,
+      "picture",
+    ).then((result) => {
+      const picture = result?.picture;
+      return typeof picture === "string" &&
+        picture.length <= CANVAS_PICTURE.maxChars
+        ? picture
+        : null;
+    });
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
@@ -901,7 +903,7 @@ export class SandboxBridgeHost {
       "scroll-position",
       {},
       SCROLL_POSITION_TIMEOUT_MS,
-      MAX_INBOUND_MESSAGE_BYTES,
+      "json",
     ).then(parseCanvasScroll);
   }
 
@@ -964,19 +966,14 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
-    return this.canvasRequestWithin(
-      method,
-      params,
-      PING_TIMEOUT_MS,
-      MAX_INBOUND_MESSAGE_BYTES,
-    );
+    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS, "json");
   }
 
   private canvasRequestWithin(
     method: string,
     params: object,
     timeoutMs: number,
-    maxBytes: number,
+    answer: CanvasAnswer,
   ): Promise<Record<string, unknown> | null> {
     if (
       !this.canvasEnabled() ||
@@ -991,7 +988,7 @@ export class SandboxBridgeHost {
         settle(null);
         this.sendImages();
       }, timeoutMs);
-      this.canvasResponses.set(id, { timer, maxBytes, settle });
+      this.canvasResponses.set(id, { timer, answer, settle });
       this.post({
         jsonrpc: "2.0",
         id,
@@ -1215,7 +1212,14 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     const posted = parseInbound(data);
     if (posted === null) return;
-    const json = toInboundJson(data, this.maxBytesOf(posted));
+    if (posted.isResponse && this.isSettledUnread(posted.id, data)) return;
+    const maxBytes =
+      this.options.appRequests !== null &&
+      posted.method === "ui/download-file" &&
+      posted.id !== null
+        ? MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES
+        : MAX_INBOUND_MESSAGE_BYTES;
+    const json = toInboundJson(data, maxBytes);
     if (json.kind !== "ok") {
       if (posted.id !== null && !posted.isResponse) {
         const reason =
@@ -1240,15 +1244,14 @@ export class SandboxBridgeHost {
     this.dispatch(message);
   }
 
-  private maxBytesOf({ method, id, isResponse }: InboundMessage): number {
-    if (id === null) return MAX_INBOUND_MESSAGE_BYTES;
-    if (isResponse)
-      return (
-        this.canvasResponses.get(id)?.maxBytes ?? MAX_INBOUND_MESSAGE_BYTES
-      );
-    return this.options.appRequests !== null && method === "ui/download-file"
-      ? MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES
-      : MAX_INBOUND_MESSAGE_BYTES;
+  /** Answers that never become JSON text, which a large one would be costly as. */
+  private isSettledUnread(id: RequestId | null, data: unknown): boolean {
+    if (id === null) return true;
+    const awaited = this.canvasResponses.get(id);
+    // A late or a second answer.
+    if (awaited === undefined) return !this.pendingResponses.has(id);
+    // One string is taken from it, and nothing else in it is looked at.
+    return awaited.answer === "picture" && this.receiveCanvasResponse(data, id);
   }
 
   private settleResponse(id: RequestId | null, value: unknown): void {

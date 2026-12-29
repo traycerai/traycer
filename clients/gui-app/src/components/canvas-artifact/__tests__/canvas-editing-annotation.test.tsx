@@ -46,11 +46,14 @@ import {
   disposeBridges,
   pendingSaves,
   canvasElement,
+  drawingOf,
   quotedSelection,
   realBridge,
   registryServing,
 } from "./canvas-edit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
+import type { PreparedImage } from "@/lib/composer/composer-image-preparation-session";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
 import {
   chatProjection,
@@ -81,7 +84,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 interface AttachInput {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
-  readonly crop: Uint8Array | null;
+  readonly picture: PreparedImage | null;
 }
 interface Outside {
   readonly attach: Mock<
@@ -532,7 +535,7 @@ describe("attaching a selected range to a chat", () => {
 
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
-      crop: null,
+      picture: null,
     });
     const record = attachedRecord();
     expect(record).toMatchObject({
@@ -627,9 +630,10 @@ describe("attaching a selected range to a chat", () => {
     // Never finished: a drawing has nothing of the app in it to wait out.
     holdListExitAnimation();
     const bridge = mountOverlay();
+    const drawing = pngBytesWithHeader(10, 10, 64);
     const draw = vi
       .spyOn(bridge, "drawElement")
-      .mockResolvedValue("data:image/png;base64,iVBORw==");
+      .mockResolvedValue(drawingOf(drawing));
     // What shows through a page with no background of its own.
     const frame = stage?.querySelector("iframe");
     if (!stage || !frame) throw new Error("no board is mounted");
@@ -651,9 +655,7 @@ describe("attaching a selected range to a chat", () => {
     });
 
     expect(screen.getByRole("menu").getAttribute("data-state")).toBe("closed");
-    expect(outside.attach.mock.calls[0][0].crop).toEqual(
-      new Uint8Array([137, 80, 78, 71]),
-    );
+    expect(outside.attach.mock.calls[0][0].picture?.bytes).toEqual(drawing);
     expect(draw).toHaveBeenCalledExactlyOnceWith(LITERAL.element, {
       backdrop: "rgb(1, 2, 3)",
       colorScheme: "dark",
@@ -671,7 +673,7 @@ describe("attaching a selected range to a chat", () => {
       outline: true,
       actionBarVisible: true,
     };
-    const png = new Uint8Array([137, 80, 78, 71]);
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
       captureRegion: vi.fn(() => {
         seen.menu = screen.queryByRole("menu") !== null;
@@ -710,7 +712,7 @@ describe("attaching a selected range to a chat", () => {
       outline: false,
       actionBarVisible: false,
     });
-    expect(outside.attach.mock.calls[0][0].crop).toEqual(png);
+    expect(outside.attach.mock.calls[0][0].picture?.bytes).toEqual(png);
     // The chrome is back once the picture is taken: the selection is still
     // the user's, and the action bar is where the next send starts.
     expect(
@@ -724,7 +726,7 @@ describe("attaching a selected range to a chat", () => {
   });
 
   it("photographs the element when its page gives no drawing, at once from the main part", async () => {
-    const png = new Uint8Array([137, 80, 78, 71]);
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
       captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
@@ -744,7 +746,7 @@ describe("attaching a selected range to a chat", () => {
     );
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
-      crop: png,
+      picture: { bytes: png },
     });
   });
 
@@ -768,18 +770,29 @@ describe("attaching a selected range to a chat", () => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
     expect(captureRegion).not.toHaveBeenCalled();
-    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(useCanvasSelectionStore.getState().capturing).toBe(false);
   });
 
   it.each([
-    ["fails", null],
-    ["holds no whole pixel of it", new ArrayBuffer(0)],
+    ["fails", () => Promise.resolve(null)],
+    ["holds no whole pixel of it", () => Promise.resolve(new ArrayBuffer(0))],
+    ["rejects", () => Promise.reject(new Error("no capture"))],
+    [
+      "cannot be prepared",
+      () => {
+        // Bytes with no header, so preparation has to decode them.
+        vi.spyOn(globalThis, "createImageBitmap").mockRejectedValue(
+          new Error("undecodable"),
+        );
+        return Promise.resolve(new ArrayBuffer(8));
+      },
+    ],
   ])(
     "sends the card without a picture, and says nothing, when there is no drawing and the photograph %s",
     async (_name, photograph) => {
-      const captureRegion = vi.fn(() => Promise.resolve(photograph));
+      const captureRegion = vi.fn(photograph);
       outside.capture.current = { captureRegion };
       mountOverlay();
       select(LITERAL);
@@ -791,10 +804,25 @@ describe("attaching a selected range to a chat", () => {
         expect(outside.reveal).toHaveBeenCalledWith("chat-1");
       });
       expect(captureRegion).toHaveBeenCalledOnce();
-      expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+      expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
       expect(screen.queryByRole("alert")).toBeNull();
+      expect(useCanvasSelectionStore.getState().capturing).toBe(false);
     },
   );
+
+  it("sends the card without a picture where the page refuses and there is no window to photograph", async () => {
+    const bridge = mountOverlay();
+    const draw = vi.spyOn(bridge, "drawElement").mockResolvedValue(null);
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(draw).toHaveBeenCalledOnce();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {
     // A hidden window stops requestAnimationFrame entirely (background

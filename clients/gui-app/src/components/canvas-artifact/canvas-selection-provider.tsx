@@ -79,7 +79,7 @@ import {
   CanvasAnnotationAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import { NO_ELEMENT_PICTURE } from "./canvas-annotation-send";
+import { NO_ELEMENT_PICTURE } from "./canvas-element-picture";
 
 /**
  * The selection owners whose pane has focus, each with the tile it is in. Every
@@ -1026,7 +1026,7 @@ export function CanvasSelectionProvider(
               <CanvasAnnotationAction
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
-                picture={NO_ELEMENT_PICTURE}
+                picture={() => NO_ELEMENT_PICTURE}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

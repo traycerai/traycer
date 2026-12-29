@@ -112,10 +112,16 @@ export const CANVAS_PICTURE = {
   /** The page around the element that is in its picture. */
   margin: 20,
   scale: 2,
-  /** Anything larger is made smaller before a model sees it. */
+  /**
+   * The most a message's picture may be, across and in its base64: past either
+   * the app would have to make it anew (`PREPARED_IMAGE_POLICY`).
+   */
   longestEdge: 2000,
-  /** A PNG of 4 MB, about what a message's picture may weigh. */
-  maxChars: 5.5 * 1024 * 1024,
+  maxChars: 5_000_000,
+  /** How long the page works on it, and the app waits for it. */
+  timeoutMs: 500,
+  /** A page of more elements could not be done in time, and is not begun. */
+  mostParts: 5_000,
 } as const;
 
 export function canvasRecord(value: unknown): value is Record<string, unknown> {

@@ -9,6 +9,8 @@ export interface ElementDrawing {
   /** Picture pixels for each page pixel, where the longest edge allows it. */
   readonly scale: number;
   readonly longestEdge: number;
+  /** Ends the drawing, with the files it still reads. */
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -16,10 +18,10 @@ export interface ElementDrawing {
  * gives a PNG as a data URL. Where the page is on the screen does not matter:
  * what is drawn is a copy of the page made into an image.
  *
- * An image runs no script, loads no file and scrolls nothing, so what the page
- * got that way is written into the copy first. `null` where that cannot be
- * done, or where the element does not come out in its place: a picture must
- * never leave out or move what the person sees.
+ * An image runs no script, loads no file, and has nothing in it scrolled or
+ * moving. Files and typed text are written into the copy. What a copy could only
+ * imitate, such as a scrolled list or an animation, is refused instead: the
+ * promise rejects, and the caller has a photograph to fall back on.
  *
  * Serialized into the page (`canvas-bootstrap.ts`): keep every helper inside.
  */
@@ -27,7 +29,10 @@ export async function drawElement(
   element: Element,
   box: CanvasBox,
   drawing: ElementDrawing,
-): Promise<string | null> {
+): Promise<string> {
+  const refuse: (why: string) => never = (why) => {
+    throw new Error(`Not drawn: ${why}`);
+  };
   interface Area {
     readonly left: number;
     readonly top: number;
@@ -43,40 +48,36 @@ export async function drawElement(
   const isEmpty = ({ left, top, right, bottom }: Area): boolean =>
     right <= left || bottom <= top;
 
+  drawing.signal.throwIfAborted();
   const root = document.documentElement;
   const { body } = document;
   const own = getComputedStyle(root);
-  const view = { width: window.innerWidth, height: window.innerHeight };
+  /** What the page is laid out in: its view without its scroll bars. */
+  const view = { width: root.clientWidth, height: root.clientHeight };
 
   // What is drawn. Every box here is where the page has it now.
 
-  /** Where to scroll to, so that what is out of the page's view is in it. */
-  const scrollFor = (
-    position: number,
-    start: number,
-    size: number,
-    room: number,
-  ): number =>
-    start >= 0 && start + size <= room
-      ? position
-      : position + start - Math.max(drawing.margin, (room - size) / 2);
-  const within = (position: number, end: number): number =>
-    Math.max(0, Math.min(end, position));
-  const scroll = {
-    x: within(
-      scrollFor(window.scrollX, box.x, box.width, view.width),
-      root.scrollWidth - root.clientWidth,
-    ),
-    y: within(
-      scrollFor(window.scrollY, box.y, box.height, view.height),
-      root.scrollHeight - root.clientHeight,
-    ),
-  };
+  const fits = (start: number, size: number, room: number): boolean =>
+    start > -1 && start + size < room + 1;
+  if (window.scrollX !== 0 || !fits(box.x, box.width, view.width))
+    refuse("an element out of the page to the side");
+  if (box.height > view.height + 1) refuse("an element taller than the view");
+  /** How far the page is from showing all of it. */
+  const moved = fits(box.y, box.height, view.height)
+    ? 0
+    : Math.max(
+        -window.scrollY,
+        Math.min(
+          root.scrollHeight - view.height - window.scrollY,
+          Math.round(box.y - (view.height - box.height) / 2),
+        ),
+      );
+  const scrollTop = window.scrollY + moved;
   const drawnView = {
-    left: scroll.x - window.scrollX,
-    top: scroll.y - window.scrollY,
-    right: scroll.x - window.scrollX + view.width,
-    bottom: scroll.y - window.scrollY + view.height,
+    left: 0,
+    top: moved,
+    right: view.width,
+    bottom: moved + view.height,
   };
   const around = meet(drawnView, {
     left: box.x - drawing.margin,
@@ -111,7 +112,7 @@ export async function drawElement(
     return shown;
   };
   const shown = partShown();
-  if (isEmpty(shown)) return null;
+  if (isEmpty(shown)) refuse("an element with nothing to see");
 
   const nodes = Array.from(document.querySelectorAll("*"));
   const visible = nodes.filter((node) =>
@@ -146,43 +147,50 @@ export async function drawElement(
 
   // Files, each as an address that holds it.
 
-  const readFile = async (address: string): Promise<string | null> => {
-    try {
-      const response = await fetch(address);
-      if (!response.ok) return null;
-      const reader = new FileReader();
-      const isRead = new Promise((resolve) => {
-        reader.onloadend = resolve;
-      });
-      reader.readAsDataURL(await response.blob());
-      await isRead;
-      return typeof reader.result === "string"
-        ? reader.result + new URL(address).hash
-        : null;
-    } catch {
-      return null;
-    }
-  };
-  const askedFiles = new Map<string, Promise<string | null>>();
-  const fileAt = (address: string): Promise<string | null> => {
-    const file = askedFiles.get(address) ?? readFile(address);
+  const askedFiles = new Map<string, Promise<Blob>>();
+  const fileAt = (address: string): Promise<Blob> => {
+    const file =
+      askedFiles.get(address) ??
+      fetch(address, { signal: drawing.signal }).then((response) =>
+        response.ok ? response.blob() : refuse(`no file at ${address}`),
+      );
     askedFiles.set(address, file);
     return file;
   };
-  const textAt = async (address: string): Promise<string | null> => {
-    const file = await fileAt(address);
-    return file === null ? null : (await fetch(file)).text();
+  const textAt = async (address: string): Promise<string> =>
+    (await fileAt(address)).text();
+  /** A picture of several moments, of which a copy shows the first. */
+  const isAnimated = async (file: Blob): Promise<boolean> => {
+    const bytes = new TextDecoder("latin1").decode(await file.arrayBuffer());
+    return (
+      (bytes.startsWith("GIF") && bytes.split("!\xf9\x04").length > 2) ||
+      (bytes.startsWith("RIFF") && bytes.includes("ANMF")) ||
+      (bytes.startsWith("PNG", 1) && bytes.includes("acTL")) ||
+      /<svg[^]*(?:<animate|<set\b|@keyframes)/.test(bytes)
+    );
   };
-  /** Each tells whether it could be written. */
-  const writing: Promise<boolean>[] = [];
+  const dataOf = async (address: string): Promise<string> => {
+    const file = await fileAt(address);
+    if (await isAnimated(file)) refuse("a picture that moves");
+    const reader = new FileReader();
+    const isRead = new Promise((resolve) => {
+      reader.onloadend = resolve;
+    });
+    reader.readAsDataURL(file);
+    await isRead;
+    return typeof reader.result === "string"
+      ? reader.result + new URL(address).hash
+      : refuse(`cannot read ${address}`);
+  };
+  /** Begun only once nothing more can refuse, so that none fails unheard. */
+  const writing: (() => Promise<void>)[] = [];
   const setFile = async (
     node: Element,
     name: string,
     address: string,
-  ): Promise<boolean> => {
-    const file = await fileAt(new URL(address, document.baseURI).href);
-    if (file !== null) copyOf.get(node)?.setAttribute(name, file);
-    return file !== null;
+  ): Promise<void> => {
+    const file = await dataOf(new URL(address, document.baseURI).href);
+    copyOf.get(node)?.setAttribute(name, file);
   };
 
   // What no copy can show.
@@ -192,58 +200,62 @@ export async function drawElement(
     "background-image",
     'filter(url("a"), opacity(1))',
   );
+  /** Whatever moves can move something into the picture, or out of it. */
+  const isInMotion = (): boolean =>
+    document.getAnimations().length > 0 ||
+    document.querySelector(
+      "marquee, svg :is(animate, animateTransform, animateMotion, set)",
+    ) !== null;
+  if (isInMotion()) refuse("a page in motion");
+  const hasPageBars =
+    window.innerWidth !== view.width || window.innerHeight !== view.height;
   const isScrolled = (node: Element): boolean =>
     node !== document.scrollingElement &&
     (node.scrollTop !== 0 || node.scrollLeft !== 0);
-  /** Held at an edge of a view that scrolls, which the copy has none of. */
+  /** Can be held at an edge of the view, where the copy would not have it. */
   const isStuck = (node: Element): boolean => {
-    const style = getComputedStyle(node);
-    if (style.position !== "sticky") return false;
-    let list = node.parentElement;
-    while (list !== null && getComputedStyle(list).overflowY === "visible")
-      list = list.parentElement;
-    const isOfPage = list === null || list === body || list === root;
-    return (
-      style.bottom !== "auto" ||
-      (list !== null && isScrolled(list)) ||
-      (isOfPage && (scroll.x !== 0 || scroll.y !== 0))
-    );
+    const { position, bottom } = getComputedStyle(node);
+    return position === "sticky" && (scrollTop !== 0 || bottom !== "auto");
   };
+  /** Says something that no attribute does. */
+  const isOddField = (node: Element): boolean =>
+    node instanceof HTMLSelectElement
+      ? !node.multiple && node.size < 2 && node.selectedIndex === -1
+      : node instanceof HTMLInputElement &&
+        (node.validity.badInput || node.validity.customError);
   const isBeyondACopy = (node: Element): boolean =>
     node.shadowRoot !== null ||
     customElements.get(node.localName) !== undefined ||
     node.matches(
-      "video, audio[controls], iframe, frame, object, embed, input:is([type=file], [type=image], [type=checkbox]:indeterminate), :modal, :popover-open",
+      "video, audio[controls], iframe, frame, object, embed, input:is([type=file], [type=image], [type=checkbox]:indeterminate), :modal, :popover-open, :fullscreen",
     ) ||
-    node.querySelector(
-      ":scope > :is(animate, animateTransform, animateMotion, set)",
-    ) !== null ||
     // A part it takes from another file.
     (node instanceof SVGUseElement && !node.href.baseVal.startsWith("#")) ||
-    (node.matches("input, textarea, select") && isScrolled(node)) ||
     // In an image, WebKit knows these fields only as text.
     (isWebKit &&
       node.matches(
         "input:is([type=color], [type=date], [type=time], [type=datetime-local], [type=month], [type=week])",
       )) ||
-    isStuck(node);
-  /** What a script drew, or null where it cannot be read: WebGL reads empty. */
-  const readCanvas = (canvas: HTMLCanvasElement): string | null => {
+    // Its blur runs over its edges in an image.
+    getComputedStyle(node).backdropFilter !== "none" ||
+    // Its place counts the page's own bars, which an image has none of.
+    (hasPageBars &&
+      getComputedStyle(node).backgroundAttachment.includes("fixed")) ||
+    isScrolled(node) ||
+    isStuck(node) ||
+    isOddField(node);
+  /** What a script drew. WebGL reads empty, and another site's pixels not at all. */
+  const readCanvas = (canvas: HTMLCanvasElement): string => {
     const sample = document.createElement("canvas");
     sample.width = sample.height = 64;
     const context = sample.getContext("2d");
-    if (context === null) return null;
-    try {
-      context.drawImage(canvas, 0, 0, 64, 64);
-      const [first, ...others] = new Uint32Array(
-        context.getImageData(0, 0, 64, 64).data.buffer,
-      );
-      return others.every((pixel) => pixel === first)
-        ? null
-        : canvas.toDataURL();
-    } catch {
-      return null;
-    }
+    context?.drawImage(canvas, 0, 0, 64, 64);
+    const [first, ...others] = new Uint32Array(
+      context?.getImageData(0, 0, 64, 64).data.buffer ?? [0],
+    );
+    return others.every((pixel) => pixel === first)
+      ? refuse("a canvas that reads empty")
+      : canvas.toDataURL();
   };
 
   // What the elements hold that their markup does not say.
@@ -261,15 +273,15 @@ export async function drawElement(
     `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'/>`;
   const writeImage = (node: HTMLImageElement, copy: Element): void => {
     const { complete, naturalWidth, naturalHeight } = node;
-    // Its file can be of another size than it counts as, or not be here yet.
-    if (!complete || node.currentSrc !== node.src) keepBox(node);
+    const isHere = complete && naturalWidth > 0;
+    const isShown = inPicture.has(node);
+    if (isShown && !isHere) refuse("a picture that is not there");
+    // Its file can be of another size than it counts as, or not be here.
+    if (!isHere || node.currentSrc !== node.src) keepBox(node);
     for (const name of ["srcset", "sizes", "loading"])
       copy.removeAttribute(name);
     copy.setAttribute("decoding", "sync");
-    // One that could not load is shown as missing in the copy as well.
-    if (complete && naturalWidth === 0) return;
-    if (complete && inPicture.has(node))
-      writing.push(setFile(node, "src", node.currentSrc));
+    if (isShown) writing.push(() => setFile(node, "src", node.currentSrc));
     // One out of the picture still takes the room of its size.
     else copy.setAttribute("src", blankImage(naturalWidth, naturalHeight));
   };
@@ -282,22 +294,23 @@ export async function drawElement(
       !address.startsWith("#") &&
       (inPicture.has(node) || isEmpty(node.getBoundingClientRect()))
     )
-      writing.push(setFile(node, "href", address));
+      writing.push(() => setFile(node, "href", address));
   };
-  const writeCanvas = (node: HTMLCanvasElement, copy: Element): boolean => {
+  const writeCanvas = (node: HTMLCanvasElement, copy: Element): void => {
     // Where no script runs, a canvas is an empty box.
     copy.replaceChildren();
     keepBox(node);
-    if (!inPicture.has(node)) return true;
-    const drawn = readCanvas(node);
-    const { backgroundImage, backgroundColor } = getComputedStyle(node);
+    if (!inPicture.has(node)) return;
+    const { backgroundImage, backgroundColor, objectFit } =
+      getComputedStyle(node);
+    if (objectFit !== "fill") refuse("a canvas that does not fill its box");
     setStyles(node, {
-      background: `url("${drawn}") 0 0 / 100% 100% no-repeat content-box, ${backgroundImage} ${backgroundColor}`,
+      background: `url("${readCanvas(node)}") 0 0 / 100% 100% no-repeat content-box, ${backgroundImage} ${backgroundColor}`,
     });
-    return drawn !== null;
   };
   const writeState = (node: Element, copy: Element): void => {
     if (node instanceof HTMLImageElement) writeImage(node, copy);
+    else if (node instanceof HTMLCanvasElement) writeCanvas(node, copy);
     else if (
       node instanceof SVGImageElement ||
       node instanceof SVGFEImageElement
@@ -317,52 +330,27 @@ export async function drawElement(
     else if (node.matches("noscript, [data-traycer-html-scrollbars]"))
       setStyles(node, { display: "none" });
   };
-  /** False where the picture would have a hole in it. */
-  const writeElement = (node: Element, copy: Element): boolean => {
+  const writeElement = (node: Element, copy: Element): void => {
     if (isBeyondACopy(node)) {
-      if (inPicture.has(node)) return false;
+      if (inPicture.has(node)) refuse(`<${node.localName}>`);
       keepBox(node);
       setStyles(node, { visibility: "hidden" });
     }
-    if (node instanceof HTMLCanvasElement) return writeCanvas(node, copy);
     writeState(node, copy);
-    return true;
   };
 
-  // Lists, which the copy would show from their start and with their bars.
+  // An image shows bars where these lists have none.
 
   const hasBars = (list: HTMLElement): boolean => {
     const style = getComputedStyle(list);
-    const borders = [
-      style.borderLeftWidth,
-      style.borderRightWidth,
-      style.borderTopWidth,
-      style.borderBottomWidth,
-    ].reduce((sum, border) => sum + Number.parseFloat(border), 0);
+    const borders = ["left", "right", "top", "bottom"]
+      .map((side) => style.getPropertyValue(`border-${side}-width`))
+      .reduce((sum, border) => sum + Number.parseFloat(border), 0);
     const room = list.clientWidth + list.clientHeight + borders;
     return list.offsetWidth + list.offsetHeight > room + 2;
   };
-  const moveContents = (list: Element, copy: Element): void => {
-    const [left, top] = [`${-list.scrollLeft}px`, `${-list.scrollTop}px`];
-    // Text has no style to move it by. What holds it bears a name that no rule
-    // of the page is about.
-    for (const text of Array.from(copy.childNodes))
-      if (text instanceof Text && text.data.trim() !== "") {
-        const moved = make("traycer-text");
-        text.replaceWith(moved);
-        moved.append(text);
-        moved.style.cssText = `position:relative;left:${left};top:${top}`;
-      }
-    for (const child of list.children)
-      setStyles(
-        child,
-        getComputedStyle(child).display === "inline"
-          ? { position: "relative", left, top }
-          : { translate: `${left} ${top}` },
-      );
-  };
-  const writeLists = (): void => {
-    for (const [node, copy] of copyOf) {
+  const hideBars = (): void => {
+    for (const node of nodes) {
       if (!(node instanceof HTMLElement)) continue;
       const canShowBars =
         node.scrollWidth > node.clientWidth ||
@@ -370,47 +358,13 @@ export async function drawElement(
         getComputedStyle(node).overflow.includes("scroll");
       if (canShowBars && !hasBars(node))
         setStyles(node, { "scrollbar-width": "none" });
-      if (isScrolled(node) && !node.matches("input, textarea, select"))
-        moveContents(node, copy);
     }
-  };
-
-  // Animations, which the copy would start over: it keeps the moment instead.
-
-  const lastRules = [
-    "*,::before,::after{animation:none!important;transition:none!important}",
-  ];
-  const keepMoment = (effect: KeyframeEffect, target: Element): void => {
-    const { pseudoElement } = effect;
-    const now = getComputedStyle(target, pseudoElement);
-    const moment: Record<string, string> = {};
-    for (const name of effect.getKeyframes().flatMap(Object.keys)) {
-      const property = name.replace(/[A-Z]/g, (l) => `-${l.toLowerCase()}`);
-      const value = now.getPropertyValue(property);
-      if (value !== "") moment[property] = value;
-    }
-    if (pseudoElement === null) {
-      setStyles(target, moment);
-      return;
-    }
-    const mark = `data-traycer-moment-${lastRules.length}`;
-    copyOf.get(target)?.setAttribute(mark, "");
-    const declarations = Object.entries(moment)
-      .map(([name, value]) => `${name}:${value}!important`)
-      .join(";");
-    lastRules.push(`[${mark}]${pseudoElement}{${declarations}}`);
-  };
-  const keepMoments = (): void => {
-    for (const { effect } of document.getAnimations())
-      if (effect instanceof KeyframeEffect && effect.target !== null)
-        keepMoment(effect, effect.target);
   };
 
   // Styles, with only the files that the picture needs.
 
   // In the image the page's root is no longer the root: it goes by a name.
   const ROOT = "data-traycer-root";
-  const TARGET = "data-traycer-target";
   const stylesShown = [
     ...Array.from(inPicture).flatMap((node) => [
       getComputedStyle(node),
@@ -431,6 +385,7 @@ export async function drawElement(
       style.maskImage,
       style.borderImageSource,
       style.listStyleImage,
+      style.shapeOutside,
     ])
     .concat(contentShown)
     .join();
@@ -455,36 +410,41 @@ export async function drawElement(
   );
   const fontsInStyles = new Set<string>();
   const imported = new Set<string>();
-  const unread = new Set<string>();
   // Some hold a whole picture. WebKit finds nothing in a text that long with a
   // pattern that has a choice inside a repetition.
   const ADDRESS = /url\(\s*(["']?)(.*?)(?<!\\)\1\s*\)/gi;
   const isOfFile = (path: string): boolean => !/^(?:data:|#|$)/i.test(path);
+  /** Such as a clip or a fill, which an image takes from no other file. */
+  const isPartOfFile = (path: string): boolean => /^(?!data:).+#/i.test(path);
   /** `css` with what `written` makes of each file that `pattern` finds. */
   const withFiles = async (
     css: string,
     pattern: RegExp,
     base: string,
-    written: (address: string, path: string) => Promise<string | null>,
+    written: (address: string) => Promise<string | null>,
   ): Promise<string> => {
     let text = css;
     for (const [whole, , path] of css.matchAll(pattern)) {
       if (!isOfFile(path)) continue;
       const address = new URL(path.replace(/\\(.)/g, "$1"), base).href;
-      const file = await written(address, path);
-      if (file === null) unread.add(address);
-      else text = text.replaceAll(whole, file || whole);
+      text = text.replaceAll(whole, (await written(address)) ?? whole);
     }
     return text;
   };
   // Such as a first letter, whose style no script can read.
-  const RULE_OF_OTHER_PART =
-    /:(?::(?!before|after|marker)|first-l)[\w-]+[^{}]*\{[^{}]*\}/gi;
+  const FILE_OF_OTHER_PART =
+    /:(?::(?!before|after|marker)|first-l)[\w-]+[^{}]*\{[^{}]*url\((?!\s*["']?(?:data:|#))/i;
+  /** What the page is in and its styles can ask for, but a copy is not in. */
+  const pageStates = [
+    ":target",
+    ":user-valid",
+    ":user-invalid",
+    ":autofill",
+  ].filter((state) => document.querySelector(state) !== null);
   const filesInStyles = new Set<string>();
-  const fileInStyle = async (address: string): Promise<string | null> => {
+  const fileInStyle = async (address: string): Promise<string> => {
     filesInStyles.add(address);
-    const file = await fileAt(address);
-    return file === null ? null : `url("${file}")`;
+    return `url("${await dataOf(address)}")`;
   };
   /**
    * WebKit decodes a large picture after the image that needs it was drawn, and
@@ -523,11 +483,13 @@ export async function drawElement(
     return text;
   };
   const selfContained = async (css: string, base: string): Promise<string> => {
+    if (FILE_OF_OTHER_PART.test(css)) refuse("a picture on a part of text");
+    if (pageStates.some((state) => css.includes(state)))
+      refuse(`a style for ${pageStates.join()}`);
     const settled = css
       .replace(/:root\b/g, `[${ROOT}]`)
-      // In an image nothing is a link, and no address points into it.
+      // In an image nothing is a link.
       .replace(/:(?:-webkit-)?(?:any-)?link\b/g, "[href]")
-      .replace(/:target\b(?!-)/g, `[${TARGET}]`)
       .replace(
         /@media([^{};]*)\{/gi,
         (_rule, query: string) =>
@@ -538,24 +500,23 @@ export async function drawElement(
       /@import\s*(?:url\(\s*)?(["']?)(.*?)\1(?=[\s;)]|$)\s*\)?/gi,
       base,
       async (address) => {
-        if (imported.has(address)) return "";
+        if (imported.has(address)) return null;
         imported.add(address);
-        const sheet = await textAt(address);
-        return sheet === null
-          ? null
-          : `@import url("data:text/css;charset=utf-8,${encodeURIComponent(await selfContained(sheet, address))}")`;
+        const sheet = await selfContained(await textAt(address), address);
+        return `@import url("data:text/css;charset=utf-8,${encodeURIComponent(sheet)}")`;
       },
     );
-    const otherParts = settled.match(RULE_OF_OTHER_PART)?.join() ?? "";
     return decodedAtOnce(
       await withFiles(
         await withFonts(withImports, base),
         ADDRESS,
         base,
-        async (address, path) =>
-          imagesShown.includes(address) || otherParts.includes(path)
-            ? fileInStyle(address)
-            : "",
+        async (address) => {
+          if (imagesShown.includes(address)) return fileInStyle(address);
+          return isPartOfFile(address)
+            ? refuse("a part of another file")
+            : null;
+        },
       ),
     );
   };
@@ -571,39 +532,31 @@ export async function drawElement(
       rules.filter((rule) => !rule.startsWith("@import")).join();
     return isAsWritten ? text : rules.join("\n");
   };
-  const writeSheet = async (sheet: CSSStyleSheet): Promise<boolean> => {
+  const writeSheet = async (sheet: CSSStyleSheet): Promise<void> => {
     const owner = sheet.ownerNode;
-    if (!(owner instanceof Element)) return true;
+    if (!(owner instanceof Element)) return;
     const style = make("style");
     copyOf.get(owner)?.replaceWith(style);
-    if (sheet.disabled || !matchMedia(sheet.media.mediaText).matches)
-      return true;
-    const css =
+    if (sheet.disabled || !matchMedia(sheet.media.mediaText).matches) return;
+    style.textContent = await selfContained(
       sheet.href === null
         ? styleOf(sheet, owner.textContent)
-        : await textAt(sheet.href);
-    if (css === null) return false;
-    style.textContent = await selfContained(
-      css,
+        : await textAt(sheet.href),
       sheet.href ?? document.baseURI,
     );
-    return true;
   };
-  const writeInlineStyle = async (copy: Element): Promise<boolean> => {
+  const writeInlineStyle = async (copy: Element): Promise<void> => {
     const style = copy.getAttribute("style") ?? "";
     copy.setAttribute("style", await selfContained(style, document.baseURI));
-    return true;
   };
   /** The styles every other one goes before. */
-  const writeLastStyle = async (): Promise<boolean> => {
-    const adopted = document.adoptedStyleSheets.flatMap(rulesOf).join("\n");
+  const writeLastStyle = async (): Promise<void> => {
     const last = make("style");
     page.append(last);
-    last.textContent = [
-      await selfContained(adopted, document.baseURI),
-      ...lastRules,
-    ].join("\n");
-    return true;
+    const adopted = document.adoptedStyleSheets.flatMap(rulesOf).join("\n");
+    // One that has ended would start again in the copy.
+    last.textContent = `${await selfContained(adopted, document.baseURI)}
+*,::before,::after{animation:none!important;transition:none!important}`;
   };
   /** A script's own font is in no style, so the copy would write in another. */
   const isWrittenByScript = ([name, family]: [string, string]): boolean =>
@@ -611,25 +564,34 @@ export async function drawElement(
     Array.from(inPicture).some((node) =>
       getComputedStyle(node).fontFamily.includes(family),
     );
-  /** Whether some way to name a file was not seen in the styles. */
-  const missesFile = (): boolean =>
-    Array.from(imagesShown.matchAll(ADDRESS)).some(
-      ([, , address]) => isOfFile(address) && !filesInStyles.has(address),
+  /** As a style can ask for one, an attribute of a drawing can. */
+  const asksForPartOfFile = (node: Element): boolean =>
+    Array.from(node.attributes).some(
+      ({ name, value }) =>
+        name !== "style" &&
+        value.startsWith("url(") &&
+        Array.from(value.matchAll(ADDRESS)).some(([, , path]) =>
+          isPartOfFile(path),
+        ),
     );
-  const writeStyles = async (): Promise<boolean> => {
-    writing.push(
+  const writeStyles = async (): Promise<void> => {
+    if (nodes.some(asksForPartOfFile)) refuse("a part of another file");
+    // Drawn by a script of the page's own.
+    if (/(?:^|[ ,])paint\(/.test(imagesShown)) refuse("paint()");
+    // What stands in the place of text cannot be blended.
+    if (isWebKit && contentShown.includes("url(")) refuse("a picture as text");
+    await Promise.all([
+      ...writing.map((write) => write()),
       ...Array.from(document.styleSheets, writeSheet),
       ...Array.from(page.querySelectorAll("[style*='url(']"), writeInlineStyle),
       writeLastStyle(),
-    );
-    return (
-      !(await Promise.all(writing)).includes(false) &&
-      unread.size === 0 &&
-      !missesFile() &&
-      // What stands in the place of text cannot be blended.
-      !(isWebKit && contentShown.includes("url(")) &&
-      !Array.from(fontsLoaded).some(isWrittenByScript)
-    );
+    ]);
+    if (Array.from(fontsLoaded).some(isWrittenByScript))
+      refuse("a font of a script");
+    for (const [, , address] of imagesShown.matchAll(ADDRESS))
+      if (address.startsWith("data:")) await dataOf(address);
+      else if (isOfFile(address) && !filesInStyles.has(address))
+        refuse(`a file named in a way not seen: ${address}`);
   };
 
   // The page itself.
@@ -639,20 +601,11 @@ export async function drawElement(
     (!own.colorScheme.includes("light") ||
       matchMedia("(prefers-color-scheme:dark)").matches);
   const colorScheme = isDark ? "dark" : "light";
-  // What is behind a page goes on where the page is wider than its root.
-  const behindPage = [own, getComputedStyle(body)];
-  const pageColour = behindPage.find(
-    ({ backgroundColor }) => backgroundColor !== "rgba(0, 0, 0, 0)",
-  )?.backgroundColor;
-  const hasPictureOutThere =
-    scroll.x !== 0 &&
-    behindPage.some(({ backgroundImage }) => backgroundImage !== "none");
   const writePage = (): void => {
     page.setAttribute(ROOT, "");
-    const target = document.querySelector(":target");
-    if (target !== null) copyOf.get(target)?.setAttribute(TARGET, "");
     setStyles(root, {
-      display: "flow-root",
+      // As a root does, it keeps the margins of what is in it.
+      display: own.display === "block" ? "flow-root" : own.display,
       "min-height": "100%",
       color: own.color,
       "color-scheme": colorScheme,
@@ -660,13 +613,8 @@ export async function drawElement(
       overflow: "visible",
     });
     if (own.overflowY === "visible") setStyles(body, { overflow: "visible" });
-    if (scroll.x !== 0 || scroll.y !== 0)
-      setStyles(root, {
-        position: "relative",
-        left: `${-scroll.x}px`,
-        top: `${-scroll.y}px`,
-        "box-shadow": `0 0 0 ${view.width + scroll.x}px ${pageColour}`,
-      });
+    if (scrollTop !== 0)
+      setStyles(root, { position: "relative", top: `${-scrollTop}px` });
     const first = make("style");
     first.textContent =
       "@layer traycer{a[href]{color:LinkText;text-decoration:underline}}";
@@ -678,43 +626,35 @@ export async function drawElement(
   const PLACED = "data-traycer-placed";
   const markupOfCopy = (): string => {
     copyOf.get(placed)?.setAttribute(PLACED, "");
-    const comments = page.ownerDocument.createNodeIterator(
-      page,
-      NodeFilter.SHOW_COMMENT,
-    );
-    for (
-      let comment = comments.nextNode();
-      comment !== null;
-      comment = comments.nextNode()
-    )
-      comment.parentNode?.removeChild(comment);
     for (const copy of copies)
       for (const { name, namespaceURI } of Array.from(copy.attributes))
         if (namespaceURI === null && !/^[a-z_][\w.-]*$/i.test(name))
           copy.removeAttribute(name);
-    return new XMLSerializer().serializeToString(page);
+    return (
+      new XMLSerializer()
+        .serializeToString(page)
+        // Not every comment of a page is one in XML.
+        .replace(/<!--[^]*?-->/g, "")
+    );
   };
   const paint = async (
     markup: string,
     look: { readonly background: string; readonly rules: string },
     scale: number,
-  ): Promise<HTMLCanvasElement | null> => {
+  ): Promise<HTMLCanvasElement> => {
     const image = new Image();
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${view.width}" height="${view.height}" style="all:initial!important;display:block!important;width:${view.width}px!important;height:${view.height}px!important;font-size:${own.fontSize}!important;color-scheme:${colorScheme}!important;background:${look.background}!important"><style>${look.rules}</style><foreignObject width="${root.clientWidth}" height="${view.height}" style="overflow:visible;font-size:medium">${markup}</foreignObject></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${window.innerWidth}" height="${window.innerHeight}" style="all:initial!important;display:block!important;width:${window.innerWidth}px!important;height:${window.innerHeight}px!important;font-size:${own.fontSize}!important;color-scheme:${colorScheme}!important;background:${look.background}!important"><style>${look.rules}</style><foreignObject width="${view.width}" height="${view.height}" style="overflow:visible;font-size:medium">${markup}</foreignObject></svg>`,
     )}`;
-    try {
-      await image.decode();
-    } catch {
-      return null;
-    }
+    await image.decode();
+    drawing.signal.throwIfAborted();
     const left = picture.left - drawnView.left;
     const top = picture.top - drawnView.top;
     const width = picture.right - picture.left;
     const height = picture.bottom - picture.top;
     const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(width * scale);
-    canvas.height = Math.ceil(height * scale);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const context = canvas.getContext("2d");
     if (isWebKit) {
       // On a canvas it draws every shadow as if nothing were scaled.
@@ -731,11 +671,10 @@ export async function drawElement(
     return canvas;
   };
   /** Where on the canvas something is drawn. */
-  const areaDrawn = (canvas: HTMLCanvasElement): Area | null => {
+  const areaDrawn = (canvas: HTMLCanvasElement): Area => {
     const { width, height } = canvas;
-    const context = canvas.getContext("2d");
-    if (context === null) return null;
-    const pixels = context.getImageData(0, 0, width, height).data;
+    const pixels =
+      canvas.getContext("2d")?.getImageData(0, 0, width, height).data ?? [];
     const area = { left: width, top: height, right: 0, bottom: 0 };
     for (let y = 0; y < height; y += 1)
       for (let x = 0; x < width; x += 1) {
@@ -748,38 +687,34 @@ export async function drawElement(
     return area;
   };
   /**
-   * Whether the copy has the element where the page has it. An image can lay a
-   * long page out a little differently, and would then show what is beside it.
+   * Whether the element's box is where the page has it. An image can lay a long
+   * page out a little differently, and the picture would be of what is beside
+   * it. This says nothing of what is inside the box.
    */
-  const isInPlace = async (markup: string): Promise<boolean> => {
+  const isBoxInPlace = async (markup: string): Promise<boolean> => {
     const alone = await paint(
       markup,
       {
         background: "none",
-        rules: `*,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){visibility:visible!important;opacity:1!important;background:#000!important;color:transparent!important;box-shadow:inset 0 0 0 9999px #000!important;border-color:#000!important;border-radius:0!important;clip-path:none!important;mask:none!important;filter:none!important}[${PLACED}]::marker{color:transparent!important}`,
+        rules: `*,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){visibility:visible!important;opacity:1!important;background:#000!important;color:transparent!important;box-shadow:inset 0 0 0 9999px #000!important;outline:2px solid #000!important;outline-offset:-2px!important;border-color:#000!important;border-radius:0!important;clip-path:none!important;mask:none!important;filter:none!important}[${PLACED}]::marker{color:transparent!important}`,
       },
       1,
     );
-    const drawn = alone === null ? null : areaDrawn(alone);
-    return (
-      drawn !== null &&
-      [
-        drawn.left - (shown.left - picture.left),
-        drawn.right - (shown.right - picture.left),
-        drawn.top - (shown.top - picture.top),
-        drawn.bottom - (shown.bottom - picture.top),
-      ].every((difference) => Math.abs(difference) <= 5)
-    );
+    const drawn = areaDrawn(alone);
+    return [
+      drawn.left - (shown.left - picture.left),
+      drawn.right - (shown.right - picture.left),
+      drawn.top - (shown.top - picture.top),
+      drawn.bottom - (shown.bottom - picture.top),
+    ].every((difference) => Math.abs(difference) <= 5);
   };
 
-  if (hasPictureOutThere) return null;
-  for (const [node, copy] of copyOf) if (!writeElement(node, copy)) return null;
-  writeLists();
-  keepMoments();
+  for (const [node, copy] of copyOf) writeElement(node, copy);
+  hideBars();
   writePage();
-  if (!(await writeStyles())) return null;
+  await writeStyles();
   const markup = markupOfCopy();
-  if (!(await isInPlace(markup))) return null;
+  if (!(await isBoxInPlace(markup))) refuse("a box out of its place");
   const longest = Math.max(
     picture.right - picture.left,
     picture.bottom - picture.top,
@@ -793,5 +728,5 @@ export async function drawElement(
     },
     Math.min(drawing.scale, drawing.longestEdge / longest),
   );
-  return canvas === null ? null : canvas.toDataURL("image/png");
+  return canvas.toDataURL("image/png");
 }

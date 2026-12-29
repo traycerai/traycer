@@ -8,7 +8,7 @@ import { fixture } from "./support/fixtures.ts";
 // for the card a person sends to a bot. The drawing is a copy of the page made
 // into an image, so only a browser can tell what comes out: single pixels of
 // the picture say whether each thing is in it as the page shows it, and a thing
-// no copy can show gets no picture at all.
+// a copy could only imitate gets no picture at all.
 
 test.use({
   viewport: { width: 1000, height: 800 },
@@ -81,12 +81,13 @@ async function openPage(
     readonly kind: "board" | "page";
     readonly size: { readonly width: number; readonly height: number };
     readonly files: Readonly<Record<string, Served>>;
+    readonly limit: "app" | "unhurried";
   },
 ): Promise<OpenPage> {
   const served = await page.evaluate(
-    ({ html, kind }) =>
-      (window as FixtureWindow).__drawing?.documentOf(html, kind),
-    { html: input.html, kind: input.kind },
+    ({ html, kind, limit }) =>
+      (window as FixtureWindow).__drawing?.documentOf(html, kind, limit),
+    { html: input.html, kind: input.kind, limit: input.limit },
   );
   if (served === undefined) throw new Error("the fixture is not there");
   const files: Readonly<Record<string, Served>> = {
@@ -188,13 +189,10 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 :root{color-scheme:dark;background:transparent!important}body{margin:0}
 #card{position:absolute;left:40px;top:40px;width:600px;height:300px}
 .at{position:absolute;display:block;width:40px;height:30px;margin:0;padding:0;border:0;overflow:hidden;background:#222;font:30px/30px monospace;white-space:pre}
-.cell{display:block;width:40px;height:30px;margin:0}
 #typed{left:0;top:0;color:#f00}#ticked{left:80px;top:0;appearance:none}#ticked:checked{background:#0f0}
 #chosen{left:160px;top:0;color:#0ff;appearance:none}#long{left:240px;top:0;color:#ff0;resize:none}
-#list{left:320px;top:0}#code{left:400px;top:0}
-#faded{left:480px;top:0;background:#08f;opacity:0;animation:appear 1ms forwards}
-#after{left:0;top:60px}#after::after{content:"";display:block;width:40px;height:30px;background:#80f;opacity:0;animation:appear 1ms forwards}
-@keyframes appear{to{opacity:1}}
+@property --a{syntax:"<angle>";inherits:false;initial-value:0deg}@keyframes fill{from{--a:0deg}}
+#ring{left:320px;top:0;--a:270deg;animation:fill .1s;background:conic-gradient(#0cc var(--a),#ddd 0)}
 #hover{left:80px;top:60px}@media (hover:hover){#hover{background:#fa0}}
 #link{left:160px;top:60px}a:link{background:#f0f}
 #inserted{left:240px;top:60px}#adopted{left:320px;top:60px}
@@ -208,9 +206,6 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 #bracket{left:0;top:240px;background:url("photo (1).png")}
 #quote{left:80px;top:240px;background:url("it's.png")}
 #escaped{left:160px;top:240px;background:url(shot\\ \\(2\\).png)}
-#letter{left:240px;top:240px;color:transparent}#letter::first-letter{background:url(letter.png)}
-#pointed{left:320px;top:240px}#pointed:target{background:#4f8}
-#mixed{left:400px;top:240px;color:#c9f}.mix>b{background:#fc9;font-weight:400}
 #unchosen{left:480px;top:240px;appearance:none;background:#9cf}
 #vector{left:560px;top:240px;background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><linearGradient id='a'><stop stop-color='%2397f'/></linearGradient><rect width='40' height='30' fill='url(%23a)'/></svg>")}
 #far-off{position:absolute;left:120px;top:500px;width:0;height:0}
@@ -219,9 +214,7 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 <input class="at" id="typed"><input class="at" id="ticked" type="checkbox">
 <select class="at" id="chosen"><option>&#160;</option><option>&#9608;&#9608;</option></select>
 <textarea class="at" id="long"></textarea>
-<div class="at" id="list"><p class="cell"></p><p class="cell" style="background:#0f8"></p></div>
-<pre class="at" id="code"><code><i class="cell" style="display:inline-block"></i><i class="cell" style="display:inline-block;background:#f80"></i></code></pre>
-<div class="at" id="faded"></div><div class="at" id="after"></div><div class="at" id="hover"></div>
+<div class="at" id="ring"></div><div class="at" id="hover"></div>
 <a class="at" id="link" href="https://example.com/"></a>
 <div class="at" id="inserted"></div><div class="at" id="adopted"></div>
 <img class="at" id="photo" src="photo.png" alt=""><div class="at" id="tiled"></div>
@@ -230,22 +223,20 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 <svg class="at" id="patterned"><pattern id="tiles" width="40" height="30" patternUnits="userSpaceOnUse"><image href="pattern.png" width="40" height="30" preserveAspectRatio="none"/></pattern><rect width="40" height="30" fill="url(#tiles)"/></svg>
 <input type="submit" id="labelled"><select id="many" multiple size="3"><option>&#160;</option></select>
 <div class="at" id="bracket"></div><div class="at" id="quote"></div><div class="at" id="escaped"></div>
-<div class="at" id="letter">&#9608;</div><div class="at" id="pointed"></div>
-<div class="at mix" id="mixed">&#10;&#9608;<b>&#160;</b></div>
 <input class="at" id="unchosen" type="radio" name="choice"><div class="at" id="vector"></div>
 </div><div id="far-off"></div><script>
 typed.value="\\u2588\\u2588";ticked.checked=true;chosen.selectedIndex=1;long.value="\\u2588\\u2588";
-list.scrollTop=30;code.scrollLeft=40;mixed.scrollTop=30;location.hash="pointed";
 const adopted=new CSSStyleSheet();adopted.replaceSync("#adopted{background:#088}");document.adoptedStyleSheets=[adopted];
 const later=document.createElement("style");document.head.append(later);later.sheet.insertRule("#inserted{background:#880}");
 </script></body></html>`;
 
-test("an element is drawn with what was typed, scrolled, faded in and loaded on it", async ({
+test("an element is drawn with what was typed, chosen and loaded on it", async ({
   page,
 }) => {
   const { frame, draw } = await openPage(page, {
     html: CARD,
     kind: "board",
+    limit: "unhurried",
     size: { width: 800, height: 500 },
     files: {
       "photo.png": await colourFile(page, "#0a5"),
@@ -256,21 +247,17 @@ test("an element is drawn with what was typed, scrolled, faded in and loaded on 
       "photo%20(1).png": await colourFile(page, "#f08"),
       "it's.png": await colourFile(page, "#8f0"),
       "shot%20(2).png": await colourFile(page, "#48f"),
-      "letter.png": await colourFile(page, "#f48"),
       "after.png": await colourFile(page, "#d6a"),
     },
   });
-  const card = frame.locator("#card");
   await expect
     .poll(() =>
-      card.evaluate(() => ({
+      frame.locator("#card").evaluate(() => ({
         hovers: matchMedia("(hover:hover)").matches,
-        faded: document
-          .getAnimations()
-          .every((animation) => animation.playState === "finished"),
+        moving: document.getAnimations().length,
       })),
     )
-    .toEqual({ hovers: true, faded: true });
+    .toEqual({ hovers: true, moving: 0 });
 
   const picture = await draw("card", "div");
 
@@ -280,10 +267,9 @@ test("an element is drawn with what was typed, scrolled, faded in and loaded on 
       ticked: inPicture(88, 15),
       chosen: inPicture(168, 15),
       textarea: inPicture(248, 15),
-      scrolledList: inPicture(328, 15),
-      scrolledSideways: inPicture(408, 15),
-      fadedIn: inPicture(488, 15),
-      fadedInAfter: inPicture(8, 75),
+      // Three quarters of the ring, as its animation ends, and the rest.
+      ringFilled: inPicture(350, 5),
+      ringRest: inPicture(330, 5),
       hoverRule: inPicture(88, 75),
       link: inPicture(168, 75),
       insertedRule: inPicture(248, 75),
@@ -302,10 +288,6 @@ test("an element is drawn with what was typed, scrolled, faded in and loaded on 
       bracketInName: inPicture(8, 255),
       quoteInName: inPicture(88, 255),
       escapedName: inPicture(168, 255),
-      firstLetterFile: inPicture(248, 255),
-      pointedAt: inPicture(328, 255),
-      movedText: inPicture(408, 255),
-      styledChild: inPicture(427, 255),
       noneChosen: inPicture(488, 255),
       urlInAFile: inPicture(568, 255),
       afterAnEmptyAddress: inPicture(168, 135),
@@ -317,10 +299,8 @@ test("an element is drawn with what was typed, scrolled, faded in and loaded on 
     ticked: "#00ff00",
     chosen: "#00ffff",
     textarea: "#ffff00",
-    scrolledList: "#00ff88",
-    scrolledSideways: "#ff8800",
-    fadedIn: "#0088ff",
-    fadedInAfter: "#8800ff",
+    ringFilled: "#00cccc",
+    ringRest: "#dddddd",
     hoverRule: "#ffaa00",
     link: "#ff00ff",
     insertedRule: "#888800",
@@ -337,10 +317,6 @@ test("an element is drawn with what was typed, scrolled, faded in and loaded on 
     bracketInName: "#ff0088",
     quoteInName: "#88ff00",
     escapedName: "#4488ff",
-    firstLetterFile: "#ff4488",
-    pointedAt: "#44ff88",
-    movedText: "#cc99ff",
-    styledChild: "#ffcc99",
     noneChosen: "#99ccff",
     urlInAFile: "#9977ff",
     afterAnEmptyAddress: "#dd66aa",
@@ -396,6 +372,7 @@ test("what a picture cannot show refuses its own, and leaves the margin out besi
   const { frame, draw } = await openPage(page, {
     html: REFUSALS,
     kind: "board",
+    limit: "unhurried",
     size: { width: 800, height: 600 },
     // Each file is used by one thing only, so no other drawing brings it along.
     files: {
@@ -452,18 +429,15 @@ test("what a picture cannot show refuses its own, and leaves the margin out besi
   });
 });
 
-// Three passages taller than the frame, each with a box of its own colour; a
-// one-pixel line on a box that starts between two pixels; and a box far to the
-// side, on a page whose own colour goes on past the view.
+// Three passages taller than the frame, each with a box of its own colour, and
+// a one-pixel line on a box that starts between two pixels.
 const PASSAGES = `<!doctype html><html><head><meta charset="utf-8"><style>
-:root{background:#650!important}body{margin:0}section{position:relative;height:600px}div{position:absolute;left:40px;top:100px;width:200px;height:60px}
+body{margin:0}section{position:relative;height:600px}div{position:absolute;left:40px;top:100px;width:200px;height:60px}
 </style></head><body>
 <section style="background:#400"><div data-tid="first" style="background:#f00"></div></section>
 <section style="background:#040"><div data-tid="second" style="background:#0f0"></div></section>
 <section style="background:#004"><div data-tid="third" style="background:#00f"></div></section>
 <div data-tid="askew" style="left:400.4px;top:900px;width:100px;height:40px;background:#000"><div style="left:50px;top:0;width:1px;height:40px;background:#fff"></div></div>
-<div data-tid="aside" style="left:1400px;top:700px;width:200px;background:#f0f"></div>
-<div style="left:1700px;top:0;width:1px;height:1px"></div>
 </body></html>`;
 
 test("an element of a scrolled page is drawn where it is, sharp, in view or not", async ({
@@ -472,6 +446,7 @@ test("an element of a scrolled page is drawn where it is, sharp, in view or not"
   const { frame, draw } = await openPage(page, {
     html: PASSAGES,
     kind: "page",
+    limit: "unhurried",
     size: { width: 800, height: 500 },
     files: {},
   });
@@ -497,21 +472,6 @@ test("an element of a scrolled page is drawn where it is, sharp, in view or not"
     box: "#0000ff",
     around: "#000044",
   });
-  // Out of view to the side.
-  expect(await read(page, await draw("aside", "div"), points)).toEqual({
-    size: pictureSize,
-    box: "#ff00ff",
-    around: "#665500",
-  });
-  // A picture behind the page goes on there too, which the drawing cannot show.
-  await frame.locator("html").evaluate((root) => {
-    root.style.setProperty(
-      "background-image",
-      "linear-gradient(#650, #650)",
-      "important",
-    );
-  });
-  expect(await draw("aside", "div")).toBeNull();
   // Every pixel across the line is the line's colour or the one behind it.
   const acrossTheLine = await read(
     page,
@@ -544,6 +504,7 @@ test("an element that would come out elsewhere in the picture gets none", async 
   const { frame, draw } = await openPage(page, {
     html: DRIFTING,
     kind: "board",
+    limit: "unhurried",
     size: { width: 800, height: 500 },
     files: { "figtree.woff2": figtree() },
   });
@@ -566,4 +527,447 @@ test("an element that would come out elsewhere in the picture gets none", async 
     await read(page, await draw("top", "div"), { middle: inPicture(100, 20) }),
   ).toMatchObject({ middle: "#ff0000" });
   expect(await draw("far", "div")).toBeNull();
+});
+
+// What follows stands alone on a page, since most of it refuses the whole page.
+const BOX = "width:80px;height:80px;background:red";
+const SHAPES =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><filter id="f"><feFlood flood-color="lime"/></filter><clipPath id="c"><rect width="30" height="80"/></clipPath><linearGradient id="g"><stop stop-color="lime"/></linearGradient><marker id="k" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="lime"/></marker></svg>';
+const SPIN =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="red"><animate attributeName="width" from="0" to="80" dur="3s"/></rect></svg>';
+/** A GIF of one red pixel, shown so many times over. */
+const gif = (frames: number): Buffer =>
+  Buffer.from(
+    `47494638396101000100800000ff00000000ff${"21f904000a0000002c0000000001000100000202440100".repeat(frames)}3b`,
+    "hex",
+  );
+/** Two frames of 8 by 8, as WebP and as PNG. */
+const MOVING_WEBP =
+  "UklGRoQAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAAcAAAcAAMgAAABWUDhMDwAAAC8HwAEABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAcAAAcAAMgAAABWUDhMDwAAAC8HwAEABxDR//4HIqL/AQA=";
+const MOVING_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAABAAAAAQBPJcTWAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAIAAAACAAAAAAAAAAAAAEABQAA+RL9XwAAAERJREFUeJydjsEJwDAMA+8gg2W0dLN2MgX7UfrJp/eQZITAAgHTat48aGKExNJOVZjU8UEdHPhRBHhcZVPC5Ko/7+NiAzXAGBuyiIaZAAAAGmZjVEwAAAABAAAACAAAAAIAAAAAAAAABgABAAUAAGa+X6cAAAApZmRBVAAAAAJ4nGP8b8zAcIDBl4dhC0Mxw9keBgeGzV8YfBh6WRhwAAAaLgeRnrsZwQAAAABJRU5ErkJggg==";
+
+/**
+ * A page whose one element, 200 by 120, holds the HTML, with room around it for
+ * the margin of its picture.
+ */
+const alone = (html: string): string =>
+  `<!doctype html><html><head><meta charset="utf-8"></head><body><div data-tid="t" style="margin:40px;width:200px;height:120px">${html}</div><script>CSS.paintWorklet?.addModule(URL.createObjectURL(new Blob(["registerPaint('dots',class{paint(c){c.fillRect(0,0,9,9)}})"],{type:"text/javascript"})))</script></body></html>`;
+/** Styles the element that is asked for itself. */
+const styled = (css: string): string =>
+  `<script>document.querySelector("[data-tid]").style.cssText+=";${css}"</script>`;
+
+/** Every file those pages name, but for one that is not there. */
+async function namedFiles(page: Page): Promise<Record<string, Served>> {
+  const webp = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 8;
+    canvas.getContext("2d")?.fillRect(0, 0, 8, 8);
+    return canvas.toDataURL("image/webp").split(",")[1];
+  });
+  const png = await colourFile(page, "#0a5");
+  const svg = (body: string): Served => ({ type: "image/svg+xml", body });
+  return {
+    "ref.svg": svg(SHAPES),
+    "spin.svg": svg(SPIN),
+    "still.svg": svg(SPIN.replace(/<animate[^>]*>/, "")),
+    "anim.gif": { type: "image/gif", body: gif(2) },
+    "still.gif": { type: "image/gif", body: gif(1) },
+    "anim.webp": {
+      type: "image/webp",
+      body: Buffer.from(MOVING_WEBP, "base64"),
+    },
+    "still.webp": { type: "image/webp", body: Buffer.from(webp, "base64") },
+    "anim.png": { type: "image/png", body: Buffer.from(MOVING_PNG, "base64") },
+    "still.png": png,
+    "half.png": png,
+    "my%20paint(1).png": png,
+    "broken.png": { type: "image/png", body: "not a picture" },
+  };
+}
+
+const REFUSED_ALONE: Record<string, string> = {
+  "a clip of a file": `<div style="${BOX};clip-path:url(ref.svg#c)"></div>`,
+  "a clip of a file, in a sheet": `<style>.c{clip-path:url("ref.svg#c")}</style><div class="c" style="${BOX}"></div>`,
+  "a fill of a file": `<svg width="80" height="80"><rect width="80" height="80" style="fill:url(ref.svg#g)"/></svg>`,
+  "a fill of a file, by attribute": `<svg width="80" height="80"><rect width="80" height="80" fill="url(ref.svg#g)"/></svg>`,
+  "a stroke of a file": `<svg width="80" height="80"><path d="M0 40H80" stroke-width="20" stroke="url('ref.svg#g')"/></svg>`,
+  "a marker of a file": `<svg width="80" height="80"><path d="M10 40H60" stroke="red" style="marker-end:url(ref.svg#k)"/></svg>`,
+  "paint()": `<div style="${BOX};background-image:paint(dots)"></div>`,
+  "a moving GIF": `<img src="anim.gif">`,
+  "a moving GIF behind": `<div style="${BOX};background:url(anim.gif)"></div>`,
+  "a moving GIF held in a style": `<div style="${BOX};background:url(data:image/gif;base64,${gif(2).toString("base64")})"></div>`,
+  "a moving WebP": `<img src="anim.webp">`,
+  "a moving PNG": `<img src="anim.png">`,
+  "a moving SVG file": `<img src="spin.svg">`,
+  "a scrolled list of loose text": `<div class="l" style="height:60px;overflow:auto">a<br>b<br><b>c</b><br>d<br>e<br>f<br>g</div>`,
+  "a scrolled pre": `<pre class="l" style="height:60px;overflow:auto;margin:0">a\nb\nc\nd\ne\nf\ng</pre>`,
+  "a scrolled list": `<div class="l" style="height:60px;overflow:auto"><p>a<p>b<p>c<p>d</div>`,
+  "a running animation": `<style>@keyframes g{to{rotate:360deg}}.g{animation:g 5s infinite}</style><div class="g" style="${BOX}"></div>`,
+  "an ended animation that holds": `<style>@keyframes g{to{opacity:.3}}.g{animation:g 10ms both}</style><div class="g" style="${BOX}"></div>`,
+  SMIL: SPIN,
+  "what the address points to": `<style>#x:target{background:gold}</style><p id="x">x</p><script>location.hash="x"</script>`,
+  "a picture on a first letter": `<style>p::first-letter{background:url(still.png)}</style><p>x</p>`,
+  "a blank single select": `<select id="s"><option>one<option>two</select><script>s.selectedIndex=-1</script>`,
+  "a number typed wrong": `<input type="number">`,
+  "a field a script found wrong": `<input id="v" value="a"><script>v.setCustomValidity("no")</script>`,
+  "a canvas that does not fill its box": `<canvas id="k" width="80" height="40" style="width:80px;height:80px;object-fit:contain"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  "an element of 1,000px in a view of 420px": styled("height:1000px"),
+  "an element partly to the side": styled("margin-left:500px"),
+  "a number an ended animation holds": `<style>@property --n{syntax:"<integer>";inherits:false;initial-value:0}@keyframes up{to{--n:248}}#n{animation:up .1s both;counter-reset:n var(--n)}#n::after{content:counter(n) " orders"}</style><h2><span id="n"></span></h2>`,
+  "rows that came in, then scrolled": `<style>@keyframes in{from{translate:0 9px}to{translate:0 0}}.l p{animation:in .1s both}</style><div class="l" style="height:60px;overflow:auto"><p>a<p>b<p>c<p>d</div>`,
+  "glass over stripes": `<div style="height:100%;background:repeating-linear-gradient(90deg,#000 0 4px,#fff 4px 8px)"><div style="width:100px;height:60px;backdrop-filter:blur(4px)"></div></div>`,
+  "a picture that is not there": `<img src="none.png">`,
+  "a picture that cannot be shown": `<img src="broken.png">`,
+};
+
+const DRAWN_ALONE: Record<string, string> = {
+  "the shape of a picture": `<div style="width:140px"><img src="still.png" style="float:left;width:60px;shape-outside:url(half.png)">words around it that go on</div>`,
+  "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
+  "a still GIF": `<img src="still.gif">`,
+  "a still WebP": `<img src="still.webp">`,
+  "a still PNG": `<img src="still.png">`,
+  "a still SVG file": `<img src="still.svg">`,
+  "a list not scrolled, of loose text": `<div style="height:60px;overflow:auto">a<br>b<br>c<br>d<br>e</div>`,
+  "a select with a choice": `<select><option>one<option selected>two</select>`,
+  "a list box with none chosen": `<select multiple size="3"><option>one<option>two</select>`,
+  "a grid as the root": `<style>html{display:grid;place-items:center;height:100%}</style>x`,
+  "an ended animation that lets go": `<style>@keyframes g{to{opacity:.3}}.g{animation:g 10ms}</style><div class="g" style="${BOX}"></div>`,
+  "an element below the view": `${styled("margin-top:700px")}x`,
+  "a canvas a script drew": `<canvas id="k" width="80" height="40"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  "a file called paint(1)": `<div style="${BOX};background:url('my paint(1).png')"></div>`,
+  "a font named for old browsers": `<style>@font-face{font-family:q;src:url("nope.eot?#iefix")}</style><div style="${BOX}">x</div>`,
+  "an outline away from its box": styled(
+    "outline:3px dashed red;outline-offset:5px",
+  ),
+};
+
+/**
+ * Scrolls the page's list once the page is up: a script that does it while the
+ * page is still being read is now and then left with a list that did not move.
+ */
+async function scrollTheList(frame: FrameLocator): Promise<void> {
+  const top = await frame.locator(".l").evaluate((list) => {
+    list.scrollTop = 30;
+    return list.scrollTop;
+  });
+  expect(top).toBe(30);
+}
+
+/** Waits until every animation of the page has ended and holds its last value. */
+async function haveEnded(frame: FrameLocator): Promise<void> {
+  await expect
+    .poll(() =>
+      frame
+        .locator("body")
+        .evaluate(() =>
+          document
+            .getAnimations()
+            .every((animation) => animation.playState === "finished"),
+        ),
+    )
+    .toBe(true);
+}
+
+/** What a page's markup cannot bring about, done or waited for. */
+const BEFORE_ASKING: Partial<
+  Record<string, (frame: FrameLocator) => Promise<void>>
+> = {
+  "a scrolled list of loose text": scrollTheList,
+  "a scrolled pre": scrollTheList,
+  "a scrolled list": scrollTheList,
+  "a number typed wrong": (frame) =>
+    frame.locator("input").pressSequentially("e"),
+  "an ended animation that holds": haveEnded,
+  "a number an ended animation holds": haveEnded,
+  "rows that came in, then scrolled": async (frame) => {
+    await haveEnded(frame);
+    await scrollTheList(frame);
+  },
+  "an ended animation that lets go": (frame) =>
+    expect
+      .poll(() =>
+        frame.locator("body").evaluate(() => document.getAnimations().length),
+      )
+      .toBe(0),
+};
+
+/**
+ * What each page gives for its element: its picture with the page around it, a
+ * smaller one, which is what is left where that could not be drawn, or none.
+ */
+type Answer = "drawn" | "drawn without its surroundings" | "refused";
+
+async function askEach(
+  page: Page,
+  kinds: Readonly<Record<string, string>>,
+): Promise<Record<string, Answer>> {
+  const files = await namedFiles(page);
+  const whole = size(200 + 2 * MARGIN, 120 + 2 * MARGIN);
+  const answers: Record<string, Answer> = {};
+  for (const [name, html] of Object.entries(kinds)) {
+    const { frame, draw } = await openPage(page, {
+      html: alone(html),
+      kind: "board",
+      limit: "unhurried",
+      size: { width: 600, height: 420 },
+      files,
+    });
+    await BEFORE_ASKING[name]?.(frame);
+    const picture = await draw("t", "div");
+    if (picture === null) {
+      answers[name] = "refused";
+      continue;
+    }
+    const { size: drawn } = await read(page, picture, {});
+    answers[name] =
+      String(drawn) === String(whole)
+        ? "drawn"
+        : "drawn without its surroundings";
+  }
+  return answers;
+}
+
+const all = (
+  kinds: Readonly<Record<string, string>>,
+  answer: Answer,
+): Record<string, Answer> =>
+  Object.fromEntries(Object.keys(kinds).map((name) => [name, answer]));
+
+test("a page with any of these gets no picture", async ({ page }) => {
+  expect(await askEach(page, REFUSED_ALONE)).toEqual(
+    all(REFUSED_ALONE, "refused"),
+  );
+});
+
+test("a page with any of these, near to those as they are, is drawn", async ({
+  page,
+}) => {
+  expect(await askEach(page, DRAWN_ALONE)).toEqual(all(DRAWN_ALONE, "drawn"));
+});
+
+test("a list with a moved child is drawn with it in place, and refused once scrolled", async ({
+  page,
+}) => {
+  const { frame, draw } = await openPage(page, {
+    html: alone(
+      `<div id="list" style="height:120px;overflow:auto"><div style="translate:70px 0;width:40px;height:20px;background:#f00"></div><div style="height:200px"></div></div>`,
+    ),
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+
+  // The theme's page colour is where the child would be, unmoved.
+  expect(
+    await read(page, await draw("t", "div"), {
+      moved: inPicture(90, 10),
+      unmoved: inPicture(20, 10),
+    }),
+  ).toMatchObject({ moved: "#ff0000", unmoved: "#282828" });
+
+  const top = await frame.locator("#list").evaluate((list) => {
+    list.scrollTop = 5;
+    return list.scrollTop;
+  });
+  expect(top).toBe(5);
+  expect(await draw("t", "div")).toBeNull();
+});
+
+test("a file that never comes ends the drawing at the page's limit, and its request with it", async ({
+  page,
+}) => {
+  const abandoned: string[] = [];
+  page.on("requestfailed", (request) => {
+    if (request.url().endsWith("/stall.png"))
+      abandoned.push(request.resourceType());
+  });
+  const { frame, draw } = await openPage(page, {
+    html: alone(""),
+    kind: "board",
+    limit: "app",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+  // Never answered.
+  await page.route(`${OWN}/stall.png`, () => undefined);
+  // What the page gives a drawing.
+  await frame.locator("body").evaluate(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    Reflect.set(AbortSignal, "timeout", (ms: number) => {
+      document.body.dataset.limit = String(ms);
+      return timeout(ms);
+    });
+  });
+  await frame.locator('[data-tid="t"]').evaluate((element) => {
+    element.style.backgroundImage = "url(stall.png)";
+  });
+
+  let answer: string | null | undefined;
+  void draw("t", "div").then((picture) => {
+    answer = picture;
+  });
+
+  await expect.poll(() => answer).toBeNull();
+  await expect(frame.locator("body")).toHaveAttribute("data-limit", "500");
+  // The drawing's own request: the page's own, for its background, goes on.
+  await expect.poll(() => abandoned).toContain("fetch");
+});
+
+/** The one thing by which the drawing tells WebKit from another engine. */
+const ONLY_WEBKIT_KNOWS = 'filter(url("a"), opacity(1))';
+
+// This pins our side of the path WebKit takes, not the engine: Chromium is told
+// it is WebKit, and `createImageBitmap` is stood in for, since Chromium does not
+// let a canvas be read after its own bitmap of a drawing.
+test("WebKit's way to a picture gives the right pixels, and refuses its date field", async ({
+  page,
+}) => {
+  const { frame, draw } = await openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}div{position:absolute;left:100px;width:200px;height:60px}</style></head><body><div data-tid="t" style="top:100px;background:url(back.png)"><div style="left:0;top:0;width:40px;height:20px;background:#0f0"></div></div><div data-tid="dated" style="top:300px"><input type="date"></div></body></html>`,
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: { "back.png": await colourFile(page, "#a05") },
+  });
+  expect(await draw("dated", "div")).not.toBeNull();
+  await frame.locator("body").evaluate((_body, onlyWebKit) => {
+    const supports = CSS.supports.bind(CSS);
+    Reflect.set(
+      CSS,
+      "supports",
+      (property: string, value: string) =>
+        value === onlyWebKit || supports(property, value),
+    );
+    type AsCalled = [
+      image: CanvasImageSource,
+      left: number,
+      top: number,
+      width: number,
+      height: number,
+      resized: { resizeWidth: number; resizeHeight: number },
+    ];
+    Reflect.set(window, "createImageBitmap", (...asked: AsCalled) => {
+      const [image, left, top, width, height, resized] = asked;
+      const bitmap = document.createElement("canvas");
+      bitmap.width = resized.resizeWidth;
+      bitmap.height = resized.resizeHeight;
+      const to = [0, 0, bitmap.width, bitmap.height] as const;
+      bitmap
+        .getContext("2d")
+        ?.drawImage(image, left, top, width, height, ...to);
+      document.body.dataset.bitmap = "made";
+      return Promise.resolve(bitmap);
+    });
+  }, ONLY_WEBKIT_KNOWS);
+
+  const picture = await draw("t", "div");
+
+  await expect(frame.locator("body")).toHaveAttribute("data-bitmap", "made");
+  expect(
+    await read(page, picture, {
+      inFront: inPicture(20, 10),
+      behind: inPicture(120, 30),
+      around: inPicture(-10, -10),
+    }),
+  ).toEqual({
+    size: size(200 + 2 * MARGIN, 60 + 2 * MARGIN),
+    inFront: "#00ff00",
+    behind: "#aa0055",
+    around: "#282828",
+  });
+  expect(await draw("dated", "div")).toBeNull();
+});
+
+test("a form group picked itself is drawn, with the page around it", async ({
+  page,
+}) => {
+  const { draw } = await openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:40px"><fieldset data-tid="t" style="margin:0;width:200px;height:100px;box-sizing:border-box"><legend>Delivery</legend>text</fieldset></body></html>`,
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+
+  expect(await read(page, await draw("t", "fieldset"), {})).toEqual({
+    size: size(200 + 2 * MARGIN, 100 + 2 * MARGIN),
+  });
+});
+
+test("a page of more than 5,000 elements is not begun", async ({ page }) => {
+  const { frame, draw } = await openPage(page, {
+    html: alone(""),
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+  const fillTo = (parts: number): Promise<number> =>
+    frame.locator("body").evaluate((body, wanted) => {
+      for (let n = document.querySelectorAll("*").length; n < wanted; n += 1)
+        body.append(document.createElement("i"));
+      return document.querySelectorAll("*").length;
+    }, parts);
+
+  expect(await fillTo(5_000)).toBe(5_000);
+  expect(await draw("t", "div")).not.toBeNull();
+  expect(await fillTo(5_001)).toBe(5_001);
+  expect(await draw("t", "div")).toBeNull();
+});
+
+// Both are wider than their view, so each has a bar along its foot.
+const FIXED_AT_THE_FOOT = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><div style="width:1400px;height:60px">wide</div><div data-tid="t" style="position:fixed;bottom:0;left:40px;width:300px;height:40px;background:#fc0"></div></body></html>`;
+const FIXED_GROUND = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:repeating-linear-gradient(0deg,#0006 0 3px,#fff 3px 40px) fixed}</style></head><body><div style="width:1400px;height:60px">wide</div><div data-tid="t" style="margin:100px 0 0 40px;width:300px;height:90px;border:1px solid red"></div></body></html>`;
+const WIDE = {
+  kind: "board",
+  limit: "unhurried",
+  size: { width: 700, height: 420 },
+  files: {},
+} as const;
+
+test("where the page's bars take room, what is fixed to its foot is drawn in place, and a fixed ground is refused", async ({
+  page,
+  playwright,
+  launchOptions,
+  channel,
+  baseURL,
+}) => {
+  // Here the bars take no room, as headless Chrome has it: the ground is drawn.
+  const hidden = await openPage(page, { ...WIDE, html: FIXED_GROUND });
+  expect(await hidden.draw("t", "div")).not.toBeNull();
+
+  const browser = await playwright.chromium.launch({
+    ...launchOptions,
+    channel,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
+  try {
+    const shown = await browser.newPage({ baseURL });
+    await shown.goto(fixture("element-drawing"));
+    await shown.waitForFunction(() => "__drawing" in window);
+    const foot = await openPage(shown, { ...WIDE, html: FIXED_AT_THE_FOOT });
+    expect(
+      await foot.frame
+        .locator("html")
+        .evaluate((root) => window.innerHeight - root.clientHeight),
+    ).toBeGreaterThan(0);
+
+    // Above the bar, as on the page. Any lower, and the picture would have the
+    // page where the element is.
+    expect(
+      await read(shown, await foot.draw("t", "div"), {
+        element: inPicture(10, 5),
+      }),
+    ).toEqual({
+      size: size(300 + 2 * MARGIN, 40 + MARGIN),
+      element: "#ffcc00",
+    });
+
+    const ground = await openPage(shown, { ...WIDE, html: FIXED_GROUND });
+    expect(await ground.draw("t", "div")).toBeNull();
+  } finally {
+    await browser.close();
+  }
 });

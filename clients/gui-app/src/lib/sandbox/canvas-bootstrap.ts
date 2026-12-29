@@ -1188,12 +1188,22 @@ export function canvasBootstrap(
     )
       return { picture: null };
     const box = boxOf(element.getBoundingClientRect());
-    const { maxChars, ...size } = config.picture;
-    const drawing = { ...size, backdrop, colorScheme } as const;
-    const picture =
-      (await given.drawElement(element, box, drawing)) ??
-      // What cannot be drawn can be beside the element, not in it.
-      (await given.drawElement(element, box, { ...drawing, margin: 0 }));
+    const { maxChars, timeoutMs, mostParts, margin, ...size } = config.picture;
+    if (document.querySelectorAll("*").length > mostParts)
+      return { picture: null };
+    const signal = AbortSignal.timeout(timeoutMs);
+    const drawWithin = (around: number): Promise<string | null> =>
+      given
+        .drawElement(element, box, {
+          ...size,
+          backdrop,
+          colorScheme,
+          signal,
+          margin: around,
+        })
+        .catch(() => null);
+    // What cannot be drawn can be beside the element, not in it.
+    const picture = (await drawWithin(margin)) ?? (await drawWithin(0));
     return {
       picture: picture !== null && picture.length <= maxChars ? picture : null,
     };

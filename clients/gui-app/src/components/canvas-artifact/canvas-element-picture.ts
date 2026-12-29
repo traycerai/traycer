@@ -1,0 +1,171 @@
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
+import { createComposerImagePreparationSession } from "@/lib/composer/composer-image-preparation";
+import {
+  sniffImageDimensions,
+  type PreparedImage,
+} from "@/lib/composer/composer-image-preparation-session";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { decodeBitmap } from "@/lib/images/bitmap-codec";
+import {
+  CANVAS_PICTURE,
+  type CanvasBox,
+  type CanvasElement,
+} from "@/lib/sandbox/canvas-bridge";
+import { untilAborted } from "@/lib/until-aborted";
+import {
+  canvasWindowCaptureBridge,
+  captureCanvasRegionWithoutChrome,
+} from "./canvas-annotation-attach";
+import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import { canvasSelectionCaptureRect } from "./canvas-selection-geometry";
+import { selectedCanvasBox } from "./canvas-selection-refresh";
+
+/** The two ways to the picture of an element. Either gives none by `null`. */
+export interface CanvasElementPicture {
+  /** Its page draws it, wherever the page is on the screen. */
+  readonly draw: () => Promise<ImageBytes | null>;
+  /** Where in the window it can be photographed now. */
+  readonly captureRect: () => Promise<CanvasBox | null>;
+}
+
+export const NO_ELEMENT_PICTURE: CanvasElementPicture = {
+  draw: () => Promise.resolve(null),
+  captureRect: () => Promise.resolve(null),
+};
+
+/** The first colour behind a frame, which shows through a page without one. */
+function backdropOf(frame: HTMLIFrameElement): string {
+  let behind: Element | null = frame;
+  while (behind !== null) {
+    const { backgroundColor } = window.getComputedStyle(behind);
+    if (backgroundColor !== "rgba(0, 0, 0, 0)") return backgroundColor;
+    behind = behind.parentElement;
+  }
+  return "Canvas";
+}
+
+const PNG_DATA_URL = "data:image/png;base64,";
+
+/** The bytes a page says are its drawing, only if they are a picture. */
+async function drawnPicture(drawing: string): Promise<ImageBytes | null> {
+  if (!drawing.startsWith(PNG_DATA_URL)) return null;
+  const bytes = base64ToBytes(drawing.slice(PNG_DATA_URL.length));
+  if (bytes === null || sniffImageMimeType(bytes) !== "image/png") return null;
+  const size = sniffImageDimensions(bytes, "image/png");
+  // Read before it is decoded: a small file can say that it is a huge one.
+  if (
+    size === null ||
+    Math.max(size.width, size.height) > CANVAS_PICTURE.longestEdge
+  )
+    return null;
+  return decodeBitmap(new Blob([bytes], { type: "image/png" })).then(
+    (decoded) => {
+      decoded.close();
+      return bytes;
+    },
+    () => null,
+  );
+}
+
+/**
+ * Called at the press. Both ways are of the page that is mounted then: one that
+ * takes its place while a picture is waited for shows something else, and is
+ * neither asked nor photographed.
+ */
+export function canvasElementPicture(
+  mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge">,
+  element: CanvasElement,
+): CanvasElementPicture {
+  const { frame, bridge } = mounted();
+  if (frame === null || bridge === null) return NO_ELEMENT_PICTURE;
+  const generation = bridge.servedDocumentGeneration();
+  const isStillMounted = (): boolean =>
+    mounted().frame === frame &&
+    mounted().bridge === bridge &&
+    bridge.servedDocumentGeneration() === generation;
+  return {
+    draw: async () => {
+      const drawing = await bridge.drawElement(element, {
+        backdrop: backdropOf(frame),
+        colorScheme:
+          window.getComputedStyle(frame).colorScheme === "dark"
+            ? "dark"
+            : "light",
+      });
+      return drawing === null ? null : drawnPicture(drawing);
+    },
+    captureRect: async () => {
+      const box = await selectedCanvasBox(bridge, element);
+      return box !== null && isStillMounted()
+        ? canvasSelectionCaptureRect(frame, box)
+        : null;
+    },
+  };
+}
+
+export interface CanvasAnnotationCapture extends CanvasElementPicture {
+  /** Resolves once the caller's picker has left the screen. */
+  readonly awaitPickerClosed: () => Promise<void>;
+}
+
+/**
+ * The element cut from the app window as composited, or `null` where there is
+ * nothing to photograph (none of it in view, or no window bridge). The picture
+ * is taken only once the caller's picker has left the screen and with the
+ * selection chrome hidden, so neither ends up in the card.
+ */
+async function photograph(
+  capture: CanvasAnnotationCapture,
+  signal: AbortSignal,
+): Promise<ImageBytes | null> {
+  const bridge = canvasWindowCaptureBridge();
+  // Whether there is anything on screen to photograph is decided now; the
+  // rectangle itself is measured again right before the capture.
+  if (
+    bridge === null ||
+    (await untilAborted(capture.captureRect(), signal)) === null
+  )
+    return null;
+  await untilAborted(capture.awaitPickerClosed(), signal);
+  const crop = await captureCanvasRegionWithoutChrome(
+    bridge,
+    capture.captureRect,
+    signal,
+  );
+  return crop === null ? null : new Uint8Array(crop);
+}
+
+/** How long a message waits for its picture, whichever way it is taken. */
+const PICTURE_DEADLINE_MS = 1_000;
+
+/**
+ * The picture of a send's element, ready to be attached: drawn by its page,
+ * which shows all of it wherever it is, and photographed where a drawing cannot
+ * show what the person sees, such as a video. It is optional. `null` where
+ * neither way gives one, fails, or is done in time: the card goes without.
+ */
+export async function takeElementPicture(
+  capture: CanvasAnnotationCapture,
+  fileName: string,
+): Promise<PreparedImage | null> {
+  const deadline = new AbortController();
+  const { signal } = deadline;
+  const timer = window.setTimeout(() => deadline.abort(), PICTURE_DEADLINE_MS);
+  try {
+    const bytes =
+      (await untilAborted(capture.draw(), signal)) ??
+      (await photograph(capture, signal));
+    if (bytes === null) return null;
+    return await createComposerImagePreparationSession().prepare({
+      bytes,
+      fileName,
+      declaredMimeType: "image/png",
+      signal,
+    });
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

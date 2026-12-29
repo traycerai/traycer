@@ -16,11 +16,14 @@ import {
 } from "@/lib/host/read-negotiated-method-version";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import { placeCanvasAnnotationCrop } from "./canvas-annotation-attach";
 import {
+  pictureFileName,
+  placeCanvasAnnotation,
+} from "./canvas-annotation-attach";
+import {
+  takeElementPicture,
   type CanvasAnnotationCapture,
-  captureCanvasAnnotationCrop,
-} from "./canvas-annotation-send";
+} from "./canvas-element-picture";
 
 export interface CanvasAnnotationNewChat {
   /**
@@ -67,11 +70,14 @@ export function useCanvasAnnotationNewChat(
       const stillCurrent = () =>
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
-      const crop = await captureCanvasAnnotationCrop(input);
+      const picture = await takeElementPicture(
+        input,
+        pictureFileName(input.record),
+      );
       if (!stillCurrent()) return false;
-      const placed = await placeCanvasAnnotationCrop(
+      const placed = await placeCanvasAnnotation(
         input.record,
-        crop,
+        picture,
         (record) => {
           if (!stillCurrent()) return false;
           setNewConversationAnnotations(epicId, userId, [
