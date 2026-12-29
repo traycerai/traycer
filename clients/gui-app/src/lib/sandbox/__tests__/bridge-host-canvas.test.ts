@@ -10,6 +10,7 @@ import {
 import { removeUrlCanParse } from "@/__tests__/remove-url-can-parse";
 import {
   LOAD_TIMEOUT_MS,
+  MAX_INBOUND_MESSAGE_BYTES,
   PING_TIMEOUT_MS,
   SandboxBridgeHost,
   type SandboxArtifactLink,
@@ -17,11 +18,12 @@ import {
   type SandboxServedPages,
   type SandboxShortcutPress,
 } from "../bridge-host";
-import type {
-  CanvasElement,
-  CanvasPageActivity,
-  CanvasPageError,
-  CanvasTextSelection,
+import {
+  CANVAS_PICTURE,
+  type CanvasElement,
+  type CanvasPageActivity,
+  type CanvasPageError,
+  type CanvasTextSelection,
 } from "../canvas-bridge";
 
 const NONCE = "canvas-nonce";
@@ -42,22 +44,23 @@ function isSent(value: unknown): value is Sent {
 
 const BOX = { x: 4, y: 5, width: 60, height: 20 };
 
+const PARAGRAPH: CanvasElement = {
+  marker: 7,
+  tid: null,
+  tagName: "p",
+  selector: "p",
+  elementId: null,
+  classNames: [],
+  textPreview: "hi",
+  ariaRole: null,
+  accessibleName: null,
+  box: BOX,
+  computedStyles: [],
+  generated: false,
+};
+
 function element(overrides: Record<string, unknown>): Record<string, unknown> {
-  return {
-    marker: 7,
-    tid: null,
-    tagName: "p",
-    selector: "p",
-    elementId: null,
-    classNames: [],
-    textPreview: "hi",
-    ariaRole: null,
-    accessibleName: null,
-    box: BOX,
-    computedStyles: [],
-    generated: false,
-    ...overrides,
-  };
+  return { ...PARAGRAPH, ...overrides };
 }
 
 interface Harness {
@@ -587,6 +590,75 @@ describe("canvas requests", () => {
     );
     await expect(harness.host.setMode("play")).resolves.toBe(false);
     expect(canvasRequests(harness)).toEqual([]);
+  });
+});
+
+describe("an element's drawing", () => {
+  const BEHIND = { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" } as const;
+
+  /** A drawing asked for, and the question the page got. */
+  function askToDraw(target: CanvasElement) {
+    const harness = createHarness({ canvas: true, ready: true });
+    const drawing = harness.host.drawElement(target, BEHIND);
+    const question = harness.requestOf("traycer/canvas/draw-element");
+    return { harness, drawing, question };
+  }
+
+  it("names the element by its tid, or else by its marker and selector", () => {
+    expect(askToDraw({ ...PARAGRAPH, tid: "hero" }).question.params).toEqual({
+      tid: "hero",
+      tagName: "p",
+      ...BEHIND,
+      nonce: NONCE,
+    });
+    expect(askToDraw(PARAGRAPH).question.params).toEqual({
+      marker: 7,
+      selector: "p",
+      tagName: "p",
+      ...BEHIND,
+      nonce: NONCE,
+    });
+  });
+
+  it("is heard past the limit on what a page may say, which holds for every other answer", async () => {
+    const long = "A".repeat(MAX_INBOUND_MESSAGE_BYTES);
+    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    harness.host.receive(respond(question, { picture: long, nonce: NONCE }));
+    await expect(drawing).resolves.toBe(long);
+
+    const box = harness.host.elementBox({ marker: 7 });
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/element-box"), {
+        box: BOX,
+        padding: long,
+        nonce: NONCE,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    await expect(box).resolves.toBeNull();
+  });
+
+  it("is not heard past its own limit", async () => {
+    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const picture = "A".repeat(
+      CANVAS_PICTURE.maxChars + MAX_INBOUND_MESSAGE_BYTES,
+    );
+
+    harness.host.receive(respond(question, { picture, nonce: NONCE }));
+
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    await expect(drawing).resolves.toBeNull();
+  });
+
+  it("is given up on when it has not come within a second", async () => {
+    const { drawing } = askToDraw(PARAGRAPH);
+    const settled = vi.fn<(picture: string | null) => void>();
+    void drawing.then(settled);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
   });
 });
 

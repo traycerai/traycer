@@ -1,4 +1,4 @@
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { CANVAS_PICTURE, type CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { shownArea } from "./shown-area";
 
 export interface CanvasFrameTransform {
@@ -75,11 +75,12 @@ export function canvasSelectionCaptureRect(
     height: box.height === 0 ? 1 : box.height,
   };
   if (shownPart(element) === null) return null;
+  const { margin } = CANVAS_PICTURE;
   return shownPart({
-    x: box.x - 20,
-    y: box.y - 20,
-    width: box.width + 40,
-    height: box.height + 40,
+    x: box.x - margin,
+    y: box.y - margin,
+    width: box.width + 2 * margin,
+    height: box.height + 2 * margin,
   });
 }
 

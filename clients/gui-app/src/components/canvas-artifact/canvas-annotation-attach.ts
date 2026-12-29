@@ -123,7 +123,7 @@ export function nextPresentedFrame(): Promise<void> {
  * The rectangle is measured after those frames: the board can be
  * dragged while the picker closes, and a rectangle measured at the pick
  * would then crop the old place. `null` when there is nothing left to
- * photograph by then, or less than one whole pixel of it.
+ * photograph by then, less than one whole pixel of it, or no photograph.
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
@@ -137,9 +137,7 @@ export async function captureCanvasRegionWithoutChrome(
     // The rectangle ends at the pane, and what is past it can be another
     // person's: not even a part of a pixel of that may be in the picture.
     const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
-    if (crop === null)
-      throw new Error("The selected region could not be captured. Try again.");
-    return crop.byteLength === 0 ? null : crop;
+    return crop === null || crop.byteLength === 0 ? null : crop;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }

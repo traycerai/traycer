@@ -64,16 +64,27 @@ const VIEW_TAB_ID = "send-view";
 const HOST_ID = "send-host";
 const CHAT_ID = "send-chat";
 
-/** Two boards that look alike, far enough apart that the pane shows one. */
+/**
+ * Two boards alike in layout, told apart by their element's colour, far enough
+ * apart that the pane shows one.
+ */
 const BOARDS = [
-  { name: "first", x: 0, sha: "a".repeat(64) },
-  { name: "lookalike", x: 2000, sha: "b".repeat(64) },
+  { name: "first", x: 0, sha: "a".repeat(64), colour: "#00aa77" },
+  { name: "lookalike", x: 2000, sha: "b".repeat(64), colour: "#cc2222" },
 ];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
-/** Alike but for a small line at the foot. */
-function boardHtml(name: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
+/**
+ * With `?undrawable`, the first board's element holds a video, which no drawing
+ * of a page can show: its picture can only be a photograph.
+ */
+const isUndrawable = new URLSearchParams(window.location.search).has(
+  "undrawable",
+);
+
+function boardHtml({ name, colour }: (typeof BOARDS)[number]): string {
+  const video = isUndrawable && name === "first" ? "<video></video>" : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {
@@ -103,15 +114,13 @@ interface ProbeWindow extends Window {
 }
 const probeWindow: ProbeWindow = window;
 
-const htmlBySha = new Map(
-  BOARDS.map((board) => [board.sha, boardHtml(board.name)]),
-);
+const htmlBySha = new Map(BOARDS.map((board) => [board.sha, boardHtml(board)]));
 const files: Record<string, ArtifactObjectRef> = Object.fromEntries(
   BOARDS.map((board) => [
     pathOf(board.name),
     {
       sha256: board.sha,
-      byteLength: new TextEncoder().encode(boardHtml(board.name)).length,
+      byteLength: new TextEncoder().encode(boardHtml(board)).length,
       mediaType: "text/html",
       status: "local-only",
     },

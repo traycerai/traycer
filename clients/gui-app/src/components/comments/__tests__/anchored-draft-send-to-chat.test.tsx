@@ -146,8 +146,7 @@ const SCOPE = {
 };
 const SURFACE = {
   scope: SCOPE,
-  frameFor: () => null,
-  authorityFor: () => null,
+  mountedBoard: (path: string) => new CanvasFrameRegistry().get(path),
 };
 const onClosed = vi.fn<() => void>();
 const hostClientDisposers: Array<() => void> = [];

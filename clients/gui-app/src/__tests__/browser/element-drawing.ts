@@ -1,0 +1,72 @@
+import { buildArtifactDocument } from "@/lib/sandbox/artifact-serving/artifact-document";
+import { canvasRecord } from "@/lib/sandbox/canvas-bridge";
+import { artifactContentPolicy } from "@/lib/sandbox/mcp-csp";
+import { sandboxTheme } from "@/lib/sandbox/theme-map";
+import type { DrawingFixture } from "./element-drawing-fixture";
+
+/**
+ * A board's page, served and framed as the app does it, and asked for the
+ * picture of one element with the app's own question. The app gives up on an
+ * answer after a second (`bridge-host.ts`, held in Vitest); here nothing does,
+ * so a busy machine cannot turn a drawing into a refusal.
+ */
+
+const NONCE = "drawing";
+
+let framed: HTMLIFrameElement | null = null;
+let asked = 0;
+
+const fixture: DrawingFixture = {
+  documentOf: (html, kind) =>
+    buildArtifactDocument(html, {
+      canvas: true,
+      canvasLinks: kind === "page" ? "native" : undefined,
+      policySource: "https:",
+      csp: artifactContentPolicy("https:"),
+      theme: sandboxTheme("page", "dark", () => "rgb(40, 40, 40)"),
+      nonce: NONCE,
+      shortcuts: [],
+    }),
+  show: async (url, { width, height }) => {
+    framed?.remove();
+    const frame = document.createElement("iframe");
+    frame.title = "drawn";
+    frame.sandbox.add("allow-scripts", "allow-forms");
+    frame.style.cssText = `display:block;border:0;width:${String(width)}px;height:${String(height)}px`;
+    const loaded = new Promise((resolve) => {
+      frame.addEventListener("load", resolve, { once: true });
+    });
+    frame.src = url;
+    document.body.append(frame);
+    await loaded;
+    framed = frame;
+  },
+  draw: (target, behind) => {
+    const page = framed?.contentWindow;
+    if (!page) throw new Error("no page is framed");
+    asked += 1;
+    const id = `drawing-${String(asked)}`;
+    return new Promise((resolve) => {
+      const hear = (event: MessageEvent<unknown>): void => {
+        const { data } = event;
+        if (event.source !== page || !canvasRecord(data) || data.id !== id)
+          return;
+        window.removeEventListener("message", hear);
+        const picture = canvasRecord(data.result) ? data.result.picture : null;
+        resolve(typeof picture === "string" ? picture : null);
+      };
+      window.addEventListener("message", hear);
+      page.postMessage(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "traycer/canvas/draw-element",
+          params: { ...target, ...behind, nonce: NONCE },
+        },
+        "*",
+      );
+    });
+  },
+};
+
+Object.assign(window, { __drawing: fixture });

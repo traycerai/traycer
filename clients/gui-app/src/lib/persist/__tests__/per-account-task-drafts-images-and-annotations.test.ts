@@ -572,6 +572,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const capturePromise = sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-capture", "Stale capture A", null),
+      draw: () => Promise.resolve(null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
       awaitPickerClosed: () => pickerGate.promise,
     });
@@ -627,6 +628,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const signedOutCapture = await sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out", "No owner", null),
+      draw: () => Promise.resolve(null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
       awaitPickerClosed: () => Promise.resolve(),
     });
@@ -645,6 +647,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const attachedA = await sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-ok", "Same-account A", null),
+      draw: () => Promise.resolve(null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
       awaitPickerClosed: () => Promise.resolve(),
     });

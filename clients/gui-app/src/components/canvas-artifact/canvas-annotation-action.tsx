@@ -11,11 +11,14 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
+  canvasElementPicture,
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
+  type CanvasElementPicture,
 } from "./canvas-annotation-send";
+import type { CanvasSelectionFrame } from "./canvas-frame-registry";
 import type { CanvasSelection } from "./canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "./use-canvas-annotation-new-chat";
 
@@ -32,9 +35,7 @@ export interface CanvasAnnotationScope {
 export function CanvasSelectionAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly selection: CanvasSelection;
-  readonly captureRect: () => CanvasBox | null;
-  /** What the selection's board is read under now. */
-  readonly authority: () => number | null;
+  readonly mountedBoard: () => CanvasSelectionFrame;
 }) {
   const source = useArtifactObjectTextQuery(props.scope.hostId, {
     epicId: props.scope.epicId,
@@ -47,11 +48,17 @@ export function CanvasSelectionAction(props: {
         canvasSelectionAnnotationRecord(
           props.scope,
           props.selection,
-          { source: source.data, authority: props.authority() },
+          {
+            source: source.data,
+            authority: canvasSourceAuthority(props.mountedBoard().source),
+          },
           "",
         )
       }
-      captureRect={props.captureRect}
+      picture={canvasElementPicture(
+        props.mountedBoard,
+        props.selection.element,
+      )}
     />
   );
 }
@@ -59,7 +66,7 @@ export function CanvasSelectionAction(props: {
 export function CanvasAnnotationAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly record: () => CanvasAnnotationRecord;
-  readonly captureRect: () => CanvasBox | null;
+  readonly picture: CanvasElementPicture;
 }) {
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
@@ -81,16 +88,16 @@ export function CanvasAnnotationAction(props: {
       const annotation = props.record();
       if (chatId === null) {
         await newChat.send({
+          ...props.picture,
           record: annotation,
-          captureRect: props.captureRect,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
         return null;
       }
       const record = await captureAndAttachCanvasAnnotation({
+        ...props.picture,
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
-        captureRect: props.captureRect,
         awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;

@@ -8,6 +8,7 @@ import {
 } from "@traycer/html-source";
 import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_PICTURE,
   CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_SCROLLED_LISTS_MAX_BYTES,
   CANVAS_STYLE_PROPERTIES,
@@ -19,6 +20,7 @@ import type {
   CanvasPageError,
   CanvasTextSnapshot,
 } from "./canvas-bridge";
+import { drawElement } from "./draw-element";
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
@@ -29,16 +31,22 @@ export interface CanvasBootstrapConfig {
   readonly canvasLinks?: "native";
   readonly pageTextRules: PageTextRules;
   readonly readPageMaxChars: number;
+  readonly picture: typeof CANVAS_PICTURE;
 }
+/** What the script takes from other modules, serialized along with it. */
+const GIVEN_FUNCTIONS = {
+  textPiecesIn,
+  joinText,
+  textDigest,
+  drawElement,
+};
 /**
- * Serialized into canvas documents only, with the three functions it is given.
+ * Serialized into canvas documents only, with the functions it is given.
  * Keep every other runtime helper inside.
  */
 export function canvasBootstrap(
   config: CanvasBootstrapConfig,
-  readText: typeof textPiecesIn,
-  join: typeof joinText,
-  digestOf: typeof textDigest,
+  given: typeof GIVEN_FUNCTIONS,
 ): void {
   document.currentScript?.remove();
   const host = window.parent;
@@ -231,23 +239,27 @@ export function canvasBootstrap(
     const element = document.elementFromPoint(params.x, params.y);
     return { element: element === null ? null : capture(element) };
   };
+  /** Also finds an element the page made, which has only a selector. */
+  const locateAny = (params: Record<string, unknown>): Element | null => {
+    const located = locate(params);
+    const { selector } = params;
+    if (
+      located !== null ||
+      typeof selector !== "string" ||
+      selector.length > 1000
+    )
+      return located;
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 ? matches.item(0) : null;
+    } catch {
+      return null;
+    }
+  };
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locate(params);
-    if (
-      element === null &&
-      typeof params.selector === "string" &&
-      params.selector.length <= 1000
-    ) {
-      try {
-        const matches = document.querySelectorAll(params.selector);
-        if (matches.length === 1) element = matches.item(0);
-      } catch {
-        return { element: null };
-      }
-    }
-    element = element?.parentElement ?? null;
+    let element = locateAny(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)
@@ -358,8 +370,8 @@ export function canvasBootstrap(
       });
     }
     if (shownText !== null) return shownText;
-    const page = join(
-      readText(document, config.pageTextRules),
+    const page = given.joinText(
+      given.textPiecesIn(document, config.pageTextRules),
       config.readPageMaxChars,
     );
     const nodes = Array.from(page.starts.keys(), ({ node }) => node);
@@ -429,7 +441,8 @@ export function canvasBootstrap(
       return null;
     const key = `${String(textStart)}:${String(length)}`;
     const shownDigest =
-      digests.get(key) ?? digestOf(text.slice(textStart, textStart + length));
+      digests.get(key) ??
+      given.textDigest(text.slice(textStart, textStart + length));
     digests.set(key, shownDigest);
     if (shownDigest !== digest) return null;
     const placeAt = (offset: number): { node: Text; at: number } => {
@@ -1162,9 +1175,34 @@ export function canvasBootstrap(
     // Its scroll event can come after the next question.
     scrolledLists.add(list);
   };
+  const drawPicture = async (
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const { tagName, backdrop, colorScheme } = params;
+    const element = locateAny(params);
+    if (
+      element === null ||
+      element.tagName.toLowerCase() !== tagName ||
+      typeof backdrop !== "string" ||
+      (colorScheme !== "light" && colorScheme !== "dark")
+    )
+      return { picture: null };
+    const box = boxOf(element.getBoundingClientRect());
+    const { maxChars, ...size } = config.picture;
+    const drawing = { ...size, backdrop, colorScheme } as const;
+    const picture =
+      (await given.drawElement(element, box, drawing)) ??
+      // What cannot be drawn can be beside the element, not in it.
+      (await given.drawElement(element, box, { ...drawing, margin: 0 }));
+    return {
+      picture: picture !== null && picture.length <= maxChars ? picture : null,
+    };
+  };
   const handlers: Record<
     string,
-    (params: Record<string, unknown>) => Record<string, unknown> | null
+    (
+      params: Record<string, unknown>,
+    ) => Record<string, unknown> | Promise<Record<string, unknown>> | null
   > = {
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
@@ -1188,6 +1226,7 @@ export function canvasBootstrap(
         drawn: element !== null && isDrawn(element),
       };
     },
+    "traycer/canvas/draw-element": drawPicture,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
@@ -1218,7 +1257,7 @@ export function canvasBootstrap(
   const answer = (
     method: unknown,
     params: Record<string, unknown>,
-  ): Record<string, unknown> | null =>
+  ): Record<string, unknown> | Promise<Record<string, unknown>> | null =>
     typeof method === "string" && Object.hasOwn(handlers, method)
       ? handlers[method](params)
       : null;
@@ -1233,8 +1272,7 @@ export function canvasBootstrap(
       (typeof data.id !== "string" && typeof data.id !== "number")
     )
       return;
-    const result = answer(data.method, data.params);
-    if (result !== null)
+    const post = (result: Record<string, unknown>): void =>
       host.postMessage(
         {
           jsonrpc: "2.0",
@@ -1243,6 +1281,9 @@ export function canvasBootstrap(
         },
         "*",
       );
+    const result = answer(data.method, data.params);
+    if (result instanceof Promise) void result.then(post);
+    else if (result !== null) post(result);
   });
   // The zoom script's scrollbar thumbs sit in their own root on a page; they
   // stay draggable, and are not part of the page, while the reader comments.
@@ -1794,6 +1835,7 @@ const PRELUDE_LIMITS = {
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
   pageTextRules: PAGE_TEXT_RULES,
   readPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
+  picture: CANVAS_PICTURE,
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
@@ -1819,6 +1861,8 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  const given = [textPiecesIn, joinText, textDigest].map(String).join(",");
-  return `<script>(${canvasBootstrap.toString()})(${json},${given});</script>`;
+  const given = Object.entries(GIVEN_FUNCTIONS)
+    .map(([name, source]) => `${name}:${source.toString()}`)
+    .join(",");
+  return `<script>(${canvasBootstrap.toString()})(${json},{${given}});</script>`;
 }

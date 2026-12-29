@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -614,6 +615,53 @@ describe("attaching a selected range to a chat", () => {
     ).toHaveLength(1);
   });
 
+  it("sends the page's drawing at once, with no photograph and the selection left as it is", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    outside.capture.current = { captureRegion };
+    const selectionHidden = vi.fn();
+    onTestFinished(
+      useCanvasSelectionStore.subscribe((state) => {
+        if (state.capturing) selectionHidden();
+      }),
+    );
+    // Never finished: a drawing has nothing of the app in it to wait out.
+    holdListExitAnimation();
+    const bridge = mountOverlay();
+    const draw = vi
+      .spyOn(bridge, "drawElement")
+      .mockResolvedValue("data:image/png;base64,iVBORw==");
+    // What shows through a page with no background of its own.
+    const frame = stage?.querySelector("iframe");
+    if (!stage || !frame) throw new Error("no board is mounted");
+    stage.style.backgroundColor = "rgb(1, 2, 3)";
+    frame.style.colorScheme = "dark";
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    const row = screen.getByRole("menuitem", { name: "Chat one" });
+    // The wait for a closing list gives up in time: the clock stands still,
+    // so a drawing that waited for the list would never arrive.
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    fireEvent.click(row);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByRole("menu").getAttribute("data-state")).toBe("closed");
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(
+      new Uint8Array([137, 80, 78, 71]),
+    );
+    expect(draw).toHaveBeenCalledExactlyOnceWith(LITERAL.element, {
+      backdrop: "rgb(1, 2, 3)",
+      colorScheme: "dark",
+    });
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(selectionHidden).not.toHaveBeenCalled();
+  });
+
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
     // What the window looked like at the instant it was photographed. The
     // crop is cut from the app window as composited, so a list still fading
@@ -675,18 +723,20 @@ describe("attaching a selected range to a chat", () => {
     ).toBe(false);
   });
 
-  it("photographs at once when the main part sends, as no list is on screen", async () => {
+  it("photographs the element when its page gives no drawing, at once from the main part", async () => {
     const png = new Uint8Array([137, 80, 78, 71]);
     outside.capture.current = {
       captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
-    mountOverlay();
+    const bridge = mountOverlay();
+    const draw = vi.spyOn(bridge, "drawElement").mockResolvedValue(null);
     select(LITERAL);
     await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
 
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
+    expect(draw).toHaveBeenCalledOnce();
     expect(
       outside.capture.current.captureRegion,
     ).toHaveBeenCalledExactlyOnceWith(
@@ -723,34 +773,28 @@ describe("attaching a selected range to a chat", () => {
     expect(useCanvasSelectionStore.getState().capturing).toBe(false);
   });
 
-  it("sends the card without a picture when the window holds no whole pixel of it", async () => {
-    outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(new ArrayBuffer(0))),
-    };
-    mountOverlay();
-    select(LITERAL);
-    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+  it.each([
+    ["fails", null],
+    ["holds no whole pixel of it", new ArrayBuffer(0)],
+  ])(
+    "sends the card without a picture, and says nothing, when there is no drawing and the photograph %s",
+    async (_name, photograph) => {
+      const captureRegion = vi.fn(() => Promise.resolve(photograph));
+      outside.capture.current = { captureRegion };
+      mountOverlay();
+      select(LITERAL);
+      await userEvent.click(
+        await screen.findByRole("button", SEND_TO_CHAT_ONE),
+      );
 
-    await waitFor(() => {
-      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
-    });
-    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("says the picture could not be taken, and sends no card, when the capture fails", async () => {
-    outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(null)),
-    };
-    mountOverlay();
-    select(LITERAL);
-    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The selected region could not be captured. Try again.",
-    );
-    expect(outside.attach).not.toHaveBeenCalled();
-  });
+      await waitFor(() => {
+        expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+      });
+      expect(captureRegion).toHaveBeenCalledOnce();
+      expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {
     // A hidden window stops requestAnimationFrame entirely (background

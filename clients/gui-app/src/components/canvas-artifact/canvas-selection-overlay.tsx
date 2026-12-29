@@ -14,16 +14,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
-import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   COMMENT_OPENER,
   COMMENT_OPENER_ATTRIBUTE,
 } from "@/lib/comments/comment-opener";
-import {
-  canvasSelectionCaptureRect,
-  clipCanvasBox,
-} from "./canvas-selection-geometry";
+import { clipCanvasBox } from "./canvas-selection-geometry";
 import {
   useCanvasSelectionStore,
   isCanvasBoardRoot,
@@ -34,7 +30,10 @@ import {
   CanvasSelectionAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import type {
+  CanvasFrameRegistry,
+  CanvasSelectionFrame,
+} from "./canvas-frame-registry";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
@@ -339,12 +338,8 @@ export function CanvasSelectionOverlay(props: {
     };
     requestAnimationFrame(() => void sample());
   };
-  const captureRect = (): CanvasBox | null =>
-    frame === null || box === null
-      ? null
-      : canvasSelectionCaptureRect(frame, box);
-  const authority = (): number | null =>
-    canvasSourceAuthority(props.registry.get(props.boardPath).source);
+  const mountedBoard = (): CanvasSelectionFrame =>
+    props.registry.get(props.boardPath);
   return (
     <div
       // XYFlow captures Shift-pointerdown before our shields can receive it.
@@ -494,8 +489,7 @@ export function CanvasSelectionOverlay(props: {
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}
-        captureRect={captureRect}
-        authority={authority}
+        mountedBoard={mountedBoard}
       />
       {capturing ? null : props.controls}
     </div>
@@ -511,8 +505,7 @@ function CanvasSelectionPaint(props: {
   readonly capturing: boolean;
   readonly scope: CanvasAnnotationScope;
   readonly actionControls: ReactNode;
-  readonly captureRect: () => CanvasBox | null;
-  readonly authority: () => number | null;
+  readonly mountedBoard: () => CanvasSelectionFrame;
 }) {
   return props.selection !== null && props.box !== null ? (
     <>
@@ -542,8 +535,7 @@ function CanvasSelectionPaint(props: {
             key={`${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
             scope={props.scope}
             selection={props.selection}
-            captureRect={props.captureRect}
-            authority={props.authority}
+            mountedBoard={props.mountedBoard}
           />
         </SelectionActionBar>
       )}

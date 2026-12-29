@@ -79,6 +79,7 @@ import {
   CanvasAnnotationAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
+import { NO_ELEMENT_PICTURE } from "./canvas-annotation-send";
 
 /**
  * The selection owners whose pane has focus, each with the tile it is in. Every
@@ -654,9 +655,7 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
-            frameFor: (path) => registry.get(path).frame,
-            authorityFor: (path) =>
-              canvasSourceAuthority(registry.get(path).source),
+            mountedBoard: (path) => registry.get(path),
           }}
         />
       ),
@@ -1027,7 +1026,7 @@ export function CanvasSelectionProvider(
               <CanvasAnnotationAction
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
-                captureRect={() => null}
+                picture={NO_ELEMENT_PICTURE}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

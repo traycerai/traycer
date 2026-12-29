@@ -6,6 +6,7 @@ import {
   type CanvasZoomGesture,
 } from "./canvas-bridge";
 import {
+  CANVAS_PICTURE,
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -283,6 +284,9 @@ export const MAX_INBOUND_MESSAGE_BYTES = 256 * 1024;
  */
 const MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES =
   6 * MAX_EMBEDDED_DOWNLOAD_BYTES + MAX_INBOUND_MESSAGE_BYTES;
+/** The picture of an element, asked for by the app, with its envelope. */
+const MAX_INBOUND_PICTURE_MESSAGE_BYTES =
+  CANVAS_PICTURE.maxChars + MAX_INBOUND_MESSAGE_BYTES;
 export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 /** The app's own questions to a canvas page that are open at one time. */
 const MAX_OPEN_CANVAS_REQUESTS = 32;
@@ -291,6 +295,8 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** A person waits for it with their message, and there is another way. */
+const DRAWING_TIMEOUT_MS = 1_000;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -585,6 +591,7 @@ export class SandboxBridgeHost {
     RequestId,
     {
       readonly timer: number;
+      readonly maxBytes: number;
       readonly settle: (result: Record<string, unknown> | null) => void;
     }
   >();
@@ -731,6 +738,31 @@ export class SandboxBridgeHost {
     return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
   }
 
+  /**
+   * The element as its page shows it, a PNG as a data URL, wherever the page is
+   * on the screen. `null` where a drawing cannot show all of it, or not in time.
+   */
+  drawElement(
+    { tid, marker, selector, tagName }: CanvasElement,
+    behind: {
+      readonly backdrop: string;
+      readonly colorScheme: "light" | "dark";
+    },
+  ): Promise<string | null> {
+    return this.canvasRequestWithin(
+      "draw-element",
+      {
+        ...(tid === null ? { marker, selector } : { tid }),
+        tagName,
+        ...behind,
+      },
+      DRAWING_TIMEOUT_MS,
+      MAX_INBOUND_PICTURE_MESSAGE_BYTES,
+    ).then((result) =>
+      typeof result?.picture === "string" ? result.picture : null,
+    );
+  }
+
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,
@@ -869,6 +901,7 @@ export class SandboxBridgeHost {
       "scroll-position",
       {},
       SCROLL_POSITION_TIMEOUT_MS,
+      MAX_INBOUND_MESSAGE_BYTES,
     ).then(parseCanvasScroll);
   }
 
@@ -931,13 +964,19 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
-    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS);
+    return this.canvasRequestWithin(
+      method,
+      params,
+      PING_TIMEOUT_MS,
+      MAX_INBOUND_MESSAGE_BYTES,
+    );
   }
 
   private canvasRequestWithin(
     method: string,
     params: object,
     timeoutMs: number,
+    maxBytes: number,
   ): Promise<Record<string, unknown> | null> {
     if (
       !this.canvasEnabled() ||
@@ -952,7 +991,7 @@ export class SandboxBridgeHost {
         settle(null);
         this.sendImages();
       }, timeoutMs);
-      this.canvasResponses.set(id, { timer, settle });
+      this.canvasResponses.set(id, { timer, maxBytes, settle });
       this.post({
         jsonrpc: "2.0",
         id,
@@ -1176,13 +1215,7 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     const posted = parseInbound(data);
     if (posted === null) return;
-    const maxBytes =
-      this.options.appRequests !== null &&
-      posted.method === "ui/download-file" &&
-      posted.id !== null
-        ? MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES
-        : MAX_INBOUND_MESSAGE_BYTES;
-    const json = toInboundJson(data, maxBytes);
+    const json = toInboundJson(data, this.maxBytesOf(posted));
     if (json.kind !== "ok") {
       if (posted.id !== null && !posted.isResponse) {
         const reason =
@@ -1205,6 +1238,17 @@ export class SandboxBridgeHost {
     }
     if (!this.canDispatch(message.method)) return;
     this.dispatch(message);
+  }
+
+  private maxBytesOf({ method, id, isResponse }: InboundMessage): number {
+    if (id === null) return MAX_INBOUND_MESSAGE_BYTES;
+    if (isResponse)
+      return (
+        this.canvasResponses.get(id)?.maxBytes ?? MAX_INBOUND_MESSAGE_BYTES
+      );
+    return this.options.appRequests !== null && method === "ui/download-file"
+      ? MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES
+      : MAX_INBOUND_MESSAGE_BYTES;
   }
 
   private settleResponse(id: RequestId | null, value: unknown): void {

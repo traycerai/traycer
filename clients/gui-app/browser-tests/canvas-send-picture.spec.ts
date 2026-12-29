@@ -13,13 +13,15 @@ import {
   type Box,
 } from "./support/fixtures.ts";
 
-// Browser regression: Send to, from the comment box on a canvas, photographs
-// only what shows of the element in the canvas's pane, never what lies beside
-// it. When none of it shows, the card still goes, without a picture. Layout
-// decides all of it: where a board is after a pan, and the pixels photographed.
+// Browser regression: Send to, from the comment box on a canvas, gives the card
+// a picture of the selected element. Its page draws it, wherever the board is.
+// One that cannot be drawn is photographed instead, and only as far as it shows
+// in the canvas's pane, never what lies beside it; when none of it shows, the
+// card goes without a picture. Layout decides all of it: where a board is after
+// a pan, and the pixels drawn or photographed.
 //
-// The canvas opens at a fixed zoom with its first board in view, and takes up to
-// 80px of a wheel event whole, so a pan moves it an exact distance.
+// The canvas opens at a fixed zoom, 60%, with its first board in view, and takes
+// up to 80px of a wheel event whole, so a pan moves it an exact distance.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
@@ -31,6 +33,19 @@ const UNDER_PANEL = 640;
 /** Takes it across the pane's right edge. */
 const ACROSS_EDGE = 480;
 const COMMENT = "This looks like a profile.";
+/**
+ * The drawing of the first board's element with 20px of page around it, at two
+ * picture pixels for each of the page's, whatever the canvas's zoom. Colours
+ * are read along the line through its middle, across its left border: one white
+ * page pixel, so two sharp ones in the picture.
+ */
+const DRAWN = {
+  size: [(583 + 2 * 20) * 2, (200 + 2 * 20) * 2],
+  around: "#111111",
+  edge: ["#ffffff", "#ffffff"],
+  inside: "#00aa77",
+  middle: "#00aa77",
+};
 
 interface ProbeWindow extends Window {
   __sendProbe?: {
@@ -65,7 +80,7 @@ const outlines = (page: Page, board: string) =>
 const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, query: "" | "?undrawable"): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
@@ -89,7 +104,7 @@ async function open(page: Page): Promise<void> {
       });
     },
   );
-  await page.goto(fixture("canvas-send-picture"));
+  await page.goto(`${fixture("canvas-send-picture")}${query}`);
   await expect(
     page.frameLocator('iframe[title="first"]').locator("section"),
   ).toBeVisible();
@@ -187,6 +202,49 @@ async function expectSent(page: Page): Promise<void> {
   await expect(page.getByTestId("browser-annotation-card")).toHaveCount(1);
 }
 
+/** The size of the card's picture, and its colours along that middle line. */
+function cardPicture(page: Page) {
+  return page
+    .getByTestId("browser-annotation-card")
+    .locator("img")
+    .evaluate(async (image: HTMLImageElement) => {
+      await image.decode();
+      const context = new OffscreenCanvas(
+        image.naturalWidth,
+        image.naturalHeight,
+      ).getContext("2d");
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      const colourAt = (x: number): string => {
+        const { data } = context.getImageData(x, image.naturalHeight / 2, 1, 1);
+        return `#${Array.from(data.slice(0, 3))
+          .map((part) => part.toString(16).padStart(2, "0"))
+          .join("")}`;
+      };
+      return {
+        size: [image.naturalWidth, image.naturalHeight],
+        around: colourAt(39),
+        edge: [colourAt(40), colourAt(41)],
+        inside: colourAt(42),
+        middle: colourAt(image.naturalWidth / 2),
+      };
+    });
+}
+
+/**
+ * One card about the first board went, with the drawing of its element, and the
+ * window was not photographed.
+ */
+async function expectSentDrawn(page: Page): Promise<void> {
+  await expectSent(page);
+  expect(await cardPicture(page)).toEqual(DRAWN);
+  const { captures, cards } = await sent(page);
+  expect({ captures, boards: cards.map((card) => card.board) }).toEqual({
+    captures: [],
+    boards: ["boards/first.html"],
+  });
+}
+
 /** One card about the first board went, and no picture was asked for. */
 async function expectSentWithoutPicture(page: Page): Promise<void> {
   await expectSent(page);
@@ -217,10 +275,10 @@ function panelPixels(page: Page, base64: string): Promise<number> {
   }, base64);
 }
 
-test("an element wholly under the side panel is sent without a picture", async ({
+test("an element wholly under the side panel is sent with its picture, whole and sharp", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await commentOnElement(page);
   await panBy(page, UNDER_PANEL, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
@@ -230,13 +288,13 @@ test("an element wholly under the side panel is sent without a picture", async (
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentDrawn(page);
 });
 
-test("an element across the pane's edge is photographed only as far as the pane goes", async ({
+test("an element that cannot be drawn, across the pane's edge, is photographed only as far as the pane goes", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "?undrawable");
   await commentOnElement(page);
   await panBy(page, ACROSS_EDGE, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
@@ -264,25 +322,41 @@ test("an element across the pane's edge is photographed only as far as the pane 
   }).toEqual({ insidePane: true, panelPixels: 0 });
 });
 
-test("an element panned out of view, a lookalike in its place, is sent without a picture", async ({
+test("an element panned out of view, a lookalike in its place, is sent with its own picture", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await commentOnElement(page);
   await panBy(page, TO_LOOKALIKE, 0);
   await expect(boardFrame(page, "lookalike")).toBeVisible();
 
   await send(page);
 
+  await expectSentDrawn(page);
+});
+
+test("an element that cannot be drawn, wholly under the side panel, is sent without a picture", async ({
+  page,
+}) => {
+  await open(page, "?undrawable");
+  await commentOnElement(page);
+  await panBy(page, UNDER_PANEL, 0);
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  expect((await elementOnScreen(page, "first")).x).toBeGreaterThan(
+    pane.x + pane.width,
+  );
+
+  await send(page);
+
   await expectSentWithoutPicture(page);
 });
 
-// Panned to where the first board was, the second shows an element that looks
-// the same, and the box comes to rest right under it.
+// Panned to where the first board was, the second shows its element in the same
+// place, and the box comes to rest right under it.
 test("says its element is out of view, and points away from the lookalike it rests under", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await commentOnElement(page);
   expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
 
@@ -305,10 +379,10 @@ test("says its element is out of view, and points away from the lookalike it res
   expect(apart(arrow ?? Number.NaN, toCopy)).toBeGreaterThan(90);
 });
 
-test("after a declined press on a lookalike, a kept draft still sends its own element, without a picture", async ({
+test("after a declined press on a lookalike, a kept draft still sends its own element's picture", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await commentOnElement(page);
   await panBy(page, TO_LOOKALIKE, 0);
   // A board's page answers a press once it answers the pointer, which the
@@ -338,14 +412,14 @@ test("after a declined press on a lookalike, a kept draft still sends its own el
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentDrawn(page);
   expect(asked).toBe(1);
 });
 
-test("on a raised canvas, the picture ends inside the panel's round corner", async ({
+test("on a raised canvas, the photograph ends inside the panel's round corner", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "?undrawable");
   await page.getByRole("button", { name: "Expand", exact: true }).click();
   await expect(page.locator('dialog[aria-modal="true"]')).toBeVisible();
   // The first rounded box around the canvas is the raised panel.

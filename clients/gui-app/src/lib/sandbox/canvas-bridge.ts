@@ -107,6 +107,17 @@ export const CANVAS_STYLE_PROPERTIES = [
   "cursor",
 ] as const;
 
+/** How a page draws the picture of an element that a person sends to a bot. */
+export const CANVAS_PICTURE = {
+  /** The page around the element that is in its picture. */
+  margin: 20,
+  scale: 2,
+  /** Anything larger is made smaller before a model sees it. */
+  longestEdge: 2000,
+  /** A PNG of 4 MB, about what a message's picture may weigh. */
+  maxChars: 5.5 * 1024 * 1024,
+} as const;
+
 export function canvasRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
