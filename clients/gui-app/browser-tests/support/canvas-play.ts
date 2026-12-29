@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, type Box } from "./fixtures.ts";
+import { hoverUntilOutlined } from "./selection-outline.ts";
 
 // The `canvas-play` fixture: two boards on one canvas, their pages served by
 // the spec's own page.
@@ -154,6 +155,20 @@ export async function pointOnBoard(
   return { x: x + width / 2, y: y + height / 2 };
 }
 
+/** Picks an element of a board with the mouse, once the board takes a press. */
+export async function pickOnBoard(
+  page: Page,
+  within: Page | Locator,
+  title: string,
+  selector: string,
+): Promise<void> {
+  await hoverUntilOutlined(page, within, () =>
+    boxOnBoard(within, title, selector),
+  );
+  const at = await pointOnBoard(within, title, selector);
+  await page.mouse.click(at.x, at.y);
+}
+
 export function commentsToggle(page: Page) {
   return page.getByRole("button", { name: "Comments" });
 }
@@ -164,6 +179,32 @@ export async function waitForSettle(page: Page): Promise<void> {
     () =>
       document.querySelector<HTMLElement>(".react-flow__pane")?.style
         .transform === "",
+  );
+}
+
+/**
+ * Waits for the viewport transform to stay unchanged across five consecutive
+ * animation frames, so any 200ms glide (including one triggered on a frame
+ * after a resize) has finished before measuring.
+ */
+export async function waitForViewportSteady(page: Page): Promise<void> {
+  await page.locator(".react-flow__viewport").evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let previous = getComputedStyle(element).transform;
+        let steady = 0;
+        const step = (): void => {
+          const current = getComputedStyle(element).transform;
+          steady = current === previous ? steady + 1 : 0;
+          previous = current;
+          if (steady >= 5) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
   );
 }
 

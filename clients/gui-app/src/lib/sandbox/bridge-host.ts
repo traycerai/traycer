@@ -291,6 +291,8 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** Nor a press on what is in it. */
+const KEEP_IN_VIEW_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -737,9 +739,17 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** Brings an element into view only if some of it is out of it. */
-  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
-    await this.canvasRequest("keep-element-in-view", locator);
+  /**
+   * Brings an element into view only if some of it is out of it, and says
+   * whether the page has answered in time.
+   */
+  async keepElementInView(locator: CanvasElementLocator): Promise<boolean> {
+    const result = await this.canvasRequestWithin(
+      "keep-element-in-view",
+      locator,
+      KEEP_IN_VIEW_TIMEOUT_MS,
+    );
+    return result !== null;
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */

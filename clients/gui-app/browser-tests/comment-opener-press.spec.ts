@@ -12,7 +12,11 @@ import {
   recordNotices,
 } from "./support/comment-line.ts";
 import { fixture, pageDrawn } from "./support/fixtures.ts";
-import { edgeApart, hoverUntilOutlined } from "./support/selection-outline.ts";
+import {
+  edgeApart,
+  hoverOutline,
+  hoverUntilOutlined,
+} from "./support/selection-outline.ts";
 
 // A press that starts a comment replaces the task's open draft, so the draft
 // must be asked about, once. The question comes from the opener
@@ -39,6 +43,9 @@ test.use({ viewport: { width: 900, height: 700 }, actionTimeout: 10_000 });
 const FRAME_TITLE = "Comment page";
 const DISCARD_QUESTION = "Discard this comment draft?";
 const WORDS = "unsent words";
+const GO_BACK = "Go back to the element to send this. Your text is kept.";
+const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
 const MAX_TABS = 8;
 
 interface CommentModeProbe {
@@ -245,14 +252,20 @@ async function mouseClick(page: Page, selector: string): Promise<void> {
   await page.mouse.click(centre.x, centre.y);
 }
 
-async function tap(page: Page, selector: string): Promise<void> {
+/**
+ * Resolves once the page takes a pick where it stands. The app tells a page
+ * that Comments is on after its view, which moves what is in it.
+ */
+async function pageTakesPicks(page: Page): Promise<void> {
   await pageDrawn(pageFrame(page));
-  // The app tells a page that Comments is on once it has told it its view,
-  // which moves what is in it.
-  await expect(pageFrame(page).locator(selector)).toHaveCSS(
+  await expect(pageFrame(page).locator("html")).toHaveCSS(
     "cursor",
     "crosshair",
   );
+}
+
+async function tap(page: Page, selector: string): Promise<void> {
+  await pageTakesPicks(page);
   const centre = await centreInPage(page, selector);
   await page.touchscreen.tap(centre.x, centre.y);
 }
@@ -559,6 +572,7 @@ test("pressed with another page on show, the line turns back to the comment's pa
   page,
 }) => {
   await commentThenGoHome(page);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
 
   await draftBox(page).locator(":scope > button").first().click();
 
@@ -647,6 +661,7 @@ test("leaves another page at its top as it comes, once the comment waiting for i
   await draftText(page).fill(WORDS);
   await page.getByRole("button", { name: "Home" }).click();
   await expect(pageFrame(page).locator("#top")).toBeVisible();
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
   // The detail page does not come until it is let.
   const held: (() => void)[] = [];
   let holds = true;
@@ -760,7 +775,7 @@ async function boxNow(page: Page): Promise<Box> {
 
 // A page loading again has no frame for a moment, and is still the page on
 // show: its box may not say otherwise in any frame the browser paints.
-test("takes the box from its element's old place to the new one, and nowhere else, as the page loads again", async ({
+test("takes the box from its element's old place to the new one, and nowhere else, as the page loads again, outlined there", async ({
   page,
 }) => {
   await commentOn(page, "#top");
@@ -775,6 +790,9 @@ test("takes the box from its element's old place to the new one, and nowhere els
   await expect.poll(() => offUnder(page, "#top")).toBeLessThanOrEqual(1);
   const after = await boxNow(page);
   expect(after.y - before.y).toBeGreaterThan(20);
+  await expect
+    .poll(() => boxDelta(page, selectionRing(page), "#top"))
+    .toBeLessThanOrEqual(2);
   const frames = await stop();
   expect(frames.length).toBeGreaterThan(2);
   // In every frame at the old place or the new one, and nowhere else.
@@ -835,6 +853,130 @@ for (const next of [
     await expect(draftText(page)).toHaveText(WORDS);
     expect(answers.asked).toEqual([]);
   });
+
+/** The box's own button that sends what is written. */
+function sendComment(page: Page): Locator {
+  return draftBox(page).getByRole("button", { name: "Comment", exact: true });
+}
+
+/** The pin of the comment saved last. Its number goes by the others there. */
+async function savedPin(page: Page): Promise<Locator> {
+  const saved = await page.waitForFunction(() =>
+    (window as ProbeWindow).__commentModeProbe?.lastThreadId(),
+  );
+  return page.locator(`[data-comment-pin="${await saved.jsonValue()}"]`);
+}
+
+/** How far a pin's spot, its top right, is from the element's top right. */
+async function pinOffElement(
+  page: Page,
+  pin: Locator,
+  selector: string,
+): Promise<number> {
+  const at = await pin.boundingBox();
+  if (at === null) return Number.POSITIVE_INFINITY;
+  const on = await boxInPage(page, selector);
+  return Math.hypot(at.x + at.width - on.x - on.width, at.y - on.y);
+}
+
+// The first comment on an element with no id writes one into its live page, and
+// a page that is not on show has none: the comment waits for the person.
+test("keeps a first comment sent from another page than its element's, which has no id, saying to go back, and saves it there once back", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await openAt(page, "?savesInBackground");
+  await mouseClick(page, "#detail");
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(pageFrame(page).locator("#top")).toBeVisible();
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
+
+  await sendComment(page).click();
+
+  await expect(draftBox(page).getByRole("alert")).toHaveText(GO_BACK);
+  await expect(draftText(page)).toHaveText(WORDS);
+  // No new pick is asked for, so one made now is another comment, asked about.
+  await painted(page);
+  await mousePick(page, "#top");
+  await expect
+    .poll(() => answers.asked)
+    .toEqual([expect.stringContaining(DISCARD_QUESTION)]);
+
+  await draftLabel(page).click();
+  // The page can take the comment once it has the element, outlined again.
+  await expect
+    .poll(() => boxDelta(page, selectionRing(page), "#fresh"))
+    .toBeLessThanOrEqual(2);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await sendComment(page).click();
+
+  await expect(draftBox(page)).toHaveCount(0);
+  const pin = await savedPin(page);
+  await expect
+    .poll(() => pinOffElement(page, pin, "#fresh"))
+    .toBeLessThanOrEqual(2);
+});
+
+// Its element is gone for good, so going anywhere would not help.
+test("asks for a new pick as a first comment is sent to a page that somebody has changed", async ({
+  page,
+}) => {
+  await openAt(page, "?savesInBackground");
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await changePage(page);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(PAGE_CHANGED);
+
+  await sendComment(page).click();
+
+  await expect(draftBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+// An element with no box of its own is shown by what it holds, so that is what
+// the line's press scrolls to.
+test("scrolls back to an element that has no box of its own, the line pressed", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await pageTakesPicks(page);
+  const selector = "section.block >> nth=0";
+  const section = pageFrame(page).locator(selector);
+  // In the room under its text, where a press picks the section itself.
+  const on = await boxInPage(page, selector);
+  const room = { x: on.x + 8, y: on.y + on.height - 6 };
+  await page.mouse.move(room.x, room.y);
+  await expect
+    .poll(() => boxDelta(page, hoverOutline(page), selector))
+    .toBeLessThanOrEqual(2);
+  await page.mouse.click(room.x, room.y);
+  await expect(newComment(page)).toBeVisible();
+  await expect(draftLabel(page)).toContainText("Section");
+  await draftText(page).fill(WORDS);
+  await section.evaluate((element: HTMLElement) => {
+    element.style.display = "contents";
+    element.querySelector("h2")?.style.setProperty("display", "none");
+  });
+  await pageFrame(page)
+    .locator("html")
+    .evaluate(() => {
+      scrollBy(0, 2000);
+    });
+  await expectPointing(draftBox(page), 0);
+
+  await draftLabel(page).click();
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect(section.locator("p")).toBeInViewport();
+});
 
 // Saving writes the element's id into its page, which is no change to say.
 // Traycer cloud shows the written page before it answers.
@@ -918,7 +1060,8 @@ test("keeps a text's box under it through a scroll and a resize, down to the pag
 });
 
 // Nothing says where an element that is not drawn would be, though it is there.
-test("says out of view, with no arrow, while its element is in a closed fold, its box where it was", async ({
+// An outline where it was would be around what has taken its place.
+test("says out of view, with no arrow and no outline, while its element is in a closed fold, its box where it was", async ({
   page,
 }) => {
   await open(page);
@@ -934,10 +1077,14 @@ test("says out of view, with no arrow, while its element is in a closed fold, it
   await draftText(page).fill(WORDS);
   await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
   const before = await draftBox(page).boundingBox();
+  const ringOff = (): Promise<number> =>
+    boxDelta(page, selectionRing(page), "#fold p");
+  await expect.poll(ringOff).toBeLessThanOrEqual(2);
 
   await setOpen(false);
 
   await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  await expect(selectionRing(page)).toHaveCount(0);
   expect(await draftBox(page).boundingBox()).toEqual(before);
   await expect(draftText(page)).toHaveText(WORDS);
 
@@ -945,6 +1092,38 @@ test("says out of view, with no arrow, while its element is in a closed fold, it
 
   await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
   await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
+  await expect.poll(ringOff).toBeLessThanOrEqual(2);
+});
+
+// Its pin has nowhere to stand either, and where it was stands the next
+// paragraph, which the pin would seem to be on.
+test("takes the pin of a saved comment off the page as its fold closes, and puts it back as it opens", async ({
+  page,
+}) => {
+  await open(page);
+  const fold = pageFrame(page).locator("details#fold");
+  const setOpen = (isOpen: boolean): Promise<void> =>
+    fold.evaluate((element, open) => {
+      element.toggleAttribute("open", open);
+    }, isOpen);
+  await setOpen(true);
+  await pressComments(page, true);
+  await mousePick(page, "#fold p");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await sendComment(page).click();
+  await expect(draftBox(page)).toHaveCount(0);
+  const pin = await savedPin(page);
+  const pinOff = (): Promise<number> => pinOffElement(page, pin, "#fold p");
+  await expect.poll(pinOff).toBeLessThanOrEqual(2);
+
+  await setOpen(false);
+
+  await expect(pin).toHaveCount(0);
+
+  await setOpen(true);
+
+  await expect.poll(pinOff).toBeLessThanOrEqual(2);
 });
 
 // The box stays in a tile too narrow for it where its element is, narrowing.

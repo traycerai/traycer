@@ -10,6 +10,7 @@ import {
 } from "@/lib/comments/comment-write-origin";
 import {
   SAVE_COMMENT_FAILED,
+  GO_BACK_TO_ELEMENT,
   SELECT_AGAIN,
 } from "@/lib/comments/pending-comment-text";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
@@ -78,6 +79,7 @@ import type { CommentedSurface } from "./commented-surface";
 import { DraftTarget } from "./draft-target-line";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
 import { useBoxBesideSpot } from "./use-box-beside-spot";
+import { useKeyboardOnReturn } from "./use-keyboard-on-return";
 
 export interface AnchoredDraftTidInsertion {
   readonly boardPath: string;
@@ -342,6 +344,9 @@ export function AnchoredDraftPopover(
   const outside = useEffectEvent((event: PointerEvent) => {
     keptAtPress.current = false;
     if (
+      // The other buttons move the canvas or open a menu, which is no wish to
+      // leave the comment.
+      event.button !== 0 ||
       !(event.target instanceof Node) ||
       floatingRef.current?.contains(event.target) ||
       insideOwnMenu(event.target) ||
@@ -390,6 +395,12 @@ export function AnchoredDraftPopover(
     dismiss: () => close(true),
     focus: () => composer.current?.focus(),
   });
+  useKeyboardOnReturn({
+    boxRef: floatingRef,
+    draft,
+    docked: box.docked,
+    focus: () => composer.current?.focus(),
+  });
   // The composer below is the only copy of what the reader typed, so a
   // transcript row the draft lives in stays mounted while it is open, raised
   // or not: a list that virtualized the row away would take the text with it.
@@ -403,13 +414,11 @@ export function AnchoredDraftPopover(
     window.addEventListener("keydown", keyDown);
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("click", clickOfPress, true);
-    window.addEventListener("auxclick", clickOfPress, true);
     return () => {
       keptAtPress.current = false;
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("click", clickOfPress, true);
-      window.removeEventListener("auxclick", clickOfPress, true);
     };
   }, [hasDraft, focused, signOutQuestionOpen]);
   useBoxBesideSpot({
@@ -522,6 +531,13 @@ export function AnchoredDraftPopover(
     if (saved === null || saved === "page-changed") {
       updateDraft(epicId, target.draftId, { submitting: false });
       if (saved === null) return false;
+      // Its first comment puts an id on the element in its live page, and a
+      // page that is not on show has none.
+      const where = props.surface.locate(target);
+      if (where === "another-page" || where === "not-shown") {
+        setFailure({ draftId: target.draftId, text: GO_BACK_TO_ELEMENT });
+        return true;
+      }
       updateDraft(epicId, target.draftId, { selectAgain: true });
       setFailure({ draftId: target.draftId, text: SELECT_AGAIN });
       return true;

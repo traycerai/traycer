@@ -1,0 +1,78 @@
+import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
+import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
+import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
+
+/**
+ * Gives a comment's box the keyboard again, if it had it before, when the
+ * reader comes back to its tile from another tab, pane or task, has moved the
+ * canvas by dragging it, or has expanded or closed the view.
+ */
+export function useKeyboardOnReturn({
+  boxRef,
+  draft,
+  docked,
+  focus,
+}: {
+  readonly boxRef: RefObject<HTMLElement | null>;
+  readonly draft: AnchoredDraftOwner | null;
+  readonly docked: boolean;
+  readonly focus: () => void;
+}): void {
+  // A phone, where the box is docked, would raise its keyboard unasked.
+  const tileInstanceId = docked ? null : (draft?.tileId ?? null);
+  const inUse = useIsActiveTileOwner(tileInstanceId);
+  const expanded = useArtifactExpanded();
+  const holdsKeyboard = useRef(false);
+  // As of just before the last press or key, which is what leads away: a press
+  // has taken the keyboard along by the time the tile is left, and one in a
+  // page has by the time it is told here.
+  const hadKeyboard = useRef(false);
+  const takeBack = useEffectEvent((): void => {
+    if (inUse && hadKeyboard.current) focus();
+  });
+  const takeBackOnReturn = useEffectEvent((): void => {
+    const tile = document.querySelector(
+      `[data-tile-instance-id="${tileInstanceId}"]`,
+    );
+    // A return by a press into the tile leaves the keyboard where that put it.
+    if (tile?.contains(document.activeElement) !== true) takeBack();
+  });
+  useEffect(() => {
+    if (!inUse) return;
+    takeBackOnReturn();
+    const look = (): void => {
+      holdsKeyboard.current =
+        boxRef.current?.contains(document.activeElement) === true;
+    };
+    const press = (): void => {
+      hadKeyboard.current = holdsKeyboard.current;
+    };
+    const release = (event: PointerEvent): void => {
+      // A press on something that takes no focus is only seen once it is over.
+      look();
+      // The middle and the right button only move the canvas, which takes the
+      // keyboard at any press.
+      if (
+        event.button !== 0 &&
+        document.activeElement?.closest("[data-canvas-surface]")
+      )
+        takeBack();
+    };
+    look();
+    window.addEventListener("focusin", look, true);
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("keydown", press, true);
+    window.addEventListener("pointerup", release, true);
+    return () => {
+      window.removeEventListener("focusin", look, true);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("keydown", press, true);
+      window.removeEventListener("pointerup", release, true);
+    };
+  }, [inUse, boxRef]);
+  // Either way the view puts the keyboard on a button of its own.
+  useEffect(() => {
+    takeBack();
+  }, [expanded]);
+}

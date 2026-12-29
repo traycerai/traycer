@@ -6,10 +6,12 @@ import {
   commentsToggle,
   openCanvas,
   openTwoPanes,
+  pickOnBoard,
   pointOnBoard,
   type ProbeWindow,
   serveBoardsFromPage,
   waitForSettle,
+  waitForViewportSteady,
   walkBothPagesInFullView,
 } from "./support/canvas-play.ts";
 import {
@@ -80,20 +82,6 @@ async function writeWords(page: Page): Promise<void> {
   await expect(field(page)).toBeFocused();
   await page.keyboard.type(WORDS);
   await expect(field(page)).toHaveText(WORDS);
-}
-
-/** Picks an element of a board with the mouse, once the board takes a press. */
-async function pickOnBoard(
-  page: Page,
-  within: Page | Locator,
-  title: string,
-  selector: string,
-): Promise<void> {
-  await hoverUntilOutlined(page, within, () =>
-    boxOnBoard(within, title, selector),
-  );
-  const at = await pointOnBoard(within, title, selector);
-  await page.mouse.click(at.x, at.y);
 }
 
 async function clickName(page: Page, within: Page | Locator): Promise<void> {
@@ -288,6 +276,24 @@ async function offText(page: Page, selector: string): Promise<number> {
   );
 }
 
+/** Waits until there is one outline, and it is on an element of board A. */
+async function expectOutlined(page: Page, selector: string): Promise<void> {
+  await expect
+    .poll(async () => {
+      const outlines = await outline(page).all();
+      if (outlines.length !== 1) return Number.POSITIVE_INFINITY;
+      const on = await boxOf(outlines[0]);
+      const element = await boxOnBoard(page, "A", selector);
+      return Math.max(
+        Math.abs(on.x - element.x),
+        Math.abs(on.y - element.y),
+        Math.abs(on.width - element.width),
+        Math.abs(on.height - element.height),
+      );
+    })
+    .toBeLessThanOrEqual(2);
+}
+
 /** Scrolls board A's page in `within` to `top`, giving it room to if it has none. */
 async function scrollBoardA(
   within: Page | Locator,
@@ -303,6 +309,40 @@ async function scrollBoardA(
         );
       scrollTo(0, to);
     }, top);
+}
+
+/**
+ * Puts board A's name in a list of its own, 80px high with more room than that
+ * before and after the name, and scrolls the list to `top`.
+ */
+async function listName(page: Page, top: number): Promise<void> {
+  await board(page, "A")
+    .locator(NAME)
+    .evaluate((name, to) => {
+      const list = document.createElement("div");
+      list.dataset.list = "";
+      list.style.cssText = "height:80px;overflow:auto";
+      const before = document.createElement("div");
+      before.style.height = "100px";
+      const after = document.createElement("div");
+      after.style.height = "300px";
+      name.replaceWith(list);
+      list.append(before, name, after);
+      list.scrollTop = to;
+    }, top);
+}
+
+/** How far board A's name reaches out of its list, in its page's pixels. */
+function nameOutOfList(page: Page): Promise<number> {
+  return board(page, "A")
+    .locator(NAME)
+    .evaluate((name) => {
+      const list = name.closest("[data-list]");
+      if (list === null) throw new Error("the name is in no list");
+      const { top, bottom } = list.getBoundingClientRect();
+      const on = name.getBoundingClientRect();
+      return Math.max(top - on.top, on.bottom - bottom, 0);
+    });
 }
 
 /** Takes an element out of board A's page, and answers how to put it back. */
@@ -373,15 +413,15 @@ async function countLooks(
 }
 
 /**
- * Moves board A's name, and the token under it. A box that follows has taken an
- * answer its page gave after this.
+ * Moves board A's name, and the token under it, by putting `room` under the
+ * name. What follows has taken an answer its page gave after this.
  */
-async function shiftName(page: Page): Promise<void> {
+async function shiftName(page: Page, room: number): Promise<void> {
   await board(page, "A")
     .locator(NAME)
-    .evaluate((element: HTMLElement) => {
-      element.style.marginBottom = "40px";
-    });
+    .evaluate((element: HTMLElement, pixels) => {
+      element.style.marginBottom = `${pixels}px`;
+    }, room);
 }
 
 test.describe("the box beside what a comment is on", () => {
@@ -536,8 +576,7 @@ test.describe("the box beside what a comment is on", () => {
     }) => {
       await page.setViewportSize({ width, height: 900 });
       await openCanvas(page, "");
-      const name = await pointOnBoard(page, "A", '[data-tid="name"]');
-      await page.mouse.click(name.x, name.y);
+      await pickOnBoard(page, page, "A", NAME);
       await page.getByRole("button", { name: "Comment", exact: true }).click();
       await writeWords(page);
       const tools = page.getByRole("toolbar", { name: "Canvas tools" });
@@ -607,7 +646,7 @@ test.describe("the box beside what a comment is on", () => {
       if (when === "once it becomes so") await loseBox();
       const before = await boxOf(commentBox(page));
 
-      await shiftName(page);
+      await shiftName(page, 40);
 
       // The box follows the text, so its page has answered for it as it is.
       await expect
@@ -809,6 +848,79 @@ test.describe("the box's label", () => {
     await expect(field(page)).toHaveText(`${WORDS} more`);
   });
 
+  for (const view of [
+    { where: "on the canvas", enter: () => Promise.resolve() },
+    {
+      where: "in full view",
+      enter: async (page: Page) => {
+        // The board as wide as a low window, so that the stage can scroll.
+        await page.setViewportSize({ width: 1400, height: 700 });
+        await page.getByRole("button", { name: "Play A fullscreen" }).click();
+        await page.getByRole("button", { name: "Fill width" }).click();
+      },
+    },
+  ])
+    test(`pressed scrolls the list that its element is past, and moves nothing else, ${view.where}`, async ({
+      page,
+    }) => {
+      await commentOnName(page, "");
+      await view.enter(page);
+      await listName(page, 300);
+      expect(await nameOutOfList(page)).toBeGreaterThan(0);
+      await waitForViewportSteady(page);
+      const drawn = await boxOf(page.locator(BOARD_A_FRAME));
+
+      await label(page).click();
+
+      await expect.poll(() => nameOutOfList(page)).toBe(0);
+      await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+      await expect(field(page)).toBeFocused();
+      await waitForViewportSteady(page);
+      expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(drawn);
+    });
+
+  test("pressed brings both the element in its list and the canvas panned away", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await listName(page, 300);
+    await page.mouse.move(700, 600);
+    await pan(page, page, -900, 0);
+
+    await label(page).click();
+
+    await expect.poll(() => nameOutOfList(page)).toBe(0);
+    await expect
+      .poll(async () => (await boxOnBoard(page, "A", NAME)).x)
+      .toBeGreaterThan(0);
+    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    await expect(field(page)).toBeFocused();
+  });
+
+  test("pressed with its element in view in its list moves neither the list nor the canvas", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    // All of the name is in the list, above its middle.
+    await listName(page, 80);
+    const drawn = await boxOf(page.locator(BOARD_A_FRAME));
+
+    await label(page).click();
+
+    // Nothing is to move by itself, so the name is moved: the box follows only
+    // by an answer the page gives after the one the press asked for.
+    await board(page, "A")
+      .locator(NAME)
+      .evaluate((name: HTMLElement) => {
+        name.style.translate = "20px 0";
+      });
+    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    await waitForViewportSteady(page);
+    const list = board(page, "A").locator("[data-list]");
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(80);
+    expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(drawn);
+  });
+
   test("brings the element back from another board's full view", async ({
     page,
   }) => {
@@ -853,8 +965,7 @@ test.describe("the box's label", () => {
   }) => {
     await openTwoPagedCanvas(page);
     // From the select tool, so that the pages menu is there.
-    const name = await pointOnBoard(page, "A", NAME);
-    await page.mouse.click(name.x, name.y);
+    await pickOnBoard(page, page, "A", NAME);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
     await openOnSecondPage(page);
@@ -883,6 +994,52 @@ test.describe("the box's label", () => {
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
     await expect(field(page)).toHaveText(WORDS);
+  });
+
+  // The first comment on an element with no id writes one into its live page,
+  // and a board that is not on show has none: the comment waits for the person.
+  test("keeps a first comment on an element with no id sent from another page of the canvas, saying to go back, and saves it there once back", async ({
+    page,
+  }) => {
+    await openCanvas(page, "?savesInBackground");
+    // From the select tool, so that the pages menu is there.
+    await pickOnBoard(page, page, "A", "#unmarked");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const send = commentBox(page).getByRole("button", {
+      name: "Comment",
+      exact: true,
+    });
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await pages.click();
+    await page.getByRole("button", { name: "New page" }).click();
+    // The closed menu hands the keyboard to its button from a timer. A press
+    // before that could have the button take it back from the box.
+    await expect(pages).toBeFocused();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+
+    await send.click();
+
+    await expect(commentBox(page).getByRole("alert")).toHaveText(
+      "Go back to the element to send this. Your text is kept.",
+    );
+    await expect(field(page)).toHaveText(WORDS);
+
+    await label(page).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await send.click();
+
+    await expect(commentBox(page)).toHaveCount(0);
+    // The pin's spot, its top right, is on the element's.
+    const pin = page.getByRole("button", { name: /^Open comment 3/ });
+    await expect
+      .poll(async () => {
+        const spot = await pin.boundingBox();
+        if (spot === null) return Number.POSITIVE_INFINITY;
+        const on = await boxOnBoard(page, "A", "#unmarked");
+        return Math.hypot(spot.x + spot.width - on.x - on.width, spot.y - on.y);
+      })
+      .toBeLessThanOrEqual(2);
   });
 
   // A canvas page turned under full view moves the frames of the boards it has
@@ -936,38 +1093,47 @@ test.describe("the box's label", () => {
     await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
   });
 
-  test("says it is on another page, with no arrow, on another page of the canvas, and pressed turns back", async ({
-    page,
-  }) => {
-    await openCanvas(page, "");
-    // From the select tool, so that the pages menu is there.
-    const name = await pointOnBoard(page, "A", NAME);
-    await page.mouse.click(name.x, name.y);
-    await page.getByRole("button", { name: "Comment", exact: true }).click();
-    await writeWords(page);
-    const pages = page.getByRole("button", { name: "Pages", exact: true });
-    await pages.click();
-    await page.getByRole("button", { name: "New page" }).click();
-    // The closed menu hands the keyboard to its button from a timer. A press
-    // before that could have the button take it back from the box.
-    await expect(pages).toBeFocused();
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+  // The page's outline goes with it, and comes back with it.
+  for (const element of [
+    { known: "by its id", selector: NAME },
+    { known: "with no id", selector: "#unmarked" },
+  ])
+    test(`says it is on another page of the canvas, and pressed turns back to its element, known ${element.known}, outlined again`, async ({
+      page,
+    }) => {
+      await openCanvas(page, "");
+      // From the select tool, so that the pages menu is there.
+      await pickOnBoard(page, page, "A", element.selector);
+      await page.getByRole("button", { name: "Comment", exact: true }).click();
+      await writeWords(page);
+      await expectOutlined(page, element.selector);
+      const pages = page.getByRole("button", { name: "Pages", exact: true });
+      await pages.click();
+      await page.getByRole("button", { name: "New page" }).click();
+      // The closed menu hands the keyboard to its button from a timer. A press
+      // before that could have the button take it back from the box.
+      await expect(pages).toBeFocused();
+      await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+      await expect(outline(page)).toHaveCount(0);
 
-    const stop = await recordNotices(page);
+      const stop = await recordNotices(page);
 
-    await label(page).click();
+      await label(page).click();
 
-    // By the element: the page is drawn anew, with its name elsewhere in it.
-    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
-    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
-    await expect(field(page)).toBeFocused();
-    // A board still loading does not say that it has lost the element.
-    expect(
-      (await stop()).filter(
-        (says) => says !== "" && says !== "On another page",
-      ),
-    ).toEqual([]);
-  });
+      // By the element: the page is drawn anew, with its name elsewhere in it.
+      await expect
+        .poll(() => offElement(page, element.selector))
+        .toBeLessThanOrEqual(1);
+      await expectOutlined(page, element.selector);
+      expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+      await expect(field(page)).toBeFocused();
+      // A board still loading does not say that it has lost the element.
+      expect(
+        (await stop()).filter(
+          (says) => says !== "" && says !== "On another page",
+        ),
+      ).toEqual([]);
+    });
 
   test("is beside its element where the page has it now, reopened by Edit after a scroll", async ({
     page,
@@ -1010,8 +1176,7 @@ test.describe("the box's label", () => {
     await openCanvas(page, "");
     // From the select tool, so that the pages menu is there.
     // An element with no id, which a page written anew loses track of.
-    const at = await pointOnBoard(page, "A", "#unmarked");
-    await page.mouse.click(at.x, at.y);
+    await pickOnBoard(page, page, "A", "#unmarked");
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
     /** Where the line's text starts in it, and the size the line is. */
@@ -1089,8 +1254,7 @@ test.describe("the box's label", () => {
   }) => {
     await openCanvas(page, "");
     // From the select tool, in an editable canvas, where Space pans.
-    const name = await pointOnBoard(page, "A", NAME);
-    await page.mouse.click(name.x, name.y);
+    await pickOnBoard(page, page, "A", NAME);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
     const place = await boardPlace(page, await underOutline(page));
@@ -1129,14 +1293,14 @@ test.describe("a comment on what can no longer be found", () => {
 
   for (const undrawn of [
     { as: "visibility: hidden", style: { visibility: "hidden" } },
-    { as: "opacity: 0", style: { opacity: "0" } },
+    // Not drawn, and still outlined: a person can pick one in Edit.
+    { as: "opacity: 0", style: { opacity: "0" }, outlined: true },
     // With no box of its own, in a parent that is on show.
     {
       as: "display: contents and visibility: hidden",
       style: { display: "contents", visibility: "hidden" },
     },
     { as: "display: none", style: { display: "none" } },
-    // Collapsed where it is, with a box still.
     { as: "transform: scale(0)", style: { transform: "scale(0)" } },
     {
       as: "display: contents with nothing in it",
@@ -1156,6 +1320,11 @@ test.describe("a comment on what can no longer be found", () => {
         if ("emptied" in change) element.textContent = "";
       }, undrawn);
       await expectKept(page, before, NOT_SHOWN);
+      if ("outlined" in undrawn) {
+        // Moved, so that the outline found on it was measured as it is now.
+        await shiftName(page, 40);
+        await expectOutlined(page, NAME);
+      }
 
       await name.evaluate((element) => {
         element.removeAttribute("style");
@@ -1179,8 +1348,7 @@ test.describe("a comment on what can no longer be found", () => {
       element.replaceChildren(built);
     });
     await commentsToggle(page).click();
-    const at = await pointOnBoard(page, "A", "#unmarked > span");
-    await page.mouse.click(at.x, at.y);
+    await pickOnBoard(page, page, "A", "#unmarked > span");
     await writeWords(page);
     const before = await boxOf(commentBox(page));
 
@@ -1344,8 +1512,7 @@ test.describe("a comment on what can no longer be found", () => {
       });
       await openCanvas(page, "");
       await commentsToggle(page).click();
-      const at = await pointOnBoard(page, "A", "#unmarked");
-      await page.mouse.click(at.x, at.y);
+      await pickOnBoard(page, page, "A", "#unmarked");
       await writeWords(page);
       const before = await boxOf(commentBox(page));
       await page.evaluate(() =>
@@ -1354,8 +1521,7 @@ test.describe("a comment on what can no longer be found", () => {
       await expect(board(page, "A").locator(NAME)).toHaveText("A2");
       await expectKept(page, before, PAGE_CHANGED);
 
-      const again = await pointOnBoard(page, "A", next.selector);
-      await page.mouse.click(again.x, again.y);
+      await pickOnBoard(page, page, "A", next.selector);
 
       await expectFound(page, next.selector);
       await expect(field(page)).toHaveText(WORDS);
@@ -1381,7 +1547,7 @@ test.describe("a comment on what can no longer be found", () => {
     await expect(label(page)).not.toContainText("boards/a.html");
   });
 
-  test("finds an element with an id in a board written anew, and never says it cannot", async ({
+  test("finds an element with an id in a board written anew, outlines it, and never says it cannot", async ({
     page,
   }) => {
     await commentOnName(page, "");
@@ -1393,6 +1559,7 @@ test.describe("a comment on what can no longer be found", () => {
 
     await expect(board(page, "A").locator(NAME)).toHaveText("A2");
     await expectFound(page, NAME);
+    await expectOutlined(page, NAME);
     const frames = await stop();
     expect(frames.length).toBeGreaterThan(2);
     expect(frames.filter((says) => says !== "")).toEqual([]);
@@ -1443,7 +1610,7 @@ test.describe("a comment on what can no longer be found", () => {
     // Each asks again, so each has heard "no answer".
     await expect.poll(asks).toBeGreaterThanOrEqual(waiting + 3);
 
-    await shiftName(page);
+    await shiftName(page, 40);
     await root.evaluate(() => {
       (window as Holding).holding.on = false;
     });
@@ -1484,7 +1651,7 @@ test.describe("a comment on what can no longer be found", () => {
     await view.evaluate((element) => {
       element.style.display = "";
     });
-    await shiftName(page);
+    await shiftName(page, 40);
     await expectFound(page, NAME);
 
     const frames = await stop();
@@ -1942,8 +2109,7 @@ test.describe("the box through a change of layout", () => {
       [BOX, PANE, NODE_B] as const,
     );
     await commentsToggle(page).click();
-    const name = await pointOnBoard(page, "B", '[data-tid="name"]');
-    await page.mouse.click(name.x, name.y);
+    await pickOnBoard(page, page, "B", '[data-tid="name"]');
     await writeWords(page);
     return placeWithin(
       await boxOf(page.locator(NODE_B)),

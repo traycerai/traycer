@@ -1685,6 +1685,179 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       },
     );
 
+    // The canvas lets go of its selection as its task loses the focus.
+    it.each([
+      {
+        commented: "without an id, on a page that is as it was",
+        tid: null,
+        changed: false,
+        selected: "div.a",
+      },
+      {
+        commented: "without an id, on a page changed meanwhile",
+        tid: null,
+        changed: true,
+        selected: null,
+      },
+      {
+        commented: "with its own id",
+        tid: "t-a",
+        changed: false,
+        selected: "div.a",
+      },
+      {
+        commented: "with its own id, on a page changed meanwhile",
+        tid: "t-a",
+        changed: true,
+        selected: "div.a",
+      },
+    ])(
+      "outlines $selected again as the task has the focus again, for an element $commented",
+      async ({ tid, changed, selected }) => {
+        const { first, second } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        for (const provider of [first, second]) provider.setPaneFocused(false);
+        expect(selectedSelector()).toBeNull();
+        if (changed) for (const view of [first, second]) serveChangedPage(view);
+
+        for (const provider of [first, second]) provider.setPaneFocused(true);
+
+        expect(selectedSelector()).toBe(selected);
+      },
+    );
+
+    // Both views are of one canvas, and either could draw the outline. The one
+    // the comment is in makes the selection, so the other leaving keeps it.
+    it("outlines it once, from the view the comment is in, as the task has the focus again", async () => {
+      const { first, second } = await writingOnElement(element("div.a"));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+      const picks = vi.spyOn(
+        useCanvasSelectionStore.getState(),
+        "completePick",
+      );
+
+      for (const provider of [first, second]) provider.setPaneFocused(true);
+
+      expect(picks).toHaveBeenCalledOnce();
+      second.setPaneFocused(false);
+      expect(selectedSelector()).toBe("div.a");
+      first.setPaneFocused(false);
+      expect(selectedSelector()).toBeNull();
+    });
+
+    /** The commented page is loaded again, and says where the element is. */
+    async function showPageAgain(
+      provider: MountedProvider,
+      place: CanvasElementPlace,
+    ): Promise<void> {
+      vi.spyOn(provider.host, "status", "get").mockReturnValue("ready");
+      const measure = vi
+        .spyOn(provider.host, "elementPlace")
+        .mockResolvedValue(place);
+      act(() => {
+        provider.events().onBridge(BOARD, null);
+        provider.events().onBridge(BOARD, provider.host);
+      });
+      await settle();
+      expect(measure).toHaveBeenCalled();
+    }
+
+    // Only a page that draws the element says where its outline goes.
+    it.each([
+      { says: "has it", place: element("div.a").box, outlined: "div.a" },
+      { says: "has no such element", place: "not-there", outlined: null },
+      { says: "draws nothing of it", place: "not-drawn", outlined: null },
+    ] as const)(
+      "outlines $outlined as a page that $says is shown",
+      async ({ place, outlined }) => {
+        const { first } = await writingOnElement({
+          ...element("div.a"),
+          tid: "t-a",
+        });
+        act(() => useCanvasSelectionStore.getState().clear());
+
+        await showPageAgain(first, place);
+
+        expect(selectedSelector()).toBe(outlined);
+      },
+    );
+
+    // As when another comment has been opened, which outlines its element.
+    it("leaves another element's outline as the commented page is shown again", async () => {
+      const { first } = await writingOnElement({
+        ...element("div.a"),
+        tid: "t-a",
+      });
+      const other = { ...element("p.b"), tid: "t-b" };
+      act(() =>
+        useCanvasSelectionStore.getState().select({
+          artifactId: openDraft().artifactId,
+          boardPath: BOARD,
+          page: null,
+          servedSha256: SHA,
+          element: other,
+          textRange: null,
+        }),
+      );
+
+      await showPageAgain(first, element("div.a").box);
+
+      expect(selectedSelector()).toBe("p.b");
+    });
+
+    // The other view of the canvas has no comment of its own to outline.
+    it("outlines nothing as the pane beside the comment's has the focus again", async () => {
+      const { first, second } = await writingOnElement(element("div.a"));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+
+      second.setPaneFocused(true);
+
+      expect(selectedSelector()).toBeNull();
+    });
+
+    // Outlining is a pick of its own, which would drop the reader's.
+    it("leaves a pick the reader is still making, as the commented page is shown again", async () => {
+      const commented = { ...element("div.a"), tid: "t-a" };
+      const { first } = await writingOnElement(commented);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      const measure = vi
+        .spyOn(first.host, "elementPlace")
+        .mockResolvedValue(commented.box);
+      // No outline is on, as after Escape, as the reader picks.
+      act(() => useCanvasSelectionStore.getState().clear());
+      const request = first.pick();
+
+      // The same page, loaded again.
+      act(() => {
+        first.events().onBridge(BOARD, null);
+        first.events().onBridge(BOARD, first.host);
+      });
+      await settle();
+      expect(measure).toHaveBeenCalled();
+      await answer(request, element("p.b"));
+      await settle();
+
+      // The reader gave up the words for what they pressed, and it is that
+      // which is outlined.
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(selectedSelector()).toBe("p.b");
+    });
+
+    it("outlines nothing as the task has the focus again, once the comment is gone", async () => {
+      const { first, second, draftId } = await writingOnElement(
+        element("div.a"),
+      );
+      act(() => useAnchoredDraftStore.getState().clearDraft(EPIC_ID, draftId));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+
+      for (const provider of [first, second]) provider.setPaneFocused(true);
+
+      expect(selectedSelector()).toBeNull();
+    });
+
     // Only an element's own id says it is the same one after such a change.
     it("selects the commented element after Cancel once the page changed, for one with its own id", async () => {
       const { first } = await writingOnElement({

@@ -325,33 +325,37 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
   });
 });
 
-it("stops a declined middle press on the page too, and only that one", async () => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  onTestFinished(() => confirm.mockRestore());
-  const acted = vi.fn();
-  render(
-    <p data-page onAuxClick={acted}>
-      Page words
-    </p>,
-  );
-  storeDraft({});
-  render(popover(() => () => true));
-  typeIntoEditor(composerEditorAt(0), "Needs attention");
-  const middlePress = () =>
-    userEvent.pointer({
-      keys: "[MouseMiddle]",
-      target: screen.getByText("Page words"),
-    });
+// The other buttons move the page or open a menu: neither is a wish to leave.
+it.each([
+  { press: "middle", keys: "[MouseMiddle]" },
+  { press: "right", keys: "[MouseRight]" },
+])(
+  "asks nothing at a $press press on the page, which acts, and leaves the box and its words",
+  async ({ keys }) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const acted = vi.fn();
+    render(
+      <p data-page onAuxClick={acted}>
+        Page words
+      </p>,
+    );
+    storeDraft({});
+    render(popover(() => () => true));
+    const press = () =>
+      userEvent.pointer({ keys, target: screen.getByText("Page words") });
 
-  await middlePress();
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(acted).not.toHaveBeenCalled();
-  expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    // With nothing typed too, where a left press would close the box.
+    await press();
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
+    typeIntoEditor(composerEditorAt(0), "Needs attention");
+    await press();
 
-  confirm.mockReturnValue(true);
-  await middlePress();
-  expect(acted).toHaveBeenCalledOnce();
-});
+    expect(acted).toHaveBeenCalledTimes(2);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+  },
+);
 
 it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);

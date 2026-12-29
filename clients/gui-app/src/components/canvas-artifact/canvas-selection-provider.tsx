@@ -309,12 +309,42 @@ export function CanvasSelectionProvider(
     },
     [epicId, owner, artifactId],
   );
+  /**
+   * Outlines what the comment open here is on. Losing the pane lets go of that,
+   * and so does taking its page off, as with another page of the canvas.
+   */
+  const outlineCommented = useCallback((): void => {
+    const draft = openDraft(useAnchoredDraftStore.getState().byEpicId);
+    if (!paneFocused || draft === null) return;
+    const commented = commentedElement(draft, { artifactId, registry });
+    if (commented === null) return;
+    const store = useCanvasSelectionStore.getState();
+    // What the reader has picked since keeps its outline.
+    if (store.selection !== null || store.pendingPick !== null) return;
+    const generation = store.beginPick(
+      selectionOwner,
+      artifactId,
+      commented.boardPath,
+    );
+    store.completePick(selectionOwner, generation, commented);
+  }, [artifactId, registry, selectionOwner, openDraft, paneFocused]);
   const commentedInPage = useCommentedInPage({
     registry,
+    onShown: outlineCommented,
     selection: useAnchoredDraftStore(
       ({ byEpicId }) => openDraft(byEpicId)?.selection ?? null,
     ),
     readDraft: () => openDraft(useAnchoredDraftStore.getState().byEpicId),
+    // The next page of an html artifact stands in the same frame before this
+    // one is taken off the registry. A board has a frame to itself.
+    hasLeft: (path) => {
+      const filed = filedDocuments.current.get(path);
+      return (
+        artifactType === "html" &&
+        filed !== undefined &&
+        filed.bridge.servedDocumentGeneration() !== filed.generation
+      );
+    },
     // As after a save the page refused: the next element picked takes the
     // words. One being saved, or saved with its answer lost, must not be saved
     // again there.
@@ -944,6 +974,7 @@ export function CanvasSelectionProvider(
         void registry.get(previousPath).bridge?.setTextSelectionTarget(null);
     };
   }, [artifactId, registry]);
+  useEffect(outlineCommented, [outlineCommented]);
   useEffect(() => {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)

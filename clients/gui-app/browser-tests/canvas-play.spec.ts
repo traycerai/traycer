@@ -11,6 +11,7 @@ import {
   type ProbeWindow,
   serveBoardsFromPage,
   waitForSettle,
+  waitForViewportSteady,
   walkBothPagesInFullView,
 } from "./support/canvas-play.ts";
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
@@ -1904,32 +1905,6 @@ async function boxOf(locator: Locator) {
   const box = await locator.boundingBox();
   if (box === null) throw new Error("expected element to be laid out");
   return box;
-}
-
-/**
- * Waits for the viewport transform to stay unchanged across five consecutive
- * animation frames, so any 200ms glide (including one triggered on a frame
- * after a resize) has finished before measuring.
- */
-async function waitForViewportSteady(page: Page): Promise<void> {
-  await page.locator(".react-flow__viewport").evaluate(
-    (element) =>
-      new Promise<void>((resolve) => {
-        let previous = getComputedStyle(element).transform;
-        let steady = 0;
-        const step = (): void => {
-          const current = getComputedStyle(element).transform;
-          steady = current === previous ? steady + 1 : 0;
-          previous = current;
-          if (steady >= 5) {
-            resolve();
-            return;
-          }
-          requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-      }),
-  );
 }
 
 /** How far a board's centre is from the stage's, across. */

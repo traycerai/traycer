@@ -159,8 +159,11 @@ function SavingStarts(): null {
   return null;
 }
 
-/** A canvas view in comment mode, with a comment half written on `picked`. */
-async function writingOnElement(picked: CanvasElement) {
+/** A view in comment mode, with a comment half written on `picked`. */
+async function writingOnElement(
+  artifactType: "canvas" | "html",
+  picked: CanvasElement,
+) {
   let captured: CanvasFrameEvents | null = null;
   const first = page(picked);
   /** The frame has loaded its page again when this moves. */
@@ -192,7 +195,7 @@ async function writingOnElement(picked: CanvasElement) {
             epicId={EPIC_ID}
             artifactId={ARTIFACT_ID}
             artifactTitle="Canvas"
-            artifactType="canvas"
+            artifactType={artifactType}
             hostId="host-1"
             viewTabId="tab-1"
             draftOwner={ARTIFACT_ID}
@@ -231,6 +234,7 @@ async function writingOnElement(picked: CanvasElement) {
 
   return {
     frame,
+    loaded: first,
     pick,
     /** The page as the cloud now stores it, loaded in place of the old one. */
     reportPage: (next: CanvasElement) => {
@@ -288,7 +292,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
   it("is asked about at a pick elsewhere once its reply is lost, and saved once", async () => {
     const { host, saved } = cloudHost();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const view = await writingOnElement(element(1));
+    const view = await writingOnElement("canvas", element(1));
     // The first press writes the id; the page loads again before the answer,
     // and finding the id there loses its answer: no thread yet.
     written = () => {
@@ -325,7 +329,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
 
   it("says nothing once its reply is lost and the written page is shown, and asks that page for the element's id", async () => {
     const { host, saved } = cloudHost();
-    const view = await writingOnElement(element(1));
+    const view = await writingOnElement("canvas", element(1));
     host.fates.push("answered", "dropped-ambiguous");
     pressComment();
     await waitFor(() => expect(saved).toHaveLength(1));
@@ -345,7 +349,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
   // then does the line say so.
   it("says nothing of a page that is told of as it starts being saved, until the save ends", async () => {
     cloudHost();
-    const view = await writingOnElement(element(1));
+    const view = await writingOnElement("canvas", element(1));
     stored.sha256 = "f".repeat(64);
     const said: (string | undefined)[] = [];
     asSavingStarts(() => {
@@ -361,4 +365,32 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     expect(said).not.toContain("page-changed");
     await waitFor(() => expect(box().dataset.subject).toBe("page-changed"));
   });
+});
+
+describe("an answer from a frame that has begun its next document", () => {
+  // One frame shows every page of an html artifact, and can hold the next one
+  // while the last is still on the registry. A board has a frame to itself.
+  it.each([
+    { artifactType: "html", line: "says nothing", subject: undefined },
+    { artifactType: "canvas", line: "says not found", subject: "not-found" },
+  ] as const)(
+    "$line when it is that the commented element is not there ($artifactType)",
+    async ({ artifactType, subject }) => {
+      const view = await writingOnElement(artifactType, element(1));
+      const { elementPlace } = view.loaded;
+      expect(elementPlace).toHaveBeenCalled();
+      expect(box().dataset.subject).toBeUndefined();
+      view.frame.loads += 1;
+      elementPlace.mockClear().mockResolvedValue("not-there");
+
+      // The page is asked again as the window changes size.
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        await Promise.resolve();
+      });
+
+      expect(elementPlace).toHaveBeenCalled();
+      expect(box().dataset.subject).toBe(subject);
+    },
+  );
 });

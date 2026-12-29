@@ -218,7 +218,7 @@ export function useCanvasCommentedSurface({
         whole: inPane(on.at.whole),
       };
     };
-    const bringIntoView = (draft: AnchoredCommentDraft): void => {
+    const moveCanvasTo = (draft: AnchoredCommentDraft): void => {
       const on = onCanvas(draft);
       const stage = stageRef.current;
       if (on === null || stage === null) return;
@@ -269,7 +269,9 @@ export function useCanvasCommentedSurface({
           boardNames.set(selection, board.title || boardPath);
         return boardNames.get(selection) ?? boardPath;
       },
-      bringIntoView,
+      bringIntoView: (draft) => {
+        void inPage.reveal().then(() => moveCanvasTo(draft));
+      },
       takeWheel: (event) => {
         const stage = stageRef.current;
         // The canvas takes it as its own; a board in full view scrolls.

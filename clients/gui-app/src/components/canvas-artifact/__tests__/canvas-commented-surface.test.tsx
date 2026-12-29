@@ -1,18 +1,32 @@
 // Where a canvas says a comment's spot is, from the draft and what the canvas
 // draws now, and where the box goes by it. What needs real layout is in
 // `browser-tests/canvas-comment-box.spec.ts`.
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useBoxBesideSpot } from "@/components/comments/use-box-beside-spot";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
+import type { StackedPin } from "@/lib/comments/stack-comment-pins";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import { useCanvasCommentedSurface } from "../canvas-commented-surface";
 import { canvasDrawnItems, noteFrame } from "../canvas-model";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import { NO_COMMENTED_PAGES, type CommentedInPage } from "../commented-in-page";
-import { textSelection } from "./canvas-edit-test-support";
+import type { CanvasSelection } from "../canvas-selection-store";
+import {
+  NO_COMMENTED_PAGES,
+  useCommentedInPage,
+  type CommentedInPage,
+} from "../commented-in-page";
+import {
+  BOARD_PATH,
+  disposeBridges,
+  realBridge,
+  registryServing,
+  textSelection,
+} from "./canvas-edit-test-support";
 import { BOARD, layout, NOTE } from "./canvas-peer-test-support";
 
 /** The canvas at no pan and no zoom, so a place on it is a place in its pane. */
@@ -22,6 +36,7 @@ const SEEN = {
 };
 
 const revealNothing = () => undefined;
+const revealPoint = vi.fn<(page: string, point: StackedPin) => void>();
 
 interface Drawn {
   readonly snapshot: CanvasLayoutSnapshot;
@@ -34,7 +49,7 @@ function useDrawnItems(snapshot: CanvasLayoutSnapshot) {
 }
 
 function surfaceOver(drawn: Drawn, inPage: CommentedInPage, page: string) {
-  const stageRef = { current: null };
+  const stageRef = { current: document.createElement("div") };
   return renderHook(
     ({ snapshot, nodes }: Drawn) =>
       useCanvasCommentedSurface({
@@ -46,7 +61,7 @@ function surfaceOver(drawn: Drawn, inPage: CommentedInPage, page: string) {
         seen: SEEN,
         fullscreenBoard: null,
         revealBoard: revealNothing,
-        revealPoint: revealNothing,
+        revealPoint,
         inPage,
       }),
     { initialProps: drawn },
@@ -55,6 +70,9 @@ function surfaceOver(drawn: Drawn, inPage: CommentedInPage, page: string) {
 
 afterEach(() => {
   cleanup();
+  disposeBridges();
+  revealPoint.mockClear();
+  vi.useRealTimers();
 });
 
 describe("a comment on an element that has changed shape", () => {
@@ -94,7 +112,7 @@ describe("a comment on an element that has changed shape", () => {
       // The page now has the element at `now`.
       const { result } = surfaceOver(
         { snapshot: layout({}, BOARD), nodes: [] },
-        { placeOf: () => now, subscribe: () => () => undefined },
+        { ...NO_COMMENTED_PAGES, placeOf: () => now },
         "",
       );
 
@@ -265,5 +283,92 @@ describe("the box of a comment whose page of the canvas is not shown", () => {
     rerender(pinOn("turned-away"));
 
     expect(boxRef.current.style.transform).toBe("translate3d(400px, 308px, 0)");
+  });
+});
+
+describe("a comment on an element whose board's page is asked to bring it into view", () => {
+  /** What the page says of the element, asked through `bridge` as the app asks. */
+  function inPageThrough(
+    bridge: SandboxBridgeHost,
+    readDraft: () => AnchoredCommentDraft,
+  ) {
+    const registry = registryServing(bridge, "sha-served");
+    return renderHook(
+      (selection: CanvasSelection | null) =>
+        useCommentedInPage({
+          registry,
+          selection,
+          readDraft,
+          hasLeft: () => false,
+          onShown: () => undefined,
+          onPageChanged: () => undefined,
+        }),
+      { initialProps: readDraft().selection },
+    );
+  }
+
+  it("moves the canvas to where the element last was, half a second on, when the page does not answer", async () => {
+    vi.useFakeTimers();
+    const bridge = realBridge();
+    bridge.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: "n", height: 120 },
+    });
+    const pressed = { x: 0, y: 0, width: 400, height: 20 };
+    vi.spyOn(bridge, "elementPlace").mockResolvedValue({ ...pressed, y: 300 });
+    const selection = textSelection(null, { box: pressed });
+    const draft = pendingDraft({ selection, rect: pressed });
+    const inPage = inPageThrough(bridge, () => draft);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const { result } = surfaceOver(
+      {
+        snapshot: layout({}, { [BOARD_PATH]: BOARD["a.html"] }),
+        nodes: [],
+      },
+      inPage.result.current,
+      "",
+    );
+
+    act(() => result.current.bringIntoView(draft));
+    await act(() => vi.advanceTimersByTimeAsync(499));
+    expect(revealPoint).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    expect(revealPoint).toHaveBeenCalledExactlyOnceWith("", {
+      box: { x: 200, y: 310 },
+      stacked: 0,
+    });
+  });
+
+  it("keeps the place of the element the comment has moved to, when the page answers late for the one before", async () => {
+    const bridge = realBridge();
+    vi.spyOn(bridge, "status", "get").mockReturnValue("ready");
+    const before = { x: 0, y: 100, width: 50, height: 20 };
+    const after = { x: 0, y: 200, width: 50, height: 20 };
+    vi.spyOn(bridge, "elementPlace").mockImplementation((locator) =>
+      Promise.resolve(
+        "tid" in locator && locator.tid === "before" ? before : after,
+      ),
+    );
+    const answer = createDeferred<boolean>();
+    vi.spyOn(bridge, "keepElementInView").mockReturnValue(answer.promise);
+    const first = textSelection(null, { tid: "before" });
+    const second = textSelection(null, { tid: "after" });
+    let draft = pendingDraft({ selection: first });
+    const inPage = inPageThrough(bridge, () => draft);
+    await act(() => Promise.resolve());
+    const revealed = inPage.result.current.reveal();
+
+    draft = pendingDraft({ selection: second });
+    inPage.rerender(second);
+    await act(() => Promise.resolve());
+    expect(inPage.result.current.placeOf(second)).toEqual(after);
+    await act(async () => {
+      answer.resolve(true);
+      await revealed;
+    });
+
+    expect(inPage.result.current.placeOf(second)).toEqual(after);
   });
 });

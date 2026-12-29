@@ -1,0 +1,627 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import {
+  board,
+  pickOnBoard,
+  pointOnBoard,
+  serveBoardsFromPage,
+  type ProbeWindow,
+} from "./support/canvas-play.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+// A comment being written on a canvas, after its reader has been away (another
+// tab, pane or task), has dragged the canvas, or has expanded the view: the box
+// has the keyboard again if it had it before, and only then. Back from another
+// task, what the comment is on is outlined again. Chromium drops the focus of
+// what is hidden and a page's press reaches the app only as a relay, neither of
+// which jsdom does.
+
+// Wide enough for both boards in each half of a split.
+test.use({ viewport: { width: 2200, height: 900 }, actionTimeout: 10_000 });
+
+const WORDS = "words";
+const BOX = '[data-slot="anchored-draft-popover"]';
+
+function field(page: Page): Locator {
+  return page.locator(`${BOX} [contenteditable]`);
+}
+
+/** The pane the comment is written in, with a second view behind its tab. */
+function first(page: Page): Locator {
+  return page.getByTestId("pane-first");
+}
+
+/** The pane beside it, with a view of the same canvas. */
+function beside(page: Page): Locator {
+  return page.getByTestId("pane-beside");
+}
+
+async function pressTab(page: Page, view: string): Promise<void> {
+  await page.getByTestId(`tab-item-${view}`).click();
+}
+
+/** Every question asked: none of these ways of leaving or returning asks one. */
+function questions(page: Page): readonly string[] {
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  });
+  return asked;
+}
+
+/** Opens the split task, with both panes' canvases drawn. */
+async function open(page: Page, query: string): Promise<void> {
+  await serveBoardsFromPage(page, "");
+  await page.goto(`${fixture("canvas-play")}?tabs${query}`);
+  await page.waitForFunction(
+    () => (window as ProbeWindow).__playProbe?.ready === true,
+  );
+  for (const pane of [first(page), beside(page)])
+    await expect(board(pane, "A").locator('[data-tid="name"]')).toHaveText("A");
+}
+
+async function comment(page: Page): Promise<void> {
+  await first(page).getByRole("button", { name: "Comments" }).click();
+  await pickOnBoard(page, first(page), "A", '[data-tid="name"]');
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(WORDS);
+  await expect(field(page)).toHaveText(WORDS);
+}
+
+/** Comments from the select tool, which leaves the canvas's tools there. */
+async function commentBesideTools(page: Page): Promise<void> {
+  await pickOnBoard(page, first(page), "A", '[data-tid="name"]');
+  await first(page)
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(WORDS);
+}
+
+/** A place on a pane's canvas with nothing drawn on it. */
+async function blankOf(
+  pane: Locator,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const box = await boxOf(pane);
+  return { x: box.x + 300, y: box.y + 700 };
+}
+
+/**
+ * Drags the first pane's canvas from `at` with a button that only moves it. The
+ * canvas takes the keyboard at the press, as it does at any.
+ */
+async function dragFrom(
+  page: Page,
+  at: { readonly x: number; readonly y: number },
+  button: "middle" | "right",
+): Promise<void> {
+  const drawn = first(page).locator('iframe[title="A"]');
+  const before = await boxOf(drawn);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down({ button });
+  await page.mouse.move(at.x + 40, at.y - 30, { steps: 5 });
+  await expect(field(page)).not.toBeFocused();
+  await page.mouse.up({ button });
+  await expect
+    .poll(async () => (await boxOf(drawn)).x - before.x)
+    .toBeGreaterThan(20);
+}
+
+/** Drags from blank canvas. */
+async function drag(page: Page, button: "middle" | "right"): Promise<void> {
+  await dragFrom(page, await blankOf(first(page)), button);
+}
+
+/** The first pane's board A, as the canvas draws it. */
+function boardNode(page: Page): Locator {
+  return first(page).locator(
+    '.react-flow__node[data-id="board:boards/a.html"]',
+  );
+}
+
+/** Presses a board's title, which puts the keyboard on the board. */
+async function pressBoardTitle(page: Page): Promise<void> {
+  await boardNode(page).locator("[data-canvas-board-handle]").click();
+  await expect(boardNode(page)).toBeFocused();
+}
+
+async function pressBlankBeside(page: Page): Promise<void> {
+  const at = await blankOf(beside(page));
+  await page.mouse.click(at.x, at.y);
+}
+
+/** Plays board A beside, and answers a press into its page. */
+async function playBeside(page: Page): Promise<() => Promise<void>> {
+  await beside(page).getByRole("button", { name: "Play A on canvas" }).click();
+  // The app's cover is off the board once a frame without it has been painted.
+  await nextFrames(page, 2);
+  return async () => {
+    const at = await pointOnBoard(beside(page), "A", '[data-tid="name"]');
+    await page.mouse.click(at.x, at.y);
+    await expect(beside(page).locator('iframe[title="A"]')).toBeFocused();
+  };
+}
+
+/** Puts the keyboard on the menu button at the canvas's top, as a reader does. */
+async function useZoomMenu(page: Page): Promise<void> {
+  const zoom = first(page).getByRole("button", { name: /, zoom$/ });
+  await zoom.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(zoom).toBeFocused();
+}
+
+async function expand(page: Page): Promise<Locator> {
+  await first(page)
+    .getByRole("button", { name: "Expand", exact: true })
+    .click();
+  const close = page.getByRole("button", { name: "Close", exact: true });
+  await expect(close).toBeVisible();
+  return close;
+}
+
+async function expectKeyboardBack(page: Page): Promise<void> {
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(" more");
+  await expect(field(page)).toHaveText(`${WORDS} more`);
+}
+
+/**
+ * The box is on show, has had its frame to ask, and was not given keys. The
+ * letter typed is no shortcut, and presses no button that has the keyboard.
+ */
+async function expectKeyboardAway(page: Page): Promise<void> {
+  await expect(field(page)).toBeVisible();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+  await expect(field(page)).not.toBeFocused();
+  await page.keyboard.type("q");
+  await expect(field(page)).toHaveText(WORDS);
+}
+
+interface Trip {
+  readonly from: string;
+  /** Leaves the comment's tile, and answers how to come back. */
+  readonly leave: (page: Page) => Promise<() => Promise<void>>;
+}
+
+const otherTab: Trip = {
+  from: "another tab of its pane",
+  leave: async (page) => {
+    await pressTab(page, "play-tile-behind");
+    await expect(field(page)).toBeHidden();
+    return () => pressTab(page, "play-tile");
+  },
+};
+
+const TRIPS: readonly Trip[] = [
+  otherTab,
+  {
+    from: "another task",
+    leave: async (page) => {
+      await page.getByRole("button", { name: "Other task" }).click();
+      await expect(field(page)).toBeHidden();
+      return () => page.getByRole("button", { name: "This task" }).click();
+    },
+  },
+  {
+    from: "a pane beside, pressed and then closed",
+    leave: async (page) => {
+      await pressBlankBeside(page);
+      await expect(field(page)).not.toBeFocused();
+      return () =>
+        beside(page).getByRole("button", { name: "Close group" }).click();
+    },
+  },
+  {
+    from: "another pane, by its tab",
+    leave: async (page) => {
+      await pressTab(page, "play-tile-beside");
+      await expect(field(page)).not.toBeFocused();
+      return () => pressTab(page, "play-tile");
+    },
+  },
+  {
+    from: "another tab, by the keys",
+    leave: async (page) => {
+      await page.keyboard.press("Alt+Digit2");
+      await expect(field(page)).toBeHidden();
+      return () => page.keyboard.press("Alt+Digit1");
+    },
+  },
+  {
+    from: "another task, by the keys",
+    leave: async (page) => {
+      await page.keyboard.press("Alt+Digit3");
+      await expect(field(page)).toBeHidden();
+      return () => page.keyboard.press("Alt+Digit3");
+    },
+  },
+];
+
+test.describe("the keyboard on coming back to a comment", () => {
+  for (const trip of TRIPS)
+    test(`is the box's again, back from ${trip.from}`, async ({ page }) => {
+      const asked = questions(page);
+      await open(page, "");
+      await comment(page);
+
+      const back = await trip.leave(page);
+      await back();
+
+      await expectKeyboardBack(page);
+      expect(asked).toEqual([]);
+    });
+
+  for (const way of [
+    { by: "its tab", back: (page: Page) => pressTab(page, "play-tile") },
+    {
+      by: "closing that pane",
+      back: (page: Page) =>
+        beside(page).getByRole("button", { name: "Close group" }).click(),
+    },
+  ])
+    test(`is the box's again after a press on a page in the other pane, back by ${way.by}`, async ({
+      page,
+    }) => {
+      const asked = questions(page);
+      await open(page, "");
+      const pressPage = await playBeside(page);
+      await comment(page);
+
+      await pressPage();
+      await way.back(page);
+
+      await expectKeyboardBack(page);
+      expect(asked).toEqual([]);
+    });
+
+  for (const put of [
+    { on: "a board's title", put: pressBoardTitle },
+    { on: "a button over the canvas", put: useZoomMenu },
+  ])
+    test(`stays away when it was put on ${put.on} before leaving`, async ({
+      page,
+    }) => {
+      const asked = questions(page);
+      await open(page, "");
+      await comment(page);
+      await put.put(page);
+      await expect(field(page)).not.toBeFocused();
+
+      const back = await otherTab.leave(page);
+      await back();
+
+      await expectKeyboardAway(page);
+      expect(asked).toEqual([]);
+    });
+
+  test("stays away when a press on nothing took it before leaving", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await comment(page);
+    // Beside the buttons over the task, where nothing takes the keyboard.
+    await page.mouse.click(600, 8);
+    await expect(field(page)).not.toBeFocused();
+
+    const back = await otherTab.leave(page);
+    await back();
+
+    await expectKeyboardAway(page);
+  });
+
+  // A page's press is told to the app only after the page has the keyboard, so
+  // what counts is where the keyboard was when that press was made.
+  test("stays away when it was put on a board's title, and a page in the other pane was pressed", async ({
+    page,
+  }) => {
+    await open(page, "");
+    const pressPage = await playBeside(page);
+    await comment(page);
+    await pressBoardTitle(page);
+    await expect(field(page)).not.toBeFocused();
+
+    await pressPage();
+    await pressTab(page, "play-tile");
+
+    await expectKeyboardAway(page);
+  });
+
+  test("is the box's again when it was brought back to the box, and a page in the other pane was pressed", async ({
+    page,
+  }) => {
+    await open(page, "");
+    const pressPage = await playBeside(page);
+    await comment(page);
+    await useZoomMenu(page);
+    await field(page).click();
+    await expect(field(page)).toBeFocused();
+
+    await pressPage();
+    await pressTab(page, "play-tile");
+
+    await expectKeyboardBack(page);
+  });
+
+  for (const press of [
+    {
+      on: "a board's title",
+      press: (page: Page) =>
+        boardNode(page).locator("[data-canvas-board-handle]").click(),
+      has: boardNode,
+    },
+    {
+      on: "a comment's pin",
+      press: (page: Page) =>
+        first(page).getByRole("button", { name: "Open comment 1" }).click(),
+      has: (page: Page) =>
+        first(page).getByRole("button", { name: "Open comment 1" }),
+    },
+  ])
+    test(`stays where a press on ${press.on} that brings the reader back puts it`, async ({
+      page,
+    }) => {
+      const asked = questions(page);
+      await open(page, "");
+      await comment(page);
+      await pressBlankBeside(page);
+      await expect(field(page)).not.toBeFocused();
+
+      await press.press(page);
+
+      await expect(press.has(page)).toBeFocused();
+      await expectKeyboardAway(page);
+      await expect(press.has(page)).toBeFocused();
+      expect(asked).toEqual([]);
+    });
+
+  test("is left alone for a box in a dock, which would raise a phone's keyboard", async ({
+    page,
+  }) => {
+    await open(page, "&dock");
+    await comment(page);
+    await expect(page.locator(`[data-fixture-dock] ${BOX}`)).toBeVisible();
+
+    await pressTab(page, "play-tile-behind");
+    await expect(field(page)).not.toBeFocused();
+    await pressTab(page, "play-tile");
+
+    await expectKeyboardAway(page);
+  });
+});
+
+test.describe("the keyboard through a drag of the canvas", () => {
+  for (const button of ["middle", "right"] as const) {
+    test(`is the box's again after a ${button} drag, and after another`, async ({
+      page,
+    }) => {
+      const asked = questions(page);
+      await open(page, "");
+      await comment(page);
+
+      await drag(page, button);
+
+      await expectKeyboardBack(page);
+      await drag(page, button);
+      await expect(field(page)).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(field(page)).toHaveText(`${WORDS} more!`);
+      expect(asked).toEqual([]);
+    });
+
+    test(`stays on a button it was put on, through a ${button} drag`, async ({
+      page,
+    }) => {
+      await open(page, "");
+      await comment(page);
+      await useZoomMenu(page);
+
+      await drag(page, button);
+
+      await expectKeyboardAway(page);
+    });
+  }
+
+  // The canvas goes with the pointer, so a drag let go over a board's page began
+  // on that page.
+  test("is the box's again after a drag begun and let go over a board's page", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await comment(page);
+    const drawn = await boxOf(first(page).locator('iframe[title="A"]'));
+
+    await dragFrom(
+      page,
+      { x: drawn.x + 30, y: drawn.y + drawn.height - 30 },
+      "middle",
+    );
+
+    await expectKeyboardBack(page);
+  });
+
+  // Outside comment mode a press on the canvas asks about the comment, and only
+  // the left button's is a wish to leave it. Each drag is one that moves the
+  // canvas under its tool.
+  for (const { button, tool } of [
+    { button: "middle", tool: "Hand (H)" },
+    { button: "right", tool: "Select (V)" },
+  ] as const)
+    test(`asks nothing at a ${button} drag with the ${tool} tool, and keeps the box as it was`, async ({
+      page,
+    }) => {
+      const asked = questions(page);
+      await open(page, "");
+      await commentBesideTools(page);
+      await first(page).getByRole("button", { name: tool }).click();
+      await field(page).click();
+
+      await drag(page, button);
+
+      await expectKeyboardBack(page);
+      expect(asked).toEqual([]);
+    });
+
+  // The keyboard is on the canvas already, where the drag leaves it too.
+  test("stays on the canvas where it was put, through a drag", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await comment(page);
+    await pressBoardTitle(page);
+
+    await drag(page, "middle");
+
+    await expectKeyboardAway(page);
+  });
+
+  test("is not given to the box by a right press on a tab, whose menu has it", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await comment(page);
+
+    await page.getByTestId("tab-item-play-tile").click({ button: "right" });
+
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await nextFrames(page, 3);
+    await expect(field(page)).not.toBeFocused();
+    expect(
+      await menu.evaluate((list) => list.contains(document.activeElement)),
+    ).toBe(true);
+  });
+
+  // A middle release pastes what was last selected where the keyboard is, so
+  // the box must not have it back by then. Panning cancels that paste, so the
+  // press is with a drawing tool, which moves nothing.
+  test("has nothing pasted into it by a middle press with a drawing tool", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await commentBesideTools(page);
+    await first(page).getByRole("button", { name: "Rectangle (R)" }).click();
+    await field(page).click();
+    // Selected and then left, so that a paste would show.
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("End");
+
+    const at = await blankOf(first(page));
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down({ button: "middle" });
+    await expect(field(page)).not.toBeFocused();
+    await page.mouse.up({ button: "middle" });
+
+    await expect(field(page)).toBeFocused();
+    await nextFrames(page, 3);
+    await expect(field(page)).toHaveText(WORDS);
+  });
+});
+
+test.describe("the keyboard as the view is expanded and closed", () => {
+  test("is the box's again after each", async ({ page }) => {
+    await open(page, "");
+    await comment(page);
+
+    const close = await expand(page);
+
+    await expectKeyboardBack(page);
+    await close.click();
+    await expect(close).toHaveCount(0);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type("!");
+    await expect(field(page)).toHaveText(`${WORDS} more!`);
+  });
+
+  test("stays away when it was put on a button before", async ({ page }) => {
+    await open(page, "");
+    await comment(page);
+    await useZoomMenu(page);
+
+    const close = await expand(page);
+
+    await expectKeyboardAway(page);
+    await close.click();
+    await expect(close).toHaveCount(0);
+    await expectKeyboardAway(page);
+  });
+});
+
+/**
+ * How far `outline`'s top is from that of an element of the first pane's board
+ * A. Widths say nothing here: each pane's copy of a board has its own, and the
+ * panes share the outline.
+ */
+async function topOff(
+  page: Page,
+  outline: Locator,
+  selector: string,
+): Promise<number> {
+  const on = await boxOf(outline);
+  const frame = await boxOf(first(page).locator('iframe[title="A"]'));
+  const element = await board(first(page), "A")
+    .locator(selector)
+    .evaluate((found) => ({
+      y: found.getBoundingClientRect().y,
+      viewportWidth: innerWidth,
+    }));
+  return Math.abs(
+    on.y - frame.y - (element.y * frame.width) / element.viewportWidth,
+  );
+}
+
+test.describe("what the comment is on", () => {
+  test("is outlined again, back from another task", async ({ page }) => {
+    await open(page, "");
+    await comment(page);
+    const outline = first(page).locator(
+      "[data-canvas-selection-outline].ring-1",
+    );
+    await expect(outline).toHaveCount(1);
+    await page.getByRole("button", { name: "Other task" }).click();
+    await expect(outline).toHaveCount(0);
+
+    await page.getByRole("button", { name: "This task" }).click();
+
+    await expect(outline).toHaveCount(1);
+    await expect(outline).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => (window as ProbeWindow).__playProbe?.draftAnchor() ?? null,
+      ),
+    ).not.toBeNull();
+  });
+
+  test("leaves the outline on another comment's element, back from another task", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await first(page).getByRole("button", { name: "Comments" }).click();
+    await pickOnBoard(page, first(page), "A", '[data-tid="token"]');
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type(WORDS);
+    // A comment on the name, opened meanwhile, has the name outlined.
+    await first(page).getByRole("button", { name: "Open comment 1" }).click();
+    const outline = first(page).locator(
+      "[data-canvas-selection-outline].ring-1",
+    );
+    const offName = (): Promise<number> =>
+      topOff(page, outline, '[data-tid="name"]');
+    await expect.poll(offName).toBeLessThanOrEqual(1);
+    await page.getByRole("button", { name: "Other task" }).click();
+    await expect(outline).toHaveCount(0);
+
+    await page.getByRole("button", { name: "This task" }).click();
+
+    // Drawn again, it has been through the moment it could be moved in; where
+    // it comes to rest is read, as the canvas settles.
+    await expect(outline).toHaveCount(1);
+    await expect.poll(offName).toBeLessThanOrEqual(1);
+  });
+});
