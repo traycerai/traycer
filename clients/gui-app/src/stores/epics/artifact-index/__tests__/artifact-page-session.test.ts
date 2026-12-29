@@ -23,6 +23,7 @@ import { awaitingLandingIndex } from "../use-artifact-index-root-total";
 import { useArtifactPageTree } from "../use-artifact-page-tree";
 import { pageTreeLevels } from "../artifact-page-layout";
 import {
+  artifactIndexFolderKey,
   artifactIndexTreeSelectionLayout,
   layoutArtifactIndexTree,
   TASK_ROOT,
@@ -2609,6 +2610,183 @@ describe("artifact page store", () => {
     far.unmount();
     attachment.close();
   });
+
+  it.each([
+    ["computer", "insert", "artifact"],
+    ["computer", "rename", "artifact"],
+    ["cloud", "insert", "artifact"],
+    ["cloud", "rename", "artifact"],
+    ["cloud", "insert", "folder"],
+  ] as const)(
+    "settles after a %s %s shifts an expanded %s above the viewport",
+    async (hostKind, edit, kind) => {
+      const host = simulatedHost("epoch-1");
+      const session = createArtifactPageSession("epic", undefined);
+      const attachment = session.attach({
+        ...host.source,
+        hostId: hostKind === "cloud" ? POOL_HOST_ID : "computer",
+      });
+      const expanded =
+        kind === "artifact"
+          ? "r010"
+          : artifactIndexFolderKey({ kind: "root" }, "docs");
+      const view = {
+        sort: ROOT_LEVEL.sort,
+        expanded: new Set([expanded]),
+        writes: NO_INDEX_WRITES,
+      };
+      const { result, unmount } = renderHook(() =>
+        useArtifactPageTree(
+          session,
+          view,
+          "expanded-offscreen",
+          () => undefined,
+        ),
+      );
+      const makeFolder = (path: string): EpicIndexLevelRow => ({
+        row: "folder",
+        path,
+        name: path,
+        childCount: 1,
+      });
+      const original: EpicIndexLevelRow[] = Array.from(
+        { length: 600 },
+        (_, i) => {
+          const id = `r${String(i).padStart(3, "0")}`;
+          const row = artifactRow(id, null);
+          return id === expanded ? { ...row, childCount: 1 } : row;
+        },
+      );
+      if (kind === "folder") original.unshift(makeFolder("docs"));
+      const inserted =
+        kind === "folder"
+          ? [makeFolder("before"), ...original]
+          : [
+              ...original.slice(0, 6),
+              artifactRow("r005b", null),
+              ...original.slice(6),
+            ];
+      const r005 = artifactRow("r005", null);
+      const renamed = [
+        ...original.slice(0, 5),
+        ...original.slice(6),
+        {
+          ...r005,
+          artifact: { ...r005.artifact, title: "zz" },
+        },
+      ];
+      const revised = edit === "insert" ? inserted : renamed;
+      const early = { published: 1, edits: 0 };
+      const later = { published: 2, edits: 1 };
+
+      async function finish(
+        call: ReadCall,
+        publication: ArtifactPageRevision,
+        population: readonly EpicIndexLevelRow[],
+      ) {
+        const before = session.store.getState().cache.received;
+        await act(async () => {
+          call.answer(
+            answer(publication, {
+              windows: call.request.windows.map(
+                ({ offset, limit, position, points }) => {
+                  const all =
+                    position.kind === "root"
+                      ? population
+                      : [artifactRow("child", "r010")];
+                  return {
+                    total: all.length,
+                    folderCount: all.filter((row) => row.row === "folder")
+                      .length,
+                    rows: all.slice(offset, offset + limit),
+                    points: (points ?? []).map((point) => {
+                      const rank = all.findIndex((row) =>
+                        row.row === "artifact"
+                          ? point.row === "artifact" &&
+                            row.artifact.id === point.artifactId
+                          : point.row === "folder" && row.path === point.path,
+                      );
+                      return rank < 0 ? null : rank;
+                    }),
+                  };
+                },
+              ),
+            }),
+          );
+          await stateMatching(session, ({ cache }) => cache.received > before);
+        });
+      }
+
+      let answered = 0;
+      async function settle(
+        publication: ArtifactPageRevision,
+        population: readonly EpicIndexLevelRow[],
+      ) {
+        while (answered < host.read.mock.calls.length) {
+          if (answered > 8)
+            throw new Error("The sidebar kept requesting the same position.");
+          answered += 1;
+          await finish(await host.nextRead(), publication, population);
+        }
+      }
+
+      try {
+        const window = (start: number, end: number) =>
+          act(() => {
+            result.current.tree.setWindow({ start, end });
+            return Promise.resolve();
+          });
+        await window(0, 30);
+        await settle(early, original);
+        await window(400, 430);
+        await settle(early, original);
+        const before = host.read.mock.calls.length;
+        act(() => attachment.notice(notice(later, [], false)));
+        const call = await host.nextRead();
+        expect(
+          call.request.windows.flatMap(({ points }) => points ?? []),
+        ).toContainEqual(
+          kind === "artifact"
+            ? { row: "artifact", artifactId: "r010" }
+            : { row: "folder", path: "docs" },
+        );
+        await finish(call, later, revised);
+        answered += 1;
+        expect(host.read).toHaveBeenCalledTimes(before + 1);
+        expect(
+          result.current.tree.layout.levels.has(
+            canonicalIndexLevelKey({
+              ...ROOT_LEVEL,
+              position:
+                kind === "artifact"
+                  ? { kind: "artifact", artifactId: "r010" }
+                  : { kind: "folder", parent: { kind: "root" }, path: "docs" },
+            }),
+          ),
+        ).toBe(true);
+
+        await window(0, 30);
+        await settle(later, revised);
+        expect(host.read).toHaveBeenCalledTimes(before + 2);
+        const artifactRank = edit === "insert" ? 11 : 9;
+        const rank = kind === "folder" ? 1 : artifactRank;
+        expect(result.current.tree.rowAt(rank)).toMatchObject(
+          kind === "artifact"
+            ? {
+                row: { row: "artifact", artifact: { id: "r010" } },
+                expanded: true,
+              }
+            : { row: { row: "folder", path: "docs" }, expanded: true },
+        );
+        expect(result.current.tree.rowAt(rank + 1)).toMatchObject({
+          row: { row: "artifact", artifact: { id: "child" } },
+        });
+      } finally {
+        unmount();
+        attachment.close();
+      }
+    },
+  );
 
   it("draws a moved row only at its new place while the old page is being read again", async () => {
     const host = simulatedHost("epoch-1");

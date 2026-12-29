@@ -116,13 +116,22 @@ function presentedCopies(
       );
     }
     for (const { offset, row } of level.points.values()) {
-      if (offset !== null)
-        remember(row, {
-          level: canonical,
-          offset,
-          revision: level.revision,
-          receivedAt: level.usedAt,
-        });
+      if (offset === null) continue;
+      // Inside a held page the point cannot draw at its own position. Keep
+      // the page's row available to anchor the expanded level until it refreshes.
+      if (
+        level.pages.some(
+          (page) =>
+            page.offset <= offset && offset < page.offset + page.rows.length,
+        )
+      )
+        continue;
+      remember(row, {
+        level: canonical,
+        offset,
+        revision: level.revision,
+        receivedAt: level.usedAt,
+      });
     }
   }
   return latest;
