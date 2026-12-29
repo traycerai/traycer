@@ -28,14 +28,20 @@ function currentFullscreen(
 }
 
 /**
- * The boards in the order their frames came into the document, whatever page
- * is shown and however they are ordered since. A frame that changes places
- * there loads again, which a board's page refuses.
+ * The boards in the order they stand in the document. Those already there keep
+ * their order among themselves, whatever page is shown and however the canvas
+ * orders them since: a frame that changes places there loads again, which a
+ * board's page refuses. While no board has a frame, they stand in reading
+ * order, which is the order Tab goes through them.
  */
-function useFrameOrder(boards: readonly string[]): readonly string[] {
+function useFrameOrder(
+  boards: readonly string[],
+  liveBoards: ReadonlySet<string>,
+): readonly string[] {
   const [frames, setFrames] = useState({ boards, order: boards });
   if (frames.boards === boards) return frames.order;
-  const order = frames.order.filter((path) => boards.includes(path));
+  const settled = liveBoards.size === 0 ? boards : frames.order;
+  const order = settled.filter((path) => boards.includes(path));
   // A new frame goes before the board that follows it in reading order, which
   // moves none that is there. From the last, so that one has its place.
   for (let index = boards.length - 1; index >= 0; index -= 1) {
@@ -173,7 +179,7 @@ export function useCanvasPresentation({
       (path) => onPage.has(path) || liveBoards.has(path),
     );
   }, [items.boards, liveBoards, snapshot]);
-  const frameOrder = useFrameOrder(framedBoards);
+  const frameOrder = useFrameOrder(framedBoards, liveBoards);
   const renderedBoards = useMemo(
     () => frameOrder.map((path) => [path, snapshot.boards[path]] as const),
     [frameOrder, snapshot.boards],

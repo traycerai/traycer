@@ -1418,8 +1418,9 @@ function CanvasEditorSurface({
       const x = frame.x + frame.w / 2;
       const y = frame.y + frame.h / 2;
       const zoom = Math.min(1, current.zoom);
-      // A move on the current page glides so the eye can follow it; a page
-      // switch remounts the boards, so there is nothing to animate through.
+      // A move on the current page glides so the eye can follow it. Between
+      // pages it jumps: another page's boards are shown, so a glide would have
+      // nothing to follow.
       if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
       else void flow?.setCenter(x, y, { zoom });
     },

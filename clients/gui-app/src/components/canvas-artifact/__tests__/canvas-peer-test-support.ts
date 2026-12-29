@@ -245,9 +245,30 @@ export function layout(
 export const NOTE = { n: { type: "sticky" as const, x: 0, y: 0, text: "old" } };
 export const BOARD = { "a.html": { x: 0, y: 0, w: 100, h: 100, pos: "V" } };
 
-export function openOn(peer: FakePeer): RecordsCanvasLayoutStore {
-  const store = new RecordsCanvasLayoutStore("task", "canvas");
+/** A store's ids, and the canvas its peer sends it first. */
+export interface CanvasOpening {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly first: CanvasLayoutSnapshot;
+  readonly position: number;
+}
+
+export const NOTE_AND_BOARD: CanvasOpening = {
+  epicId: "task",
+  artifactId: "canvas",
+  first: layout(NOTE, BOARD),
+  position: 10,
+};
+
+export function openOn(
+  peer: FakePeer,
+  opening: CanvasOpening,
+): RecordsCanvasLayoutStore {
+  const store = new RecordsCanvasLayoutStore(
+    opening.epicId,
+    opening.artifactId,
+  );
   store.setPeer(peer);
-  peer.last.snapshot(layout(NOTE, BOARD), 10, 0);
+  peer.last.snapshot(opening.first, opening.position, 0);
   return store;
 }

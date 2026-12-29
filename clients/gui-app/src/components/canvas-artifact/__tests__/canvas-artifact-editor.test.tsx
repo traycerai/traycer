@@ -272,8 +272,9 @@ interface Mounted {
 
 function editorElement(
   store: FixtureCanvasStore,
-  sourceForBoard: Mounted["sourceForBoard"],
+  sourceForBoard: (path: string) => SandboxSource | null,
   frameEvents: CanvasFrameEvents | null,
+  liveSlotBudget: number,
 ): ReactNode {
   return (
     <CanvasArtifactEditor
@@ -283,7 +284,7 @@ function editorElement(
       sourceForBoard={sourceForBoard}
       boardFiles={null}
       frameEvents={frameEvents}
-      liveSlotBudget={0}
+      liveSlotBudget={liveSlotBudget}
       boardByteLengths={null}
     />
   );
@@ -299,7 +300,7 @@ function mountEditorWrapped(
   );
   render(
     <TooltipProvider>
-      {wrap(editorElement(store, sourceForBoard, frameEvents))}
+      {wrap(editorElement(store, sourceForBoard, frameEvents, 0))}
     </TooltipProvider>,
   );
   return { store, sourceForBoard };
@@ -585,16 +586,7 @@ describe("CanvasArtifactEditor boards of another page, still loaded", () => {
   it("keeps a note above the shown page's board", () => {
     render(
       <TooltipProvider>
-        <CanvasArtifactEditor
-          artifactId={ARTIFACT_ID}
-          store={storeFromFixture(threeThenOne)}
-          user={{ name: "Ada", color: "#112233" }}
-          sourceForBoard={() => null}
-          boardFiles={null}
-          frameEvents={null}
-          liveSlotBudget={8}
-          boardByteLengths={null}
-        />
+        {editorElement(storeFromFixture(threeThenOne), () => null, null, 8)}
       </TooltipProvider>,
     );
     fireEvent.click(
@@ -1583,13 +1575,13 @@ describe("CanvasArtifactEditor late resize commits", () => {
     );
     const { rerender } = render(
       <TooltipProvider>
-        {editorElement(first, sourceForBoard, null)}
+        {editorElement(first, sourceForBoard, null, 0)}
       </TooltipProvider>,
     );
     const gestureStart = resizeEndAtGestureStart(`board:${HOME}`);
     rerender(
       <TooltipProvider>
-        {editorElement(second, sourceForBoard, null)}
+        {editorElement(second, sourceForBoard, null, 0)}
       </TooltipProvider>,
     );
 
@@ -1637,6 +1629,7 @@ describe("CanvasArtifactEditor clicking a board", () => {
           store,
           sourceForBoard,
           canvasFrameEvents({ onBoardSelect }),
+          0,
         )}
       </TooltipProvider>
     );
@@ -2049,6 +2042,7 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
           store,
           vi.fn<(path: string) => SandboxSource | null>(() => null),
           null,
+          0,
         )}
       </TooltipProvider>,
     );

@@ -38,8 +38,10 @@ import type {
   CanvasNote,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
-import { FakePeer } from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
-import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
+import {
+  FakePeer,
+  openOn,
+} from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -442,17 +444,15 @@ const teammate =
 let teammateLayout = canvasLayout;
 let teammatePosition = 1;
 
-function openOnPeer(peer: FakePeer): RecordsCanvasLayoutStore {
-  const store = new RecordsCanvasLayoutStore("canvas-proof", ARTIFACT_ID);
-  store.setPeer(peer);
-  peer.last.snapshot(canvasLayout, 1, 0);
-  return store;
-}
-
 const canvasStore =
   teammate === null
     ? openProofCanvas(ARTIFACT_ID, canvasLayout)
-    : openOnPeer(teammate);
+    : openOn(teammate, {
+        epicId: "canvas-proof",
+        artifactId: ARTIFACT_ID,
+        first: canvasLayout,
+        position: teammatePosition,
+      });
 
 useAuthStore
   .getState()
