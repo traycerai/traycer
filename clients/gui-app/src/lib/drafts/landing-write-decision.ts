@@ -17,6 +17,7 @@ import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 type LandingDocument = Extract<DraftDocument, { kind: "landing" }>;
 type LiveCheck = {
   phase: "install";
+  deletedView?: boolean;
   local: LandingDraftTab;
   incoming?: LandingDocument;
 };
@@ -208,7 +209,12 @@ export function decideLandingWrite(
     if (facts.submitting) return { kind: "hold" };
     return { kind: facts.local.keepSubmittedContent ? "separate" : "none" };
   }
-  const { local } = facts;
+  // A witnessed deletion resolves just this view attempt. The final
+  // editor flush may still have left a real edit or a protected Send.
+  const local =
+    facts.phase === "install" && facts.deletedView
+      ? { ...facts.local, mirrorOutstanding: undefined }
+      : facts.local;
   if (local.generation <= local.syncedGeneration && !local.mirrorOutstanding)
     return { kind: "none" };
   if (facts.phase === "install") return onDivergence(local, facts.incoming);

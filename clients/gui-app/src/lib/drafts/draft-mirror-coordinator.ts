@@ -10,7 +10,11 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
-import { landingSaveFor, landingSaveDigest } from "./landing-save-evidence";
+import {
+  deletedLandingView,
+  landingSaveFor,
+  landingSaveDigest,
+} from "./landing-save-evidence";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { cloudDraftChanges } from "./cloud-draft-changes";
@@ -2571,7 +2575,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
               row.adoption.hostId === hostId,
           ),
       landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
-      separateLandingEdit: () => {
+      separateLandingEdit: (deleted) => {
         draftRuntimeRegistry.flush(draft.id);
         const live = useLandingDraftStore
           .getState()
@@ -2584,8 +2588,12 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         )
           return null;
         if (
-          decideLandingWrite({ phase: "install", local: live }).kind ===
-            "take" &&
+          decideLandingWrite({
+            phase: "install",
+            local: live,
+            deletedView:
+              deleted !== null && deletedLandingView(live, hostId, deleted),
+          }).kind === "take" &&
           !draftHasWorkInFlight(live)
         )
           return {

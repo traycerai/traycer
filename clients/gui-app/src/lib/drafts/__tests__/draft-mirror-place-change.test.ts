@@ -97,6 +97,7 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   adoptLandingDraft,
+  keepUnsentLandingContent,
   applyLandingHostDocument,
   landingDraftOpenHere,
   applyLandingDraftDesktopProjection,
@@ -895,6 +896,129 @@ describe("two devices editing one Start draft", () => {
       ]).toEqual([[], [], []]);
       const remote = route === "cloud" ? cloud.document(id) : computer.rows[0];
       expect(remote?.revision).toBe(answer === "late" ? 1 : undefined);
+    },
+  );
+
+  function protectSubmission() {
+    const runtime = draftRuntimeRegistry.getOrHydrate(id);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: id,
+        activeItemId: null,
+        focusedRefKey: null,
+        layoutRevision: "1",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
+    expect(row(id)?.keepSubmittedContent).toBe(true);
+  }
+
+  async function loseClose(route: string, edit: string) {
+    negotiate(route === "rc1" ? 0 : 1);
+    bindLandingAdoptionHost(COMPUTER);
+    const initial = startDraft(id, 1, "before", 10);
+    if (route === "cloud") cloud.put(initial);
+    else computer.rows = [initial];
+    const open = () => (route === "cloud" ? openInCloud() : openOnComputer());
+    const session = await open();
+    const state = useLandingDraftStore.getState;
+    state().openDraft(id);
+    if (edit === "refused Send") protectSubmission();
+    if (edit === "author then undo") {
+      state().setDraftContent(id, typed("changed"), null);
+      state().setDraftContent(id, typed("before"), null);
+    }
+    computer.loseNextUpsertReply = true;
+    cloud.handlers.save = (request) => {
+      cloud.handlers.save = cloud.serve.save;
+      cloud.serve.save(request);
+      throw new Error("lost reply");
+    };
+    state().closeDraft(id);
+    await session.flush([id]);
+    expect(
+      route === "cloud" ? cloud.document(id) : computer.rows[0],
+    ).toMatchObject({
+      draftId: id,
+      revision: 2,
+      portable: { closed: true, content: typed("before") },
+    });
+    expect(row(id)?.mirrorOutstanding?.revision).toBe(2);
+    if (route === "cloud") cloud.remove(id);
+    else {
+      computer.rows = [];
+      computer.tombstones.set(id, 3);
+    }
+    return { session, open };
+  }
+
+  const lostCloseOrders = ["rc1", "checked", "cloud"].flatMap((route) =>
+    ["retry", "listing", "restart"].flatMap((order) =>
+      (order === "listing"
+        ? ["close only"]
+        : [
+            "close only",
+            "typed later",
+            "retyped later",
+            "author then undo",
+            "refused Send",
+            "legacy",
+          ]
+      ).map((edit) => ({ route, order, edit })),
+    ),
+  );
+  it.each(lostCloseOrders)(
+    "handles a peer deletion after a lost close reply on $route ($order, $edit)",
+    async ({ route, order, edit }) => {
+      const { session, open } = await loseClose(route, edit);
+      const state = useLandingDraftStore.getState;
+      if (edit === "typed later" || edit === "retyped later")
+        state().setDraftContent(id, typed("later"), null);
+      if (edit === "retyped later")
+        state().setDraftContent(id, typed("before"), null);
+      if (edit === "legacy") {
+        forgetLandingSave(id, COMPUTER);
+        const proof = row(id)?.mirrorOutstanding;
+        if (!proof) throw new Error("missing attempt");
+        const legacy = { ...proof };
+        Reflect.deleteProperty(legacy, "viewOnly");
+        useLandingDraftStore.setState({
+          drafts: state().drafts.map((d) => ({
+            ...d,
+            mirrorOutstanding: legacy,
+          })),
+        });
+      }
+      if (order === "listing") {
+        const listed = session.refresh();
+        await vi.advanceTimersByTimeAsync(100);
+        await listed;
+      }
+      if (order === "restart") {
+        releaseDraftMirrorSession(COMPUTER);
+        forgetLandingSave(id, COMPUTER);
+        await useLandingDraftStore.persist.rehydrate();
+        expect(row(id)?.mirrorOutstanding?.revision).toBe(2);
+        await open();
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      const attempts =
+        route === "cloud"
+          ? cloud.saves.map((r) => r.draft)
+          : computer.upsertAttempts;
+      expect(attempts.filter((w) => w.draftId === id)).toHaveLength(1);
+      if (edit === "close only") {
+        expect(state().drafts).toEqual([]);
+        expect(attempts).toHaveLength(1);
+        return;
+      }
+      const words = typed(edit === "typed later" ? "later" : "before");
+      expect(state().drafts).toMatchObject([{ content: words, closed: true }]);
+      expect(state().drafts[0].id).not.toBe(id);
     },
   );
 

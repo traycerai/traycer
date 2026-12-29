@@ -105,10 +105,9 @@ export interface DraftDirtyWrite {
   readonly landingRow?: LandingDraftTab;
   readonly readLanding?: () => LandingDraftTab | undefined;
   /** Re-key this open landing editor only while it still belongs to this mirror. */
-  readonly separateLandingEdit?: () =>
-    | string
-    | { dropMissingMirror: () => void }
-    | null;
+  readonly separateLandingEdit?: (
+    deleted: { storeId: string; revision: number } | null,
+  ) => string | { dropMissingMirror: () => void } | null;
   /** Send already chose the last version it can retire. Resume only on refusal. */
   readonly landingSubmitting?: () => boolean;
   readonly composerGeneration?: () => number | null;
@@ -2408,7 +2407,12 @@ export class DraftMirrorSession {
       this.scheduleRetry(draftId);
       return;
     }
-    const copy = entry.separateLandingEdit?.();
+    const deleted = this.held.get(draftId);
+    const copy = entry.separateLandingEdit?.(
+      deleted?.kind === "tombstone" && this.listedStoreId
+        ? { storeId: this.listedStoreId, revision: deleted.revision }
+        : null,
+    );
     if (!copy) {
       if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
       return;
@@ -2503,13 +2507,23 @@ export class DraftMirrorSession {
       void this.refresh();
       return null;
     }
+    const incoming = listed.drafts.find((row) => row.draftId === draftId);
+    const deleted = listed.tombstones.find((row) => row.draftId === draftId);
+    // A targeted read after a lost reply bypasses the normal listing sweep.
+    // Absence alone says nothing about a possible deletion.
+    if (!incoming && deleted && deleted.revision > this.revisionOfHeld(draftId))
+      this.held.set(draftId, {
+        kind: "tombstone",
+        revision: deleted.revision,
+        storeSeq: listed.snapshotSeq,
+      });
     const local = entry.readLanding?.();
     if (!local) return null;
     return {
       ...facts,
       phase: "reply",
       local,
-      incoming: listed.drafts.find((row) => row.draftId === draftId),
+      incoming,
     };
   }
 

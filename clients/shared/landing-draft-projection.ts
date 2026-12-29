@@ -1,6 +1,8 @@
 import type { DisplacedDraftRecovery } from "./landing-send-operations";
 
 export type LandingMirrorSave = {
+  /** Present only on a write known to carry no authored change. */
+  readonly viewOnly?: true;
   readonly storeId: string;
   readonly revision: number;
   readonly scope: string;
@@ -34,6 +36,9 @@ function mirrorSave(value: unknown): LandingMirrorSave | null {
   const outstandingDigest =
     "outstandingDigest" in value ? value.outstandingDigest : null;
   return {
+    ...("viewOnly" in value && value.viewOnly === true
+      ? { viewOnly: true as const }
+      : {}),
     revision,
     storeId,
     scope,

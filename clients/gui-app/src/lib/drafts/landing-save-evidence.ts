@@ -7,6 +7,7 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import {
+  draftHasWorkInFlight,
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -100,7 +101,7 @@ export function rememberLandingSave(
     return;
   const draftId = row.draftId;
   const revision = generation === null ? row.revision : row.revision + 1;
-  const proof: LandingMirrorSave = {
+  const attempt: LandingMirrorSave = {
     storeId,
     revision,
     scope: landingSaveScope(draftId, hostId, owner, { storeId, revision }),
@@ -110,6 +111,9 @@ export function rememberLandingSave(
       ? installedView(row)
       : { outstandingDigest: landingSaveDigest(row) }),
   };
+  const proof = attemptedView(local, hostId, attempt)
+    ? { ...attempt, viewOnly: true as const }
+    : attempt;
   saves.set(draftId, {
     hostId,
     lifetime,
@@ -169,6 +173,47 @@ export function installedLandingBase(row: LandingDraftTab, hostId: string) {
   if (!lifetime) return;
   const base = scoped(row, row.mirrorBase, hostId, lifetime.owner);
   return base?.storeId && !base.outstandingDigest ? base : undefined;
+}
+
+// Only record intent at dispatch: returning to the base words does not
+// make an edit a tab gesture, even if the reply is never received.
+function attemptedView(
+  local: LandingDraftTab | undefined,
+  hostId: string,
+  proof: LandingMirrorSave,
+) {
+  if (!local || !proof.outstandingDigest) return false;
+  const base = installedLandingBase(local, hostId);
+  return (
+    base &&
+    base.storeId === proof.storeId &&
+    base.revision + 1 === proof.revision &&
+    base.digest === proof.digest &&
+    !local.keepSubmittedContent &&
+    !local.mirrorOutstanding &&
+    (local.localContentGeneration ?? 0) <= local.syncedGeneration &&
+    !draftHasWorkInFlight(local)
+  );
+}
+
+export function deletedLandingView(
+  local: LandingDraftTab,
+  hostId: string,
+  deleted: { storeId: string; revision: number },
+) {
+  const base = installedLandingBase(local, hostId);
+  const pending = restoredLandingSave(local, hostId)?.proof;
+  return (
+    !!base &&
+    !!pending?.viewOnly &&
+    !!pending.outstandingDigest &&
+    pending.editToken === editToken(local) &&
+    pending.storeId === deleted.storeId &&
+    base.storeId === deleted.storeId &&
+    pending.revision === base.revision + 1 &&
+    pending.revision < deleted.revision &&
+    pending.digest === base.digest
+  );
 }
 
 export function restoredLandingSave(
