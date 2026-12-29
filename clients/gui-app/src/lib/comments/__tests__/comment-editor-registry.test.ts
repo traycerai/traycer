@@ -807,6 +807,19 @@ describe("requestAttachedCommentReveal", () => {
     ).not.toHaveBeenCalled();
   });
 
+  it("ends when the phone's second side it is shown on is closed while the element is awaited", () => {
+    const { setMobileSecondaryTile } = useEpicCanvasStore.getState();
+    setMobileSecondaryTile(VIEW, { instanceId: "B", transient: false });
+    requestAttachedCommentReveal({ ...PLACE, tileInstanceId: "B" }, ON_ELEMENT);
+    attachedSurface("B", true, "shown").unregister();
+    const awaitedInB = () => awaitedAttachedComment(ARTIFACT_PLACE, "B");
+    expect(awaitedInB()?.place).toEqual(ON_ELEMENT);
+
+    setMobileSecondaryTile(VIEW, null);
+
+    expect(awaitedInB()).toBeNull();
+  });
+
   function personPicksOnACanvas(): void {
     const owner = Symbol("press");
     const { beginPick, completePick } = useCanvasSelectionStore.getState();
