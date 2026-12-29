@@ -1411,7 +1411,10 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     const bubble = await boxOf(subject.bubble);
     expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
     await page.mouse.move(bubble.left + 30, scroller.top + 2);
-    await expect(subject.actions).toHaveCSS("opacity", "0");
+    await expect(subject.bubble).toHaveAttribute("data-courier-pointed", "");
+    await expect(subject.line).not.toHaveAttribute("data-courier-pointed");
+    await nextFrames(page, 10);
+    await expect(subject.line).toHaveCSS("opacity", "0");
     const line = await boxOf(subject.line);
     expect(line.bottom).toBeLessThanOrEqual(bubble.bottom - 6);
     expect(line.bottom).toBeLessThanOrEqual(bubble.bottom);
@@ -1420,7 +1423,6 @@ test.describe("a tall message's strip, desktop 1280x380", () => {
     expect(
       Math.abs(visibleBubble.bottom - scroller.top - 60),
     ).toBeLessThanOrEqual(1);
-    await page.mouse.move(visibleBubble.left + 30, scroller.top + 30);
     await expectActionsShown(subject.actions);
     const visibleLine = await boxOf(subject.line);
     expect(visibleLine.bottom).toBeLessThanOrEqual(visibleBubble.bottom - 6);

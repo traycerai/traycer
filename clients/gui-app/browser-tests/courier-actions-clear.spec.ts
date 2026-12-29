@@ -25,29 +25,41 @@ async function openRoom(page: Page, height: number): Promise<void> {
   await nextFrames(page, 2);
 }
 
+async function resetList(page: Page, top: number): Promise<void> {
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+  await page.mouse.move(1, 1);
+  await page.locator(SCROLLER).evaluate((element, scrollTop) => {
+    element.scrollTop = scrollTop;
+  }, top);
+  await nextFrames(page, 2);
+}
+
 async function openEye(
   page: Page,
-  height: number,
-  listTop: number,
-  find: boolean,
+  options: {
+    readonly height: number;
+    readonly listTop: number;
+    readonly find: boolean;
+    readonly minimapSide: "left" | "right";
+  },
 ): Promise<Locator> {
-  await page.setViewportSize({ width: 1440, height });
+  await page.setViewportSize({ width: 1440, height: options.height });
   await page.goto(
     `${fixture("courier-old-chat-eye")}?history=new&find=1&uneven=120&w=760`,
   );
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
-  await page.evaluate(
-    (input) => {
-      window.__eyeProbe?.setMinimapSide("left");
-      if (input.find) window.__eyeProbe?.openFind();
-      const scroller = document.querySelector<HTMLElement>(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      if (scroller === null) throw new Error("chat scroller is missing");
-      scroller.scrollTop = input.listTop;
-    },
-    { listTop, find },
-  );
+  await page.evaluate((input) => {
+    window.__eyeProbe?.setMinimapSide(input.minimapSide);
+    if (input.find) window.__eyeProbe?.openFind();
+    const scroller = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (scroller === null) throw new Error("chat scroller is missing");
+    scroller.scrollTop = input.listTop;
+  }, options);
   await nextFrames(page, 4);
   const question = page
     .locator("[data-row-key]")
@@ -69,7 +81,9 @@ async function hoverAndCheckCovered(
     bubbleBox.left + 60,
     (bubbleBox.top + bubbleBox.bottom) / 2,
   );
-  await nextFrames(page, 2);
+  await expect(bubble).toHaveAttribute("data-courier-pointed", "");
+  await expect(line).not.toHaveAttribute("data-courier-pointed");
+  await nextFrames(page, 10);
   const dotsBox = await boxOf(dots);
   const point = {
     x: dotsBox.left + (dotsBox.right - dotsBox.left) / 2,
@@ -86,7 +100,11 @@ async function hoverAndCheckCovered(
   return { point, opacity };
 }
 
-async function scrollAndOpenActions(page: Page, group: Locator): Promise<void> {
+async function scrollAndOpenActions(
+  page: Page,
+  group: Locator,
+  delta: number,
+): Promise<void> {
   const bubble = group.locator("[data-courier-bubble-box]");
   const dots = group.getByRole("button", { name: "Message actions" });
   const bubbleBox = await boxOf(bubble);
@@ -97,10 +115,22 @@ async function scrollAndOpenActions(page: Page, group: Locator): Promise<void> {
   const before = await page
     .locator(SCROLLER)
     .evaluate((element) => element.scrollTop);
-  await page.mouse.wheel(0, 40);
-  await expect
-    .poll(() => page.locator(SCROLLER).evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(before);
+  await page.mouse.wheel(0, delta);
+  const scroller = page.locator(SCROLLER);
+  if (delta > 0) {
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(before);
+  } else {
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeLessThan(before);
+  }
+  const movedBubble = await boxOf(bubble);
+  await page.mouse.move(
+    movedBubble.left + 60,
+    (movedBubble.top + movedBubble.bottom) / 2,
+  );
   const line = group.locator(LINE);
   await expect(line).toHaveCSS("opacity", "1");
   const dotsBox = await boxOf(dots);
@@ -120,12 +150,44 @@ async function scrollAndOpenActions(page: Page, group: Locator): Promise<void> {
   await expect(page.getByRole("menu")).toBeVisible();
 }
 
+async function blockNearListTop(scroller: Locator): Promise<string> {
+  const blockId = await scroller.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const targetTop = bounds.top + 150;
+    const rows = Array.from(
+      element.querySelectorAll<HTMLElement>("[data-row-key]"),
+    )
+      .filter((candidate) => {
+        const rowBounds = candidate.getBoundingClientRect();
+        return rowBounds.bottom > bounds.top && rowBounds.top < bounds.bottom;
+      })
+      .sort(
+        (a, b) =>
+          Math.abs(a.getBoundingClientRect().top - targetTop) -
+          Math.abs(b.getBoundingClientRect().top - targetTop),
+      );
+    if (rows.length === 0)
+      throw new Error("no visible message is near the list's top plus 150px");
+    const row = rows[0];
+    const block = row.querySelector<HTMLElement>("[data-block-id]");
+    if (block === null)
+      throw new Error("no message is near the list's top plus 150px");
+    return block.dataset.blockId;
+  });
+  if (blockId === undefined) throw new Error("message has no block id");
+  return blockId;
+}
+
 test.describe("message actions clear of overlays", () => {
   test("the newest-message arrow keeps its click, then message actions open after scrolling", async ({
     page,
   }) => {
     await openRoom(page, 305);
     const group = groupOf(page, "All green.");
+    await scrollAndOpenActions(page, group, 40);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await resetList(page, 0);
     const arrow = page.locator(SCROLL_PILL);
     const { point, opacity } = await hoverAndCheckCovered(page, group, arrow);
     const scroller = page.locator(SCROLLER);
@@ -139,15 +201,21 @@ test.describe("message actions clear of overlays", () => {
       )
       .toBeLessThanOrEqual(1);
     expect(opacity).toBe("0");
-
-    await openRoom(page, 305);
-    await scrollAndOpenActions(page, groupOf(page, "All green."));
   });
 
   test("the round eye keeps its click, then message actions open after scrolling", async ({
     page,
   }) => {
-    const group = await openEye(page, 600, 66, false);
+    const group = await openEye(page, {
+      height: 600,
+      listTop: 66,
+      find: false,
+      minimapSide: "left",
+    });
+    await scrollAndOpenActions(page, group, -40);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await resetList(page, 66);
     const eye = page
       .getByTestId("courier-floating-eye")
       .getByTestId("courier-detailed-view-toggle");
@@ -155,15 +223,21 @@ test.describe("message actions clear of overlays", () => {
     await page.mouse.click(point.x, point.y);
     await expect(eye).toHaveAttribute("aria-pressed", "true");
     expect(opacity).toBe("0");
-
-    const next = await openEye(page, 600, 66, false);
-    await scrollAndOpenActions(page, next);
   });
 
   test("Find keeps its click, then message actions open after scrolling", async ({
     page,
   }) => {
-    const group = await openEye(page, 720, 58, true);
+    const group = await openEye(page, {
+      height: 720,
+      listTop: 58,
+      find: true,
+      minimapSide: "right",
+    });
+    await scrollAndOpenActions(page, group, -40);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await resetList(page, 58);
     const find = page.locator(FIND_BAR);
     await expect(find).toBeVisible();
     const { point, opacity } = await hoverAndCheckCovered(page, group, find);
@@ -171,9 +245,88 @@ test.describe("message actions clear of overlays", () => {
     await expect(find).toBeVisible();
     await expect(page.getByRole("menu")).toHaveCount(0);
     expect(opacity).toBe("0");
+  });
 
-    const next = await openEye(page, 720, 58, true);
-    await scrollAndOpenActions(page, next);
+  test("the menu stays open for a 20px scroll while its message stays in view", async ({
+    page,
+  }) => {
+    await openRoom(page, 700);
+    const scroller = page.locator(SCROLLER);
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight - element.clientHeight - 200;
+    });
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (element) =>
+            element.scrollHeight - element.clientHeight - element.scrollTop,
+        ),
+      )
+      .toBeGreaterThanOrEqual(199);
+    const blockId = await blockNearListTop(scroller);
+    const group = groupOf(page, `block:${blockId}`);
+    const bubble = group.locator("[data-courier-bubble-box]");
+    const bubbleBox = await boxOf(bubble);
+    await page.mouse.move(
+      bubbleBox.left + 30,
+      (bubbleBox.top + bubbleBox.bottom) / 2,
+    );
+    const dots = group.locator("[data-courier-action-dots]");
+    await dots.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    const before = await scroller.evaluate((element) => element.scrollTop);
+    await scroller.evaluate((element) => {
+      element.scrollTop += 20;
+    });
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBe(before + 20);
+    await expect(page.getByRole("menu")).toBeVisible();
+  });
+
+  test("the menu closes when its pane shrinks while the list stays at its end", async ({
+    page,
+  }) => {
+    await openRoom(page, 700);
+    const scroller = page.locator(SCROLLER);
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (element) =>
+            element.scrollHeight - element.clientHeight - element.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(1);
+    const blockId = await blockNearListTop(scroller);
+    const group = groupOf(page, `block:${blockId}`);
+    const bubble = group.locator("[data-courier-bubble-box]");
+    const bubbleBox = await boxOf(bubble);
+    await page.mouse.move(
+      bubbleBox.left + 30,
+      (bubbleBox.top + bubbleBox.bottom) / 2,
+    );
+    const dots = group.locator("[data-courier-action-dots]");
+    await dots.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 300 });
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+      )
+      .not.toBe("none");
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (element) =>
+            element.scrollHeight - element.clientHeight - element.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(1);
   });
 
   test("covered message actions remain keyboard reachable", async ({
@@ -193,7 +346,12 @@ test.describe("message actions clear of overlays", () => {
   test("a tall message's strip clears the eye with Find open and closed", async ({
     page,
   }) => {
-    await openEye(page, 720, 0, true);
+    await openEye(page, {
+      height: 720,
+      listTop: 0,
+      find: true,
+      minimapSide: "left",
+    });
     const group = groupOf(page, "Part 0 of answer 0");
     const bubble = group.locator("[data-courier-bubble-box]");
     const line = group.locator(LINE);
@@ -218,7 +376,10 @@ test.describe("message actions clear of overlays", () => {
         .getByTestId("courier-floating-eye")
         .getByTestId("courier-detailed-view-toggle"),
     );
-    expect(lineBox.top).toBeGreaterThanOrEqual(eye.bottom + 8);
+    const rem = await page.evaluate(() =>
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    expect(lineBox.top).toBeGreaterThanOrEqual(eye.bottom + 0.5 * rem - 1);
 
     await page.evaluate(() => window.__eyeProbe?.closeFind());
     await nextFrames(page, 2);
@@ -234,7 +395,75 @@ test.describe("message actions clear of overlays", () => {
         .getByTestId("courier-floating-eye")
         .getByTestId("courier-detailed-view-toggle"),
     );
-    expect(closedLine.top).toBeGreaterThanOrEqual(closedEye.bottom + 8);
+    expect(closedLine.top).toBeGreaterThanOrEqual(
+      closedEye.bottom + 0.5 * rem - 1,
+    );
+  });
+
+  test("a resting pointer rechecks a tall message's strip as it scrolls under a cover", async ({
+    page,
+  }) => {
+    await openEye(page, {
+      height: 720,
+      listTop: 0,
+      find: false,
+      minimapSide: "left",
+    });
+    const group = groupOf(page, "Part 0 of answer 0");
+    const bubble = group.locator("[data-courier-bubble-box]");
+    const line = group.locator(LINE);
+    const scroller = page.locator(SCROLLER);
+    const [bubbleBox, lineBox] = await Promise.all([
+      boxOf(bubble),
+      boxOf(line),
+    ]);
+    expect(bubbleBox.bottom - bubbleBox.top).toBeGreaterThan(200);
+    await page.evaluate(
+      ({ left, top }) => {
+        const cover = document.createElement("div");
+        cover.dataset.testid = "fixed-action-cover";
+        cover.style.cssText = `position:fixed;left:${String(left)}px;top:${String(top)}px;width:60px;height:60px;z-index:99999;background:transparent`;
+        document.body.append(cover);
+      },
+      {
+        left: lineBox.left + (lineBox.right - lineBox.left - 60) / 2,
+        top: lineBox.top + (lineBox.bottom - lineBox.top - 60) / 2,
+      },
+    );
+    const pointer = {
+      x: bubbleBox.left + 30,
+      y: bubbleBox.top + 100,
+    };
+    await page.mouse.move(pointer.x, pointer.y);
+    await expect(bubble).toHaveAttribute("data-courier-pointed", "");
+    await expect(line).not.toHaveAttribute("data-courier-pointed");
+    await nextFrames(page, 10);
+    await expect(line).toHaveCSS("opacity", "0");
+
+    const start = await scroller.evaluate((element) => element.scrollTop);
+    await scroller.evaluate((element) => {
+      element.scrollTop += 80;
+    });
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBe(start + 80);
+    const pointerStillOnBubble = await bubble.evaluate((element, point) => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      return hit === element || (hit !== null && element.contains(hit));
+    }, pointer);
+    expect(pointerStillOnBubble).toBe(true);
+    await expect(line).toHaveAttribute("data-courier-pointed", "");
+    await expect(line).toHaveCSS("opacity", "1");
+
+    await scroller.evaluate((element) => {
+      element.scrollTop -= 80;
+    });
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBe(start);
+    await expect(line).not.toHaveAttribute("data-courier-pointed");
+    await nextFrames(page, 10);
+    await expect(line).toHaveCSS("opacity", "0");
   });
 
   test("Tab from the first chat row reaches its controls", async ({ page }) => {
@@ -313,7 +542,7 @@ test.describe("message actions clear of overlays", () => {
     await expect(reactionMenu).toBeVisible();
     const reactions = reactionMenu.getByTestId("courier-reaction-choice");
     const count = await reactions.count();
-    expect(count).toBeGreaterThan(0);
+    expect(count).toBe(6);
     for (let index = 0; index < count; index += 1) {
       const reaction = reactions.nth(index);
       const box = await boxOf(reaction);
