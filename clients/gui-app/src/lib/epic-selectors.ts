@@ -98,6 +98,7 @@ import {
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
+  isEpicSessionLive,
 } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
@@ -1139,6 +1140,17 @@ export function useEpicTitle(): string {
 }
 
 export function useRegisteredEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "registered");
+}
+
+export function useLiveEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "live");
+}
+
+function useRegistryTitle(
+  epicId: string | null,
+  source: "registered" | "live",
+): string | null {
   const registry = getOpenEpicRegistry();
   const handle = useSyncExternalStore(
     (listener) => registry.subscribe(listener),
@@ -1147,7 +1159,10 @@ export function useRegisteredEpicTitle(epicId: string | null): string | null {
   );
   return useSyncExternalStore(
     (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => liveEpicTitleFromHandle(handle),
+    () =>
+      source === "live" && handle !== null && !isEpicSessionLive(handle)
+        ? null
+        : liveEpicTitleFromHandle(handle),
     () => null,
   );
 }

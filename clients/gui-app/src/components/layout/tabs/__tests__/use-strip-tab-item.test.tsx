@@ -589,6 +589,28 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(await screen.findByText("Pin")).toBeDefined();
   });
 
+  it("shows the saved tab title when the registered session disconnects", async () => {
+    const { handle } = registerEditableEpicSession({
+      epicId: EPIC_ID,
+      title: "Session title",
+      userId: null,
+      hostId: "host-a",
+      writes: [],
+    });
+    handle.store.setState({
+      snapshotLoaded: true,
+      hostTransportStatus: "open",
+    });
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    expect(screen.getByText("Session title")).toBeDefined();
+    act(() => handle.store.setState({ hostTransportStatus: "reconnecting" }));
+    expect(screen.getByText(EPIC_TAB.name)).toBeDefined();
+  });
+
   it("renames through Edit Title and commits on the epic's write path", async () => {
     const writes: EpicWriteCommandIntent[] = [];
     const requesterFixture = createTitleRequesterFixture();

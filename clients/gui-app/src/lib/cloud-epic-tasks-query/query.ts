@@ -747,17 +747,13 @@ export function fetchCloudEpicTasksCursorPageByHostId(
       queryClient: options.queryClient,
       firstRead: hostContribution,
     });
-    if (hostId === POOL_HOST_ID) {
-      const page = admitCloudEpicTasksFirstPage(response, { hostId, userId });
-      applyTitles(page);
-      return page;
-    }
     const hasOrgFilters = hasOrganizationFilters(options.request.filters);
-    const cachedFirstPage = hasOrgFilters
-      ? undefined
-      : options.queryClient.getQueryData<ListTasksResponse>(
-          cloudEpicTasksQueryKey(hostId, userId, options.request),
-        );
+    const cachedFirstPage =
+      hasOrgFilters || hostId === POOL_HOST_ID
+        ? undefined
+        : options.queryClient.getQueryData<ListTasksResponse>(
+            cloudEpicTasksQueryKey(hostId, userId, options.request),
+          );
     const page = admitCloudEpicTasksFirstPage(
       composeHistoryPage({
         page: response,
@@ -774,7 +770,9 @@ export function fetchCloudEpicTasksCursorPageByHostId(
       { hostId, userId },
     );
     applyTitles(page);
-    return page;
+    return hostId === POOL_HOST_ID
+      ? admitCloudEpicTasksFirstPage(response, { hostId, userId })
+      : page;
   });
 }
 

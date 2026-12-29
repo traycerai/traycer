@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -9,10 +10,17 @@ import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schema
 import {
   __resetCloudEpicTasksClientsForTests,
   cloudEpicTasksFirstPageQueryOptions,
+  fetchCloudEpicTasksCursorPageByHostId,
   LIST_CLOUD_TASKS_REQUEST,
   registerCloudEpicTasksClient,
 } from "@/lib/cloud-epic-tasks-query";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import { fetchHostLocalHistoryPageByHostId } from "@/lib/cloud-epic-tasks-query/query";
+import { __resetHistoryContributionsForTests } from "@/lib/history-composition/history-local-contribution";
+import {
+  completeLocalHistoryRead,
+  preservedCloudLocalHistoryRow,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { attachEpicSessionWriteThroughs } from "@/lib/registries/epic-session-write-throughs";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -29,6 +37,7 @@ const USER_CONTEXT = { userId: USER_ID, username: USER_ID };
 afterEach(() => {
   getOpenEpicRegistry().disposeAll();
   __resetCloudEpicTasksClientsForTests();
+  __resetHistoryContributionsForTests();
   useAuthStore.getState().setSignedOut();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
@@ -54,18 +63,87 @@ describe("task list tab title write-through", () => {
     ]);
   });
 
-  it("keeps a direct rename when an older list answer arrives late", async () => {
-    const { queryClient, hostId, read, name } = fixture(USER_ID);
-    const answer = await read(20);
-    reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-      queryClient,
-      { hostId, userId: USER_ID },
-      EPIC_ID,
-      "New title",
-    );
-    await answer("Old title");
-    expect(name()).toBe("New title");
+  it("keeps the same title on both tabs when a late answer predates a sibling rename", async () => {
+    const { read, tabId } = fixture(USER_ID);
+    useEpicCanvasStore.getState().duplicateTab(tabId);
+    const first = await read(10);
+    const second = await read(20);
+    await second("Old title");
+    await first("Stale title");
+    const { openTabOrder, tabsById } = useEpicCanvasStore.getState();
+    expect(openTabOrder.map((id) => tabsById[id]?.name)).toEqual([
+      "Old title",
+      "Old title",
+    ]);
   });
+
+  it("keeps the local home title when a pool cursor returns a cloud copy", async () => {
+    const { queryClient, listTasks, localHistory, name } = fixture(USER_ID);
+    localHistory.localHomeRows.push({
+      ...listTaskLight(EPIC_ID, "Local title"),
+      home: "local",
+    });
+    localHistory.localRows = "present";
+    listTasks.mockResolvedValueOnce({
+      tasks: [],
+      hasMore: true,
+      nextCursor: "next",
+    });
+    await queryClient.fetchQuery(
+      cloudEpicTasksFirstPageQueryOptions(
+        poolEntry.hostId,
+        USER_ID,
+        LIST_CLOUD_TASKS_REQUEST,
+      ),
+    );
+    expect(name()).toBe("Local title");
+    listTasks.mockResolvedValueOnce(taskList("Cloud copy"));
+    const page = await fetchCloudEpicTasksCursorPageByHostId(
+      poolEntry.hostId,
+      USER_ID,
+      {
+        request: LIST_CLOUD_TASKS_REQUEST,
+        cursor: "next",
+        abortSignal: undefined,
+        queryClient,
+      },
+    );
+    expect(page.tasks[0]?.epic?.light?.title).toBe("Cloud copy");
+    expect(name()).toBe("Local title");
+  });
+
+  it("keeps a cloud title when a local probe returns preserved edits", async () => {
+    const { hostId, read, localHistory, name } = fixture(USER_ID);
+    const answer = await read(10);
+    await answer("Cloud title");
+    localHistory.preservedRows.push(
+      preservedCloudLocalHistoryRow(EPIC_ID, "Orphan", 1, 1),
+    );
+    localHistory.localRows = "present";
+    const page = await fetchHostLocalHistoryPageByHostId(hostId, USER_ID, {
+      filters: null,
+      abortSignal: undefined,
+      requestContextPolicy: "require-current",
+    });
+    expect(page.tasks[0]?.epic?.light?.title).toBe("Orphan");
+    expect(name()).toBe("Cloud title");
+  });
+
+  it.each(["New title", "Old title"])(
+    "keeps a direct rename to %j when an older list answer arrives late",
+    async (title) => {
+      const { queryClient, hostId, read, name } = fixture(USER_ID);
+      const answer = await read(20);
+      reconcileAuthoritativeEpicTitleInCloudTaskCaches(
+        queryClient,
+        { hostId, userId: USER_ID },
+        EPIC_ID,
+        title,
+      );
+      await answer("Stale title");
+      expect(name()).toBe(title);
+    },
+  );
 
   it("keeps the session title while live and after a rename and release during a read", async () => {
     const { queryClient, tabId, read, name } = fixture(USER_ID);
@@ -105,6 +183,26 @@ describe("task list tab title write-through", () => {
     }
   });
 
+  it.each(["reopen", "sign in again"])(
+    "drops an outstanding answer after %s",
+    async (action) => {
+      const { read, name, tabId } = fixture(USER_ID);
+      const first = await read(10);
+      if (action === "reopen") {
+        useEpicCanvasStore.getState().closeTab(tabId);
+        useEpicCanvasStore.getState().setActiveTab(tabId);
+      } else {
+        useAuthStore.getState().setSignedOut();
+        useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
+      }
+      await first("Stale title");
+      expect(name()).toBe("Old title");
+      const second = await read(20);
+      await second("Current title");
+      expect(name()).toBe("Current title");
+    },
+  );
+
   it("ignores a task list fetched for another account", async () => {
     const { read, name } = fixture("user-2");
     const answer = await read(20);
@@ -143,6 +241,7 @@ describe("task list tab title write-through", () => {
 });
 
 function fixture(clientUserId: string) {
+  const localHistory = completeLocalHistoryRead([], [], []);
   const listTasks = vi.fn<() => Promise<ListTasksResponse>>();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -150,13 +249,18 @@ function fixture(clientUserId: string) {
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "tab-title-list",
-    handlers: { "epic.listTasks": listTasks },
+    handlers: {
+      "epic.listTasks": listTasks,
+      "epic.localHistory.read": () => localHistory,
+    },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      [mockLocalHostEntry, poolEntry].find(
+        (entry) => entry.hostId === hostId,
+      ) ?? null,
     messenger,
   });
   spine.setRequestContext(
@@ -175,6 +279,10 @@ function fixture(clientUserId: string) {
     hostId,
     spine.createRequester(mockLocalHostEntry),
   );
+  registerCloudEpicTasksClient(
+    poolEntry.hostId,
+    spine.createRequester(poolEntry),
+  );
   const tabId = useEpicCanvasStore
     .getState()
     .openEpicTabInBackground(EPIC_ID, "Old title");
@@ -185,6 +293,8 @@ function fixture(clientUserId: string) {
     });
   return {
     queryClient,
+    listTasks,
+    localHistory,
     hostId,
     tabId,
     name: () => useEpicCanvasStore.getState().tabsById[tabId]?.name,
