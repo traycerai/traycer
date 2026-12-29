@@ -5913,6 +5913,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 255
+                                                            },
+                                                            "via": {
+                                                              "type": "string",
+                                                              "const": "assistant"
                                                             }
                                                           },
                                                           "required": [
@@ -7812,6 +7816,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 255
+                                                            },
+                                                            "via": {
+                                                              "type": "string",
+                                                              "const": "assistant"
                                                             }
                                                           },
                                                           "required": [
@@ -8825,6 +8833,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 255
+                                                            },
+                                                            "via": {
+                                                              "type": "string",
+                                                              "const": "assistant"
                                                             }
                                                           },
                                                           "required": [
