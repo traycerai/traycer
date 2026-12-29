@@ -1047,3 +1047,35 @@ it.each([1, 2])(
     }
   },
 );
+
+it("clears an offscreen create when its level publishes with an older page still cached", async () => {
+  const t = task(
+    Array.from({ length: 900 }, (_, i) => ({
+      id: `r${String(i).padStart(3, "0")}`,
+    })),
+  );
+  const s = await sidebar(t, []);
+  await s.window(700, 740);
+  await t.settle();
+
+  const { artifact } = entryOf("created", { title: "r010 new" });
+  const sequence = t.peer((truth) => truth.set(artifact.id, artifact));
+  await t.run(() => {
+    holdCreatedArtifact(t.handle, EPOCH, sequence, {
+      artifactId: artifact.id,
+      parentId: null,
+      title: artifact.title,
+    });
+  });
+  expect(s.waiting()).toEqual([[0, artifact.title]]);
+
+  await t.publish(sequence);
+  await t.settle();
+  expect(t.accepted).toBe(sequence);
+  expect(s.row(artifact.id)).toBeUndefined();
+  expect(s.waiting()).toEqual([]);
+
+  await s.window(0, 30);
+  await t.settle();
+  expect(s.row(artifact.id)?.title).toBe(artifact.title);
+});

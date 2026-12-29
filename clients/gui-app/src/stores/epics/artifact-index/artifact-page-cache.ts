@@ -1219,14 +1219,7 @@ export function artifactDestinationLags(
         ? parentId === null
         : position.kind === "artifact" && position.artifactId === parentId;
     if (!destination) continue;
-    if (
-      level.revision.published < committedSeq ||
-      level.pages.some(
-        (page) =>
-          page.offset < level.total && page.revision.published < committedSeq,
-      )
-    )
-      return true;
+    if (level.revision.published < committedSeq) return true;
   }
   return false;
 }

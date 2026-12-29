@@ -2016,7 +2016,8 @@ export const createArtifactRequestSchema = lazySchema(() =>
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
 /**
- * The final Records sequence of this call's own batch that changed the list.
+ * The final Records sequence of the batch this call sent that changed the
+ * list, whether this call or an earlier attempt at the same batch wrote it.
  * A page whose published revision reaches it contains that change or a newer
  * one for the same field. A deletion covers the artifact and its descendants.
  * Null covers a repeat of a completed write, a delete that finds nothing,
