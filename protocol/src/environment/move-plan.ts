@@ -355,6 +355,7 @@ export interface MovePlanContext {
   readonly skills: MoveSkills;
   readonly isThisHost?: boolean | undefined;
   readonly sourceOnline?: boolean | undefined;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
   readonly storedSourceTeamSnapshot?: MoveStoredTeamSource | null | undefined;
 }
 
@@ -849,6 +850,8 @@ interface ScalarDiffSpec {
   readonly sameLabel?: string;
   readonly isSame?: boolean;
   readonly suppress?: boolean;
+  /** Only a real pair of strings in the typed projection can be kept. */
+  readonly onConflict?: (id: string) => void;
 }
 
 function diffScalarSetting(
@@ -895,10 +898,17 @@ function diffScalarSetting(
         os: cmpOs,
       });
     } else if (!suppress) {
-      rows.push({
-        ...makeRow("replaced", s.kind, s.key, hid, s.label, s.source, s.dest),
-        os: cmpOs,
-      });
+      const row = makeRow(
+        "replaced",
+        s.kind,
+        s.key,
+        hid,
+        s.label,
+        s.source,
+        s.dest,
+      );
+      rows.push({ ...row, os: cmpOs });
+      s.onConflict?.(row.id);
     }
   }
 }
@@ -1307,7 +1317,13 @@ export function computeMovePlanHash(input: {
       before: r.before,
       after: r.after,
     })),
-    operations: input.operations,
+    // Connector provenance affects badges only. Keep existing reviews valid
+    // when the executable configuration and the rows are unchanged.
+    operations: input.operations.map((op) => {
+      if (op.op !== "put_host_override" || op.origin === undefined) return op;
+      const { origin: _origin, ...write } = op;
+      return write;
+    }),
   });
 }
 
@@ -2165,6 +2181,44 @@ function planPersonalToLocal(
   });
 }
 
+/** Read only from the same snapshot that produced the reviewed plan. */
+export function keepMoveRowOperation(
+  plan: MovePlan,
+  source: MoveSourceSnapshotInput,
+  rowId: string,
+): Extract<MoveOperation, { op: "put_host_override" }> | null {
+  if (
+    source === null ||
+    plan.targetEnvironmentId === null ||
+    (plan.direction !== "local_to_personal" &&
+      plan.direction !== "team_to_personal") ||
+    !plan.choosableRowIds?.includes(rowId)
+  )
+    return null;
+  const matches = plan.rows.filter((row) => row.id === rowId);
+  const row = matches[0];
+  if (matches.length !== 1 || row?.category !== "replaced") return null;
+  const settings = isFullSnapshot(source) ? source.declarative : source;
+  const id = row.harnessId;
+  const name = row.key.slice(
+    id === null ? "var:".length : `penv:${id}::`.length,
+  );
+  const value =
+    id === null
+      ? settings.variables[name]
+      : sourceProviderEnvForHarness(settings.providerEnvOverrides, id)[name];
+  if (typeof value !== "string" || value !== row.before) return null;
+  return {
+    op: "put_host_override",
+    environmentId: plan.targetEnvironmentId,
+    hostId: plan.hostId,
+    kind: id === null ? "variable" : "env_override",
+    key: id === null ? name : `${id}:${name}`,
+    value: { value },
+    requiresExecutableWrite: isLaunchSensitiveEnvName(name),
+  };
+}
+
 function planToCloudEnvironment(
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   sourceSnapshotHash: string,
@@ -2194,6 +2248,10 @@ function planToCloudEnvironment(
   const firstMoveToPersonal =
     isFromLocalToPersonal && destSnapshot.hostCount === 0;
   const isToTeam = destSnapshot.kind === "team";
+  const choosableRowIds: string[] = [];
+  const offerChoice = (id: string): void => {
+    if (!isToTeam) choosableRowIds.push(id);
+  };
 
   const putItem = (
     kind: MovePutItemKind,
@@ -2371,6 +2429,7 @@ function planToCloudEnvironment(
         ? (sourceDeclarative.variables[name] ?? null)
         : null,
       dest: dest.variables.get(name) ?? null,
+      onConflict: offerChoice,
       canMove: isFromLocalToPersonal,
       onMove: (val) =>
         putItem(
@@ -2421,7 +2480,7 @@ function planToCloudEnvironment(
     (id) => destOff.get(id) !== true,
   );
   const movedPackIds = new Set<string>();
-  for (const id of activeDestHarnesses) {
+  for (const id of harnesses) {
     const isToggled = toggledHarnesses.has(id);
     const hName = harnessName(id);
     const sCli = sourceDeclarative.cliSelections[id];
@@ -2431,26 +2490,87 @@ function planToCloudEnvironment(
     const cliKey = `cli:${id}`;
     const cliLabel = `${hName} CLI`;
 
-    if (packId === null) {
-      if (sCli?.selection === "custom" && sCli.path !== null && !isToggled) {
-        rows.push({
-          ...makeRow(
-            "replaced",
-            "cli",
-            cliKey,
-            id,
-            cliLabel,
-            sCli.path,
-            "PATH",
-          ),
-          beforeDetail: Object.hasOwn(telemetryPathVersions, sCli.path)
+    if (sCli?.selection === "custom" && sCli.path === null) {
+      throw new Error("A custom CLI selection requires a path");
+    }
+    const installed =
+      sCli?.selection === "path" || sCli?.selection === "custom";
+    const customPaths = sCli?.customPaths ?? [];
+    const managedOnly = isToTeam && id === "antigravity";
+    const keepInstalled =
+      installed &&
+      !managedOnly &&
+      (packId !== null ||
+        sCli.selection === "custom" ||
+        customPaths.length > 0);
+    const path = sCli?.path ?? "PATH";
+    if (keepInstalled || customPaths.length > 0) {
+      operations.push({
+        op: "put_host_override",
+        environmentId: destEnvId,
+        hostId: context.hostId,
+        kind: "cli_path",
+        key: id,
+        value: keepInstalled
+          ? {
+              selection: sCli.selection,
+              path,
+              ...(customPaths.length > 0 ? { customPaths } : {}),
+            }
+          : { selection: "inherit", customPaths },
+        requiresExecutableWrite: true,
+      });
+    }
+    if (keepInstalled || (installed && managedOnly)) {
+      rows.push({
+        ...makeRow(
+          keepInstalled ? "stay" : "replaced",
+          "cli",
+          cliKey,
+          id,
+          keepInstalled ? `${cliLabel} · ${path}` : cliLabel,
+          path,
+          keepInstalled
+            ? path
+            : dPin === null
+              ? "Managed"
+              : `Managed · ${dPin}`,
+        ),
+        beforeDetail:
+          sCli.path !== null && Object.hasOwn(telemetryPathVersions, sCli.path)
             ? (telemetryPathVersions[sCli.path] ?? null)
             : null,
-        });
-      } else if (sCli?.selection === "path") {
+      });
+    }
+    const sEnv = sourceProviderEnvForHarness(
+      sourceDeclarative.providerEnvOverrides,
+      id,
+    );
+    const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
+    for (const k of Object.keys(sEnv).sort(compareCodeUnits)) {
+      if (sEnv[k] !== null) continue;
+      const destValue = dEnv.get(k);
+      const label = `${hName} · ${k}`;
+      rows.push({
+        ...makeRow(
+          destValue === undefined ? "stay" : "replaced",
+          "provider_env",
+          `penv:${id}::${k}`,
+          id,
+          destValue === undefined ? `${label} · Unset` : label,
+          "Unset",
+          destValue ?? "Unset",
+        ),
+        os: context.sourceHostOs,
+      });
+    }
+    if (destOff.get(id) === true) continue;
+
+    if (packId === null) {
+      if (!keepInstalled && sCli?.selection === "path") {
         rows.push(makeRow("same", "cli", cliKey, id, cliLabel, "PATH", "PATH"));
       }
-    } else {
+    } else if (!installed) {
       const dDisplay = dPin !== null ? `Managed · ${dPin}` : "Managed";
       if (sCli === undefined) {
         if (dPin !== null && !isToggled) {
@@ -2465,25 +2585,6 @@ function planToCloudEnvironment(
               dDisplay,
             ),
           );
-        }
-      } else if (sCli.selection === "path" || sCli.selection === "custom") {
-        if (!isToggled) {
-          rows.push({
-            ...makeRow(
-              "replaced",
-              "cli",
-              cliKey,
-              id,
-              cliLabel,
-              sCli.path ?? "PATH",
-              dDisplay,
-            ),
-            beforeDetail:
-              sCli.path !== null &&
-              Object.hasOwn(telemetryPathVersions, sCli.path)
-                ? (telemetryPathVersions[sCli.path] ?? null)
-                : null,
-          });
         }
       } else {
         const sPin = sCli.pinnedVersion;
@@ -2570,15 +2671,11 @@ function planToCloudEnvironment(
       });
     }
 
-    const sEnv = sourceProviderEnvForHarness(
-      sourceDeclarative.providerEnvOverrides,
-      id,
-    );
-    const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
     for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
       compareCodeUnits,
     )) {
       const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
+      if (sVal === null) continue;
       const dVal = dEnv.get(k) ?? null;
       scalar({
         kind: "provider_env",
@@ -2587,20 +2684,18 @@ function planToCloudEnvironment(
         moveOs: "any",
         compareOs: context.sourceHostOs,
         label: `${hName} · ${k}`,
-        source: sVal !== undefined ? (sVal ?? "Unset") : null,
+        source: sVal ?? null,
         dest: dVal,
-        isSame: sVal !== undefined && sVal === dVal,
-        canMove: isFromLocalToPersonal && sVal !== undefined && sVal !== null,
-        onMove: () => {
-          if (sVal !== undefined && sVal !== null) {
-            putItem(
-              "env_override",
-              `${id}:${k}`,
-              "any",
-              { value: sVal },
-              isLaunchSensitiveEnvName(k),
-            );
-          }
+        onConflict: offerChoice,
+        canMove: isFromLocalToPersonal,
+        onMove: (value) => {
+          putItem(
+            "env_override",
+            `${id}:${k}`,
+            "any",
+            { value },
+            isLaunchSensitiveEnvName(k),
+          );
         },
       });
     }
@@ -2714,8 +2809,25 @@ function planToCloudEnvironment(
   }
   sourceMachineMcps.sort(compareMachineMcpServer);
   for (const e of sourceMachineMcps) {
-    if (isFromTeam || destOff.get(e.harnessId) === true) continue;
+    const key = `${e.harnessId}:${e.name}`;
+    const fromProvider =
+      e.sourceLabel === "native_config" ||
+      context.providerConnectorKeys?.has(key) === true;
     const state = onOff(e.enabled);
+    if (isFromTeam && !fromProvider) {
+      rows.push(
+        makeRow(
+          "depart",
+          "machine_connector",
+          `xconn:${e.harnessId}::${e.name}`,
+          e.harnessId,
+          e.name,
+          state,
+          null,
+        ),
+      );
+      continue;
+    }
     rows.push(
       makeRow(
         "stay",
@@ -2732,7 +2844,8 @@ function planToCloudEnvironment(
       environmentId: destEnvId,
       hostId: context.hostId,
       kind: "host_mcp_server",
-      key: `${e.harnessId}:${e.name}`,
+      ...(fromProvider ? { origin: "provider_config" as const } : {}),
+      key,
       value: {
         transport: e.transport,
         ...(e.command !== undefined ? { command: e.command } : {}),
@@ -2828,7 +2941,7 @@ function planToCloudEnvironment(
           : "existing_personal",
   });
 
-  return finishMovePlan({
+  const plan = finishMovePlan({
     context,
     sourceEnvId: context.sourceEnvironmentId,
     targetEnvId: destEnvId,
@@ -2840,6 +2953,7 @@ function planToCloudEnvironment(
     rows,
     operations,
   });
+  return { ...plan, choosableRowIds };
 }
 
 export function computeMovePlan(
