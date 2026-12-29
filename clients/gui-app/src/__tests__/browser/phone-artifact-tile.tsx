@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
@@ -31,16 +32,20 @@ import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixtu
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { HeaderlessCallRow } from "@/components/layout/voice/header-call-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { parseNestedFocusTargetFromHref } from "@/lib/epic-nested-focus-route";
 import { useHostBinding } from "@/lib/host";
 import {
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
 } from "@/lib/mobile-app";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { useScreenFilledByTile } from "@/stores/layout/screen-filling-tile-store";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import {
@@ -55,7 +60,10 @@ import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicArtifactRef,
+  EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
@@ -65,6 +73,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
+import { PhoneChatRecordBody } from "./phone-artifact-chat";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "../../../../mobile/src/web/index.native.css";
@@ -76,11 +85,15 @@ import "../../../../mobile/src/web/index.native.css";
  * `?artifact=pages` (the default) is an HTML artifact of five pages, `page`
  * one of a single page, and `canvas` a canvas of four boards on two pages.
  * `pages-two` is a second artifact of five pages, to show beside the first.
+ * `?from=chat` starts on a chat instead, with no artifact open: the artifacts
+ * are opened from it, under the installed app's history.
+ *
  * `?theme=dark` draws it dark. The probe stands in for what a browser has no
  * way to do: the keyboard of an iPhone, which lies over the page, and Back.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const SHOWN = PARAMS.get("artifact") ?? "pages";
+const FROM_CHAT = PARAMS.get("from") === "chat";
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 
@@ -348,7 +361,33 @@ const TILES: readonly EpicArtifactRef[] = ARTIFACTS.map(
     hostId: HOST_ID,
   }),
 );
-const TILE_INSTANCE_IDS = TILES.map(({ instanceId }) => instanceId);
+const CHAT_TILE: EpicCanvasTileRef = {
+  id: "phone-artifact-chat",
+  instanceId: "chat-instance",
+  type: "chat",
+  name: "Voice plan chat",
+  hostId: HOST_ID,
+};
+if (FROM_CHAT)
+  session.store.setState({
+    chats: {
+      allIds: [CHAT_TILE.id],
+      byId: {
+        [CHAT_TILE.id]: chatProjection(CHAT_TILE.id, {
+          title: CHAT_TILE.name,
+          userId: USER_ID,
+          hostId: HOST_ID,
+        }),
+      },
+    },
+  });
+const OPEN_TILES: readonly EpicCanvasTileRef[] = FROM_CHAT
+  ? [CHAT_TILE]
+  : TILES;
+const TILE_INSTANCE_IDS = OPEN_TILES.map(({ instanceId }) => instanceId);
+const SHOWN_INSTANCE_ID = FROM_CHAT
+  ? CHAT_TILE.instanceId
+  : `${SHOWN}-instance`;
 const tabRef = { kind: "epic" as const, id: TAB_ID };
 useTabsStore.setState({
   items: [{ kind: "tab", id: "phone-artifact-item", ref: tabRef }],
@@ -365,13 +404,13 @@ useEpicCanvasStore.setState({
         kind: "pane",
         id: PANE_ID,
         tabInstanceIds: TILE_INSTANCE_IDS,
-        activeTabId: `${SHOWN}-instance`,
+        activeTabId: SHOWN_INSTANCE_ID,
         previewTabId: null,
         activationHistory: TILE_INSTANCE_IDS,
       },
       activePaneId: PANE_ID,
       tilesByInstanceId: Object.fromEntries(
-        TILES.map((ref) => [ref.instanceId, ref]),
+        OPEN_TILES.map((ref) => [ref.instanceId, ref]),
       ),
       sizesByGroupId: {},
     },
@@ -684,8 +723,21 @@ export function PhoneArtifactTileFixture(): ReactNode {
                     <SnapshotLoadingProvider
                       value={{ snapshotLoaded: true, snapshotFetchError: null }}
                     >
-                      <div className="min-h-0 flex-1">
+                      <div className="relative min-h-0 flex-1">
                         <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                        {FROM_CHAT ? (
+                          <StableTileSurfaceHost
+                            renderRecordBody={(environment) => (
+                              <PhoneChatRecordBody
+                                environment={environment}
+                                tabId={TAB_ID}
+                                artifacts={TILES.filter(
+                                  ({ id }) => id === "pages" || id === "page",
+                                )}
+                              />
+                            )}
+                          />
+                        ) : null}
                       </div>
                     </SnapshotLoadingProvider>
                   </TabHostProvider>
@@ -699,9 +751,32 @@ export function PhoneArtifactTileFixture(): ReactNode {
   );
 }
 
+const history = FROM_CHAT
+  ? createPersistentMemoryHistory(
+      `/epics/${EPIC_ID}/${TAB_ID}?focusPaneId=${PANE_ID}&focusTileInstanceId=${CHAT_TILE.instanceId}`,
+      null,
+    )
+  : createMemoryHistory({ initialEntries: ["/"] });
+const rootRoute = createRootRoute({ component: () => null });
 const router = createRouter({
-  routeTree: createRootRoute({ component: () => null }),
-  history: createMemoryHistory({ initialEntries: ["/"] }),
+  routeTree: rootRoute.addChildren([
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/epics/$epicId/$tabId",
+    }),
+  ]),
+  history,
+});
+void router.load();
+// The task route's part in a step through history: the tile the address names
+// comes on screen.
+history.subscribe(() => {
+  void router.load();
+  const target = parseNestedFocusTargetFromHref(history.location.href);
+  if (target?.tileInstanceId === undefined) return;
+  useEpicCanvasStore
+    .getState()
+    .setActiveTileTab(TAB_ID, target.paneId, target.tileInstanceId);
 });
 const container = document.querySelector("#root");
 if (container === null) throw new Error("fixture root missing");

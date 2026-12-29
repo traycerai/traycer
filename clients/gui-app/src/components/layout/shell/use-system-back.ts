@@ -1,12 +1,7 @@
 import { useEffect } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { modalLayerCoversApp } from "@/components/layout/shell/shell-gestures";
-import {
-  goBack,
-  resolveEligibleHistoryTarget,
-  type HistoryNavRouter,
-} from "@/lib/commands/actions";
-import { getHistoryController } from "@/lib/persistent-history";
+import { canStepBack, goBack } from "@/lib/commands/actions";
 import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -95,18 +90,6 @@ function coachmarkShown(): boolean {
       ".first-task-coachmark-floater[data-state='entered']",
     ) !== null
   );
-}
-
-/**
- * Whether a back step would land somewhere. The branded history answers from
- * its entry list, skipping entries a step would refuse; a plain history only
- * knows whether it is on its first entry - the same split `goBack` itself has.
- */
-function canStepBack(router: HistoryNavRouter): boolean {
-  if (getHistoryController(router.history) === null) {
-    return router.history.canGoBack();
-  }
-  return resolveEligibleHistoryTarget(router, -1) !== null;
 }
 
 /**

@@ -9315,6 +9315,7 @@ describe("<ChatTile />", () => {
               tabId={props.tabId}
               tile={tile}
               onSwitch={null}
+              onLeadingSlotElement={undefined}
               trailing={null}
               inHeader={false}
             />

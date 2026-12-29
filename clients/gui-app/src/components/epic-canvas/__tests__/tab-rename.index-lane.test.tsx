@@ -264,6 +264,7 @@ function tileBar(tile: EpicCanvasTileRef, inHeader: boolean): ReactNode {
       tile={tile}
       inHeader={inHeader}
       onSwitch={null}
+      onLeadingSlotElement={undefined}
       trailing={null}
     />
   );

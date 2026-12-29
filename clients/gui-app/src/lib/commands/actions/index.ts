@@ -8,6 +8,7 @@
 export { openNewEpic, openNewEpicIntent } from "./new-epic";
 export { duplicateEpicTab } from "./duplicate-tab";
 export {
+  canStepBack,
   goBack,
   goForward,
   resolveEligibleHistoryTarget,

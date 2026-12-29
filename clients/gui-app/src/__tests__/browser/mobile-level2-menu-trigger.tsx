@@ -124,6 +124,7 @@ export function TileBarSurface(): React.ReactElement {
       inHeader={false}
       tile={TILE}
       onSwitch={() => undefined}
+      onLeadingSlotElement={undefined}
       trailing={null}
     />
   );
@@ -160,6 +161,7 @@ function RailFixture() {
         inHeader={false}
         railEngaged={!second}
         onSwitch={form === "pane" ? () => setSelected("first") : null}
+        onLeadingSlotElement={undefined}
         trailing={
           split ? null : (
             <MobileTileSplitButton onSplit={() => setSplit(true)} />
@@ -174,6 +176,7 @@ function RailFixture() {
           inHeader={false}
           railEngaged={second}
           onSwitch={() => setSelected("second")}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />
       ) : null}

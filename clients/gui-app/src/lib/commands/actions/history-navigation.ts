@@ -149,6 +149,18 @@ export function resolveEligibleHistoryTarget(
   return { index: target, key: controller.getEntryKeys()[target] ?? null };
 }
 
+/**
+ * Whether a back step would land somewhere. The branded history answers from
+ * its entry list, skipping entries a step would refuse; a plain history only
+ * knows whether it is on its first entry - the same split `goBack` itself has.
+ */
+export function canStepBack(router: HistoryNavRouter): boolean {
+  if (getHistoryController(router.history) === null) {
+    return router.history.canGoBack();
+  }
+  return resolveEligibleHistoryTarget(router, -1) !== null;
+}
+
 interface HistoryStep {
   readonly offset: number;
   /** The entry it leaves and the one it lands on, by their stable keys. */
