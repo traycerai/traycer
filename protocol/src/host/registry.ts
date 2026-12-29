@@ -572,9 +572,11 @@ import {
   commentsListThreadsV12,
   commentsListThreadsV13,
   commentsListThreadsV14,
+  commentsListThreadsV15,
   commentsListThreadsUpgradeV11ToV12,
   commentsListThreadsUpgradeV12ToV13,
   commentsListThreadsUpgradeV13ToV14,
+  commentsListThreadsUpgradeV14ToV15,
   commentsListThreadsUpgradeV10ToV11,
   commentsSetThreadStatusV10,
 } from "@traycer/protocol/host/comments/contracts";
@@ -1165,9 +1167,11 @@ import {
   epicListCommentThreadsV12,
   epicListCommentThreadsV13,
   epicListCommentThreadsV14,
+  epicListCommentThreadsV15,
   epicListCommentThreadsUpgradeV11ToV12,
   epicListCommentThreadsUpgradeV12ToV13,
   epicListCommentThreadsUpgradeV13ToV14,
+  epicListCommentThreadsUpgradeV14ToV15,
   epicListCommentThreadsUpgradeV10ToV11,
   epicReadChatAttachmentUpgradeV10ToV11,
   epicReadChatAttachmentV10,
@@ -1269,6 +1273,7 @@ import {
   epicStateSubscribeV17,
   epicStateSubscribeV18,
   epicStateSubscribeV19,
+  epicStateSubscribeV110,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -1712,6 +1717,8 @@ import {
   environmentCommunicationGraphReadDetailsV10,
   environmentCommunicationGraphReadPageV10,
   environmentCommunicationGraphReadPairPageV10,
+  environmentCommunicationGraphReadPairPageV11,
+  environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
@@ -1719,6 +1726,8 @@ import {
   hostCommunicationGraphReadDetailsV10,
   hostCommunicationGraphReadPageV10,
   hostCommunicationGraphReadPairPageV20,
+  hostCommunicationGraphReadPairPageV21,
+  hostCommunicationGraphReadPairPageUpgradeV20ToV21,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
@@ -9169,7 +9178,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "comments.listThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: commentsListThreadsV10,
@@ -9197,6 +9206,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: commentsListThreadsV14,
           upgradeFromPreviousVersion: commentsListThreadsUpgradeV13ToV14,
+        },
+        5: {
+          contract: commentsListThreadsV15,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11537,7 +11550,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.listCommentThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicListCommentThreadsV10,
@@ -11563,6 +11576,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCommentThreadsV14,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV13ToV14,
+        },
+        5: {
+          contract: epicListCommentThreadsV15,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11826,11 +11843,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // `unsupported`, and the conversation view reads the whole feed as before.
   "host.communicationGraph.readPairPage": {
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostCommunicationGraphReadPairPageV20,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostCommunicationGraphReadPairPageV21,
+          upgradeFromPreviousVersion:
+            hostCommunicationGraphReadPairPageUpgradeV20ToV21,
+          // Only a receipt lookup can return not-found. It requires this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -11840,11 +11864,17 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // The same page of a team environment's feed. Only the pool serves it.
   "environment.communicationGraph.readPairPage": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentCommunicationGraphReadPairPageV11,
+          upgradeFromPreviousVersion:
+            environmentCommunicationGraphReadPairPageUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -17987,7 +18017,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -18018,6 +18048,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.9's tombstones gain optional removal attribution and takeover pointers;
         // the host strips both for subscribers below 1.9.
         9: { contract: epicStateSubscribeV19 },
+        // 1.10's thread rows gain the words beside a quote.
+        10: { contract: epicStateSubscribeV110 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride

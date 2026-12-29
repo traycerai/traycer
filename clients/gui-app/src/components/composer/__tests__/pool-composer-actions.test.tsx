@@ -63,6 +63,7 @@ import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 
 const NEW_HOST_ID = "sandbox-under-test";
 const SANDBOX_ID = "sbx_under_test";
@@ -98,6 +99,7 @@ const harness = vi.hoisted(() => {
     createInput: null as SandboxCreateRequest | null,
     user: null as AuthenticatedUser | null,
     catalogue: null as SandboxCatalogue | null,
+    scope: vi.fn<(epicId: string | null) => TaskSandboxScope>(),
     refetchCatalogue: vi.fn<() => Promise<{ data: SandboxCatalogue }>>(),
     entry: null as HostDirectoryEntry | null,
     directoryListeners: new Set<() => void>(),
@@ -220,6 +222,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     isError: harness.catalogue === null,
     refetch: harness.refetchCatalogue,
   }),
+}));
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: (epicId: string | null) => harness.scope(epicId),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
   useSandboxDefaultsLookup: () => harness.defaults,
@@ -437,6 +442,9 @@ beforeEach(() => {
   harness.originGeneration = 0;
   harness.defaults.mockReset();
   harness.defaults.mockReturnValue(null);
+  harness.scope.mockReset();
+  // Most cases are about other things, so the task takes every owner's.
+  harness.scope.mockReturnValue({ kind: "any" });
   harness.openSettings.mockReset();
   harness.listEnvironments.mockReset();
   harness.listEnvironments.mockImplementation(() => {
@@ -1768,7 +1776,8 @@ describe("PoolComposerActions", () => {
       status: 403,
       text: JSON.stringify({ error: "This viewer cannot change grants" }),
       createExpected: false,
-      refusal: "Ask the task's owner to continue it on a team host.",
+      refusal:
+        "This task can't use that team's computers. Choose another computer or sandbox.",
     },
     {
       scenario:
@@ -1820,7 +1829,8 @@ describe("PoolComposerActions", () => {
       status: 403,
       text: "invalid JSON",
       createExpected: false,
-      refusal: "Ask the task's owner to continue it on a team host.",
+      refusal:
+        "This task can't use that team's computers. Choose another computer or sandbox.",
     },
     {
       scenario:
@@ -2145,6 +2155,61 @@ describe("PoolComposerActions", () => {
     await waitFor(() => expect(harness.events).toEqual(["attach-succeeded"]));
     expect(harness.createSandbox).not.toHaveBeenCalled();
     expect(harness.toastError).not.toHaveBeenCalled();
+  });
+
+  it("lists no team sandbox for a personal task", async () => {
+    harness.scope.mockReturnValue({
+      kind: "known",
+      teamId: null,
+    });
+    renderActions("epic-personal");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const rows = await screen.findAllByRole("menuitem", {
+      name: /New .* sandbox/,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("New Personal sandbox");
+  });
+
+  it("lists only the team's sandbox for a team task and starts it in the team", async () => {
+    harness.scope.mockReturnValue({
+      kind: "known",
+      teamId: "team-1",
+    });
+    renderActions("epic-team");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const rows = await screen.findAllByRole("menuitem", {
+      name: /New .* sandbox/,
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).not.toContain("Personal");
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await pressStart();
+
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledOnce());
+    expect(harness.createInput).toMatchObject({ environmentId: "team-env" });
+  });
+
+  it("holds Start a sandbox while the task's access list is being read", () => {
+    harness.scope.mockReturnValue({ kind: "pending" });
+    renderActions("epic-unread");
+
+    expect(
+      screen
+        .getByRole("button", { name: /Start a sandbox/ })
+        .matches(":disabled"),
+    ).toBe(true);
   });
 
   it("opens the existing Add host flow from Connect a computer", () => {

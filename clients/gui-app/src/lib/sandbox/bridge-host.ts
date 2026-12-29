@@ -1,3 +1,4 @@
+import type { PassagePlace } from "@traycer/html-source";
 import {
   parseCanvasPanGesture,
   parseCanvasZoomGesture,
@@ -688,14 +689,28 @@ export class SandboxBridgeHost {
     );
   }
 
-  textRangeRect(params: {
-    readonly tid: string;
-    readonly start: number;
-    readonly end: number;
-    readonly quotedText?: string;
-  }): Promise<CanvasBox | null> {
+  textRangeRect(
+    params: CanvasElementLocator & {
+      readonly start: number;
+      readonly end: number;
+      readonly quotedText?: string;
+    },
+  ): Promise<CanvasBox | null> {
     return this.canvasRequest("text-range-rect", params).then((result) =>
       canvasRecord(result) ? parseCanvasBox(result.box) : null,
+    );
+  }
+
+  /**
+   * Where a passage of the page's file is on show, brought into view with
+   * `reveal`. Null once the page has changed its element or the words beside it.
+   */
+  passageBox(
+    passage: PassagePlace,
+    reveal: boolean,
+  ): Promise<CanvasBox | null> {
+    return this.canvasRequest("passage-box", { ...passage, reveal }).then(
+      (result) => parseCanvasBox(result?.box),
     );
   }
 

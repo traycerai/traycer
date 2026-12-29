@@ -113,19 +113,6 @@ const censusRows: ReadonlyArray<{
   },
   {
     firstId: 9,
-    route: "named-creation-host",
-    exceptionReason:
-      "The creation host supplies both the emptiness proof and the discard requester.",
-    sites: [
-      {
-        name: "Landing Send empty-task discard",
-        source: "src/components/home/hooks/use-landing-composer-actions.ts",
-        evidence: "discardCreatedIfEmpty({ epicId, hostId })",
-      },
-    ],
-  },
-  {
-    firstId: 10,
     route: "task-session-peer",
     exceptionReason:
       "With a pool, a pinned tab with no live session unpins through the peer answering epic.listPinned.",
@@ -142,7 +129,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 11,
+    firstId: 10,
     route: "original-pin-requester",
     exceptionReason: "Undo keeps the peer of the original Pin write.",
     sites: [
@@ -154,7 +141,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 12,
+    firstId: 11,
     route: "history-row-requester",
     exceptionReason:
       "History title edits resolve the requester from the current row and list scope.",
@@ -206,7 +193,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 14,
+    firstId: 13,
     route: "task-session-queue",
     sites: [
       {
@@ -223,7 +210,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 16,
+    firstId: 15,
     route: "task-session-sharing-client",
     sites: [
       {
@@ -240,7 +227,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 18,
+    firstId: 17,
     route: "task-session-comment-client",
     sites: [
       {
@@ -256,7 +243,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 20,
+    firstId: 19,
     route: "task-session-comment-creation",
     sites: [
       {
@@ -292,7 +279,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 22,
+    firstId: 21,
     route: "task-session-artifact-create",
     sites: [
       {
@@ -315,7 +302,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 25,
+    firstId: 24,
     route: "task-session-queue",
     sites: [
       {
@@ -349,7 +336,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 29,
+    firstId: 28,
     route: "task-session-reparent",
     sites: [
       {
@@ -362,7 +349,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 30,
+    firstId: 29,
     route: "task-session-queue",
     sites: [
       {
@@ -378,7 +365,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 32,
+    firstId: 31,
     route: "task-session-queue-artifact-delete",
     sites: [
       {
@@ -402,7 +389,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 35,
+    firstId: 34,
     route: "task-session-image-finish",
     sites: [
       {
@@ -417,7 +404,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 36,
+    firstId: 35,
     route: "task-session-stream",
     sites: [
       {
@@ -435,7 +422,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 38,
+    firstId: 37,
     route: "task-session-queue",
     sites: [
       {
@@ -446,7 +433,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 39,
+    firstId: 38,
     route: "tab-requester-exception",
     exceptionReason:
       "Without a live task session, the desktop tab uses its named host or resolves the current History row evidence.",
@@ -460,7 +447,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 40,
+    firstId: 39,
     route: "tab-requester-exception",
     exceptionReason:
       "Without a live task session, the phone header resolves its pinned tab or History row requester.",
@@ -475,7 +462,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 41,
+    firstId: 40,
     route: "task-session-image-finish",
     sites: [
       {
@@ -491,7 +478,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 43,
+    firstId: 42,
     route: "pinned-list-peer",
     sites: [
       {
@@ -508,7 +495,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 44,
+    firstId: 43,
     route: "original-pin-requester",
     exceptionReason: "Undo keeps the peer of the original Pin write.",
     sites: [
@@ -520,7 +507,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 45,
+    firstId: 44,
     route: "task-session-index-delete",
     exceptionReason:
       "A paged Delete sends the chosen id to the task’s serving computer under the same replay key.",
@@ -537,7 +524,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 46,
+    firstId: 45,
     route: "history-row-peer",
     sites: [
       {
@@ -548,7 +535,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 47,
+    firstId: 46,
     route: "accepted-history-rows",
     sites: [
       {
@@ -559,7 +546,7 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 48,
+    firstId: 47,
     route: "history-row-requester",
     exceptionReason:
       "History title edits resolve the requester from the current row and list scope.",
@@ -694,8 +681,8 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/hooks/epic/use-epic-batch-delete-mutation.ts",
-    "History routing and named creation host exception",
-    { "epic.batchDelete": 8 },
+    "History routing",
+    { "epic.batchDelete": 6 },
   ],
   [
     "src/hooks/epic/use-epic-title-mutation.ts",
@@ -1104,7 +1091,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 48 }, (_, index) => index + 1),
+      Array.from({ length: 47 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1114,7 +1101,6 @@ describe("T7 task-write dispatch census", () => {
         [
           "history-row-requester",
           "tab-requester-exception",
-          "named-creation-host",
           "original-pin-requester",
           "task-session-index-delete",
         ].includes(site.route)
@@ -1382,7 +1368,6 @@ describe("T7 task-write dispatch census", () => {
         "pinned-list-peer",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
-        "named-creation-host",
         "task-session-peer",
         "history-row-requester",
         "original-pin-requester",
