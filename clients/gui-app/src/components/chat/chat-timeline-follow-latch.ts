@@ -606,6 +606,7 @@ export interface ChatTimelineFollowLatch {
   readonly captureBeforeTranscriptChange: () => void;
   readonly captureBeforeTurnPublication: (
     survives: (id: string) => boolean,
+    recordFor: ReadingRecord | null,
   ) => void;
   /** Whether the tile is concealed. A detached reader's scroll reports and
    *  maintenance there neither retire their anchor, take one, nor follow:
@@ -628,12 +629,20 @@ interface ChatTimelineReaderAnchorRow {
   readonly screenTop: number;
 }
 
+type ReadingRecord = (
+  rowId: string,
+  blockId: string,
+  head: string,
+) => string | null;
+
 /** Where the reader was reading: the row the reading line falls in, the block
  *  at that line inside it with the first characters of its text, and that
  *  block's top (the line's, when the row has no block there) in the row and
  *  down from the viewport's top; and the row's width, which laid that block
  *  out where it is in the row. */
 interface ChatTimelineReaderAnchorReading {
+  /** Assigned at a turn publication, before the old row can disappear. */
+  readonly recordId?: string | null;
   readonly holdRowTop?: true;
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
@@ -3288,7 +3297,10 @@ export function useChatTimelineFollowLatch(
   // deleted there is no surviving visible candidate. Keep the nearest
   // mounted neighbour at its measured offset under the same generation.
   const captureBeforeTurnPublication = useCallback(
-    (survives: (id: string) => boolean): void => {
+    (
+      survives: (id: string) => boolean,
+      recordFor: ReadingRecord | null,
+    ): void => {
       captureReaderAnchorIfFree();
       const capture = readerAnchorStore.source.getSnapshot().capture;
       const list = listRef.current;
@@ -3296,15 +3308,28 @@ export function useChatTimelineFollowLatch(
         !list ||
         !capture ||
         permissionRef.current ||
-        capture.generation !== ownerGenerationRef.current ||
-        capture.rows.some((row) => survives(row.rowId))
+        capture.generation !== ownerGenerationRef.current
       )
         return;
-      const neighbour = nearestPublishedNeighbour(list, survives);
-      if (neighbour)
+      let { reading, rows } = capture;
+      // The row may survive with a different paragraph. Preserve the old
+      // owner once, even through a second publication before the next paint.
+      if (reading?.blockId && reading.recordId === undefined) {
+        const recordId = recordFor?.(
+          reading.row.rowId,
+          reading.blockId,
+          reading.head,
+        );
+        reading = { ...reading, recordId: recordId ?? null };
+      }
+      if (!rows.some((row) => survives(row.rowId))) {
+        const neighbour = nearestPublishedNeighbour(list, survives);
+        if (neighbour) rows = [...rows, neighbour];
+      }
+      if (reading !== capture.reading || rows !== capture.rows)
         readerAnchorStore.publish({
           detached: true,
-          capture: { ...capture, rows: [...capture.rows, neighbour] },
+          capture: { ...capture, reading, rows },
         });
     },
     [captureReaderAnchorIfFree, listRef, readerAnchorStore],

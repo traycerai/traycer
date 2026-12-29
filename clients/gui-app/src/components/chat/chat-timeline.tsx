@@ -242,6 +242,7 @@ export interface ChatTimelineProps {
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
+  readonly canActOnRow?: ChatTimelineRowSharedState["canActOnRow"];
   readonly getMessageActions: (
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
@@ -387,6 +388,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onVisibleRowRangeChange,
   taskTitle,
   backgroundToolBlockIds,
+  canActOnRow,
   getMessageActions,
   nextStepActions,
   listRef,
@@ -655,6 +657,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => ({
       taskTitle,
       backgroundToolBlockIds,
+      canActOnRow,
       getMessageActions,
       nextStepActions,
       onRowMount,
@@ -662,6 +665,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     [
       taskTitle,
       backgroundToolBlockIds,
+      canActOnRow,
       getMessageActions,
       nextStepActions,
       onRowMount,
@@ -1414,6 +1418,10 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
+      onClickCapture={share.guardAction}
+      onKeyDownCapture={share.guardAction}
+      onDoubleClickCapture={share.guardAction}
+      onSubmitCapture={share.guardAction}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
@@ -1561,6 +1569,10 @@ function CourierTimelineRow({
       ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
+      onClickCapture={share.guardAction}
+      onKeyDownCapture={share.guardAction}
+      onDoubleClickCapture={share.guardAction}
+      onSubmitCapture={share.guardAction}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(

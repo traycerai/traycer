@@ -1,3 +1,4 @@
+import { publishedRowOwners } from "@/stores/chats/drawn-screen";
 import {
   type ClosedLayout,
   type ReadingRow,
@@ -78,6 +79,61 @@ function turnMessageWithBlock(
   );
 }
 
+/** Look up one paragraph in the old selection only at publication. */
+export function publishedReadingRecord(
+  window: TranscriptWindow,
+  rowId: string,
+  blockId: string,
+  head: string,
+): string | null {
+  if (!window.turnLayout) return null;
+  const owner = publishedRowOwners(window.turnLayout.rows).get(rowId);
+  if (!owner) return null;
+  const selection = window.turns?.published.get(owner);
+  if (!selection) return null;
+  const matches: string[] = [];
+  const paragraphs: string[] = [];
+  for (const { record } of selection.entries()) {
+    if (!("role" in record) || record.role !== "assistant") continue;
+    const block = record.blocks.find((block) => block.blockId === blockId);
+    if (!block) continue;
+    matches.push(record.messageId);
+    if (block.type === "text" && head && block.text.includes(head))
+      paragraphs.push(record.messageId);
+  }
+  if (matches.length === 1) return matches[0];
+  return paragraphs.length === 1 ? paragraphs[0] : null;
+}
+
+function publishedBlockRow(
+  messages: readonly ChatMessageModel[],
+  blockId: string,
+  reading: NonNullable<ChatTimelineReaderAnchorCapture["reading"]>,
+): string | null {
+  const record = reading.recordId;
+  if (record) {
+    const owners = messages.filter(
+      (message) =>
+        message.persistentMessageId === record ||
+        message.turnMessageIds?.includes(record),
+    );
+    const row = messageIdForBlock(owners, blockId);
+    if (row !== null) return row;
+  }
+  // An unowned reading can move only if the paragraph is unambiguous.
+  // A block id alone is local to one record.
+  if (!reading.head) return null;
+  const matches = messages.filter((message) =>
+    message.segments.some(
+      (segment) =>
+        segment.kind === "text" &&
+        segment.id === blockId &&
+        segment.markdown.includes(reading.head),
+    ),
+  );
+  return matches.length === 1 ? matches[0].id : null;
+}
+
 function readingCandidates(
   reading: ChatTimelineReaderAnchorCapture["reading"],
   messages: readonly ChatMessageModel[],
@@ -88,8 +144,13 @@ function readingCandidates(
   const { rowId, segmentId } = reading.row;
   const savedKey = segmentId === null ? rowId : rowId + "#" + segmentId;
   const blockId = reading.blockId ?? segmentId;
-  const owner =
-    blockId === null ? rowId : turnMessageWithBlock(messages, rowId, blockId);
+  let owner: string | null = rowId;
+  if (blockId !== null) {
+    owner =
+      reading.recordId === undefined
+        ? turnMessageWithBlock(messages, rowId, blockId)
+        : publishedBlockRow(messages, blockId, reading);
+  }
   // Navigation can target the beginning of a turn. That fallback says
   // nothing about whether a paragraph survived a change of view.
   if (switching && owner === null) return { savedKey, choices: [] };

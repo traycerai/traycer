@@ -64,6 +64,7 @@ import {
   resolveReaderAnchorNode,
   foldTookReading,
   placeChatReaderAnchor,
+  publishedReadingRecord,
   placeInActivityLine,
   placeInDrawnPart,
   placeInOtherView,
@@ -446,7 +447,6 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
-  type SyntheticEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -4658,8 +4658,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           const visible = new Set(
             layout.rows.filter((row) => !row.hidden).map((row) => row.rowId),
           );
-          followLatchRef.current?.captureBeforeTurnPublication((id) =>
-            visible.has(id),
+          followLatchRef.current?.captureBeforeTurnPublication(
+            (id) => visible.has(id),
+            (rowId, blockId, head) =>
+              publishedReadingRecord(
+                previous.transcriptWindow,
+                rowId,
+                blockId,
+                head,
+              ),
           );
           return;
         }
@@ -10551,26 +10558,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly extended: boolean;
   } | null>(null);
 
-  const frozen = transcriptWindow?.turns?.frozen;
-  const seats = transcriptWindow?.turnLayout?.rows;
-  // Keep the measured controls in place but never send an action for a
-  // model awaiting proof. Wheel and touch scrolling stay on the live list.
-  const guardFrozenAction = useCallback(
-    (event: SyntheticEvent) => {
-      if (!frozen || !seats || !(event.target instanceof Element)) return;
-      if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
-      const row = event.target.closest<HTMLElement>(
-        "[data-message-id][data-row-key]",
-      );
-      const id = row?.dataset.messageId;
-      const turn = id && publishedRowOwners(seats).get(id);
-      if (turn && frozen.has(turn)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    },
-    [frozen, seats],
-  );
+  // Menus and editors can outlive the render that opened them. Resolve
+  // permission at dispatch against the publication of this tile.
+  const canActOnRow = useCallback((id: string) => {
+    const window = transcriptWindowRef.current;
+    if (!window?.turns || !window.turnLayout) return false;
+    const turn = publishedRowOwners(window.turnLayout.rows).get(id);
+    return turn === undefined || !window.turns.frozen.has(turn);
+  }, []);
 
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const canRememberScreen =
@@ -11437,6 +11432,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
           taskTitle={taskTitle}
           backgroundToolBlockIds={backgroundToolBlockIds}
+          canActOnRow={transcriptWindow?.turns ? canActOnRow : undefined}
           getMessageActions={getMessageActions}
           nextStepActions={nextStepActions}
           listRef={chatTimelineRef}
@@ -11510,9 +11506,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   subagentDrillIn.openId === null ? "" : undefined
                 }
                 onPointerDown={handleTranscriptPointerDown}
-                onClickCapture={frozen?.size ? guardFrozenAction : undefined}
-                onKeyDownCapture={frozen?.size ? guardFrozenAction : undefined}
-                onSubmitCapture={frozen?.size ? guardFrozenAction : undefined}
                 className={cn(
                   "relative flex-1 overflow-hidden",
                   activityLines.size > 0 &&
