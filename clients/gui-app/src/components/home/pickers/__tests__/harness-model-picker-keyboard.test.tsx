@@ -6,6 +6,12 @@ import {
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/index";
 import { buildHarnessModelRows } from "@/components/home/data/harness-model-search";
+import {
+  Slider,
+  SliderRange,
+  SliderThumb,
+  SliderTrack,
+} from "@/components/ui/slider";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { handleHarnessModelPickerKeyDown } from "../harness-model-picker-keyboard";
 
@@ -31,10 +37,17 @@ const harness = guiHarnessOptionSchema.parse({
 });
 const row = buildHarnessModelRows(harness, [model])[0];
 const activeRow = row;
+const secondModel = guiAgentModelOptionSchema.parse({
+  ...model,
+  slug: "second-model",
+  label: "Second Model",
+});
+const visibleRows = buildHarnessModelRows(harness, [model, secondModel]);
 
 describe("handleHarnessModelPickerKeyDown", () => {
-  it("selects on Enter from search and a model row, but leaves other controls alone", () => {
+  it("selects model rows on Enter but keeps Thinking effort keys out of model navigation", () => {
     const onSelectRow = vi.fn();
+    const onActiveRowId = vi.fn();
     function Picker() {
       const listRef = useRef<VirtuosoHandle | null>(null);
       return (
@@ -44,12 +57,12 @@ describe("handleHarnessModelPickerKeyDown", () => {
           tabIndex={0}
           onKeyDown={(event) =>
             handleHarnessModelPickerKeyDown(event, {
-              visibleRows: [activeRow],
+              visibleRows,
               effectiveActiveRowId: activeRow.id,
               activeRow,
               trimmedQuery: "",
               listRef,
-              onActiveRowId: () => undefined,
+              onActiveRowId,
               onSelectRow,
               onQueryChange: () => undefined,
               onClose: () => undefined,
@@ -58,10 +71,21 @@ describe("handleHarnessModelPickerKeyDown", () => {
         >
           <input aria-label="Search models" />
           <button aria-label="Model row" aria-selected="true" role="option" />
+          <button
+            aria-label="Second model row"
+            aria-selected="false"
+            role="option"
+          />
           <button aria-label="Sign in" />
           <div role="menuitem" tabIndex={0}>
             Account menu item
           </div>
+          <Slider value={[1]} max={3} step={1} aria-label="Thinking effort">
+            <SliderTrack>
+              <SliderRange />
+            </SliderTrack>
+            <SliderThumb aria-label="Thinking effort" />
+          </Slider>
         </div>
       );
     }
@@ -90,6 +114,15 @@ describe("handleHarnessModelPickerKeyDown", () => {
     });
     view.getByRole("menuitem").dispatchEvent(menuEvent);
     expect(menuEvent.defaultPrevented).toBe(false);
+    expect(onSelectRow).toHaveBeenCalledTimes(2);
+    expect(onActiveRowId).not.toHaveBeenCalled();
+    const slider = view.getByRole("slider", { name: "Thinking effort" });
+
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End", "Enter"]) {
+      fireEvent.keyDown(slider, { key });
+    }
+
+    expect(onActiveRowId).not.toHaveBeenCalled();
     expect(onSelectRow).toHaveBeenCalledTimes(2);
   });
 });

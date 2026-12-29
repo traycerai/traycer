@@ -475,7 +475,14 @@ export function revertSessionLine(
     return {
       ...current,
       basePreset: entry.basePreset,
-      overrides: entry.overrides,
+      overrides: Object.fromEntries([
+        ...Object.entries(entry.overrides).filter(
+          ([id]) => !isRailRegionId(id),
+        ),
+        ...Object.entries(current.overrides).filter(([id]) =>
+          isRailRegionId(id),
+        ),
+      ]),
     };
   return revert.changes.reduce(
     (snapshot, change) => revertSessionChange(snapshot, entry, change),

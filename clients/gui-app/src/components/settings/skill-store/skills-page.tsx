@@ -27,6 +27,7 @@ import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
   useSkillReviewAsked,
+  useSkillPageAsked,
   type SkillPageOpen,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
@@ -55,6 +56,7 @@ import {
   askStanding,
   endedReads,
   type AskedList,
+  type AskStanding,
   selectedWriteId,
   isListed,
   reviewPositionOf,
@@ -148,7 +150,7 @@ export function SkillsPage(props: {
     selection.clear();
   };
   const addSkill = useAddSkillOpen(canAdd);
-  const pageOpen = useAskedPage(environmentId, ({ opens }) => {
+  const pageOpen = useAskedPage(selection.pageAsked, ({ opens }) => {
     if (typeof opens === "string") {
       // Nothing set before may hide what the bell told of.
       if (opens === "activity") kept.history.onReset();
@@ -503,6 +505,7 @@ function OpenedOverTabs(props: {
           deleted={props.selection.keptForText}
           afterReview={props.selection.afterReview}
           onUnsaved={props.selection.onUnsaved}
+          discardRequest={props.selection.discardRequest}
           onClose={close}
           onReview={(change) =>
             openManually({
@@ -612,6 +615,11 @@ function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
 }
 
 interface PageSelection {
+  readonly pageAsked: SkillPageOpen | null;
+  readonly discardRequest: {
+    readonly cancel: () => void;
+    readonly discard: () => void;
+  } | null;
   readonly shown: ShownOverList | null;
   /** Where the open review stands among the changes Needs approval lists. */
   readonly steps: ReviewSteps | null;
@@ -701,7 +709,9 @@ function usePageSelection(input: {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
   // After the checks above, so that what an ask opens is what stays open.
-  const { clearReview } = useBellReview({
+  const { pageAsked, discardRequest, clearReview } = useSkillRequests({
+    protect: shown?.kind === "skill" && text.unsaved,
+    discard: () => setOpen(null),
     environmentId,
     listState,
     setTab,
@@ -719,6 +729,8 @@ function usePageSelection(input: {
     setOpen(selection);
   };
   return {
+    pageAsked,
+    discardRequest,
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
@@ -775,6 +787,7 @@ function useKeptForText(
   shown: ShownOverList | null,
 ): {
   readonly kept: SkillShown | null;
+  readonly unsaved: boolean;
   readonly onUnsaved: (unsaved: boolean) => void;
 } {
   const [unsaved, setUnsaved] = useState(false);
@@ -785,6 +798,7 @@ function useKeptForText(
     (open?.kind === "skill" || open?.kind === "history") &&
     open.skillId === last?.skill.skillId;
   return {
+    unsaved,
     kept: unsaved && skill === null && isOpen ? last : null,
     onUnsaved: setUnsaved,
   };
@@ -966,23 +980,53 @@ function reviewOf(
   );
 }
 
+interface SkillRequests {
+  readonly protect: boolean;
+  readonly discard: () => void;
+  readonly environmentId: string;
+  readonly listState: AskedList | undefined;
+  readonly setTab: (tab: SkillsPageTab) => void;
+  readonly showHistory: () => void;
+  readonly openAsked: (asked: OpenOverList) => void;
+}
+
+/** A request can arrive while editing, or the editor can become dirty during its list read. */
+function useSkillRequests(input: SkillRequests) {
+  const page = useSkillPageAsked(input.environmentId);
+  const review = useSkillReviewAsked(input.environmentId);
+  const { clearReview, pending } = useBellReview(
+    input,
+    input.protect ? null : review,
+  );
+  const current = page ?? review;
+  const waiting =
+    current !== null || (pending !== null && skillReviewStillAsked(pending));
+  return {
+    clearReview,
+    pageAsked: input.protect ? null : page,
+    discardRequest:
+      input.protect && waiting
+        ? {
+            cancel: () => {
+              if (current !== null) acknowledgeSettingsOpenIntent(current.id);
+              clearReview();
+            },
+            discard: input.discard,
+          }
+        : null,
+  };
+}
+
 /**
  * What the bell or a chat's card asks this page to open. It opens from the list
  * the page holds, with the page's reads behind it, as a pressed row does. What
  * that list does not show waits for the list to be read again: then it opens,
  * or has gone meanwhile. A read that failed opens nothing.
  */
-function useBellReview(input: {
-  readonly environmentId: string;
-  readonly listState: AskedList | undefined;
-  readonly setTab: (tab: SkillsPageTab) => void;
-  readonly showHistory: () => void;
-  readonly openAsked: (asked: OpenOverList) => void;
-}): { readonly clearReview: () => void } {
+function useBellReview(input: SkillRequests, asked: SkillReviewIntent | null) {
   const { environmentId, listState, setTab, showHistory, openAsked } = input;
   const list = useSkillListQuery(environmentId);
   const deleted = useDeletedSkillsQuery(environmentId);
-  const asked = useSkillReviewAsked(environmentId);
   const [pending, setPending] = useState<{
     readonly ask: SkillReviewIntent;
     readonly readsBefore: number;
@@ -993,7 +1037,7 @@ function useBellReview(input: {
     setTab(asked.review.opens.kind === "review" ? "needs-approval" : "shared");
   }
   const standing =
-    pending === null
+    pending === null || input.protect
       ? null
       : askStanding(pending.ask.review, listState, pending.readsBefore);
   // The page that was opened for the ask has begun both reads already, and
@@ -1010,6 +1054,15 @@ function useBellReview(input: {
     reread();
     acknowledgeSettingsOpenIntent(askedId);
   }, [askedId]);
+  const finish = (ask: SkillReviewIntent, answer: AskStanding) => {
+    setPending(null);
+    if (!skillReviewStillAsked(ask)) return;
+    if ("opens" in answer) openAsked(answer.opens);
+    else if (answer.kind === "gone") {
+      if (ask.review.opens.kind === "review") setGoneAskId(ask.id);
+      else showHistory();
+    }
+  };
   // Not before the store has let go of it, or the check above takes it again.
   if (
     asked === null &&
@@ -1017,20 +1070,12 @@ function useBellReview(input: {
     standing !== null &&
     standing.kind !== "reading"
   ) {
-    setPending(null);
-    if (skillReviewStillAsked(pending.ask)) {
-      if ("opens" in standing) openAsked(standing.opens);
-      else if (standing.kind === "gone") {
-        if (pending.ask.review.opens.kind === "review")
-          setGoneAskId(pending.ask.id);
-        else showHistory();
-      }
-    }
+    finish(pending.ask, standing);
   }
   useEffect(() => {
     if (goneAskId !== null) sayChangedWhileLooking();
   }, [goneAskId]);
-  return { clearReview: () => setPending(null) };
+  return { clearReview: () => setPending(null), pending: pending?.ask ?? null };
 }
 
 /** How many skills wait, beside the tab's name; nothing at zero, as in the sidebar. */

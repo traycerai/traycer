@@ -64,6 +64,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import type { SetEpicPinnedResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -446,6 +447,9 @@ async function mountPoolOnlyTaskMenu(options: {
   readonly poolConfigured?: boolean;
   readonly seedStalePoolPage?: boolean;
   readonly includeLocalSelection?: boolean;
+  readonly setPinnedAnswer?: (
+    pinned: boolean,
+  ) => Promise<SetEpicPinnedResponse>;
 }): Promise<{
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly selection: SelectionAuthorityFixture;
@@ -526,9 +530,10 @@ async function mountPoolOnlyTaskMenu(options: {
           ),
         ),
       "epic.setPinned": ({ pinned }) =>
-        taskPeer === "pool"
+        options.setPinnedAnswer?.(pinned) ??
+        (taskPeer === "pool"
           ? poolPinAcknowledgementAt11(pinned)
-          : computerPinAcknowledgementAt11(pinned, computerHome),
+          : computerPinAcknowledgementAt11(pinned, computerHome)),
     },
   });
   const findHostById = (hostId: string) =>
@@ -1289,6 +1294,62 @@ describe("useTabStripController", () => {
       authority: { endpoint: { hostId: POOL_HOST_ID } },
       params: { epicId, pinned: true },
     });
+  });
+
+  it("keeps both task-strip pin confirmations when two tasks settle together", async () => {
+    const first = Promise.withResolvers<SetEpicPinnedResponse>();
+    const second = Promise.withResolvers<SetEpicPinnedResponse>();
+    let requestCount = 0;
+    const toastSpy = vi.spyOn(toast, "success");
+    const { messenger, getController } = await mountPoolOnlyTaskMenu({
+      epicId: "pool-strip-overlap-a",
+      listed: false,
+      taskPeer: "pool",
+      setPinnedAnswer: () =>
+        requestCount++ === 0 ? first.promise : second.promise,
+    });
+    await screen.findByText("Open task menu");
+    registerTaskSession("pool-strip-overlap-b", POOL_HOST_ID);
+    const reading: TaskPinnedState = {
+      pinned: false,
+      pinnedKnown: true,
+      home: undefined,
+      hostId: POOL_HOST_ID,
+    };
+    act(() => {
+      getController().onSetTaskPinned(
+        "pool-strip-overlap-a",
+        true,
+        "Task A",
+        reading,
+      );
+      getController().onSetTaskPinned(
+        "pool-strip-overlap-b",
+        true,
+        "Task B",
+        reading,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.setPinned"),
+      ).toHaveLength(2),
+    );
+    await act(async () => {
+      second.resolve(poolPinAcknowledgementAt11(true));
+      first.resolve(poolPinAcknowledgementAt11(true));
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledTimes(2));
+    expect(toastSpy.mock.calls.map(([message]) => message)).toEqual(
+      expect.arrayContaining(["Pinned “Task A”", "Pinned “Task B”"]),
+    );
+    expect(
+      toastSpy.mock.calls.every(([, options]) =>
+        isToastAction(options?.action),
+      ),
+    ).toBe(true);
   });
 
   it("keeps one live registration per id under the real header strip", async () => {

@@ -1,8 +1,17 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openSkill } from "@/components/settings/skill-store/open-skills-page";
+import {
+  openSkill,
+  openSkillActivity,
+} from "@/components/settings/skill-store/open-skills-page";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
@@ -105,6 +114,63 @@ describe("the page and the sidebar's active Environment", () => {
 
     expect(await findListRow("acme-notes")).toBeTruthy();
     expect(screen.queryByText("own-notes")).toBeNull();
+  });
+
+  it("keeps a listed skill's unsaved draft when the same skill is opened by intent", async () => {
+    const shell = shellOfTwoEnvironments();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      ...(shell.skillsIn.get(ENVIRONMENT_ID) ?? []),
+      listedSkill({ skillId: "acme-guide" }),
+    ]);
+    shell.addVersion("acme-guide-v1", { "SKILL.md": "guide\n" }, {});
+    shell.addVersion("acme-notes-v1", { "SKILL.md": "first line\n" }, {});
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+    await findListRow("own-notes");
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+
+    await user.click(await findListRow("acme-notes"));
+    const dialog = await screen.findByRole("dialog", { name: "acme-notes" });
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+    const editor = within(dialog).getByRole("textbox", {
+      name: "Text of SKILL.md",
+    });
+    await user.type(editor, "unsaved line");
+    expect(editor).toHaveProperty("value", "first line\nunsaved line");
+
+    act(() => {
+      openSkill(ACME_PLACE, "acme-notes", { kind: "skill" });
+    });
+
+    const discard = () =>
+      screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    await user.click(
+      within(await discard()).getByRole("button", { name: "Cancel" }),
+    );
+    const kept = screen.getByRole("dialog", { name: "acme-notes" });
+    expect(
+      within(kept).getByRole("textbox", { name: "Text of SKILL.md" }),
+    ).toHaveProperty("value", "first line\nunsaved line");
+
+    act(() => openSkillActivity(ACME_PLACE));
+    await user.click(
+      within(await discard()).getByRole("button", { name: "Cancel" }),
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Text of SKILL.md" }),
+    ).toHaveProperty("value", "first line\nunsaved line");
+
+    act(() => {
+      openSkill(ACME_PLACE, "acme-guide", { kind: "skill" });
+    });
+    await user.click(
+      within(await discard()).getByRole("button", { name: "Discard changes" }),
+    );
+    await screen.findByRole("dialog", { name: "acme-guide" });
   });
 
   it("follows the new account's default Personal environment on account switch without cross-environment sidebar mutation", async () => {

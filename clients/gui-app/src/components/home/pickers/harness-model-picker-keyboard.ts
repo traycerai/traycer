@@ -31,6 +31,13 @@ export function handleHarnessModelPickerKeyDown(
     onClose,
   } = input;
 
+  if (
+    event.key !== "Escape" &&
+    event.target instanceof Element &&
+    event.target.closest('[role="slider"]') !== null
+  )
+    return;
+
   const navigation = {
     visibleRows,
     effectiveActiveRowId,

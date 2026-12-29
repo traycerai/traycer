@@ -132,7 +132,7 @@ function ready(
   defaults: SandboxConfigurationDefaults | null,
   revision: number | null,
 ): SandboxDefaultsRead {
-  return { kind: "ready", value: { defaults, revision } };
+  return { kind: "ready", value: { defaults, revision }, refreshing: false };
 }
 
 interface ServerRow {
