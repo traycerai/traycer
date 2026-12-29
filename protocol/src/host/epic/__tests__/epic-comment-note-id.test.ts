@@ -9,10 +9,11 @@ import { commentAnchorSchema } from "@traycer/protocol/host/epic/unary-schemas";
 import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 
 /**
- * A comment on an item drawn on a canvas carries the item's key, `noteId`, and a
- * comment on quoted page text the words on each side, `before` and `after`, each
- * from the minor a method added it in. A peer on an older one stores, or is
- * given, the anchor without them.
+ * A comment on an item drawn on a canvas carries the item's key, `noteId`, a
+ * comment on quoted page text the words on each side, `before` and `after`, and
+ * a comment on a spot of a board the board and the offset in it, each from the
+ * minor a method added it in. A peer on an older one stores, or is given, the
+ * anchor without them.
  */
 
 const spot = {
@@ -156,5 +157,53 @@ describe("a comment on quoted page text", () => {
 
     expect(dataAt(5)).toEqual(quoteThread.data);
     expect(dataAt(4)).toEqual(storedPageQuote);
+  });
+});
+
+const onBoard = { board: "boards/home.html", boardX: 12, boardY: 30 };
+const storedBoardSpot = { ...storedSpot, ...onBoard };
+const boardThread = { ...thread, data: storedBoardSpot };
+
+describe("a comment on a spot of a board", () => {
+  it("is stored with its board and the offset in it", () => {
+    const anchor = { ...spot, ...onBoard };
+
+    expect(commentAnchorSchema.parse(anchor)).toEqual(anchor);
+  });
+
+  it("is not something an app's create request can say", () => {
+    const request = {
+      epicId: "epic-1",
+      artifactType: "canvas" as const,
+      artifactId: "artifact-1",
+      content: { type: "doc" as const, content: [] },
+      quotedText: "board",
+      anchor: { ...spot, ...onBoard },
+    };
+
+    expect(
+      epicCreateCommentThreadV15.requestSchema.parse(request).anchor,
+    ).toEqual(spot);
+  });
+
+  it("epic.listCommentThreads gives the board from 1.6, and 1.5 drops it", () => {
+    const { versions } = hostRpcRegistry["epic.listCommentThreads"][1];
+    const response = { threads: [boardThread] };
+    const dataAt = (minor: 5 | 6) =>
+      versions[minor].contract.responseSchema.parse(response).threads[0]?.data;
+
+    expect(dataAt(6)).toEqual(storedBoardSpot);
+    expect(dataAt(5)).toEqual(storedSpot);
+  });
+
+  it("comments.listThreads gives the board from 1.6, and 1.5 drops it", () => {
+    const { versions } = hostRpcRegistry["comments.listThreads"][1];
+    const response = listing(boardThread);
+    const dataAt = (minor: 5 | 6) =>
+      versions[minor].contract.responseSchema.parse(response).artifacts[0]
+        ?.threads[0]?.thread.data;
+
+    expect(dataAt(6)).toEqual(storedBoardSpot);
+    expect(dataAt(5)).toEqual(storedSpot);
   });
 });

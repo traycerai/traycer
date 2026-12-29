@@ -581,6 +581,37 @@ describe("a move to another page in the middle of a zoom", () => {
   });
 });
 
+describe("revealing a comment's spot on a canvas without pages", () => {
+  it.each([
+    { page: "", shown: true },
+    { page: "page-1", shown: false },
+  ])(
+    'brings a spot of page "$page" to the middle: $shown',
+    ({ page, shown }) => {
+      const mounted = mountEditor({ boards: [HOME], liveSlotBudget: 1 });
+      act(() =>
+        mounted.store.changeElsewhere((layout) => ({ ...layout, pages: [] })),
+      );
+      const before = drawnCamera();
+
+      act(() => {
+        viewOf(mounted).revealCanvasPin(page, {
+          box: { x: 5000, y: 3000 },
+          stacked: 0,
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      // React Flow takes a stage it cannot measure to be 500 by 500.
+      expect(drawnCamera()).toBe(
+        shown ? "translate(-2750px,-1550px) scale(0.6)" : before,
+      );
+    },
+  );
+});
+
 describe("dragging a box selection drawn over the playing board", () => {
   it("moves and saves the other board, and leaves the playing one in place", () => {
     const { store } = mountEditor({

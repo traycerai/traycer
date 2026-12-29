@@ -151,6 +151,7 @@ import {
   commentThreadWireSchemaPreCanvasPoint,
   commentThreadWireSchemaPreNoteId,
   commentThreadWireSchemaPreBesideQuote,
+  commentThreadWireSchemaPreBoardSpot,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   deletedHtmlArtifactSchema,
@@ -699,10 +700,17 @@ export const epicCommentThreadRecordSchemaPreBesideQuote = lazySchema(() =>
     ...epicLaneRowRevisionFields,
   }),
 );
+/** 1.10 adds the words beside the quote of an artifact anchor; 1.8 and 1.9 stay frozen. */
+export const epicCommentThreadRecordSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreBoardSpot.extend({
+    artifactId: z.string().min(1),
+    ...epicLaneRowRevisionFields,
+  }),
+);
 /**
- * 1.10 adds the words beside the quote of an artifact anchor; 1.8 and 1.9 stay
- * frozen. The rows of 2.0 grew by them in place: both are optional and the rows
- * are not strict, so an app released without them drops them.
+ * 1.11 adds the board a canvas-point anchor is on; 1.10 stays frozen. The rows
+ * of 2.0 grew by both in place: every field is optional and the rows are not
+ * strict, so an app released without them drops them.
  */
 export const epicCommentThreadRecordSchema = lazySchema(() =>
   commentThreadWireSchema.extend({
@@ -1403,12 +1411,12 @@ export const epicStateSubscribeV19 = defineStreamRpcContract({
 /** 1.10 carries the words beside a quote; older minors strip the keys. */
 const epicStateSubscribeSnapshotFrameSchemaV110 = lazySchema(() =>
   epicStateSubscribeSnapshotFrameSchemaV19.extend({
-    commentThreads: z.array(epicCommentThreadRecordSchema),
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreBoardSpot),
   }),
 );
 const epicStateSubscribeDeltaFrameSchemaV110 = lazySchema(() =>
   epicStateSubscribeDeltaFrameSchemaV19.extend({
-    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreBoardSpot),
   }),
 );
 export const epicStateSubscribeServerFrameSchemaV110 = lazySchema(() =>
@@ -1430,6 +1438,39 @@ export const epicStateSubscribeV110 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 10 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV110,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.11 carries the board a spot is on; older minors strip the keys. */
+const epicStateSubscribeSnapshotFrameSchemaV111 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV110.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV111 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV110.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV111 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV111,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV111,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV111 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV111
+>;
+export const epicStateSubscribeV111 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV111,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
 
