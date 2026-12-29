@@ -4567,17 +4567,14 @@ describe("<HarnessModelPicker />", () => {
     });
   });
 
-  describe("managed Kiro catalog errors", () => {
+  describe("Kiro catalog sign-in", () => {
     const advice =
       "Open Settings → Providers, select this Kiro account, and sign in again or update its API key.";
     afterEach(() =>
       useDesktopDialogStore.setState({ reportIssueAvailable: false }),
     );
 
-    async function openKiroFailure(
-      profileId: string | null,
-      message: string,
-    ): Promise<void> {
+    beforeEach(() => {
       const kiro: HarnessOption = {
         ...CLAUDE_HARNESS,
         id: "kiro",
@@ -4599,6 +4596,31 @@ describe("<HarnessModelPicker />", () => {
           },
         }),
       ];
+    });
+
+    function signOutDefault(
+      workStatus: "authenticated" | "unauthenticated",
+    ): void {
+      queryMock.providerStates = queryMock.providerStates.map((state) => ({
+        ...state,
+        auth: { ...state.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: true },
+        profiles: [
+          legacyProfile({
+            profileId: "work-profile",
+            label: "Work",
+            kind: "managed",
+            enabled: true,
+            authStatus: workStatus,
+          }),
+        ],
+      }));
+    }
+
+    async function openKiroFailure(
+      profileId: string | null,
+      message: string,
+    ): Promise<void> {
       queryMock.refusedModelSlots.set(
         `kiro:${profileId ?? "<ambient>"}`,
         new HostRpcError({
@@ -4610,7 +4632,11 @@ describe("<HarnessModelPicker />", () => {
         }),
       );
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      renderPicker({
+      recordNegotiatedHostManifest("host-b", {
+        "providers.startTerminalLogin": { major: 3, minor: 0 },
+      });
+      renderPickerWithTerminalLogin({
+        terminalLoginSurface: landingTerminalSurface(),
         selection: { harnessId: "kiro", modelSlug: "", profileId },
         createProfileHostId: "host-b",
       });
@@ -4618,21 +4644,70 @@ describe("<HarnessModelPicker />", () => {
       screen.getByText(message);
     }
 
-    it("opens the browsed account on its own host for sign-in", async () => {
-      await openKiroFailure("work-profile", advice);
-      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+    it.each(["signed in", "signed out"])(
+      "opens only the browsed account for sign-in when the default is %s",
+      async (status) => {
+        if (status === "signed out") signOutDefault("unauthenticated");
+        await openKiroFailure("work-profile", advice);
+        expect(screen.getAllByRole("button", { name: "Sign in" })).toHaveLength(
+          1,
+        );
+        expect(
+          screen.queryByRole("button", { name: "Report issue" }),
+        ).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+        expect(useProvidersFocusStore.getState()).toMatchObject({
+          focusHarnessId: "kiro",
+          focusTargetHostId: "host-b",
+          focusProfileId: "work-profile",
+          startSignIn: true,
+          focusTab: "usage",
+        });
+        expect(openSettingsMock).toHaveBeenCalledWith(
+          expect.objectContaining({ section: "providers" }),
+        );
+        expect(queryMock.terminalLoginRequests).toHaveLength(0);
+      },
+    );
+
+    it.each(["loading", "loaded"])(
+      "hides default sign-in while the managed catalog is %s",
+      async (status) => {
+        signOutDefault("authenticated");
+        if (status === "loading") queryMock.heldModelHarnesses.add("kiro");
+        queryMock.selectedModelsByProfile.set("kiro:work-profile", [
+          model({ harnessId: "kiro", slug: "work-only", label: "Work only" }),
+        ]);
+        renderPicker({
+          selection: {
+            harnessId: "kiro",
+            modelSlug: "",
+            profileId: "work-profile",
+          },
+          createProfileHostId: "host-b",
+        });
+        await openPickerByTriggerName(/, Work$/);
+        await screen.findByRole("option", {
+          name: status === "loading" ? /Loading models/ : /Work only/,
+        });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
+
+    it("still signs in the default account when browsing it", async () => {
+      signOutDefault("unauthenticated");
+      renderPicker({
+        selection: { harnessId: "kiro", modelSlug: "", profileId: null },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
       expect(useProvidersFocusStore.getState()).toMatchObject({
         focusHarnessId: "kiro",
         focusTargetHostId: "host-b",
-        focusProfileId: "work-profile",
+        focusProfileId: "ambient",
         startSignIn: true,
-        focusTab: "usage",
       });
-      expect(openSettingsMock).toHaveBeenCalledWith(
-        expect.objectContaining({ section: "providers" }),
-      );
-      expect(queryMock.terminalLoginRequests).toHaveLength(0);
     });
 
     it.each([
