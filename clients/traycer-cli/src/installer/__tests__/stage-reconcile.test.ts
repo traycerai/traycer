@@ -44,6 +44,9 @@ const mocks = vi.hoisted(() => ({
   forceRenameFailureForPath: null as string | null,
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
+  readdirFailurePath: null as string | null,
+  accessFailurePath: null as string | null,
+  statFailurePath: null as string | null,
   rejectRenameVerifier: false,
   // Faults on the handle the evidence reader opens.
   evidenceReadLimit: null as number | null,
@@ -76,6 +79,30 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    access: async (...args: Parameters<typeof actual.access>) => {
+      if (String(args[0]) === mocks.accessFailurePath) {
+        throw Object.assign(new Error("simulated stage access I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.access(...args);
+    },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      if (String(args[0]) === mocks.readdirFailurePath) {
+        throw Object.assign(new Error("simulated aside scan I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.readdir(...args);
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      if (String(args[0]) === mocks.statFailurePath) {
+        throw Object.assign(new Error("simulated disk I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.stat(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       const limit = mocks.evidenceReadLimit;
@@ -887,6 +914,9 @@ describe("reconcileHostStage countersignature evidence", () => {
   });
 
   afterEach(() => {
+    mocks.readdirFailurePath = null;
+    mocks.accessFailurePath = null;
+    mocks.statFailurePath = null;
     mocks.evidenceReadLimit = null;
     mocks.evidenceCloseFails = false;
     config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
@@ -1118,6 +1148,32 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
+  it("preserves a newer staged aside when scanning its parent fails with EIO", async () => {
+    const aside = await writeCountersignedAside(1000, "1.6.0", "newer");
+    mocks.readdirFailurePath = hostHomeFor(ENV);
+
+    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+
+    expect(existsSync(aside)).toBe(true);
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("preserves a canonical stage when checking its directory fails with EIO", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.accessFailurePath = stagedDirFor(ENV);
+
+    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+
+    expect(existsSync(join(stagedDirFor(ENV), record.executablePath))).toBe(
+      true,
+    );
+  });
+
   it("looks past a newer stale aside to an older eligible one", async () => {
     await writeInstall("1.5.0", {});
     await writeCountersignedAside(1000, "1.6.0", "viable");
@@ -1209,6 +1265,18 @@ describe("reconcileHostStage countersignature evidence", () => {
 
     expect(result.stageDeletedReason).toBeNull();
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
+  });
+
+  it("preserves a valid stage when stat of its executable fails with EIO", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    const executable = join(stagedDirFor(ENV), record.executablePath);
+    mocks.statFailurePath = executable;
+
+    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+    expect(existsSync(executable)).toBe(true);
   });
 
   it("keeps a stage without evidence when no key is baked", async () => {

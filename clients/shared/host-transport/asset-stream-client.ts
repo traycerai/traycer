@@ -166,6 +166,7 @@ export class AssetStreamClient<
       return;
     }
     this.closed = true;
+    this.chunks = [];
     this.session.close();
   }
 

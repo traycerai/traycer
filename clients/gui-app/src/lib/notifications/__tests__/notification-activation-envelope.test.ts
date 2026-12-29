@@ -31,6 +31,28 @@ describe("notification activation envelope", () => {
     });
   });
 
+  it("keeps the end-jump instruction on a normalized completed chat route", () => {
+    const route = {
+      kind: "chat",
+      epicId: "epic-done",
+      chatId: "chat-done",
+      scrollToEnd: true,
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "host", id: "done-1" },
+      chimeEventType: "done",
+      originHostId: "host-a",
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { route } });
+  });
+
   it("round-trips a terminal agent's chat route through JSON, keeping what marks it a terminal", () => {
     const envelope = buildNotificationActivationEnvelope({
       route: {

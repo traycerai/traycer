@@ -1,4 +1,4 @@
-import { access, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import {
@@ -77,6 +77,7 @@ import { invalidateAsideDir } from "./aside-dirs";
 import { renameWithRetry } from "./rename-retry";
 import {
   purgeHostStage,
+  installPathExists,
   reconcileHostStageWithAttempt,
 } from "./stage-reconcile";
 
@@ -236,15 +237,6 @@ function progressStage(
 // Yank-heal: a staged version that is no longer a valid, non-yanked
 // manifest entry is discarded - "the desktop-scheduled yank-heal" that
 // must run even when no download follows this invocation.
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function discardIneligibleStagedVersion(
   environment: Environment,
   manifest: HostVersionsManifest,
@@ -278,7 +270,7 @@ async function replaceStagedDir(
   await ensureHostHomeDirForStaged(environment);
   const target = hostStagedDir(environment);
   const aside = `${target}.old-${Date.now()}`;
-  const targetExists = await pathExists(target);
+  const targetExists = await installPathExists(target);
   if (targetExists) {
     await verifyMutationCapability();
     await renameWithRetry(target, aside, verifyMutationCapability);

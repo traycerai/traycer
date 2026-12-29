@@ -156,10 +156,15 @@ export async function readHostStagedRecord(
 export async function readHostStagedRecordAt(
   stagedDir: string,
 ): Promise<HostStagedRecord | null> {
-  const record = await readTolerantRecord(
+  const record = await readRecord(
     join(stagedDir, HOST_STAGED_RECORD_FILENAME),
     hostStagedRecordSchema,
-  );
+  ).catch((error: unknown) => {
+    // A bad sidecar can be discarded. A failed disk read proves nothing.
+    if (error instanceof SyntaxError || error instanceof z.ZodError)
+      return null;
+    throw error;
+  });
   if (record === null) return null;
   return isStructurallyValidStagedExecutablePath(
     stagedDir,
