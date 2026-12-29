@@ -160,16 +160,19 @@ async function fetchRegisteredHostsWithSignal(
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
-    response = await fetch(hostsApiUrl(authnBaseUrl), {
-      method: "GET",
-      headers: {
-        [LIST_READ_HEADER]: listVolume.header(read, true),
-        Authorization: `Bearer ${bearerToken}`,
-        Accept: "application/json",
-      },
-      redirect: "manual",
-      signal,
-    });
+    const header = listVolume.header(read, true);
+    response = await listVolume.dispatch(header, () =>
+      fetch(hostsApiUrl(authnBaseUrl), {
+        method: "GET",
+        headers: {
+          [LIST_READ_HEADER]: header,
+          Authorization: `Bearer ${bearerToken}`,
+          Accept: "application/json",
+        },
+        redirect: "manual",
+        signal,
+      }),
+    );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
     // transient and retriable.

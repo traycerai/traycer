@@ -121,6 +121,31 @@ describe("fetchRegisteredHostsViaHttp", () => {
     );
   });
 
+  it("accounts for offline carriers on the next local line without another send", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    const close = listVolume.start("phone", "2.0.1", () => false, log);
+    try {
+      const offline = vi
+        .fn<typeof fetch>()
+        .mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", offline);
+      vi.advanceTimersByTime(120000);
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      vi.advanceTimersByTime(60000);
+      expect(log).toHaveBeenLastCalledWith(
+        expect.objectContaining({ transport: { count: 1, ms: 120000 } }),
+      );
+      vi.advanceTimersByTime(60000);
+      expect(log.mock.lastCall?.[0]).not.toHaveProperty("transport");
+      expect(offline).toHaveBeenCalledTimes(2);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
   it("logs locally and attempts delivery once even when the carrier is refused", async () => {
     vi.useFakeTimers();
     const log = vi.fn();

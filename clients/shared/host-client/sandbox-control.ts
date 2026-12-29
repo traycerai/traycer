@@ -348,16 +348,18 @@ async function callWithSignal(
 ): Promise<RawCall> {
   let response: Response;
   try {
-    response = await untilAborted(
-      fetchServer(url, {
-        method: init.method,
-        headers,
-        body: init.body,
+    response = await listVolume.dispatch(headers[LIST_READ_HEADER], () =>
+      untilAborted(
+        fetchServer(url, {
+          method: init.method,
+          headers,
+          body: init.body,
+          signal,
+          // The bearer rides in a header: never follow a redirect.
+          redirect: "manual",
+        }),
         signal,
-        // The bearer rides in a header: never follow a redirect.
-        redirect: "manual",
-      }),
-      signal,
+      ),
     );
   } catch (error: unknown) {
     return neverCompleted(error);

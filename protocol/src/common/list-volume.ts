@@ -17,13 +17,20 @@ type Observation = {
   fallbacks: number;
   ageMs: number | null;
 };
+type Loss = { count: number; ms: number };
 type Interval = {
+  backlog?: Loss;
+  transport?: Loss;
   activeMs: number;
   idleMs: number;
   observations: Observation[];
 };
-export const MAX_LIST_REPORT_MS = 300_000;
+export const MAX_LIST_REPORT_MS = 900_000;
 const day = 86_400_000;
+// One day of history must span train and RC numbers. Both services use
+// this expression, also checked against the bucket metric's label filter.
+export const LIST_VOLUME_RELEASE =
+  /^(other|2[.][0-4][.]([0-9]|1[0-9])(-rc|-staging)?)$/u;
 const releasePattern =
   /^\d{1,2}\.\d{1,3}\.\d{1,3}(?:-rc\.\d{1,3}|-staging\.\d{1,7})?$/u;
 
@@ -65,10 +72,11 @@ export function parseListVolume(value: unknown) {
       ageMs: age === "-" ? null : Number(age),
     });
   }
+  const channel = release.replace(/-(rc|staging)[.]\d+$/u, "-$1");
   return {
     read,
     platform,
-    release,
+    release: LIST_VOLUME_RELEASE.test(channel) ? channel : "other",
     activity,
     stamp,
     activeMs: Number(active),
@@ -87,6 +95,7 @@ class ListVolume {
   private reader: {
     stamp: (read: ListRead, drain: boolean) => string;
     note: (list: List, event: "accepted" | "fallbacks") => void;
+    failed: (ms: number) => void;
     close: () => void;
   } | null = null;
 
@@ -97,7 +106,7 @@ class ListVolume {
     log: (interval: Interval) => void,
   ): () => void {
     this.reader?.close();
-    // A staging train number identifies the release without the commit suffix.
+    // Retain the existing HTTP grammar for older services. Normalize on receipt.
     const train = version.replace(/(-staging\.\d{1,7})\.g[0-9a-f]{7}$/u, "$1");
     const release = releasePattern.test(train) ? train : "other";
     const isActive = () => {
@@ -128,20 +137,34 @@ class ListVolume {
       last = time;
       busy = isActive();
     };
+    let transport: Loss | undefined;
     const minutes: { activeMs: number; idleMs: number }[] = [];
     const tick = () => {
       sample();
-      minutes.push({ activeMs, idleMs });
+      if (activeMs + idleMs > 0) minutes.push({ activeMs, idleMs });
       pending.activeMs += activeMs;
       pending.idleMs += idleMs;
-      while (
-        minutes.length > 5 ||
-        pending.activeMs + pending.idleMs > MAX_LIST_REPORT_MS
-      ) {
-        const expired = minutes.shift();
-        if (!expired) break;
-        pending.activeMs -= expired.activeMs;
-        pending.idleMs -= expired.idleMs;
+      const excess = pending.activeMs + pending.idleMs - MAX_LIST_REPORT_MS;
+      let trim = excess;
+      while (trim > 0) {
+        const oldest = minutes[0];
+        const total = oldest.activeMs + oldest.idleMs;
+        const removed = Math.min(trim, total);
+        const activeRemoved = Math.round((removed * oldest.activeMs) / total);
+        oldest.activeMs -= activeRemoved;
+        oldest.idleMs -= removed - activeRemoved;
+        pending.activeMs -= activeRemoved;
+        pending.idleMs -= removed - activeRemoved;
+        trim -= removed;
+        if (removed === total) minutes.shift();
+      }
+      // Bound storage even when the timer fires early for many ticks.
+      if (minutes.length > 16) {
+        const oldest = minutes.shift();
+        if (oldest) {
+          minutes[0].activeMs += oldest.activeMs;
+          minutes[0].idleMs += oldest.idleMs;
+        }
       }
       const observations: Observation[] = [];
       for (const [list, row] of events) {
@@ -162,7 +185,10 @@ class ListVolume {
         total.ageMs = ageMs;
         row.accepted = row.fallbacks = 0;
       }
-      const interval = { activeMs, idleMs, observations };
+      const interval: Interval = { activeMs, idleMs, observations };
+      if (excess > 0) interval.backlog = { count: 1, ms: excess };
+      if (transport) interval.transport = transport;
+      transport = undefined;
       activeMs = idleMs = 0;
       log(interval);
     };
@@ -180,6 +206,11 @@ class ListVolume {
     };
     this.reader = {
       close,
+      failed: (ms) => {
+        transport ??= { count: 0, ms: 0 };
+        transport.count++;
+        transport.ms += ms;
+      },
       note: (list, event) => {
         const row = events.get(list) ?? {
           accepted: 0,
@@ -218,6 +249,28 @@ class ListVolume {
 
   note(list: List, event: "accepted" | "fallbacks"): void {
     this.reader?.note(list, event);
+  }
+
+  // Observe only the carrier's transport, before status or body handling.
+  // Keep the original promise and rejection for the caller's retry policy.
+  dispatch<T>(
+    header: string | null | undefined,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const reader = this.reader;
+    if (!reader || !header?.includes(";@")) return send();
+    const failed = () => {
+      const report = parseListVolume(header);
+      if (report?.stamp) reader.failed(report.activeMs + report.idleMs);
+    };
+    try {
+      const result = send();
+      void result.catch(failed);
+      return result;
+    } catch (error) {
+      failed();
+      throw error;
+    }
   }
 
   header(read: ListRead, drain: boolean): string {
