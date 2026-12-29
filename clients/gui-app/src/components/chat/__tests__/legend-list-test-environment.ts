@@ -3,6 +3,15 @@ import { onTestFinished, vi } from "vitest";
 
 const defaultViewport = { width: 800, height: 700 };
 let viewport = defaultViewport;
+let courierActionRoomLayout: "not-laid-out" | "narrow" = "not-laid-out";
+
+/** The fixture's measuring copy is absent by default; use the narrow viewport when a test needs the dots. */
+export function useNarrowCourierLayout(): void {
+  courierActionRoomLayout = "narrow";
+  onTestFinished(() => {
+    courierActionRoomLayout = "not-laid-out";
+  });
+}
 
 export function setLegendListViewportSize(width: number, height: number): void {
   viewport = { width, height };
@@ -254,7 +263,9 @@ function topFor(element: HTMLElement): number {
  * `chat-timeline.test.tsx` and any other suite that mounts a real (unmocked)
  * `@legendapp/list` instance - the old message-list library's testing
  * context had no LegendList equivalent, so this replaces it.
- * The action-room measuring copy has zero width so its first button layout is retained.
+ * By default the action-room measuring copy has zero width, as an unlaid-out
+ * element does, so its first button layout is retained. Tests that call
+ * `useNarrowCourierLayout` measure it at the viewport width like other elements.
  */
 export function installLegendListViewportMetrics(): void {
   const scrollTopByElement = new WeakMap<HTMLElement, number>();
@@ -274,7 +285,10 @@ export function installLegendListViewportMetrics(): void {
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
     .mockImplementation(function (this: HTMLElement) {
-      return this.dataset.testid === "courier-action-room" ? 0 : viewport.width;
+      return this.dataset.testid === "courier-action-room" &&
+        courierActionRoomLayout === "not-laid-out"
+        ? 0
+        : viewport.width;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")

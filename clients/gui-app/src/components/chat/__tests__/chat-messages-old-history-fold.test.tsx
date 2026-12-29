@@ -29,7 +29,11 @@ import {
   shellOf,
   userRow,
 } from "./chat-messages-old-history-helpers";
-import { advanceLegendListTime } from "./legend-list-test-environment";
+import {
+  advanceLegendListTime,
+  setLegendListViewportSize,
+  useNarrowCourierLayout,
+} from "./legend-list-test-environment";
 
 beforeEach(installOldHistoryEnvironment);
 
@@ -134,6 +138,32 @@ describe("an old chat once the person writes again", () => {
     expect(
       within(bubbleRowNode).queryAllByTestId("courier-bubble-line").length,
     ).toBeGreaterThan(0);
+    const actions = within(bubbleRowNode).getByTestId("courier-bubble-line");
+    expect(
+      within(actions).getByRole("button", { name: "Reply", exact: true }),
+    ).not.toBeNull();
+    expect(
+      within(actions).queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+  });
+
+  it("uses Message actions when the measured action room is a narrow viewport", async () => {
+    useNarrowCourierLayout();
+    setLegendListViewportSize(800, 700);
+    mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+
+    const bubbleRowNode = rowOf("message-3");
+    if (bubbleRowNode === null) throw new Error("the reply row is not drawn");
+    expect(
+      within(bubbleRowNode).getByRole("button", { name: "Message actions" }),
+    ).not.toBeNull();
+    expect(
+      within(bubbleRowNode).queryByRole("button", {
+        name: "Reply",
+        exact: true,
+      }),
+    ).toBeNull();
   });
 
   it("draws the old rows classic when opened: no bubble, and no thread action on them, while a bubble below offers one", async () => {
