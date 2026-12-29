@@ -530,6 +530,7 @@ export interface ChatTimelineFollowLatch {
   /** Cancels any app-owned correction and supersedes a pending LegendList
    *  end command before a real reader gesture. */
   readonly noteReaderGesture: (intent: ChatTimelineReaderGestureIntent) => void;
+  readonly isScrollbarPressed: () => boolean;
   /**
    * Holds the view as a finger resting on the transcript does, for a surface
    * the person is reading it through (a tapped message's actions), and
@@ -6760,6 +6761,7 @@ export function useChatTimelineFollowLatch(
       requestPassiveReplay,
       setFollowIntent: setExplicitFollowIntent,
       noteReaderGesture,
+      isScrollbarPressed: () => pressIsDownRef.current,
       holdContact,
       noteReaderKeyAtEnd,
       beginOwnedEndNavigation,

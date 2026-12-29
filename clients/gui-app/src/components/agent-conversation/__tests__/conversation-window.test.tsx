@@ -1,5 +1,6 @@
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { act, renderHook } from "@testing-library/react";
+import { useEffect, useEffectEvent } from "react";
 import { expect, it, vi } from "vitest";
 import type { CommGraphFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type { HostCommunicationGraphPairPageResponseV21 } from "@traycer/protocol/host/epic/communication-graph";
@@ -776,6 +777,75 @@ it("keeps the stretch across a failed edge and a hidden reader (1)", async () =>
   expect(result.current.showing).toBe(true);
   unmount();
 });
+
+it.each(["before", "newer"] as const)(
+  "rechecks a wanted %s edge when the old team's request settles",
+  async (edge) => {
+    const read = historyBeforeLink();
+    const held = deferred<Page>();
+    const oldPage = vi.fn(() => held.promise);
+    const newPage = vi.fn(() => Promise.reject(new Error("still offline")));
+    const opening = {
+      ...page([[32, 0]], 20, 45, 100),
+      anchor: pairPosition(32),
+    };
+    const oldClient = {
+      pairPage: oldPage,
+      pairWindow: (request: Parameters<CommGraphFeedReads["pairWindow"]>[0]) =>
+        request.after ? oldPage() : Promise.resolve(opening),
+    };
+    const reader = { id: "team", read, client: oldClient, turn: {} };
+    const ask = {
+      id: 1,
+      anchor: { kind: "position" as const, ...pairPosition(32) },
+    };
+    const { result, rerender } = renderHook<
+      ConversationWindowView,
+      {
+        current: WindowReader;
+        wanted: boolean;
+      }
+    >(
+      ({ current, wanted }) => {
+        const window = useConversationWindow({
+          ask,
+          readers: [current],
+          pending: false,
+          failed: false,
+          join: () => undefined,
+        });
+        const checkEdge = useEffectEvent(() => {
+          if (wanted) {
+            if (edge === "before") window.older();
+            else window.newer();
+          }
+        });
+        const { turn, showing, edgeRecheck } = window;
+        useEffect(() => {
+          checkEdge();
+        }, [turn, showing, edgeRecheck, wanted]);
+        return window;
+      },
+      { initialProps: { current: reader, wanted: true } },
+    );
+    await act(() => Promise.resolve());
+    expect(result.current.showing).toBe(true);
+    expect(oldPage).toHaveBeenCalledTimes(1);
+
+    const replacement = {
+      ...reader,
+      turn: {},
+      client: { pairPage: newPage, pairWindow: newPage },
+    };
+    rerender({ current: replacement, wanted: true });
+    expect(newPage).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      held.reject(new Error("old team client closed"));
+      await held.promise.catch(() => undefined);
+    });
+    expect(newPage).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("resumes the ordinary walk when the probing computer loses its turn (5)", async () => {
   const controller = new AbortController();

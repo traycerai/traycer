@@ -58,16 +58,99 @@ function scrollHeightOf(scroller: Locator): Promise<number> {
   return scroller.evaluate((element) => element.scrollHeight);
 }
 
-function lastVisibleRow(scroller: Locator): Promise<string | null | undefined> {
+function lastVisibleRow(scroller: Locator): Promise<string | null> {
   return scroller.evaluate((element) => {
     const viewport = element.getBoundingClientRect();
-    return Array.from(element.querySelectorAll("[data-row-key]"))
-      .findLast((row) => {
-        const box = row.getBoundingClientRect();
-        return box.top < viewport.bottom && box.bottom > viewport.top;
-      })
-      ?.getAttribute("data-row-key");
+    let lowest = viewport.top;
+    let key = null;
+    for (const row of element.querySelectorAll("[data-row-key]")) {
+      const box = row.getBoundingClientRect();
+      if (box.top < viewport.bottom && box.bottom > lowest) {
+        lowest = box.bottom;
+        key = row.getAttribute("data-row-key");
+      }
+    }
+    return key;
   });
+}
+
+async function resumeLinkedDirectory(page: Page): Promise<void> {
+  const directory = page.getByTestId("linked-conversation-directory");
+  await expect(directory).toHaveAttribute("data-pending", "true");
+  await page.evaluate(() => {
+    if (!window.__resumeLinkedDirectory)
+      throw new Error("The reopened reader did not hold its directory");
+    window.__resumeLinkedDirectory();
+  });
+  await expect(directory).toHaveAttribute("data-pending", "false");
+  await nextFrames(page, 8);
+}
+
+async function showNativeScrollbar(page: Page): Promise<void> {
+  await page.addStyleTag({
+    content: `
+      [data-testid="chat-messages-scroll"] { scrollbar-width:auto !important; }
+      [data-testid="chat-messages-scroll"]::-webkit-scrollbar { display:block !important; width: 16px !important; }
+      [data-testid="chat-messages-scroll"]::-webkit-scrollbar-track { background:white !important; }
+      [data-testid="chat-messages-scroll"]::-webkit-scrollbar-thumb { background:black !important; }
+    `,
+  });
+}
+
+async function nativeThumb(scroller: Locator) {
+  const thumb = await scroller.evaluate((node) => {
+    if (!(node instanceof HTMLElement))
+      throw new Error("Expected the conversation's HTML scroll container");
+    const box = node.getBoundingClientRect();
+    const gutter = node.offsetWidth - node.clientWidth;
+    return {
+      gutter,
+      x: box.right - gutter / 2,
+      y:
+        box.top +
+        (node.clientHeight * (node.scrollTop + node.clientHeight / 2)) /
+          node.scrollHeight,
+      top: box.top,
+      bottom: box.bottom,
+    };
+  });
+  expect(thumb.gutter).toBeGreaterThan(0);
+  return thumb;
+}
+
+function linkedEdgeReads(
+  page: Page,
+  older: boolean,
+): Promise<number | undefined> {
+  return page.evaluate(
+    (before) =>
+      window.__linkedPairRequests?.filter((read) =>
+        before ? read.before?.eventId.endsWith("000000000010") : read.after,
+      ).length,
+    older,
+  );
+}
+
+async function reachFailedEdge(page: Page, older: boolean, native: boolean) {
+  const mode = older ? "fail-older-edge" : "fail-edge";
+  await page.goto(`${fixture("agent-conversation-tab")}?link&${mode}`);
+  if (native) await showNativeScrollbar(page);
+  await page
+    .getByRole("button", { name: "Read these messages" })
+    .press("Enter");
+  const middle = page.getByText("Pair browser row 32", { exact: true });
+  const edge = page.getByText(`Pair browser row ${older ? 10 : 59}`, {
+    exact: true,
+  });
+  await expect(middle).toBeInViewport();
+  const scroller = page.getByTestId("chat-messages-scroll");
+  await scroller.hover();
+  await page.mouse.wheel(0, older ? -12_000 : 12_000);
+  await expect(edge).toBeInViewport();
+  const requests = () => linkedEdgeReads(page, older);
+  await expect.poll(requests).toBe(1);
+  await atRest(page, await rowSelectorOf(edge));
+  return { scroller, middle, edge, requests };
 }
 
 async function askForNewest(
@@ -248,39 +331,23 @@ test.describe("read-only agent conversation tab paging", () => {
     }) => {
       await page.clock.install();
       const older = direction === "older";
-      const mode = older ? "fail-older-edge" : "fail-edge";
-      await page.goto(`${fixture("agent-conversation-tab")}?link&${mode}`);
-      await page
-        .getByRole("button", { name: "Read these messages" })
-        .press("Enter");
-      const edge = page.getByText(`Pair browser row ${older ? 10 : 59}`, {
-        exact: true,
-      });
-      const requests = () =>
-        page.evaluate(
-          (before) =>
-            window.__linkedPairRequests?.filter((read) =>
-              before
-                ? read.before?.eventId.endsWith("000000000010")
-                : read.after,
-            ).length,
-          older,
-        );
-      await expect(
-        page.getByText("Pair browser row 32", { exact: true }),
-      ).toBeInViewport();
-      const scroller = page.getByTestId("chat-messages-scroll");
-      await scroller.hover();
-      await page.mouse.wheel(0, older ? -12_000 : 12_000);
-      await expect(edge).toBeInViewport();
-      await expect.poll(requests).toBe(1);
+      const { scroller, edge, requests } = await reachFailedEdge(
+        page,
+        older,
+        false,
+      );
       await page.clock.runFor(6_000);
       expect(await requests()).toBe(1);
 
       const bottom = await lastVisibleRow(scroller);
       expect(bottom).toBeTruthy();
       await page.setViewportSize({ width: 1280, height: 550 });
-      await expect.poll(() => lastVisibleRow(scroller)).not.toBe(bottom);
+      await expect
+        .poll(async () => {
+          const visible = await lastVisibleRow(scroller);
+          return visible !== null && visible !== bottom;
+        })
+        .toBe(true);
       await nextFrames(page, 8);
       await page.setViewportSize({ width: 1280, height: 790 });
       await expect(edge).toBeInViewport();
@@ -322,8 +389,7 @@ test.describe("read-only agent conversation tab paging", () => {
         ),
       )
       .toBeGreaterThan(50);
-    await page.evaluate(() => window.__resumeLinkedDirectory?.());
-    await nextFrames(page, 8);
+    await resumeLinkedDirectory(page);
     await expect(
       page.getByRole("button", { name: "Jump to latest" }),
     ).toBeVisible();
@@ -408,8 +474,7 @@ test.describe("read-only agent conversation tab paging", () => {
       await askForNewest(page, action);
       await expect(head).toBeInViewport();
       await atRest(page, await rowSelectorOf(head));
-      await page.evaluate(() => window.__resumeLinkedDirectory?.());
-      await nextFrames(page, 8);
+      await resumeLinkedDirectory(page);
       await page.evaluate(() => window.__releaseLinkedRestore?.());
       await nextFrames(page, 8);
       await expect(head).toBeInViewport();
@@ -433,14 +498,7 @@ test.describe("read-only agent conversation tab paging", () => {
     page,
   }) => {
     await page.goto(`${fixture("agent-conversation-tab")}?link`);
-    await page.addStyleTag({
-      content: `
-      [data-testid="chat-messages-scroll"] { scrollbar-width:auto !important; }
-      [data-testid="chat-messages-scroll"]::-webkit-scrollbar { display:block !important; width: 16px !important; }
-      [data-testid="chat-messages-scroll"]::-webkit-scrollbar-track { background:white !important; }
-      [data-testid="chat-messages-scroll"]::-webkit-scrollbar-thumb { background:black !important; }
-    `,
-    });
+    await showNativeScrollbar(page);
     await page
       .getByRole("button", { name: "Read these messages" })
       .press("Enter");
@@ -448,22 +506,7 @@ test.describe("read-only agent conversation tab paging", () => {
     await expect(row).toBeInViewport();
     await atRest(page, await rowSelectorOf(row));
     const scroller = page.getByTestId("chat-messages-scroll");
-    const thumb = await scroller.evaluate((node) => {
-      if (!(node instanceof HTMLElement))
-        throw new Error("Expected the conversation's HTML scroll container");
-      const box = node.getBoundingClientRect();
-      const gutter = node.offsetWidth - node.clientWidth;
-      return {
-        gutter,
-        x: box.right - gutter / 2,
-        y:
-          box.top +
-          (node.clientHeight * (node.scrollTop + node.clientHeight / 2)) /
-            node.scrollHeight,
-        bottom: box.bottom,
-      };
-    });
-    expect(thumb.gutter).toBeGreaterThan(0);
+    const thumb = await nativeThumb(scroller);
     await page.mouse.move(thumb.x, thumb.y);
     await page.mouse.down();
     await page.mouse.move(thumb.x, thumb.bottom - 1, { steps: 12 });
@@ -479,6 +522,76 @@ test.describe("read-only agent conversation tab paging", () => {
       )
       .toBe(true);
   });
+  for (const direction of ["older", "newer"] as const) {
+    test(`a native thumb can reverse back to a failed ${direction} edge`, async ({
+      page,
+    }) => {
+      const older = direction === "older";
+      const { scroller, middle, edge, requests } = await reachFailedEdge(
+        page,
+        older,
+        true,
+      );
+
+      const thumb = await nativeThumb(scroller);
+      await page.mouse.move(thumb.x, thumb.y);
+      await page.mouse.down();
+      await page.mouse.move(thumb.x, (thumb.top + thumb.bottom) / 2, {
+        steps: 8,
+      });
+      await expect(middle).toBeInViewport();
+      await expect(edge).not.toBeInViewport();
+      await page.mouse.move(thumb.x, older ? thumb.top + 1 : thumb.bottom - 1);
+      await expect(edge).toBeInViewport();
+      await expect.poll(requests).toBe(2);
+      await page.mouse.up();
+    });
+  }
+
+  test("a track press retries when the scroller moves before release", async ({
+    page,
+  }) => {
+    const { scroller, edge, requests } = await reachFailedEdge(
+      page,
+      false,
+      true,
+    );
+    await scroller.hover();
+    await page.mouse.wheel(0, -530);
+    await expect(edge).not.toBeInViewport();
+    const thumb = await nativeThumb(scroller);
+    await page.mouse.move(thumb.x, thumb.bottom - 1);
+    await page.mouse.down();
+    await expect(edge).toBeInViewport();
+    await expect.poll(requests).toBeGreaterThan(1);
+    await page.mouse.up();
+  });
+
+  test("a motionless thumb press leaves a failed edge quiet on resize", async ({
+    page,
+  }) => {
+    const { scroller, edge, requests } = await reachFailedEdge(
+      page,
+      false,
+      true,
+    );
+    const originalTop = await scroller.evaluate((node) => node.scrollTop);
+    const thumb = await nativeThumb(scroller);
+    await page.mouse.move(thumb.x, thumb.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await nextFrames(page, 4);
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBe(originalTop);
+
+    await page.setViewportSize({ width: 1280, height: 950 });
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollTop))
+      .toBeLessThan(originalTop);
+    await expect(edge).toBeInViewport();
+    await nextFrames(page, 8);
+    expect(await requests()).toBe(1);
+  });
+
   test("restores the same row and offset after the window’s chats change", async ({
     page,
   }) => {

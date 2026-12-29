@@ -1,4 +1,7 @@
-import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import {
+  publishEnvironmentArmScope,
+  useEnvironmentGraphFeeds,
+} from "@/hooks/environment/use-environment-arms";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import {
   useEffect,
@@ -579,6 +582,9 @@ function LinkedConversationFixture(): ReactNode {
           isActive
           viewTabId={VIEW_TAB_ID}
         />
+        {PARAMS.has("hold-directory") && mount > 0 ? (
+          <LinkedDirectoryStatus key={mount} />
+        ) : null}
       </>
     );
   }
@@ -609,6 +615,17 @@ function LinkedConversationFixture(): ReactNode {
         }}
       />
     </CourierChatScopeContext>
+  );
+}
+
+function LinkedDirectoryStatus(): ReactNode {
+  const { pending } = useEnvironmentGraphFeeds();
+  return (
+    <output
+      hidden
+      data-testid="linked-conversation-directory"
+      data-pending={String(pending)}
+    />
   );
 }
 

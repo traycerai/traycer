@@ -241,6 +241,7 @@ export interface ConversationWindowView {
   readonly pause: boolean;
   readonly loadingOlder: boolean;
   readonly turn: object | null;
+  readonly edgeRecheck: number;
   readonly older: () => void;
   readonly newer: () => void;
   readonly retryOnScroll: (edge: Edge) => void;
@@ -349,6 +350,7 @@ export function useConversationWindow(args: {
 }): ConversationWindowView {
   const { ask, readers, pending, failed, unavailable, join, onDenied } = args;
   const [olderFlight, setOlderFlight] = useState<EdgeFlight | null>(null);
+  const [edgeRecheck, setEdgeRecheck] = useState(0);
   const edges = useRef(new Map<Edge, EdgeFlight>());
   const { active, update, retire, drop } = useOwnedAttempt(ask, readers);
   const { reader, invalid, canPlace, ready } = inspectReaders(
@@ -394,6 +396,7 @@ export function useConversationWindow(args: {
         owner: active,
         edges,
         setOlderFlight,
+        setEdgeRecheck,
         update,
         deny,
       },
@@ -406,6 +409,7 @@ export function useConversationWindow(args: {
     rows,
     kept,
     turn: turn ?? ended ?? null,
+    edgeRecheck,
     loadingOlder: olderFlight !== null && !olderFlight.signal.aborted,
     pause: reading || window !== null,
     older: () => page("before"),
@@ -689,6 +693,7 @@ interface EdgeFlight {
   readonly signal: AbortSignal;
   readonly turn: object | null;
   failed: boolean;
+  recheckOnSettlement: boolean;
 }
 
 function canAskEdge(
@@ -698,6 +703,9 @@ function canAskEdge(
   index: number,
 ): boolean {
   if (!previous || previous.signal.aborted) return true;
+  if (!previous.failed && previous.turn !== turn) {
+    previous.recheckOnSettlement = true;
+  }
   return (
     previous.failed &&
     (previous.bound !== bound ||
@@ -713,6 +721,7 @@ function requestWindowEdge(
     readonly owner: Attempt | null;
     readonly edges: { readonly current: Map<Edge, EdgeFlight> };
     readonly setOlderFlight: (flight: EdgeFlight | null) => void;
+    readonly setEdgeRecheck: (increment: (count: number) => number) => void;
     readonly deny: (owner: Attempt, reader: WindowReader) => void;
     readonly update: (
       owner: Attempt,
@@ -721,7 +730,16 @@ function requestWindowEdge(
   },
   edge: Edge,
 ): void {
-  const { window, reader, owner, edges, setOlderFlight, update, deny } = args;
+  const {
+    window,
+    reader,
+    owner,
+    edges,
+    setOlderFlight,
+    setEdgeRecheck,
+    update,
+    deny,
+  } = args;
   if (!window || !reader?.client || !owner) return;
   const signal = AbortSignal.any([
     owner.controller.signal,
@@ -747,6 +765,7 @@ function requestWindowEdge(
     signal,
     turn,
     failed: false,
+    recheckOnSettlement: false,
   };
   edges.current.set(edge, flight);
   if (edge === "before") setOlderFlight(flight);
@@ -793,7 +812,13 @@ function requestWindowEdge(
     )
     .finally(() => {
       signal.removeEventListener("abort", release);
+      const recheck =
+        !signal.aborted &&
+        flight.recheckOnSettlement &&
+        edges.current.get(edge) === flight;
       release();
+      // A replacement team client can be ready before this flight lets go.
+      if (recheck) setEdgeRecheck((count) => count + 1);
     });
 }
 

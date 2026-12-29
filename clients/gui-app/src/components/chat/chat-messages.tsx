@@ -7057,7 +7057,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         timelineScrollModeRef.current === "free-scrolling" &&
         pendingScrollRequestLandingRef.current === null
       )
-        viewport.onScrollDirection(scrollNode.scrollTop > oldTop, false);
+        viewport.onScrollDirection(
+          scrollNode.scrollTop > oldTop,
+          followLatchRef.current?.isScrollbarPressed() === true,
+        );
       lastVisibleScrollTopRef.current = scrollNode.scrollTop;
     }
     scheduleActiveViewportUpdate(
