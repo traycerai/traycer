@@ -1,15 +1,16 @@
 /**
- * The phone's task drawer opened for a comment thread, over the real canvas
- * and tabs stores: the empty pane's drawer while the task shows no tile, the
- * tile's own drawer once it does.
+ * The task drawer opened for a comment thread, over the real canvas and tabs
+ * stores. On a phone: the empty pane's drawer while the task shows no tile, the
+ * tile's own drawer once it does. In a side-by-side view: its one drawer.
  */
-import { StrictMode, useEffect, type ReactNode } from "react";
+import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-empty-pane-level2";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
@@ -146,16 +147,38 @@ function TaskView(): ReactNode {
   );
 }
 
-function Task(props: { readonly children: ReactNode }): ReactNode {
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const [client] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <TooltipProvider>
-        <EpicViewTabContext value={tabId}>
-          {props.children}
-          <TaskView />
-        </EpicViewTabContext>
+        <EpicViewTabContext value={tabId}>{props.children}</EpicViewTabContext>
       </TooltipProvider>
     </QueryClientProvider>
+  );
+}
+
+function Task(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <Providers>
+      {props.children}
+      <TaskView />
+    </Providers>
+  );
+}
+
+function SideBySide(props: { readonly shown: boolean }): ReactNode {
+  return (
+    <Providers>
+      {props.shown ? (
+        <SideBySideTaskPanelDrawer
+          epicId={EPIC_ID}
+          tabId={tabId}
+          container={document.body}
+          side="left"
+        />
+      ) : null}
+    </Providers>
   );
 }
 
@@ -274,6 +297,20 @@ describe("the phone's drawer for a comment thread", () => {
     expect(drawer()).not.toBeNull();
 
     show(X);
+
+    expect(drawer()).toBeNull();
+  });
+});
+
+describe("a side-by-side view's drawer for a comment thread", () => {
+  it("stays closed when the task, still in front, rejoins the view", () => {
+    show(X);
+    const view = render(<SideBySide shown />);
+    act(() => openThreadOf(X));
+    expect(drawer()).not.toBeNull();
+
+    view.rerender(<SideBySide shown={false} />);
+    view.rerender(<SideBySide shown />);
 
     expect(drawer()).toBeNull();
   });

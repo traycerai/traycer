@@ -95,6 +95,13 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
         canModerate={canModerate}
         onActivateThread={(threadId) => {
           setFlashThread(epicId, threadId);
+          // Edit on a closed card asks for its place too. A canvas or a file
+          // stays where the reader has it: the box Edit opens points there.
+          const isOpen =
+            useCommentThreadsStore.getState().activeByEpicId[epicId] ===
+            threadId;
+          if (!isOpen && (artifactKind === "canvas" || artifactKind === "file"))
+            return;
           requestCommentThreadAnchorReveal(
             { epicId, artifactId: activeArtifactId, viewTabId },
             threadId,

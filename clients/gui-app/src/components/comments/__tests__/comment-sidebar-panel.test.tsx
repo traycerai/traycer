@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   commentSidebarMounts: 0,
   onActivateThread: null as ((threadId: string) => void) | null,
   setFlashThread: vi.fn<(epicId: string, threadId: string) => void>(),
+  activeByEpicId: {} as Readonly<Record<string, string>>,
 }));
 
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
@@ -54,11 +55,14 @@ vi.mock("@/stores/comments/anchor-positions-store", () => ({
 }));
 
 vi.mock("@/stores/comments/comment-threads-store", () => ({
-  useCommentThreadsStore: (
-    selector: (state: {
-      setFlashThread: (epicId: string, threadId: string) => void;
-    }) => unknown,
-  ) => selector({ setFlashThread: mocks.setFlashThread }),
+  useCommentThreadsStore: Object.assign(
+    (
+      selector: (state: {
+        setFlashThread: (epicId: string, threadId: string) => void;
+      }) => unknown,
+    ) => selector({ setFlashThread: mocks.setFlashThread }),
+    { getState: () => ({ activeByEpicId: mocks.activeByEpicId }) },
+  ),
 }));
 
 vi.mock("@/components/comments/comment-sidebar", () => ({
@@ -77,6 +81,7 @@ afterEach(() => {
   mocks.commentSidebarMounts = 0;
   mocks.onActivateThread = null;
   mocks.setFlashThread.mockClear();
+  mocks.activeByEpicId = {};
   vi.mocked(requestCommentThreadAnchorReveal).mockClear();
 });
 
@@ -136,10 +141,16 @@ describe("<CommentSidebarPanel />", () => {
     expect(mocks.commentSidebarMounts).toBe(0);
   });
 
-  it.each(["canvas", "spec"] as const)(
-    "flashes the thread of a %s artifact and asks for its place in this view",
-    (kind) => {
+  it.each([
+    { kind: "canvas", card: "open", asked: true },
+    { kind: "canvas", card: "closed", asked: false },
+    { kind: "spec", card: "closed", asked: true },
+    { kind: "html", card: "closed", asked: true },
+  ] as const)(
+    "flashes the thread of a $kind artifact with its card $card, and asks for its place: $asked",
+    ({ kind, card, asked }) => {
       mocks.artifact = { kind, folderName: "artifact" };
+      mocks.activeByEpicId = card === "open" ? { "epic-1": "thread-1" } : {};
       render(
         <CommentSidebarPanel
           epicId="epic-1"
@@ -152,9 +163,13 @@ describe("<CommentSidebarPanel />", () => {
       mocks.onActivateThread?.("thread-1");
 
       expect(mocks.setFlashThread).toHaveBeenCalledWith("epic-1", "thread-1");
-      expect(requestCommentThreadAnchorReveal).toHaveBeenCalledWith(
-        { epicId: "epic-1", artifactId: "a1", viewTabId: "tab-1" },
-        "thread-1",
+      const place = {
+        epicId: "epic-1",
+        artifactId: "a1",
+        viewTabId: "tab-1",
+      };
+      expect(vi.mocked(requestCommentThreadAnchorReveal).mock.calls).toEqual(
+        asked ? [[place, "thread-1"]] : [],
       );
     },
   );

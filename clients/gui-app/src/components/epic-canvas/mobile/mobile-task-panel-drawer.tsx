@@ -142,13 +142,19 @@ function PresentedTaskPanelDrawer(
   // Drawn only while its task is on screen, so leaving the task closes it
   // rather than leaving it to open over the next visit; so does its tile
   // leaving the screen. A tile that replaces an empty pane brings a drawer of
-  // its own, which takes over one opened for that tile.
+  // its own, which takes over one opened for that tile. A side-by-side view has
+  // one drawer for all its tiles, which goes only with the view.
+  const inRegion = region !== undefined;
   useEffect(
     () => () => {
-      if (!isTaskInFront(tabId) || !isOpenedFor(artifactOnScreen(tabId, slot)))
+      if (
+        inRegion ||
+        !isTaskInFront(tabId) ||
+        !isOpenedFor(artifactOnScreen(tabId, slot))
+      )
         close();
     },
-    [close, slot, tabId],
+    [close, inRegion, slot, tabId],
   );
   useCloseOnFrontTileChange(props, close);
   useApplyPendingView(epicId, tabId);
