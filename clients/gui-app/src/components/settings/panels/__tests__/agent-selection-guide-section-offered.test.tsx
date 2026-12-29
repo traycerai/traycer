@@ -558,3 +558,236 @@ describe("a computer that offers both calls, when the read fails", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
+
+describe("a read that says the guide is read-only", () => {
+  const LINE = {
+    content: "The guide is turned off.",
+    generatedDefaultContent: "the default",
+    readOnly: true,
+  };
+
+  function open(
+    answers: MockHandlerMap<HostRpcRegistry>,
+    first: Guide | (Guide & { readOnly: boolean }),
+  ) {
+    let read = first;
+    const computer = startComputer(SERVING, EVERY_CALL, {
+      [GET]: () => read,
+      ...answers,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const runnerHost = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "https://authn.traycer.invalid",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const mount = () =>
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <AgentSelectionGuideSection />
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+    return {
+      computer,
+      mount,
+      readAgain: async (next: Guide | (Guide & { readOnly: boolean })) => {
+        read = next;
+        await act(async () => {
+          await queryClient.invalidateQueries();
+          await vi.advanceTimersByTimeAsync(5);
+        });
+      },
+    };
+  }
+
+  function heldRefusal() {
+    let refuse: () => void = () => undefined;
+    const promise = new Promise<Guide>((_resolve, reject) => {
+      refuse = () => reject(new Error("The guide can't be changed here."));
+    });
+    return { promise, refuse };
+  }
+
+  function expectTheLineAlone(): void {
+    expect(guideText()).toBe("The guide is turned off.");
+    expect(canType()).toBe(false);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByText("Not saved")).toBeNull();
+    expect(errorToast).not.toHaveBeenCalled();
+  }
+
+  it("shows the line alone though both calls are offered, and sends nothing", async () => {
+    const { computer, mount } = open({}, LINE);
+    mount();
+    await screen.findByRole("textbox");
+    expectTheLineAlone();
+    await changeTextLeaveAndWait("something else");
+    expect(sent(computer, SET)).toEqual([]);
+  });
+
+  it.each([[false], [undefined]])(
+    "goes by what is offered when readOnly is %s",
+    async (readOnly) => {
+      const { computer, mount } = open(
+        {},
+        readOnly === undefined ? SAVED_GUIDE : { ...SAVED_GUIDE, readOnly },
+      );
+      mount();
+      await screen.findByRole("textbox");
+      expect(canType()).toBe(true);
+      expect(revertButton().disabled).toBe(false);
+      await changeTextLeaveAndWait("an edit");
+      expect(sent(computer, SET)).toEqual([{ content: "an edit" }]);
+    },
+  );
+
+  it("drops a draft still waiting out its delay", async () => {
+    const { computer, mount, readAgain } = open({}, SAVED_GUIDE);
+    mount();
+    await screen.findByRole("textbox");
+    changeText("half a thought");
+    await readAgain(LINE);
+    await waitOutSaveDelay();
+    expect(sent(computer, SET)).toEqual([]);
+    expectTheLineAlone();
+  });
+
+  it("sends no queued save, and the first one's answer does not bring the editor back", async () => {
+    const first = heldAnswer();
+    const { computer, mount, readAgain } = open(
+      { [SET]: () => first.promise },
+      SAVED_GUIDE,
+    );
+    mount();
+    await screen.findByRole("textbox");
+    await changeTextLeaveAndWait("the first edit");
+    await changeTextLeaveAndWait("the second edit");
+    await readAgain(LINE);
+    await answerAndWait(first, { ...SAVED_GUIDE, content: "the first edit" });
+    expect(sent(computer, SET)).toEqual([{ content: "the first edit" }]);
+    expectTheLineAlone();
+  });
+
+  it("shows no failure for a save refused after the read, and sends nothing behind it", async () => {
+    const first = heldRefusal();
+    const { computer, mount, readAgain } = open(
+      { [SET]: () => first.promise },
+      SAVED_GUIDE,
+    );
+    mount();
+    await screen.findByRole("textbox");
+    await changeTextLeaveAndWait("the first edit");
+    await changeTextLeaveAndWait("the second edit");
+    await readAgain(LINE);
+    await act(async () => {
+      first.refuse();
+      await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    });
+    expect(sent(computer, SET)).toHaveLength(1);
+    expectTheLineAlone();
+  });
+
+  it("sends no reset queued behind a save", async () => {
+    const save = heldAnswer();
+    const { computer, mount, readAgain } = open(
+      { [SET]: () => save.promise },
+      SAVED_GUIDE,
+    );
+    mount();
+    await screen.findByRole("textbox");
+    changeText("an edit");
+    fireEvent.click(revertButton());
+    await waitOutSaveDelay();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await readAgain(LINE);
+    await answerAndWait(save, { ...SAVED_GUIDE, content: "an edit" });
+    expect(sent(computer, RESET)).toEqual([]);
+    expectTheLineAlone();
+  });
+
+  it.each([["answered"], ["refused"]])(
+    "a reset already sent and then %s changes nothing and says nothing",
+    async (outcome) => {
+      const answered = heldAnswer();
+      const refused = heldRefusal();
+      const { computer, mount, readAgain } = open(
+        {
+          [RESET]: () =>
+            outcome === "answered" ? answered.promise : refused.promise,
+        },
+        SAVED_GUIDE,
+      );
+      mount();
+      await screen.findByRole("textbox");
+      confirmReset();
+      await waitFor(() => expect(sent(computer, RESET)).toEqual([{}]));
+      await readAgain(LINE);
+      await act(async () => {
+        if (outcome === "answered") answered.answer(DEFAULT_GUIDE);
+        else refused.refuse();
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+      });
+      expectTheLineAlone();
+    },
+  );
+
+  it("drops a reset waiting in the computer's own queue behind another page's", async () => {
+    const first = heldAnswer();
+    const { computer, mount, readAgain } = open(
+      { [RESET]: () => first.promise },
+      SAVED_GUIDE,
+    );
+    const page = mount();
+    await screen.findByRole("textbox");
+    confirmReset();
+    await waitFor(() => expect(sent(computer, RESET)).toHaveLength(1));
+    page.unmount();
+    mount();
+    await screen.findByRole("textbox");
+    confirmReset();
+    await waitOutSaveDelay();
+    expect(sent(computer, RESET)).toHaveLength(1);
+    await readAgain(LINE);
+    await answerAndWait(first, DEFAULT_GUIDE);
+    expect(sent(computer, RESET)).toHaveLength(1);
+    expectTheLineAlone();
+  });
+
+  it("brings the editor back when a later read is no longer readOnly", async () => {
+    const { computer, mount, readAgain } = open({}, LINE);
+    mount();
+    await screen.findByRole("textbox");
+    await readAgain(SAVED_GUIDE);
+    expect(guideText()).toBe("my guide");
+    expect(canType()).toBe(true);
+    await changeTextLeaveAndWait("an edit");
+    expect(sent(computer, SET)).toEqual([{ content: "an edit" }]);
+  });
+
+  it("keeps the confirmation closed when the reset is offered again", async () => {
+    const { computer, mount } = open({}, SAVED_GUIDE);
+    mount();
+    await screen.findByRole("textbox");
+    fireEvent.click(revertButton());
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    withdrawDownTo([GET, SET]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    withdrawDownTo(EVERY_CALL);
+    await waitFor(() => expect(revertButton().disabled).toBe(false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(revertButton());
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => expect(sent(computer, RESET)).toEqual([{}]));
+  });
+});
