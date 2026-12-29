@@ -119,6 +119,8 @@ function createTestList(
   );
 }
 
+const TALL_ROW_ID = "tall";
+
 /** `ChatTimeline`'s own maintain configuration, on a bare list. The transcript
  *  never passes the library's `maintainScrollAtEnd` (it owns bottom-follow
  *  itself), so the only maintain behavior under test is MVCP. */
@@ -132,6 +134,9 @@ function createTranscriptList(
       ref={listRef}
       data={data}
       estimatedItemSize={90}
+      getFixedItemSize={(item) =>
+        item.id === TALL_ROW_ID ? 5 * ITEM_HEIGHT_PX : undefined
+      }
       getItemType={() => "assistant"}
       keyExtractor={(item) => item.id}
       maintainScrollAtEndThreshold={0}
@@ -1439,6 +1444,34 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().end).toBe(47);
     });
 
+    it("leaves a reader who has scrolled up on their row", async () => {
+      const { list, give, scrollNode, held } = await mountUnderEndCommand();
+      held.mockImplementation(writeScrollTop(scrollNode));
+      const commandOffset = scrollNode.scrollTop;
+      act(() => {
+        scrollNode.scrollTop = commandOffset - ITEM_HEIGHT_PX;
+        fireEvent.scroll(scrollNode);
+      });
+
+      // The new first row takes the reader's row down by one, so their view
+      // stands at the offset the command was sent to.
+      give([{ id: "insert" }, ...rows(67), { id: TALL_ROW_ID }]);
+
+      expect(list.getState().scroll).toBe(commandOffset);
+      expect(scrollNode.scrollTop).toBe(commandOffset);
+    });
+
+    it("leaves a reader where they are when their scroll is not reported yet", async () => {
+      const { list, give, scrollNode, held } = await mountUnderEndCommand();
+      held.mockImplementation(writeScrollTop(scrollNode));
+      scrollNode.scrollTop = 0;
+
+      give(rows(48));
+
+      expect(scrollNode.scrollTop).toBe(0);
+      expect(list.getState().start).toBe(0);
+    });
+
     it("goes to the new end when the rows after it are dropped", async () => {
       const { list, give, scrollNode, held } = await mountUnderEndCommand();
       held.mockImplementation(writeScrollTop(scrollNode));
@@ -1494,8 +1527,9 @@ describe("LegendList estimate recovery", () => {
     /** The list at row 50, with the command to it still held for its layout. */
     async function mountUnderRowCommand() {
       const { list, give } = await mountRows();
-      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
-        () => undefined,
+      const scrollNode = list.getScrollableNode();
+      vi.spyOn(scrollNode, "scrollTo").mockImplementation(
+        writeScrollTop(scrollNode),
       );
       act(() => {
         void list.scrollToIndex({
@@ -1544,8 +1578,9 @@ describe("LegendList estimate recovery", () => {
       const { list, give } = await mountRows();
       // New data at the top leaves a lock on the first row.
       give(rows(71));
-      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
-        () => undefined,
+      const scrollNode = list.getScrollableNode();
+      vi.spyOn(scrollNode, "scrollTo").mockImplementation(
+        writeScrollTop(scrollNode),
       );
       act(() => {
         void list.scrollToIndex({
