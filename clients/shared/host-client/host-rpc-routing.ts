@@ -1058,6 +1058,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "providers.setNativeMemory": "target-host",
   "providers.setNativeSubagents": "target-host",
   "providers.setPackPolicy": "target-host",
+  "providers.createKiroProfile": "target-host",
   "providers.setProfileApiKey": "target-host",
   "providers.setProfileEnabled": "target-host",
   "providers.signOutProfile": "target-host",

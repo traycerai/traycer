@@ -170,6 +170,7 @@ export function useProviderTerminalLogin(args: {
       return;
     }
     startTerminalLogin.mutate({
+      profileId: null,
       providerId,
       scope: { kind: "epic", epicId },
       // The host resizes to these while the shell's output is still buffered,

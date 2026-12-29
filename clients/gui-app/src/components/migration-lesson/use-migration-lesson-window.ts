@@ -15,7 +15,7 @@ import {
 } from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
-  openWithChat,
+  withOpen,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
@@ -545,23 +545,24 @@ function useOpenWhenDue(
       session,
       viewOfWait === null
         ? null
-        : withLitInSight(
-            viewOfWait,
-            beforeNowPairs(lessonChats(rows, migratedAt)),
-          ),
+        : {
+            ...withLitInSight(
+              viewOfWait,
+              beforeNowPairs(lessonChats(rows, migratedAt)),
+            ),
+            // The list stays where it is.
+            sought: null,
+          },
     );
   }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
 }
 
-/** `view`, with the bot open that the lit chat is a worker of in `pairs`. */
+/** `view`, with what the lit chat is folded away in open in `pairs`. */
 function withLitInSight(
   view: BeforeNowState,
   pairs: readonly BeforeNowPair[],
 ): BeforeNowState {
-  if (view.lit === null) return view;
-  const groups = pairs.flatMap((pair) => pair.now);
-  const open = openWithChat(view.open, groups, view.lit.chatId);
-  return open === view.open ? view : { ...view, open };
+  return view.lit === null ? view : withOpen(view, pairs, view.lit.chatId);
 }
 
 function useOtherWindowIsOpen(): boolean {

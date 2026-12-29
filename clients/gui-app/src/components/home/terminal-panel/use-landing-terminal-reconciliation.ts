@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type { ProviderLoginTarget } from "@/lib/terminals/provider-login-target";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ClosePlainTerminalRequest,
@@ -26,7 +26,7 @@ import {
 import { consumeRetainedPlainTerminalTombstone } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { requestLandingTerminalClose } from "@/lib/terminals/landing-terminal-close-coordinator";
 import {
-  providerLoginTerminalProviderId,
+  providerLoginTerminalTarget,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
 import {
@@ -326,7 +326,7 @@ export function useLandingTerminalReconciliation(
             importLegacyTerminal: (request) =>
               plainAuthority.mutations.importLegacy.mutateAsync(request),
             providerLoginProviderFor: (sessionId) =>
-              providerLoginTerminalProviderId(activeHostId, sessionId),
+              providerLoginTerminalTarget(activeHostId, sessionId),
             queryClient,
           }).then(
             (settled) => settled,
@@ -386,7 +386,7 @@ export function useLandingTerminalReconciliation(
         excludedSessionKeys,
         mintInstanceId: () => `landing-terminal-${uuidv4()}`,
         providerLoginProviderFor: (sessionId) =>
-          providerLoginTerminalProviderId(activeHostId, sessionId),
+          providerLoginTerminalTarget(activeHostId, sessionId),
       });
       current.applyReconciliationSlice(
         activeHostId,
@@ -443,8 +443,10 @@ function adoptListedSignInSessions(args: {
   const hostTabs = landingTerminalTabs(current.tabs).filter(
     (tab) => tab.hostId === activeHostId,
   );
-  const providerLoginProviderFor = (sessionId: string): ProviderId | null =>
-    providerLoginTerminalProviderId(activeHostId, sessionId);
+  const providerLoginProviderFor = (
+    sessionId: string,
+  ): ProviderLoginTarget | null =>
+    providerLoginTerminalTarget(activeHostId, sessionId);
   const adopted = adoptListedProviderLoginSessions({
     tabs: hostTabs,
     activeHostId,
@@ -571,7 +573,9 @@ export async function reconcileCapableLandingTerminals(args: {
    * `activeHostId`. Injected for the same reason the legacy arm injects it:
    * `terminal.list` and the plain projection both carry the origin nowhere.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
   readonly queryClient: QueryClient;
 }): Promise<CapableLandingTerminalReconciliationOutcome> {
   const { activeHostId, queryClient } = args;
