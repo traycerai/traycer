@@ -1,4 +1,3 @@
-import type { TimerHandle } from "./timer-handle";
 import {
   ChatRecordTransfer,
   type RecordStreamFrame,
@@ -585,8 +584,6 @@ export class ChatStreamClient {
   private closed: boolean;
   private transfer: ChatRecordTransfer | null = null;
   private rejectedTransfer = false;
-  private held = false;
-  private partDeadline?: TimerHandle;
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -620,7 +617,6 @@ export class ChatStreamClient {
     const paramsProvider = (onWireVersion: SchemaVersion | null) => {
       this.resetTransfer();
       this.rejectedTransfer = false;
-      this.held = false;
       this.callbacks.onSubscribeAttempt?.();
       return {
         epicId: options.epicId,
@@ -657,8 +653,6 @@ export class ChatStreamClient {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
-      this.held = continuity === "held";
-      if (this.transfer) this.watchTransfer();
       if (
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")
@@ -1295,20 +1289,8 @@ export class ChatStreamClient {
     );
   }
 
-  /** The mux resets its own watchdog on every chunk. This deadline covers
-   * the gap between complete parts, including on a direct socket. */
-  private watchTransfer(): void {
-    clearTimeout(this.partDeadline);
-    if (this.held || !this.transfer) return;
-    this.partDeadline = setTimeout(() => {
-      if (this.session.receivingFrame?.()) this.watchTransfer();
-      else this.rejectRecordStream();
-    }, 60_000);
-  }
-
   private resetTransfer(): void {
     if (!this.transfer) return;
-    clearTimeout(this.partDeadline);
     this.transfer = null;
     this.callbacks.onRecordTransferBytes?.(0);
   }
@@ -1361,7 +1343,7 @@ export class ChatStreamClient {
     if (complete) {
       this.resetTransfer();
       this.dispatchRecordFrame(complete);
-    } else this.watchTransfer();
+    }
   }
 
   private dispatchRecordFrame(frame: RecordStreamFrame): void {
