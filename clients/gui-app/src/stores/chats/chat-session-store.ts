@@ -1658,6 +1658,8 @@ export interface LiveAssistantMessage {
   }>;
   /** Message owner of the currently streamed blocks' image resolutions. */
   readonly imageResolutionOwnerMessageId?: string | null;
+  /** Each steer closes one assistant message. Null means it never resolved an image. */
+  readonly imageOwnersBeforeSteer?: readonly (string | null)[];
   readonly imageResolutionsVersion: number;
   readonly timestamp: number;
   /**
@@ -25638,6 +25640,17 @@ function applyBlockDelta(
     : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
+// Watchers keep updating earlier messages after a steer. A new picture
+// for one of those messages cannot take ownership of the continuation.
+function currentImageOwner(
+  live: LiveAssistantMessage,
+  messageId: string,
+): string | null {
+  return live.imageOwnersBeforeSteer?.includes(messageId)
+    ? (live.imageResolutionOwnerMessageId ?? null)
+    : messageId;
+}
+
 function applyImageResolutionDelta(
   state: ChatSessionState,
   event: Extract<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25687,7 +25700,10 @@ function applyImageResolutionDelta(
     return {
       liveAssistantMessage: {
         ...liveAssistant,
-        imageResolutionOwnerMessageId: event.messageId,
+        imageResolutionOwnerMessageId: currentImageOwner(
+          liveAssistant,
+          event.messageId,
+        ),
         imageResolutions,
         imageResolutionsVersion: liveAssistant.imageResolutionsVersion + 1,
         timestamp: event.timestamp,
@@ -26884,6 +26900,24 @@ function reduceContentBlockDelta(
     if (target.role !== "assistant") {
       return state;
     }
+    // A tail can already contain the complete image block when its original
+    // delta arrives. Appending the replay would duplicate the Markdown itself.
+    if (
+      event.type === "text.delta" &&
+      event.delta.includes("![") &&
+      event.browserSession === undefined &&
+      event.answersEvent === undefined &&
+      target.blocks.some(
+        (block) =>
+          block.type === "text" &&
+          block.blockId === event.blockId &&
+          block.status === "completed" &&
+          block.timestamp >= event.timestamp &&
+          block.text === event.delta &&
+          (block.parentBlockId ?? null) === (event.parentBlockId ?? null),
+      )
+    )
+      return state;
     // The ACTIVE TURN's row - the highest-frequency writer in the store, and
     // the one the consumer sweep missed. It goes through the same window
     // write-through as the row-targeted appliers: `state.messages` is DERIVED
@@ -26981,6 +27015,15 @@ function reduceContentBlockDelta(
   return {
     liveAssistantMessage: {
       ...liveAssistant,
+      ...(event.type === "steer.submitted"
+        ? {
+            imageOwnersBeforeSteer: [
+              ...(liveAssistant.imageOwnersBeforeSteer ?? []),
+              liveAssistant.imageResolutionOwnerMessageId ?? null,
+            ],
+            imageResolutionOwnerMessageId: null,
+          }
+        : {}),
       blocks: content.blocks,
       blocksVersion: content.blocksVersion,
       timestamp: event.timestamp,

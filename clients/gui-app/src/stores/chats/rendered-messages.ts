@@ -4019,10 +4019,7 @@ function addAssistantMessageToAccumulator(
     addAssistantImageProjection(
       existing,
       message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
+      storedImageProjection(message),
       positions,
     );
     existing.signatureParts.push(assistantRecordSignature(message));
@@ -4096,28 +4093,51 @@ function addAssistantMessageToAccumulator(
   addAssistantImageProjection(
     created,
     message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
+    storedImageProjection(message),
     positions,
   );
   turnAccumulator.set(turnKey, created);
 }
 
+interface MessageImages {
+  readonly current: readonly AssistantMarkdownImageResolution[];
+  readonly beforeSteer?: readonly (readonly AssistantMarkdownImageResolution[])[];
+}
+
+function storedImageProjection(message: OpenAssistantMessage): MessageImages {
+  const current = assistantImageResolutions(message).map((entry) => ({
+    messageId: message.messageId,
+    entry,
+  }));
+  if (!isTransientLiveAssistantMessageId(message.messageId)) return { current };
+  // The local stand-in made when streaming ends retains only the final
+  // message's resolutions. A real stored message already owns its blocks.
+  return {
+    current,
+    beforeSteer: message.blocks
+      .filter((block) => block.type === "steer")
+      .map(() => NO_IMAGE_RESOLUTIONS),
+  };
+}
+
 function addAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: MessageImages,
   positions: LivePositions | undefined,
 ): void {
   const offset = acc.blocks.length - blocks.length;
+  let part = 0;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
     if (match) match.index = match.index === undefined ? offset + i : null;
+    if (block.type === "steer") part++;
     if (block.type === "text") {
-      acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
+      acc.imageResolutionsByBlockId.set(
+        block.blockId,
+        images.beforeSteer?.[part] ?? images.current,
+      );
       continue;
     }
     if (block.type !== "tool_call" || block.toolName !== "image_generation") {
@@ -4269,14 +4289,19 @@ function addLiveAssistantImageProjection(
     const [onlyMessageId] = liveResolutionMessageIds;
     ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
   }
+  const forOwner = (id: string | null) =>
+    id === null
+      ? NO_IMAGE_RESOLUTIONS
+      : liveAssistant.imageResolutions.filter(
+          (resolution) => resolution.messageId === id,
+        );
   addAssistantImageProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    {
+      current: forOwner(ownerMessageId),
+      beforeSteer: liveAssistant.imageOwnersBeforeSteer?.map(forOwner),
+    },
     undefined,
   );
 }
