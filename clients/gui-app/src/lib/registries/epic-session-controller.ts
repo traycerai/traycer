@@ -201,6 +201,7 @@ import {
   handleHostIds,
   handleStreamClients,
   isEpicSessionHandleDead,
+  isEpicSessionLive,
   readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
@@ -254,7 +255,6 @@ import { isRealEpicTitle } from "@/lib/display-title";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   attachEpicSessionWriteThroughs,
-  isEpicSessionLive,
   type EpicSessionWriteThroughs,
 } from "@/lib/registries/epic-session-write-throughs";
 

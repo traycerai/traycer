@@ -13,6 +13,7 @@ import {
 import { hostQueryKeys } from "@/lib/query-keys";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -103,6 +104,7 @@ describe("useEpicUpdateTitle", () => {
 
   afterEach(() => {
     useAuthStore.getState().setSignedOut();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
   it("shows 'Task renamed' on success", () => {
     renderUseEpicUpdateTitle(new QueryClient());
@@ -114,6 +116,7 @@ describe("useEpicUpdateTitle", () => {
   });
 
   it("patches cached history titles and batch-title caches on success", () => {
+    useAuthStore.getState().setSignedIn(AUTH_PROFILE, AUTH_CONTEXT, []);
     const queryClient = new QueryClient();
     const listKey = cloudEpicTasksQueryKey(
       "host-1",
@@ -154,6 +157,9 @@ describe("useEpicUpdateTitle", () => {
     queryClient.setQueryData<GetTaskContextsResponse>(batchKey, {
       tasks: { "epic-1": { status: "found", task: row } },
     });
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTabInBackground("epic-1", "Original");
     renderUseEpicUpdateTitle(queryClient);
 
     const variables = titleWriteVariables("epic-1", "Renamed", 2);
@@ -172,6 +178,7 @@ describe("useEpicUpdateTitle", () => {
         ? taskContext.task.epic?.light?.title
         : undefined,
     ).toBe("Renamed");
+    expect(useEpicCanvasStore.getState().tabsById[tabId]?.name).toBe("Renamed");
   });
 
   it("shows the caller fallback on a generic error while signed in", () => {

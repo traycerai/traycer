@@ -42,6 +42,7 @@ import {
 } from "@/providers/keybinding-context";
 import { LEADER_SCOPE_HEADER_TABS } from "@/lib/keybindings/leader-scope";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
@@ -403,6 +404,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   useAuthStore.setState({ status: "signed-out" });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   titleRequesterState.client = null;
   bound.binding = null;
   vi.unstubAllGlobals();
@@ -679,6 +681,9 @@ describe("useStripTabItem through a bare presentation", () => {
     signInTaskTitleTestUser();
     mountPoolServingWithHomeOffline();
     seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+    const canvasTabId = useEpicCanvasStore
+      .getState()
+      .openEpicTabInBackground(EPIC_ID, EPIC_TAB.name);
     const writes: EpicWriteCommandIntent[] = [];
     const session = registerEditableEpicSession({
       epicId: EPIC_ID,
@@ -726,6 +731,9 @@ describe("useStripTabItem through a bare presentation", () => {
       poolPage?.tasks.find((task) => task.epic?.light?.id === EPIC_ID)?.epic
         ?.light?.title,
     ).toBe("Pool task title");
+    expect(useEpicCanvasStore.getState().tabsById[canvasTabId]?.name).toBe(
+      "Pool task title",
+    );
   });
 
   it.each([
