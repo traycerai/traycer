@@ -112,6 +112,8 @@ rerun CI.
   of its own. html-source is an implicit dependency of desktop, so a change
   to its production files still selects desktop's build. Protocol's build
   still runs when a protocol input changes.
+- Don't cache Bun's package store on Linux runners, because restoring it takes
+  longer than the install.
 - A protocol test file over 10 s fails the `test (@traycer/protocol)` leg
   unless `protocol/test-budget-allowlist.json` names it with a reason. It runs
   once more alone first, because a file's time on the runner moves by half
