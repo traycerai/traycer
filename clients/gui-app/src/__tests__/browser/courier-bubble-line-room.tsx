@@ -182,6 +182,12 @@ const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
+const FIXTURE_FONT_SIZE = Number(
+  new URLSearchParams(window.location.search).get("font") ?? "",
+);
+if (Number.isFinite(FIXTURE_FONT_SIZE)) {
+  useSettingsStore.getState().setUiFontSize(FIXTURE_FONT_SIZE);
+}
 /**
  * `?scope=late`: the bot's chat is not known to the session until
  * `bindScope()`, so the bubbles stand drawn with no actions and gain them

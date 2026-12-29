@@ -116,7 +116,6 @@ async function focusByKey(subject: Subject): Promise<void> {
 interface StripReading {
   readonly line: Box;
   readonly bubble: Box;
-  readonly scrollerTop: number;
 }
 
 /** The shown capsule's and bubble's boxes. */
@@ -152,24 +151,15 @@ async function readStrip(subject: Subject): Promise<StripReading> {
     return {
       line: box(strip.getBoundingClientRect()),
       bubble: box(bubble.getBoundingClientRect()),
-      scrollerTop: scroller.getBoundingClientRect().top,
     };
   });
   return reading;
 }
 
-/** The capsule stays in its rail and column, including when stuck at the list top. */
-function expectTopEdge(reading: StripReading, own: boolean): void {
-  expect(reading.line.top).toBeCloseTo(
-    Math.max(reading.bubble.top - 19, reading.scrollerTop),
-    0,
-  );
-  expect(reading.line.bottom).toBeLessThanOrEqual(reading.bubble.bottom + 1);
+/** The actions stay at the message's right, 0.375rem away. */
+function expectRightEdge(reading: StripReading): void {
+  expect(reading.line.left - reading.bubble.right).toBeCloseTo(6, 0);
   expect(reading.line.bottom - reading.line.top).toBeCloseTo(32, 0);
-  const farInset = own
-    ? reading.line.left - reading.bubble.left
-    : reading.bubble.right - reading.line.right;
-  expect(farInset).toBeCloseTo(20, 0);
 }
 
 test.describe("desktop 1280x900", () => {
@@ -181,7 +171,7 @@ test.describe("desktop 1280x900", () => {
   });
 
   for (const target of BUBBLES) {
-    test(`hover: ${target.name}, the top pill shows and nothing moves`, async ({
+    test(`hover: ${target.name}, the right-side actions show and nothing moves`, async ({
       page,
     }) => {
       await openSide(page, "");
@@ -190,7 +180,7 @@ test.describe("desktop 1280x900", () => {
       const before = await layoutOf(page);
 
       await hoverBubble(subject);
-      expectTopEdge(await readStrip(subject), target.own);
+      expectRightEdge(await readStrip(subject));
       expect(await layoutOf(page)).toEqual(before);
 
       await pointAway(page);
@@ -202,7 +192,7 @@ test.describe("desktop 1280x900", () => {
       expect(await layoutOf(page)).toEqual(before);
     });
 
-    test(`keyboard focus: ${target.name}, the top pill scrolls into view without changing row sizes`, async ({
+    test(`keyboard focus: ${target.name}, the right-side actions scroll into view without changing row sizes`, async ({
       page,
     }) => {
       await openSide(page, "");
@@ -211,7 +201,7 @@ test.describe("desktop 1280x900", () => {
       const before = await layoutOf(page);
 
       await focusByKey(subject);
-      expectTopEdge(await readStrip(subject), target.own);
+      expectRightEdge(await readStrip(subject));
       await expect(
         subject.actions.getByRole("button", { name: "Reply" }),
       ).toBeInViewport();
@@ -289,21 +279,6 @@ test.describe("desktop 1280x900", () => {
     ]);
   });
 
-  test("the top pill keeps its measured position and first hover and hide preserve scroll geometry", async ({
-    page,
-  }) => {
-    await openSide(page, "&react=1&width=720");
-    await pointAway(page);
-    const firstPaint = await layoutOf(page);
-    const subject = await subjectOf(page, "Cap own:");
-    expect(await layoutOf(page)).toEqual(firstPaint);
-    await hoverBubble(subject);
-    expectTopEdge(await readStrip(subject), true);
-    expect(await layoutOf(page)).toEqual(firstPaint);
-    await pointAway(page);
-    await expectHidden(subject.actions);
-    expect(await layoutOf(page)).toEqual(firstPaint);
-  });
 
   test("Reply keeps focus when a bot message is appended and the list finishes reordering", async ({
     page,
@@ -816,7 +791,7 @@ test.describe("group chat, desktop 1280x900", () => {
     ).toBeVisible();
     await hoverBubble(subject);
     await expectStripSafe(subject);
-    expectTopEdge(await readStrip(subject), false);
+    expectRightEdge(await readStrip(subject));
   });
 
   test("the first message under the header: the strip stays in the pane over no control", async ({
@@ -828,7 +803,7 @@ test.describe("group chat, desktop 1280x900", () => {
     await nextFrames(page, 10);
     await hoverBubble(subject);
     await expectStripSafe(subject);
-    expectTopEdge(await readStrip(subject), true);
+    expectRightEdge(await readStrip(subject));
   });
 
   test("a bubble with a thread chip: the strip stays clear of the chip and the chip stays clickable", async ({
@@ -1341,168 +1316,6 @@ test.describe("the hover area, desktop 1280x900", () => {
         );
       })
       .toBe(true);
-  });
-});
-
-test.describe("a tall bubble's strip, desktop 1280x380", () => {
-  test.use({ viewport: { width: 1280, height: 380 } });
-
-  async function view(page: Page): Promise<Box> {
-    return boxOf(page.locator(SCROLLER));
-  }
-
-  /** The pill sticks at the list top and stays within its bubble. */
-  async function expectStripOnBubbleTop(subject: Subject): Promise<void> {
-    const bubble = await boxOf(subject.bubble);
-    const line = await boxOf(subject.line);
-    const scroller = await view(page(subject));
-    // On the top edge, held at the list's top while that edge is above it,
-    // and never past the bubble's foot.
-    expect(line.top).toBeCloseTo(
-      Math.min(Math.max(bubble.top - 19, scroller.top), bubble.bottom - 32),
-      0,
-    );
-    expect(line.bottom).toBeLessThanOrEqual(bubble.bottom + 1);
-    expect(Math.abs(line.bottom - line.top - 32)).toBeLessThanOrEqual(1);
-  }
-
-  /** Scrolls so the bubble's top is `top` px under the list's top. */
-  async function scrollBubbleTo(
-    page: Page,
-    subject: Subject,
-    top: number,
-  ): Promise<void> {
-    const scroller = await view(page);
-    const bubble = await boxOf(subject.bubble);
-    await page
-      .locator(SCROLLER)
-      .evaluate(
-        (el, by) => el.scrollBy({ top: by }),
-        bubble.top - scroller.top - top,
-      );
-    await nextFrames(page, 10);
-  }
-
-  test("the message box over the list's foot grows with no scroll: the strip stays in the visible row", async ({
-    page,
-  }) => {
-    await openSide(page, "");
-    const subject = await subjectOf(page, BOT_TWELVE.text);
-    await scrollBubbleTo(page, subject, 60);
-    const scroller = await view(page);
-    const bubble = await boxOf(subject.bubble);
-    // Taller than the list shows; the pill's place stays with its bubble.
-    expect(bubble.bottom).toBeGreaterThan(scroller.bottom + 40);
-
-    await page.mouse.move(bubble.left + 30, scroller.top + 80);
-    await expectActionsShown(subject.actions);
-    const settled = await boxOf(subject.line);
-    expect(Math.abs(settled.bottom - bubble.top - 13)).toBeLessThanOrEqual(1);
-
-    await page.locator(SCROLLER).evaluate((el) => {
-      el.style.setProperty("--transcript-end-inset", "120px");
-    });
-    await nextFrames(page, 10);
-    const moved = await boxOf(subject.line);
-    expect(moved).toEqual(settled);
-  });
-
-  test("actions that mount under a resting pointer stay at the list's top as the bubble scrolls", async ({
-    page,
-  }) => {
-    await openSide(page, "&scope=late");
-    const subject = await subjectOf(page, BOT_TWELVE.text);
-    const scroller = await view(page);
-    // Half the bubble above the list's top, and the pointer inside the part in view.
-    await scrollBubbleTo(page, subject, -150);
-    const drawn = await boxOf(subject.bubble);
-    expect(drawn.top).toBeLessThan(scroller.top);
-    await page.mouse.move(drawn.left + 30, scroller.top + 40);
-    await nextFrames(page, 6);
-    // No actions yet: the bubble is drawn and hovered, and the pointer stays.
-    await expect(subject.line).toHaveCount(0);
-
-    await page.evaluate(() => window.__courierBubbleLineRoom?.bindScope());
-    await expect(subject.line).toHaveCount(1);
-    await expectActionsShown(subject.actions);
-    await nextFrames(page, 6);
-    await expectStripOnBubbleTop(subject);
-    const before = await boxOf(subject.line);
-    const beforeBubble = await boxOf(subject.bubble);
-
-    // The wheel moves the list, not the pointer.
-    await page.mouse.wheel(0, 120);
-    await nextFrames(page, 20);
-    await expectActionsShown(subject.actions);
-    await expectStripOnBubbleTop(subject);
-    // The bubble moved with the list; the capsule held at the list's top.
-    const after = await boxOf(subject.line);
-    const afterBubble = await boxOf(subject.bubble);
-    expect(afterBubble.top).toBeLessThan(beforeBubble.top - 100);
-    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
-  });
-
-  test("with 5px of the bubble in view, its pill stops at the bubble's foot", async ({
-    page,
-  }) => {
-    await openSide(page, "");
-    const subject = await subjectOf(page, BOT_TWELVE.text);
-    const scroller = await view(page);
-    const before = await boxOf(subject.bubble);
-    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
-    const bubble = await boxOf(subject.bubble);
-    expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
-
-    await page.mouse.move(bubble.left + 30, scroller.top + 2);
-    await nextFrames(page, 6);
-
-    await expectActionsShown(subject.actions);
-    const line = await boxOf(subject.line);
-    expect(Math.abs(line.bottom - bubble.bottom)).toBeLessThanOrEqual(1);
-    expect(line.top).toBeLessThan(scroller.top);
-  });
-
-  test("Tab reaches the pill and scrolls it into view when its bubble starts out of view", async ({
-    page,
-  }) => {
-    await openSide(page, "");
-    const subject = await subjectOf(page, BOT_TWELVE.text);
-    const scroller = await view(page);
-    const before = await boxOf(subject.bubble);
-    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
-    const bubble = await boxOf(subject.bubble);
-
-    expect(bubble.bottom).toBeGreaterThan(scroller.top);
-    expect(bubble.top).toBeLessThan(scroller.top);
-    await subject.bubble.focus();
-    await tabUntilFocused(page, "Reply");
-    const reply = subject.line.getByRole("button", { name: "Reply" });
-    await expect(reply).toBeFocused();
-    await expect(reply).toBeInViewport();
-    const afterScroll = await boxOf(subject.line);
-    const afterScroller = await view(page);
-    expect(afterScroll.top).toBeGreaterThanOrEqual(afterScroller.top - 1);
-    expect(afterScroll.bottom).toBeLessThanOrEqual(afterScroller.bottom + 1);
-  });
-
-  test("when only 32px of the bubble remains visible, the pill stays on its top edge outside the transcript", async ({
-    page,
-  }) => {
-    await openSide(page, "");
-    const subject = await subjectOf(page, BOT_TWELVE.text);
-    const scroller = await view(page);
-    const before = await boxOf(subject.bubble);
-    await scrollBubbleTo(page, subject, 32 - (before.bottom - before.top));
-    const bubble = await boxOf(subject.bubble);
-    expect(Math.abs(bubble.bottom - scroller.top - 32)).toBeLessThanOrEqual(1);
-
-    await page.mouse.move(bubble.left + 30, scroller.top + 15);
-    await expectActionsShown(subject.actions);
-    const line = await boxOf(subject.line);
-    expect(line.top).toBeCloseTo(Math.max(bubble.top - 19, scroller.top), 0);
-    expect(line.bottom).toBeLessThanOrEqual(bubble.bottom + 1);
-    const bubbleAfter = await boxOf(subject.bubble);
-    expect(line.bottom).toBeLessThanOrEqual(bubbleAfter.bottom + 1);
   });
 });
 
