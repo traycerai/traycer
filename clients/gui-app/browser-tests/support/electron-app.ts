@@ -37,7 +37,7 @@ const ELECTRON_APP_DIR = path.join(
 export const ELECTRON_STARTUP_TIMEOUT_MS = 60_000;
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 20_000;
 /** The line Chromium prints once its DevTools listen, whole with its end. */
-const DEVTOOLS_URL = /^DevTools listening on (ws:\/\/\S+)\s/m;
+const DEVTOOLS_URL = /^DevTools listening on (ws:\/\/\S+)[\r\n]/m;
 
 type PrepareElectronBinary = (
   defaultBinary: string,
@@ -301,6 +301,12 @@ export async function launchElectronPageApp(options: {
     stderr += chunk;
   });
 
+  const failIfExited = (): void => {
+    if (hasExited(child)) {
+      throw new Error(`Electron exited before it was ready:\n${stderr}`);
+    }
+  };
+
   let browser: Browser | null = null;
   const close = async (): Promise<void> => {
     await browser?.close();
@@ -311,11 +317,8 @@ export async function launchElectronPageApp(options: {
   try {
     const devtoolsUrl = await waitForValue({
       read: () => {
-        const announced = DEVTOOLS_URL.exec(stderr)?.[1];
-        if (announced === undefined && hasExited(child)) {
-          throw new Error(`Electron exited before it was ready:\n${stderr}`);
-        }
-        return announced;
+        failIfExited();
+        return DEVTOOLS_URL.exec(stderr)?.[1];
       },
       isReady: (url) => url !== undefined,
       label: "Electron DevTools",
@@ -326,11 +329,13 @@ export async function launchElectronPageApp(options: {
     browser = await chromium.connectOverCDP(devtoolsUrl);
     const connected = browser;
     const page = await waitForValue({
-      read: () =>
-        connected
+      read: () => {
+        failIfExited();
+        return connected
           .contexts()
           .flatMap((context) => context.pages())
-          .find((candidate) => candidate.url() === pageUrl),
+          .find((candidate) => candidate.url() === pageUrl);
+      },
       isReady: (candidate) => candidate !== undefined,
       label: "the Electron fixture page",
       describe: () => stderr,
