@@ -1,3 +1,9 @@
+import { isRequestAnswerMessageId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  outsideCategory,
+  type OutsideArrival,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   isPersonReactionEntry,
   personReactionOfRow,
@@ -339,18 +345,37 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
   readonly rowIndex: number;
 }
 
+function isWrittenByPerson(category: OutsideArrival["category"]): boolean {
+  return category === "message" || category === "comment";
+}
+
+/**
+ * Whether an unloaded user row is an event or a notice from a connected
+ * service. A notice ends the outside line, as a person's answer to a request
+ * does. An older host's index says neither, so there the row is known once it
+ * loads.
+ */
+function isServiceEntry({ rowId, outside }: RowSkeletonEntry): boolean {
+  if (outside?.kind === "arrival") return !isWrittenByPerson(outside.category);
+  return outside?.kind === "end" && !isRequestAnswerMessageId(rowId);
+}
+
 /**
  * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
  * person's reaction is no turn of theirs: it is a mark under a bot's message.
+ * Nor is an event a connected service sent, though its row has the user role.
  * Answerable for unhydrated rows too: the skeleton carries `role`,
  * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
  * body has not arrived (see `row-skeleton.ts`).
  */
 function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
+    const { role, agentSenderInfo, externalMessage } = row.model;
     return (
-      row.model.role === "user" &&
-      row.model.agentSenderInfo === null &&
+      role === "user" &&
+      agentSenderInfo === null &&
+      (externalMessage === undefined ||
+        isWrittenByPerson(outsideCategory(externalMessage))) &&
       personReactionOfRow(row.model) === null
     );
   }
@@ -359,6 +384,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
+    !isServiceEntry(row.entry) &&
     !isPersonReactionEntry(row.entry)
   );
 }

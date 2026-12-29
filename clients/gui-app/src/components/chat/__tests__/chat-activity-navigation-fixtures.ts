@@ -21,6 +21,18 @@ export function activityArrival(index: number): ChatMessage {
   };
 }
 
+/** The same row as a message somebody wrote in a service, not an event. */
+export function activityPost(index: number): ChatMessage {
+  return {
+    ...activityArrival(index),
+    externalMessage: {
+      sender: { displayName: "Grace", provider: "slack" },
+      replyable: true,
+      late: false,
+    },
+  };
+}
+
 export function activityNote(index: number): ChatMessage {
   const row = bubbleRow(index, "A note for you", 110, false);
   return {

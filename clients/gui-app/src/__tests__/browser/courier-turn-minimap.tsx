@@ -54,6 +54,8 @@ const PARAMS = new URLSearchParams(window.location.search);
  * bubbles fill the reading column when the pane is narrow.
  */
 const LONG_QUESTIONS = PARAMS.get("long") === "1";
+/** `?events=1`: a trigger's event arrives after every reply. */
+const SERVICE_EVENTS = PARAMS.get("events") === "1";
 const MINIMAP_SIDE = PARAMS.get("side");
 if (MINIMAP_SIDE === "left" || MINIMAP_SIDE === "right") {
   useLayoutStore.getState().setArrangement({
@@ -104,6 +106,27 @@ function toolSegment(id: string, message: string): ToolSegment {
   };
 }
 
+function serviceEvent(exchange: number, at: number): ChatMessage {
+  const title = `Checkout error ${String(exchange)}`;
+  return {
+    ...makeMessageAt(EXCHANGES * 2 + exchange, "user", at),
+    content: `What to do with each event: Look into it.\n\n- ${title}`,
+    externalMessage: {
+      sender: { displayName: null, provider: "sentry" },
+      replyable: false,
+      late: false,
+      event: {
+        title,
+        url: null,
+        reference: `CHECKOUT-${String(exchange)}`,
+        facts: ["New issue"],
+        triggers: [],
+        batch: null,
+      },
+    },
+  };
+}
+
 function conversation(): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let exchange = 0; exchange < EXCHANGES; exchange += 1) {
@@ -123,6 +146,7 @@ function conversation(): ChatMessage[] {
         ),
       ],
     });
+    if (SERVICE_EVENTS) rows.push(serviceEvent(exchange, at + 30));
   }
   return rows;
 }
