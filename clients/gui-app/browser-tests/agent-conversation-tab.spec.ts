@@ -541,9 +541,15 @@ test.describe("read-only agent conversation tab paging", () => {
       });
       await expect(middle).toBeInViewport();
       await expect(edge).not.toBeInViewport();
-      await page.mouse.move(thumb.x, older ? thumb.top + 1 : thumb.bottom - 1);
+      expect(await requests()).toBe(1);
+      // In steps, as a hand moves it: when the content's height has changed,
+      // Chrome takes the next move as the drag's new start and scrolls nothing.
+      // Each later step near the edge may ask again.
+      await page.mouse.move(thumb.x, older ? thumb.top + 1 : thumb.bottom - 1, {
+        steps: 24,
+      });
       await expect(edge).toBeInViewport();
-      await expect.poll(requests).toBe(2);
+      await expect.poll(requests).toBeGreaterThan(1);
       await page.mouse.up();
     });
   }
