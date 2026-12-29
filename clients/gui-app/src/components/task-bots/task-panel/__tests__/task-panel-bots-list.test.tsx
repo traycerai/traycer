@@ -1,3 +1,5 @@
+import * as chatPowers from "@/lib/bots-in-tasks/use-chat-powers";
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
   cleanup,
@@ -467,6 +469,27 @@ describe("the Bots panel lists bots and threads only", () => {
     if (handle === null) throw new Error("Expected a mounted task");
     return handle;
   }
+
+  it("shows Moving for a read-only bot and thread without giving them more powers", () => {
+    const powers = vi
+      .spyOn(chatPowers, "useChatRowPowers")
+      .mockReturnValue("updating");
+    try {
+      mountBotsList(SEED);
+      moveRow(EPIC_ID, "botA");
+      moveRow(EPIC_ID, "th1");
+      for (const row of [
+        botRow("botA"),
+        screen.getByTestId("task-panel-thread-row"),
+      ]) {
+        expect(row.getAttribute("data-chat-powers")).toBe("updating");
+        expect.soft(row.textContent).toContain("Moving");
+        expect.soft(row.textContent).not.toContain("Read-only until updated");
+      }
+    } finally {
+      powers.mockRestore();
+    }
+  });
 
   it.each(["stream-first", "parsed-list-1.13-first"] as const)(
     "lists the same anchored thread after a %s load",

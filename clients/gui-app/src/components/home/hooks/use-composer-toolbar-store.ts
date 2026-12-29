@@ -66,7 +66,7 @@ import {
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
-  chatRunSettingsSeedKey,
+  toolbarSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
   selectionFromChatRunSettings,
@@ -95,6 +95,9 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
+  /** A first live snapshot must replace edits to a read-only preview,
+   * even if it supplies exactly the same settings as that preview. */
+  readonly previewSettings?: boolean;
   /** An open chat can keep sending through a background refresh. A fork
    * also retains its target host's normal catalog fallback outside installs. */
   readonly verifyOnPackChangeOnly?: true;
@@ -251,7 +254,10 @@ export function useComposerToolbarStore(
   // The seed's identity is the seed as given. The list's correction of its
   // account is not a new seed: it reaches the store through
   // `followSeedProfile`, never by replacing what the person picked since.
-  const settingsKey = chatRunSettingsSeedKey(settingsSeed);
+  const settingsKey = toolbarSeedKey(
+    settingsSeed,
+    catalog.previewSettings === true,
+  );
   const seedKey =
     seedAccountId === undefined
       ? settingsKey

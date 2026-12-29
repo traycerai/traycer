@@ -102,7 +102,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
   buildChatRunSettings,
-  chatRunSettingsSeedKey,
+  toolbarSeedKey,
   selectedModelRejectsImageAttachments,
 } from "@/lib/composer/chat-run-settings";
 import type { KeptAgent } from "@/stores/composer/kept-picks-store";
@@ -335,6 +335,7 @@ export interface ChatComposerProps {
    * (the home composer), which is also where terminal sign-in is not offered.
    */
   readonly viewTabId: string | null;
+  readonly previewSettings?: boolean;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
   readonly defaultsSignedOutAccount?: boolean;
@@ -572,6 +573,8 @@ function useChatComposerProviderGates(input: {
   readonly selectedModel: ModelOption | null;
   readonly workingDirectory: string | null;
   readonly focused: boolean;
+  readonly seedApplied: boolean;
+  readonly preview: ChatRunSettings | null | undefined;
   readonly seedKind: ComposerSeedSource["kind"];
   readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
@@ -581,10 +584,16 @@ function useChatComposerProviderGates(input: {
   // defaults must not select a provider notice or start a provider read.
   const active = input.focused;
   const client = input.hostClient;
+  const { preview } = input;
+  // A picker default is actionable in a new chat. During a move only
+  // the chat's own provider and account can give a sign-in verdict.
+  const knownSelection =
+    preview === undefined ||
+    (preview?.harnessId === harnessId && preview.profileId === profileId);
   const reauthGate = useProviderReauthGate(
     harnessId,
     profileId,
-    active && restingSandbox === null,
+    active && input.seedApplied && knownSelection && restingSandbox === null,
     input.seedKind,
   );
   const eligibility = useProfileEligibilityGate(
@@ -663,6 +672,7 @@ type ChatComposerToolbarInput = Pick<
   readonly focused: boolean;
   readonly resting: boolean;
   readonly awaitsAccess: boolean;
+  readonly previewSettings: boolean;
 };
 
 /** `writableSeed`: the seed the box is on, while it can write a change. */
@@ -710,6 +720,7 @@ function useToolbarKeptPicks(
  * both this chat's stream and the host's settings writer to carry the field.
  */
 function useChatComposerToolbar(input: ChatComposerToolbarInput): {
+  readonly seedApplied: boolean;
   readonly seedSource: ComposerSeedSource;
   readonly toolbarStore: ComposerToolbarStore;
   readonly defaultAccountReady: boolean;
@@ -752,6 +763,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       hostClient,
       hostId: input.hostId,
       verifyOnPackChangeOnly: true,
+      previewSettings: input.previewSettings,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
       ultracodeCarried:
@@ -775,8 +787,9 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
   // A newly confirmed seed is applied in a layout effect. Suppress notices
   // from the previous selection even during that first live render.
-  const expectedSeedKey = chatRunSettingsSeedKey(
+  const expectedSeedKey = toolbarSeedKey(
     seedSource.kind === "none" ? null : seedSource.settings,
+    input.previewSettings,
   );
   useToolbarKeptPicks(
     toolbarStore,
@@ -815,6 +828,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     prestartCatalogReady(state, input.hostId),
   );
   return {
+    seedApplied: seedKey === expectedSeedKey,
     seedSource,
     toolbarStore,
     defaultAccountReady,
@@ -1155,21 +1169,27 @@ function ChatComposerImpl(
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore, defaultAccountReady, prestartReady } =
-    useChatComposerToolbar({
-      settingsSeed,
-      fallbackSettingsSeed,
-      defaultsSignedOutAccount: props.defaultsSignedOutAccount,
-      onSettingsChange,
-      keptPicks: props.keptPicks,
-      autoPermissionModeProtocolSupported,
-      ultracodeProtocolSupported,
-      hostClient,
-      hostId: tabHostId,
-      focused,
-      resting,
-      awaitsAccess,
-    });
+  const {
+    seedApplied,
+    seedSource,
+    toolbarStore,
+    defaultAccountReady,
+    prestartReady,
+  } = useChatComposerToolbar({
+    previewSettings: props.previewSettings === true,
+    settingsSeed,
+    fallbackSettingsSeed,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+    onSettingsChange,
+    keptPicks: props.keptPicks,
+    autoPermissionModeProtocolSupported,
+    ultracodeProtocolSupported,
+    hostClient,
+    hostId: tabHostId,
+    focused,
+    resting,
+    awaitsAccess,
+  });
   const { deferPrestart, handleUserInput } = useChatComposerPrestart({
     hostClient,
     hostId: tabHostId,
@@ -1217,6 +1237,8 @@ function ChatComposerImpl(
       selectedModel,
       workingDirectory: runWorkingDirectory,
       focused,
+      seedApplied,
+      preview: props.previewSettings ? settingsSeed : undefined,
       seedKind: seedSource.kind,
       restingSandbox,
       remedies: boundSandboxRemedies,

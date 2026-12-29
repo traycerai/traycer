@@ -1807,6 +1807,7 @@ import {
   readNumberedChatMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
+import * as servingWitness from "@/lib/chats/chat-serving-witness";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import {
@@ -11209,6 +11210,18 @@ describe("<ChatTile />", () => {
     expect(
       within(stalled).getByRole("button", { name: "Try again" }),
     ).not.toBeNull();
+  });
+
+  it("still asks for sign-in for a blank chat's signed-out default", async () => {
+    installResolvedToolbarCatalog();
+    composerProvidersTestState.providers = [
+      signedOutTerminalProvider("codex", []),
+    ];
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
+    await openHydratedChat(BLANK_CHAT);
+    expect(screen.getByText(/Sign in to Codex/)).toBeTruthy();
   });
 
   it("keeps a cold sidebar-opened chat in one loading state until its first snapshot", async () => {
@@ -26942,11 +26955,12 @@ describe("<ChatTile />", () => {
     }
 
     /** A move onto this tile's host, whose session has no snapshot yet. */
-    function renderDestinationMidMove() {
+    function renderDestinationMidMove(carriedSettings: ChatRunSettings | null) {
       chatHarness.installDeferred();
       beginChatLiveMove({
         ...move("host-source", HOST_ID),
         carriedMessages: [CARRIED_MESSAGE],
+        carriedSettings,
         carriedTranscriptWindow: null,
         retry: null,
       });
@@ -26962,8 +26976,122 @@ describe("<ChatTile />", () => {
       );
     }
 
+    function installCodexDefault(): void {
+      installResolvedToolbarCatalog();
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
+    }
+
+    async function arriveWith(settings: ChatRunSettings): Promise<void> {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [], settings);
+      });
+      await settleLegendList();
+    }
+
+    it("keeps picker edits and Send off the wire while the destination snapshot is missing", async () => {
+      installCodexDefault();
+      renderDestinationMidMove(null);
+      await screen.findByTestId("chat-live-move-status");
+      await settleLegendList();
+      const composer = getFocusedComposerControls();
+      if (!composer) throw new Error("expected composer controls");
+      expect(composer.catalogSelection.harnessId).toBe("codex");
+      act(() => {
+        composer.controls.setPermission("full_access");
+        composer.controls.setReasoning("high");
+      });
+      expect(sendRefused()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await settleLegendList();
+      expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
+        [],
+      );
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+      await arriveWith(SESSION_SETTINGS);
+      expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
+        "claude",
+      );
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    });
+
+    it("restores the same snapshot settings even after a picker edit in the locked box", async () => {
+      installCodexDefault();
+      renderDestinationMidMove(SESSION_SETTINGS);
+      await screen.findByTestId("chat-live-move-status");
+      await settleLegendList();
+      const composer = getFocusedComposerControls();
+      if (!composer) throw new Error("expected composer controls");
+      act(() => composer.controls.selectModel("codex", "queued-model"));
+      expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
+        "codex",
+      );
+      await arriveWith(SESSION_SETTINGS);
+      expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
+        "claude",
+      );
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    });
+
+    it("shows the source picker until the destination gives different settings", async () => {
+      installCodexDefault();
+      composerProvidersTestState.providers = [
+        signedOutTerminalProvider("codex", []),
+      ];
+
+      renderDestinationMidMove(SESSION_SETTINGS);
+      await screen.findByTestId("chat-live-move-status");
+      await settleLegendList();
+      expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
+        "claude",
+      );
+      expect(screen.queryByText(/Sign in to Codex/)).toBeNull();
+      await arriveWith(QUEUED_SETTINGS);
+      expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
+        "codex",
+      );
+      expect(screen.getByText(/Sign in to Codex/)).toBeTruthy();
+    });
+
+    it.each(["here", "elsewhere"])(
+      "waits for the chat's own provider when a move starts %s without settings",
+      async (where) => {
+        installCodexDefault();
+        composerProvidersTestState.providers = [
+          signedOutTerminalProvider("codex", []),
+          signedOutTerminalProvider("claude-code", []),
+        ];
+
+        const errors = vi.spyOn(toast, "error").mockReturnValue("toast-id");
+        onTestFinished(() => errors.mockRestore());
+        if (where === "elsewhere") {
+          const transfer = vi
+            .spyOn(servingWitness, "useChatLiveTransferCatchingUp")
+            .mockReturnValue(true);
+          onTestFinished(() => transfer.mockRestore());
+          chatHarness.installDeferred();
+          renderChatTile();
+        } else {
+          renderDestinationMidMove(null);
+        }
+        await screen.findByTestId("chat-live-move-status");
+        await settleLegendList();
+        expect(screen.queryByText(/Sign in to Codex to run it/)).toBeNull();
+        expect(errors.mock.calls.map((c) => c[0])).not.toContain(
+          "Codex is signed out",
+        );
+        await arriveWith(SESSION_SETTINGS);
+        expect(errors.mock.calls.map((c) => c[0])).not.toContain(
+          "Codex is signed out",
+        );
+        expect(screen.getByText(/Sign in to Claude/)).toBeTruthy();
+      },
+    );
+
     it("keeps the conversation up and locks only the composer until the destination session is live", async () => {
-      renderDestinationMidMove();
+      renderDestinationMidMove(null);
 
       const status = await screen.findByTestId("chat-live-move-status");
       expect(status.textContent).toContain("Moving to Studio…");
@@ -26984,7 +27112,7 @@ describe("<ChatTile />", () => {
     });
 
     it("withdraws the old host's stream failure raised mid-move once the destination is live", async () => {
-      renderDestinationMidMove();
+      renderDestinationMidMove(null);
       await screen.findByTestId("chat-live-move-status");
       useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
       act(() => {
@@ -27098,7 +27226,7 @@ describe("<ChatTile />", () => {
       poolChatRoutingTestState.directoryConcluded = true;
       poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
       const authority = startChatTileLossAuthority(HOST_ID);
-      renderDestinationMidMove();
+      renderDestinationMidMove(null);
       await screen.findByTestId("chat-live-move-status");
 
       act(() => {
@@ -27118,7 +27246,7 @@ describe("<ChatTile />", () => {
     ])(
       "ends the wait when the destination closes $code, leaving phase $phase",
       async ({ code, phase }) => {
-        renderDestinationMidMove();
+        renderDestinationMidMove(null);
         await screen.findByTestId("chat-live-move-status");
 
         act(() => {
@@ -27170,7 +27298,7 @@ describe("<ChatTile />", () => {
 
     it("moves the chat again from a failed move's Try again, waiting until the host takes it", async () => {
       directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
-      renderDestinationMidMove();
+      renderDestinationMidMove(null);
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
       expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.accepted).toBe(false);
@@ -27216,7 +27344,7 @@ describe("<ChatTile />", () => {
 
     it("keeps the carried conversation up while a second try waits, until that try fails", async () => {
       directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
-      renderDestinationMidMove();
+      renderDestinationMidMove(null);
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
       const retry = vi.fn(() => {
@@ -27397,7 +27525,7 @@ describe("<ChatTile />", () => {
       async ({ listed }) => {
         directoryListTestState.entries = listed;
         openThisChatTab();
-        renderDestinationMidMove();
+        renderDestinationMidMove(null);
         await screen.findByTestId("chat-live-move-status");
         closeForFailedMove();
         const retry = vi.fn();
@@ -27428,7 +27556,7 @@ describe("<ChatTile />", () => {
       advanceElapsedTimeWithListClock();
       directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
       openThisChatTab();
-      const rendered = renderDestinationMidMove();
+      const rendered = renderDestinationMidMove(null);
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
       const retry = vi.fn(() => {

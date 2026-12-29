@@ -313,10 +313,11 @@ function WorkerRow(props: {
       hostId: worker.chat.hostId,
       jump: null,
     });
-  const state = worker.archived
-    ? "archived"
-    : (move?.state.activity ??
-      workerStateOf(worker.chat, props.activity, props.failures));
+  const state =
+    move?.state.activity ??
+    (worker.archived
+      ? "archived"
+      : workerStateOf(worker.chat, props.activity, props.failures));
   return (
     <button
       type="button"

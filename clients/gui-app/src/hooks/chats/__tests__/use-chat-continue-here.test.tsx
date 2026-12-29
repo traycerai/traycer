@@ -1,3 +1,4 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -567,6 +568,7 @@ describe("the transcript a move carries", () => {
       snapshotLoaded: true,
       connectionStatus: "open",
       messages: [sessionMessage],
+      currentComposerSettings: PRESTART_SETTINGS,
       transcriptWindow: focusedWindow,
     });
     owned.views.open("detailed");
@@ -588,6 +590,7 @@ describe("the transcript a move carries", () => {
 
     const move = pressAndReadMove();
 
+    expect(move?.carriedSettings).toEqual(PRESTART_SETTINGS);
     expect(move?.carriedMessages).toEqual([detailedMessage]);
     expect(move?.carriedTranscriptWindow).toBe(detailedWindow);
     owned.dispose();
