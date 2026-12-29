@@ -1,80 +1,68 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { useRef, type RefObject } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useRef } from "react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
-import { QuoteSelectionPopover } from "../quote-selection-popover";
-import { quoteSnapshotIntoDraft } from "../quote-snapshot-into-draft";
-import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
-import {
-  useQuoteSelection,
-  type QuoteSelectionSnapshot,
-} from "../use-quote-selection";
+import { QuoteArea } from "../quote-area";
+import { chatQuoteDestination, QuoteSinkContext } from "../quote-sink-context";
+import { NATIVE_QUOTE_REQUEST_EVENT } from "../use-native-quote-request";
+import { selectForQuote, selectToQuote } from "./quote-gesture";
 
-function quoteIntoTaskDraft(snapshot: QuoteSelectionSnapshot): void {
-  quoteSnapshotIntoDraft(epic1Chat("task-1"), snapshot);
-}
-
-// These tests isolate the stale-snapshot behaviour, not viewport clipping, so
-// they use no transcript boundary (first-line anchoring, never clipped).
-const NULL_BOUNDARY: RefObject<HTMLElement | null> = { current: null };
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
   cleanup();
   window.getSelection()?.removeAllRanges();
-  document.body.innerHTML = "";
-  useComposerDraftStore.setState({ drafts: {} });
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-function nonZeroRect(): DOMRect {
-  return {
-    x: 10,
-    y: 20,
-    width: 120,
-    height: 18,
-    top: 20,
-    left: 10,
-    right: 130,
-    bottom: 38,
-    toJSON: () => ({}),
-  };
-}
-
-function flushFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => resolve());
-  });
-}
-
-/** Mirrors the real ChatMessages wiring: the hook bound to a transcript
- *  container, the popover rendered when a snapshot exists. */
-function QuoteHarness(props: { readonly enabled: boolean }) {
+/** A real `QuoteArea` over a transcript; `place` stands in for the chat's own
+ *  destination when a case needs to decide the placement. */
+function QuoteHarness(props: {
+  readonly enabled: boolean;
+  readonly place: (() => boolean) | null;
+  readonly onQuoted: () => void;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const { snapshot, dismiss } = useQuoteSelection({
-    containerRef,
-    enabled: props.enabled,
-  });
+  const { place } = props;
   return (
     <TooltipProvider>
-      <div ref={containerRef} data-testid="transcript">
-        <div data-quotable="true">
-          <p>Quotable assistant text.</p>
+      <QuoteSinkContext
+        value={
+          place === null ? chatQuoteDestination : () => ({ label: null, place })
+        }
+      >
+        <div ref={containerRef} data-testid="transcript">
+          <div data-quotable="true">
+            <p>Quotable assistant text.</p>
+          </div>
         </div>
-      </div>
-      {snapshot !== null ? (
-        <QuoteSelectionPopover
-          onQuote={quoteIntoTaskDraft}
-          snapshot={snapshot}
-          onDismiss={dismiss}
-          onQuoted={() => undefined}
-          boundaryRef={NULL_BOUNDARY}
+        <QuoteArea
+          epicId="epic-1"
+          chatId="task-1"
+          containerRef={containerRef}
+          active={props.enabled}
           bottomOverlayInsetPx={0}
+          onQuoted={props.onQuoted}
         />
-      ) : null}
+      </QuoteSinkContext>
     </TooltipProvider>
+  );
+}
+
+function toggleHarness(enabled: boolean) {
+  return (
+    <QuoteHarness enabled={enabled} place={null} onQuoted={() => undefined} />
   );
 }
 
@@ -82,34 +70,22 @@ function quoteButton(): HTMLElement | null {
   return screen.queryByRole("button", { name: "Quote" });
 }
 
-async function dragSelectParagraph(): Promise<void> {
-  const paragraph = screen.getByText("Quotable assistant text.");
-  const range = document.createRange();
-  range.selectNodeContents(paragraph);
-  const selection = window.getSelection();
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  const transcript = screen.getByTestId("transcript");
-  await act(async () => {
-    transcript.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    await flushFrame();
-  });
+function paragraph(): HTMLElement {
+  return screen.getByText("Quotable assistant text.");
+}
+
+function dragSelectParagraph(): void {
+  selectToQuote(paragraph(), screen.getByTestId("transcript"));
 }
 
 describe("quote selection - stale snapshot across the setting toggle", () => {
-  it("off -> collapse selection -> on does not resurface the popover", async () => {
-    // jsdom has no layout, so give every range a paintable rect; otherwise the
-    // popover's anchor guard would dismiss for the wrong reason.
-    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
-      nonZeroRect(),
-    );
-
-    const { rerender } = render(<QuoteHarness enabled />);
-    await dragSelectParagraph();
+  it("off -> collapse selection -> on does not resurface the popover", () => {
+    const { rerender } = render(toggleHarness(true));
+    dragSelectParagraph();
     expect(quoteButton()).not.toBeNull();
 
-    // Toggle the setting OFF: the affordance disappears immediately.
-    rerender(<QuoteHarness enabled={false} />);
+    // Toggle OFF: the affordance disappears immediately.
+    rerender(toggleHarness(false));
     expect(quoteButton()).toBeNull();
 
     // Mutate the selection while disabled (no selectionchange listener runs).
@@ -118,24 +94,49 @@ describe("quote selection - stale snapshot across the setting toggle", () => {
     // Toggle back ON: the snapshot is stale, so the popover must NOT reappear.
     // rerender flushes the popover's layout-effect reposition, whose liveness
     // guard dismisses synchronously before paint.
-    rerender(<QuoteHarness enabled />);
+    rerender(toggleHarness(true));
     expect(quoteButton()).toBeNull();
   });
 
-  it("off -> keep the selection -> on still shows the popover", async () => {
-    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
-      nonZeroRect(),
-    );
-
-    const { rerender } = render(<QuoteHarness enabled />);
-    await dragSelectParagraph();
+  it("off -> keep the selection -> on still shows the popover", () => {
+    const { rerender } = render(toggleHarness(true));
+    dragSelectParagraph();
     expect(quoteButton()).not.toBeNull();
 
-    rerender(<QuoteHarness enabled={false} />);
+    rerender(toggleHarness(false));
     expect(quoteButton()).toBeNull();
 
     // Selection is left intact this time.
-    rerender(<QuoteHarness enabled />);
+    rerender(toggleHarness(true));
     expect(quoteButton()).not.toBeNull();
+  });
+});
+
+describe("quote selection - refused placement", () => {
+  it("keeps the Quote button and reports nothing quoted when the button's placement is refused", () => {
+    const place = vi.fn(() => false);
+    const onQuoted = vi.fn();
+    render(<QuoteHarness enabled place={place} onQuoted={onQuoted} />);
+    dragSelectParagraph();
+
+    fireEvent.click(screen.getByRole("button", { name: "Quote" }));
+
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(onQuoted).not.toHaveBeenCalled();
+    expect(quoteButton()).not.toBeNull();
+  });
+
+  it("reports nothing quoted when the native menu's placement is refused", () => {
+    const place = vi.fn(() => false);
+    const onQuoted = vi.fn();
+    render(<QuoteHarness enabled place={place} onQuoted={onQuoted} />);
+    selectForQuote(paragraph(), screen.getByTestId("transcript"));
+
+    act(() => {
+      window.dispatchEvent(new Event(NATIVE_QUOTE_REQUEST_EVENT));
+    });
+
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(onQuoted).not.toHaveBeenCalled();
   });
 });
