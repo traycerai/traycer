@@ -638,3 +638,88 @@ describe("ListCheckReader retained bases", () => {
     expect(await nextAttempt(reader, OTHER_HOSTS)).toEqual(conditional(NEXT));
   });
 });
+
+async function publish(
+  reader: ListCheckReader,
+  scope: ListCheckScope,
+  order: number,
+  ...steps: Step[]
+) {
+  const wire = transport(...steps);
+  const result = await reader.read({ ...options(scope, wire.send), order });
+  return {
+    value: result?.value,
+    committed: result?.commit(),
+    attempts: wire.attempts,
+  };
+}
+
+describe("ListCheckReader explicit order", () => {
+  it("keeps one scope's replaced snapshot from fencing on another's order", async () => {
+    const reader = newReader();
+    await publish(reader, HOSTS, 1, () => ordinary(HELD));
+    await publish(reader, OTHER_HOSTS, 100, () => ordinary(HELD));
+    reader.replace(HOSTS, NEXT);
+
+    const third = await publish(reader, HOSTS, 3, () =>
+      patch(NEXT, LATER, [LATER.hosts[0]]),
+    );
+    expect(third.attempts).toEqual([conditional(NEXT)]);
+    expect(third.committed).toBe(true);
+    // A delta merged before the order-3 publication arrives late.
+    reader.replaceAt(HOSTS, HELD, 2);
+    expect(await nextAttempt(reader, HOSTS)).toEqual(conditional(LATER));
+    reader.replaceAt(HOSTS, NEXT, 5);
+    expect(reader.snapshot(HOSTS)).toEqual(NEXT);
+    expect((await publish(reader, HOSTS, 4)).attempts).toEqual([]);
+  });
+
+  it.each<[string, typeof HELD, ListCheckResponse]>([
+    ["unchanged", HELD, unchanged(HELD)],
+    ["patch", NEXT, patch(HELD, NEXT, [NEXT.hosts[0]])],
+    [
+      "whole",
+      NEXT,
+      response(200, envelope(HELD, NEXT, { kind: "whole", data: NEXT }), null),
+    ],
+  ])(
+    "answers %s correctly from a base an older read installed late",
+    async (_kind, current, reply) => {
+      const reader = newReader();
+      await publish(reader, HOSTS, 2, () => response(200, current, null));
+      await publish(reader, HOSTS, 1, () => ordinary(HELD));
+
+      const next = await publish(reader, HOSTS, 3, () => reply);
+      expect(next.attempts).toEqual([conditional(HELD)]);
+      expect(next.value).toEqual(current);
+    },
+  );
+
+  it("costs one check on an old service after a late hinted install", async () => {
+    const reader = await seeded();
+    const older = held();
+    const newer = held();
+    const olderRead = reader.read(
+      options(
+        HOSTS,
+        transport(older.step, () => response(200, HELD, null)).send,
+      ),
+    );
+    await older.sent;
+    const newerRead = reader.read(options(HOSTS, transport(newer.step).send));
+    await newer.sent;
+    older.reply(UNSUPPORTED);
+    expect((await olderRead)?.commit()).toBe(true);
+    newer.reply(unchanged(HELD));
+    expect((await newerRead)?.commit()).toBe(true);
+
+    const rolledBack = await accept(
+      reader,
+      HOSTS,
+      () => UNSUPPORTED,
+      () => response(200, HELD, null),
+    );
+    expect(rolledBack.attempts).toEqual([conditional(HELD), RECOVERY]);
+    expect(await nextAttempt(reader, HOSTS)).toEqual(FIRST);
+  });
+});

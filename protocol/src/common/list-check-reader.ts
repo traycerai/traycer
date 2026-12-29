@@ -125,6 +125,8 @@ interface Base {
 interface Slot {
   base: Base | null;
   published: number;
+  sequence: number;
+  replacements: number;
   pending: number;
 }
 const encode = new TextEncoder();
@@ -283,12 +285,18 @@ async function exchange<T>(
 ) {
   while (current()) {
     let sent = false;
-    const result = await read.send(attempt, () => {
+    const dispatch = () => {
       if (sent || !current()) return false;
       sent = true;
       if (reason) read.fallback(reason);
       return true;
-    });
+    };
+    // A transport waiting for a refusal body can recheck authority without
+    // attempting another dispatch or charging a second send.
+    const result = await read.send(
+      attempt,
+      Object.assign(dispatch, { current }),
+    );
     if (result.kind !== "wait") {
       if (!sent) throw new Error("List response without a dispatch");
       return result;
@@ -308,7 +316,6 @@ export class ListCheckReader {
   // Bounded diagnostic tombstones only. Never authorize a check from these.
   private readonly evicted = new Set<string>();
   private bytes = 0;
-  private sequence = 0;
 
   constructor(private readonly limits: { bytes: number; count: number }) {}
 
@@ -334,10 +341,26 @@ export class ListCheckReader {
 
   /** The owner has already accepted a raw delta merge. No freshness effect. */
   replace(scope: ListCheckScope, ordinary: unknown): void {
+    this.replaceAt(scope, ordinary, undefined);
+  }
+
+  /** Pass the delta's start order when reads are ordered by the owner. */
+  replaceAt(
+    scope: ListCheckScope,
+    ordinary: unknown,
+    order: number | undefined,
+  ): void {
     const key = keyOf(scope);
     const slot = this.slots.get(key);
     if (!slot?.base) return;
-    slot.published = ++this.sequence;
+    if (order === undefined) {
+      // Fence readers already in flight without inventing an owner stamp.
+      slot.replacements++;
+    } else {
+      if (order <= slot.published) return;
+      slot.published = order;
+      slot.sequence = Math.max(slot.sequence, order);
+    }
     this.install(key, slot, this.capture(scope, ordinary, slot.base.hinted));
     this.prune(key, slot);
   }
@@ -431,15 +454,21 @@ export class ListCheckReader {
     const key = keyOf(scope);
     const slot: Slot = this.touch(key) ?? {
       published: -Infinity,
+      sequence: 0,
+      replacements: 0,
       pending: 0,
       base: null,
     };
     this.slots.set(key, slot);
     slot.pending++;
-    const start = read.order ?? this.sequence + 1;
-    this.sequence = Math.max(this.sequence, start);
+    const start = read.order ?? slot.sequence + 1;
+    slot.sequence = Math.max(slot.sequence, start);
+    const replacements = slot.replacements;
     const current = () =>
-      this.slots.get(key) === slot && slot.published < start && read.current();
+      this.slots.get(key) === slot &&
+      slot.replacements === replacements &&
+      slot.published < start &&
+      read.current();
     const input = slot.base;
     if (input) input.pins++;
     let staged = false;
