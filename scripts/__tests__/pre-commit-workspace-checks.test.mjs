@@ -25,6 +25,7 @@ import { delimiter, join } from "node:path";
 import { devNull, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "pre_commit_workspace_checks.sh");
@@ -89,6 +90,7 @@ function fixtureGit(cwd, ...args) {
   const result = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
+    maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
     env: {
       ...process.env,
       GIT_CONFIG_GLOBAL: devNull,
