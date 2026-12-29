@@ -51,6 +51,49 @@ function hydrated(model: ChatMessageModel): TranscriptListRow {
   };
 }
 
+function outsideModel(
+  id: string,
+  name: string | null,
+  standing: "member" | "outside" | "app",
+): ChatMessageModel {
+  return {
+    ...userModel(id, `Message ${id}`),
+    externalMessage: {
+      sender: { displayName: name, standing, provider: "slack" },
+      replyable: true,
+      late: false,
+    },
+  };
+}
+
+function outsidePlaceholder(
+  id: string,
+  ordinal: number,
+  category: "message" | "comment" | "issue" | "incident" | "request" | "event",
+): TranscriptListRow {
+  return {
+    kind: "placeholder",
+    key: id,
+    ordinal,
+    provenance: "index",
+    entry: {
+      ...skeletonEntry(id, "user", `Message ${id}`),
+      outside: {
+        kind: "arrival",
+        messageId: id,
+        provider: "slack",
+        placeId: "channel",
+        name: "Channel",
+        conversation: "thread",
+        category,
+        count: 1,
+        replyable: true,
+        activity: "unknown",
+      },
+    },
+  };
+}
+
 /**
  * What `transcriptListRows` produces for a window whose assistant row is
  * streaming: a new array whose hydrated row carries a NEW model object per
@@ -484,6 +527,123 @@ describe("chatTurnMinimapItems labels", () => {
     expect(resolved.map((item) => item.label)).toEqual([
       "Ada Lovelace: first question",
     ]);
+  });
+});
+
+describe("chatTurnMinimapItems service events", () => {
+  it("keeps people across local and connected chats while skipping hydrated and cold service events", () => {
+    const rows: ReadonlyArray<TranscriptListRow> = [
+      hydrated(userModel("local", "Ask a question")),
+      outsidePlaceholder("event-cold", 1, "event"),
+      hydrated(outsideModel("human-connected", "Ada", "outside")),
+      hydrated(outsideModel("event-loaded", null, "app")),
+      hydrated({
+        ...outsideModel("named-event", "Service account", "outside"),
+        externalMessage: {
+          sender: {
+            displayName: "Service account",
+            standing: "outside",
+            provider: "sentry",
+          },
+          replyable: false,
+          late: false,
+          event: {
+            title: "Issue updated",
+            url: null,
+            reference: null,
+            facts: [],
+            triggers: [],
+            batch: null,
+          },
+        },
+      }),
+      outsidePlaceholder("comment-cold", 5, "comment"),
+      outsidePlaceholder("issue-cold", 6, "issue"),
+      hydrated(assistantModel("reply", "Done")),
+    ];
+    const items = chatTurnMinimapItems({
+      rows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+
+    expect(
+      items.map(({ messageId, rowIndex, endRowIndex }) => ({
+        messageId,
+        rowIndex,
+        endRowIndex,
+      })),
+    ).toEqual([
+      { messageId: "local", rowIndex: 0, endRowIndex: 1 },
+      { messageId: "human-connected", rowIndex: 2, endRowIndex: 4 },
+      { messageId: "comment-cold", rowIndex: 5, endRowIndex: 7 },
+    ]);
+  });
+
+  it("has no entries for an event-only history", () => {
+    const items = chatTurnMinimapItems({
+      rows: [
+        outsidePlaceholder("request", 0, "request"),
+        outsidePlaceholder("incident", 1, "incident"),
+        hydrated(outsideModel("event", null, "app")),
+      ],
+      window: windowWith([]),
+      senderFirst: true,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+    expect(items).toEqual([]);
+    expect(
+      resolveChatTurnMinimapCurrentIndex({ atEnd: true }, items),
+    ).toBeNull();
+  });
+
+  it("keeps selection and row targets after older service rows load", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const coldRows: ReadonlyArray<TranscriptListRow> = [
+      outsidePlaceholder("old-event", 0, "event"),
+      outsidePlaceholder("old-person", 1, "message"),
+      outsidePlaceholder("new-event", 2, "event"),
+      hydrated(userModel("new-person", "Latest question")),
+    ];
+    const before = chatTurnMinimapItems({
+      rows: coldRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const loaded = chatTurnMinimapItems({
+      rows: [
+        hydrated(outsideModel("old-event", null, "app")),
+        hydrated(outsideModel("old-person", "Grace", "member")),
+        ...coldRows.slice(2),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(before.map((item) => item.messageId)).toEqual([
+      "old-person",
+      "new-person",
+    ]);
+    expect(loaded.map((item) => [item.messageId, item.rowIndex])).toEqual([
+      ["old-person", 1],
+      ["new-person", 3],
+    ]);
+    expect(
+      resolveChatTurnMinimapCurrentIndex(
+        {
+          atEnd: false,
+          scroll: 100,
+          scrollLength: 80,
+          positionAtIndex: (index) => index * 100,
+          sizeAtIndex: () => 100,
+        },
+        loaded,
+      ),
+    ).toBe(0);
+    expect(resolveChatTurnMinimapCurrentIndex({ atEnd: true }, loaded)).toBe(1);
   });
 });
 

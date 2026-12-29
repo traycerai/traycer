@@ -11,6 +11,10 @@ import {
 import type { MinimapListEntry } from "@/components/minimap/minimap-list-card";
 import { CHAT_TRANSCRIPT_RAIL_ROOM_REM } from "@/components/chat/chat-transcript-column";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import {
+  drawsExternalEvent,
+  isOutsidePerson,
+} from "@/components/chat/external-sender-label";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 /**
@@ -351,6 +355,9 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     return (
       row.model.role === "user" &&
       row.model.agentSenderInfo === null &&
+      !drawsExternalEvent(row.model) &&
+      (row.model.externalMessage === undefined ||
+        isOutsidePerson(row.model.externalMessage.sender)) &&
       personReactionOfRow(row.model) === null
     );
   }
@@ -359,6 +366,9 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
+    (row.entry.outside?.kind !== "arrival" ||
+      row.entry.outside.category === "message" ||
+      row.entry.outside.category === "comment") &&
     !isPersonReactionEntry(row.entry)
   );
 }
