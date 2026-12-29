@@ -86,6 +86,15 @@ interface RecordBinding extends SetupOriginBinding {
   readonly hostClient: { createRequesterForHostId(hostId: string): null };
 }
 
+type StartHarness = "codex" | "claude" | "copilot" | "traycer";
+type ListAnswer =
+  | "placeholder"
+  | "pending"
+  | "luna"
+  | "missing"
+  | "empty"
+  | "failed";
+
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
@@ -102,9 +111,9 @@ const host = vi.hoisted(() => ({
   },
   /** Whether Claude's models have been answered by the host. */
   claudeModelsLoaded: true,
-  startOnce: false,
-  codexModels: "luna" as "luna" | "pending" | "empty",
-  companyModels: "pending" as "pending" | "luna" | "empty" | "failed",
+  startOnce: null as StartHarness | null,
+  localModels: "luna" as ListAnswer,
+  companyModels: "pending" as ListAnswer,
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
@@ -214,11 +223,22 @@ const CLAUDE_MODELS = {
   ],
 };
 const NO_MODELS = { models: [] };
-const LUNA_MODELS = {
-  models: [{ ...modelOption("codex", "gpt-6-luna"), label: "GPT-6-Luna" }],
-};
-const COMPANY_MODELS = {
-  models: [{ ...modelOption("codex", "gpt-6-luna"), label: "Company Luna" }],
+function startModels(harness: StartHarness, slug: string, label: string) {
+  const luna = { ...modelOption(harness, slug), label };
+  return {
+    slug,
+    label,
+    staged: { models: [luna] },
+    luna: { models: [{ ...luna, label: "Guest Luna" }] },
+    missing: { models: [modelOption(harness, harness + "-astra")] },
+    empty: NO_MODELS,
+  };
+}
+const START_MODELS = {
+  codex: startModels("codex", "gpt-6-luna", "GPT-6-Luna"),
+  claude: startModels("claude", "claude-luna", "Claude Luna"),
+  copilot: startModels("copilot", "copilot-luna", "Copilot Luna"),
+  traycer: startModels("traycer", "traycer-luna", "Traycer Luna"),
 };
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
 // Stable per answer: a fresh array per render would push a new catalog on
@@ -229,6 +249,7 @@ let cloudCache: {
 } | null = null;
 function cloudModelOptions() {
   const slugs = host.cloudModels;
+  if (host.startOnce === "traycer") return START_MODELS.traycer.staged.models;
   if (slugs === undefined) return undefined;
   if (cloudCache?.from !== slugs)
     cloudCache = {
@@ -275,14 +296,25 @@ vi.mock(
       activity: { readonly profileId: string | null },
     ) => {
       if (host.poolOnly) return { data: undefined };
-      if (harnessId === "codex" && host.startOnce) {
+      if (host.startOnce && harnessId === host.startOnce) {
+        const lists = START_MODELS[host.startOnce];
         const company = activity.profileId === "company";
-        const answer = company ? host.companyModels : host.codexModels;
-        if (answer === "failed") return { data: undefined, isError: true };
+        const answer = company ? host.companyModels : host.localModels;
+        if (answer === "placeholder")
+          return { data: NO_MODELS, isPlaceholderData: true, isFetching: true };
+        if (answer === "failed")
+          return { data: undefined, isError: true, isFetchedAfterMount: true };
         if (answer === "pending")
           return { data: undefined, isPending: true, isFetching: true };
-        if (answer === "empty") return { data: NO_MODELS };
-        return { data: company ? COMPANY_MODELS : LUNA_MODELS };
+        const unscopedCodex = host.startOnce === "codex" && !company;
+        const staged = host.placementHostId !== "guest-awake";
+        return {
+          data:
+            answer === "luna" && (unscopedCodex || staged)
+              ? lists.staged
+              : lists[answer],
+          isFetchedAfterMount: true,
+        };
       }
       if (harnessId === "claude")
         return { data: host.claudeModelsLoaded ? CLAUDE_MODELS : undefined };
@@ -683,6 +715,9 @@ vi.mock(
 vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
+let providerList:
+  | { readonly providers: ReadonlyArray<ProviderCliState> }
+  | undefined;
 vi.mock(
   "@/hooks/providers/use-providers-list-query",
   async (importOriginal) => ({
@@ -705,10 +740,13 @@ vi.mock(
         };
       }
       const status = host.providersStatus;
+      if (providerList?.providers !== host.providers)
+        providerList = { providers: host.providers };
       return {
         status,
         isStale: host.providersStale,
-        data: { providers: host.providers },
+        data: providerList,
+        isFetchedAfterMount: true,
         dataUpdatedAt:
           queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0,
         isError: status === "error",
@@ -952,8 +990,8 @@ beforeEach(() => {
   host.editorJSON = null;
   host.installEditorDuringRender = false;
   host.claudeModelsLoaded = true;
-  host.startOnce = false;
-  host.codexModels = "luna";
+  host.startOnce = null;
+  host.localModels = "luna";
   host.companyModels = "pending";
   host.cloudModels = undefined;
   host.cloudFetching = false;
@@ -3338,7 +3376,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
 });
 
 describe("Start once hands an unsent draft to the awake sandbox", () => {
-  async function handOffDraft(signal: AbortSignal) {
+  async function handOffDraft(signal: AbortSignal, harness: StartHarness) {
     const signIn = await createRealSignInBinding();
     actionSignIn = signIn;
     host.writePressBinding = signIn.binding;
@@ -3349,9 +3387,14 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       directory: null,
       bindSends: true,
     });
-    host.startOnce = true;
-    host.harnesses = { harnesses: [{ id: "codex", available: true }] };
-    const settings = { ...PICK, model: "gpt-6-luna" };
+    host.startOnce = harness;
+    const row = { id: harness, available: true, enabled: true, error: null };
+    host.harnesses = { harnesses: [row] };
+    const settings = {
+      ...PICK,
+      harnessId: harness,
+      model: START_MODELS[harness].slug,
+    };
     const draft = useLandingDraftStore.getState();
     const id = draft.createDraft(settings);
     const saved = { settings, followsDefault: true };
@@ -3380,7 +3423,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     const read = () => {
       const send = screen.getByRole("button", { name: "Send" });
       const model = screen.getByRole("button", {
-        name: /luna|Select model/i,
+        name: /luna|astra|Select model/i,
       });
       return {
         label: model.getAttribute("aria-label"),
@@ -3394,8 +3437,12 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     redraw();
     const before = read();
     act(() => {
-      host.providers = undefined;
-      host.codexModels = "pending";
+      // An already installed pack needs no installation or reconnect refresh.
+      host.providers =
+        harness === "copilot"
+          ? [providerRow("copilot", { status: "installed" })]
+          : undefined;
+      host.localModels = "pending";
       host.placementHostId = "guest-awake";
       host.placementClient =
         signIn.binding.hostClient.createRequesterForHostId("guest-awake");
@@ -3444,9 +3491,9 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
   it("drops the label when the guest returns an empty list", async ({
     signal,
   }) => {
-    const { redraw, pending, read } = await handOffDraft(signal);
+    const { redraw, pending, read } = await handOffDraft(signal, "codex");
     expect(pending.label).toBe("GPT-6-Luna, Thinking Low");
-    host.codexModels = "empty";
+    host.localModels = "empty";
     redraw();
     expect(read().label).toBe("GPT-6-Luna, Thinking Low");
     host.providers = [];
@@ -3455,7 +3502,10 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
   });
 
   it("does not carry the label to a different computer", async ({ signal }) => {
-    const { redraw, pending, read, signIn } = await handOffDraft(signal);
+    const { redraw, pending, read, signIn } = await handOffDraft(
+      signal,
+      "codex",
+    );
     expect(pending.label).toBe("GPT-6-Luna, Thinking Low");
     host.placementHostId = HOST_ID;
     host.placementClient =
@@ -3475,13 +3525,13 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
         redraw,
         saved,
         readSaved,
-      } = await handOffDraft(signal);
+      } = await handOffDraft(signal, "codex");
       const luna = "GPT-6-Luna, Thinking Low";
       const slug = saved.settings.model;
       expect(before).toEqual({ label: luna, disabled: false, slug });
       expect(pending).toEqual({ label: luna, disabled: true, slug });
       if (order !== "providers first") {
-        host.codexModels = "luna";
+        host.localModels = "luna";
         if (order === "models first") {
           redraw();
           expect(read()).toEqual({ label: luna, disabled: true, slug });
@@ -3495,31 +3545,72 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       redraw();
       expect(read()).toEqual({
         ...company,
-        label: "Company Luna, Thinking Low, Company",
+        label: "Guest Luna, Thinking Low, Company",
       });
       expect(readSaved()).toMatchObject(saved);
     },
   );
 
-  it.for(["empty", "failed"] as const)(
-    "releases the label on a final %s Company catalog",
-    async (result, { signal }) => {
-      const { answerProviders, redraw, read } = await handOffDraft(signal);
-      answerProviders("company");
-      host.companyModels = result;
-      redraw();
-      expect(read().label).toBe("Select model, Company");
+  // Named default, Terminal-only login, managed pack and cloud-backed staging.
+  describe.for(["codex", "claude", "copilot", "traycer"] as const)(
+    "%s guest",
+    (harness) => {
+      it.for(["luna", "missing", "empty", "failed", "late"] as const)(
+        "replaces the staged label on the guest’s own answer (%s)",
+        async (result, { signal }) => {
+          const { before, pending, read, answerProviders, redraw } =
+            await handOffDraft(signal, harness);
+          const name = START_MODELS[harness].label;
+          expect(before.label).toContain(name);
+          expect(pending.label).toBe(before.label);
+          if (harness === "codex") answerProviders("company");
+          else {
+            const providers: ProviderCliState[] = [];
+            if (harness !== "traycer") {
+              const row =
+                harness === "copilot"
+                  ? providerRow("copilot", { status: "installed" })
+                  : providerRow("claude-code", null);
+              providers.push({
+                ...row,
+                auth: { ...row.auth, status: "authenticated" },
+              });
+            }
+            host.providers = providers;
+            redraw();
+          }
+          expect(read().label).toContain(name + ", Thinking Low");
+          const list = harness === "codex" ? "companyModels" : "localModels";
+          if (result === "late") {
+            host[list] = "placeholder";
+            redraw();
+            expect(read().label).toContain(name + ", Thinking Low");
+          }
+          const answer = result === "late" ? "luna" : result;
+          host[list] = answer;
+          redraw();
+          const state = toolbar().getState();
+          if (harness === "copilot" && answer !== "luna")
+            expect(state.catalog.waitingForPack).toBe(true);
+          expect(state.handoffLabel).toBeNull();
+          if (answer === "luna") expect(read().label).toContain("Guest Luna");
+          else expect(read().label).not.toContain(name);
+        },
+      );
     },
   );
 
   it("releases the label when all accounts are signed out", async ({
     signal,
   }) => {
-    const { answerProviders, redraw, read } = await handOffDraft(signal);
-    host.codexModels = "luna";
+    const { answerProviders, redraw, read } = await handOffDraft(
+      signal,
+      "codex",
+    );
+    host.localModels = "luna";
     answerProviders("signed-out");
     expect(read().label).toContain("GPT-6-Luna");
-    host.codexModels = "pending";
+    host.localModels = "pending";
     redraw();
     expect(read().label).toBe("Select model");
   });
@@ -3527,9 +3618,9 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
   it("releases a finished model answer when the provider list fails", async ({
     signal,
   }) => {
-    const { redraw, read } = await handOffDraft(signal);
+    const { redraw, read } = await handOffDraft(signal, "codex");
     host.providersStatus = "error";
-    host.codexModels = "empty";
+    host.localModels = "empty";
     redraw();
     expect(read().label).toBe("Select model");
   });
@@ -3537,7 +3628,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
   it("drops the label on an explicit account change for the same model", async ({
     signal,
   }) => {
-    const { answerProviders, read } = await handOffDraft(signal);
+    const { answerProviders, read } = await handOffDraft(signal, "codex");
     answerProviders("company");
     act(() => {
       commitSelection(toolbar(), "codex", "gpt-6-luna", null);

@@ -37,7 +37,6 @@ import {
 } from "@/components/home/composer/surface-activity-hooks";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
-  chipModelName,
   createComposerToolbarStore,
   settingsFromDerived,
   type ComposerToolbarStore,
@@ -413,7 +412,6 @@ export function useComposerToolbarStore(
       modelsLoaded,
       modelsFailed,
     });
-  useHandoffLabel(store, registerAs, catalog);
   const keepsUnavailablePick = sandboxRunTarget !== null || keep;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
@@ -443,6 +441,12 @@ export function useComposerToolbarStore(
       models,
       modelsLoaded: loaded,
       modelsFailed: failed,
+      // The cloud list and the installation gate say nothing about the guest's answer.
+      guestModelsAnswered:
+        registerAs === "landing" &&
+        sandboxRunTarget === null &&
+        !modelsQuery.isPlaceholderData &&
+        (modelsQuery.data !== undefined || modelsQuery.isError),
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -455,6 +459,10 @@ export function useComposerToolbarStore(
     models,
     loaded,
     failed,
+    registerAs,
+    modelsQuery.isPlaceholderData,
+    modelsQuery.data,
+    modelsQuery.isError,
     currentPack,
     newBotRetry,
     held,
@@ -556,54 +564,6 @@ function useNewConversationSeed(
       : { ...settingsSeed, profileId: effectiveSeedProfileId };
   }, [settingsSeed, effectiveSeedProfileId]);
 }
-
-// The landing composer is keyed by draft. Save just the name before the
-// guest catalog replaces the staged one. A default account may still resolve
-// to a different profile, so the name follows the model, never the account.
-function useHandoffLabel(
-  store: ComposerToolbarStore,
-  registerAs: FocusedComposerKind | null,
-  { stagedSurfaceKey: surface, hostId }: ComposerToolbarCatalogScope,
-) {
-  const guest = useStagedSandboxStore((s) => {
-    if (registerAs !== "landing" || surface === null) return null;
-    const stage = s.bySurface[surface];
-    return stage?.draftStart &&
-      !stage.sendTaken &&
-      stage.phase === "handoff" &&
-      stage.target.kind === "new"
-      ? stage.createdHostId
-      : null;
-  });
-  const selection = useStore(
-    store,
-    (s) => s.handoffLabel && s.values.selection,
-  );
-  useLayoutEffect(() => {
-    if (guest === null) return;
-    const state = store.getState();
-    const { harnessId, modelSlug } = state.selection;
-    store.setState({
-      handoffLabel: {
-        hostId: guest,
-        harnessId,
-        modelSlug,
-        name: chipModelName(state),
-      },
-    });
-  }, [guest, store]);
-  useLayoutEffect(() => {
-    const label = store.getState().handoffLabel;
-    if (!label || guest !== null) return;
-    if (
-      hostId !== label.hostId ||
-      selection?.harnessId !== label.harnessId ||
-      selection.modelSlug !== label.modelSlug
-    )
-      store.setState({ handoffLabel: null });
-  }, [store, guest, hostId, selection]);
-}
-
 function useNewBotPick(
   store: ComposerToolbarStore,
   usesHostPacks: boolean,

@@ -119,6 +119,7 @@ export interface ComposerToolbarCatalog {
   readonly modelsLoaded: boolean;
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
+  readonly guestModelsAnswered?: boolean;
   readonly newBotPack?: NewBotPack | null;
   readonly waitingForPack?: boolean;
   readonly newBotRetry?: boolean;
@@ -864,17 +865,7 @@ function resolveReleasedToolbarState(input: {
   };
 }
 
-export function answeredHandoffLabel(state: ComposerToolbarState) {
-  const { handoffLabel, catalog, selection } = state;
-  return handoffLabel &&
-    handoffLabel.hostId === catalog.hostId &&
-    catalogMatchesSelection(catalog, selection) &&
-    (catalog.modelsLoaded || catalog.modelsFailed)
-    ? handoffLabel
-    : null;
-}
-
-function catalogMatchesSelection(
+export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
@@ -1404,6 +1395,7 @@ function sameCatalog(
     // otherwise be skipped here, stranding a deferred emit that never flushes.
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
+    a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes

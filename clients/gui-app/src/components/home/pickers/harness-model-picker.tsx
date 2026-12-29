@@ -661,15 +661,12 @@ function useChipLook(
   );
   const held = useStore(store, (state) => {
     const label = state.handoffLabel;
-    if (
-      !label ||
-      label.hostId !== answers.target ||
-      label.harnessId !== harnessId ||
-      label.modelSlug !== state.values.selection.modelSlug ||
-      (modelSlug.length > 0 && modelSlug !== label.modelSlug)
-    )
-      return null;
-    return label;
+    return label?.hostId === answers.target &&
+      label.harnessId === harnessId &&
+      label.modelSlug === state.values.selection.modelSlug &&
+      (!modelSlug || modelSlug === label.modelSlug)
+      ? label
+      : null;
   });
   const bound = useChatOpencodeLine();
   if (held) {

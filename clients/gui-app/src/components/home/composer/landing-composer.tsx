@@ -128,6 +128,7 @@ import {
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
+  catalogMatchesSelection,
   catalogSettledFor,
   chipModelName,
   runHistoryOverride,
@@ -902,6 +903,7 @@ function useStagedLandingChatReadiness(input: {
 }
 
 function useLandingStagedHandoffReadiness(input: {
+  readonly defaultAccountReady: boolean;
   readonly surfaceKey: string;
   readonly ownerId: string | null;
   readonly hostId: string | null;
@@ -935,6 +937,42 @@ function useLandingStagedHandoffReadiness(input: {
     enabled: checkProviders,
     subscribed: checkProviders,
   });
+  const guest =
+    handoff?.draftStart && !handoff.sendTaken && handoff.target.kind === "new"
+      ? handoff.createdHostId
+      : null;
+  useLayoutEffect(() => {
+    if (!guest) return;
+    const state = toolbarStore.getState();
+    const { harnessId, modelSlug } = state.selection;
+    toolbarStore.setState({
+      handoffLabel: {
+        hostId: guest,
+        harnessId,
+        modelSlug,
+        name: chipModelName(state),
+      },
+    });
+  }, [toolbarStore, guest]);
+
+  // A default login can change in layout when both lists answer together.
+  // Only the query for the resulting selection can retire the staged name.
+  const catalog = useStore(toolbarStore, (s) => s.handoffLabel && s.catalog);
+  const settled =
+    input.defaultAccountReady || (providers.isError && !providers.data);
+  useLayoutEffect(() => {
+    if (!catalog || guest) return;
+    const { handoffLabel, selection } = toolbarStore.getState();
+    if (
+      handoffLabel &&
+      (hostId !== handoffLabel.hostId ||
+        (settled &&
+          catalog.hostId === hostId &&
+          catalog.guestModelsAnswered &&
+          catalogMatchesSelection(catalog, selection)))
+    )
+      toolbarStore.setState({ handoffLabel: null });
+  }, [catalog, guest, hostId, settled, toolbarStore]);
   const catalogSettled = useStore(toolbarStore, (state) =>
     catalogSettledFor(state, hostId),
   );
@@ -2067,6 +2105,7 @@ function ComputerLandingComposer(
     retryHandoff,
     retryReadIdentity,
   } = useLandingStagedHandoffReadiness({
+    defaultAccountReady,
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
     hostId: resolvedHostId,
