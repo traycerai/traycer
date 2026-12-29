@@ -783,3 +783,31 @@ it.each([null, "f"])(
     expect(s.waiting()).toEqual([]);
   },
 );
+
+it.each([1, null])(
+  "converges on a deletion after an overlapping reply at %s",
+  async (receipt) => {
+    const t = task([{ id: "r" }, { id: "other" }]);
+    const s = await sidebar(t, []);
+    const beforeDelete = t.peer(() => undefined);
+    t.remove("r");
+    await t.run(() =>
+      t.handle.store
+        .getState()
+        .noteArtifactWriteReceipt(
+          "delete-r",
+          { kind: "delete-artifact", artifactId: "r" },
+          EPOCH,
+          receipt ?? undefined,
+        ),
+    );
+    expect(s.row("r")?.title).toBe(receipt === null ? "r" : undefined);
+    await t.publish(beforeDelete);
+    await t.settle();
+    expect(s.rows().map(({ id }) => id)).toEqual(["other", "r"]);
+    await t.publish(undefined);
+    await t.settle();
+    expect(s.rows().map(({ id }) => id)).toEqual(["other"]);
+    expect(t.handle.store.getState().indexWrites.deletedIds.size).toBe(0);
+  },
+);

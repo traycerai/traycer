@@ -2016,12 +2016,13 @@ export const createArtifactRequestSchema = lazySchema(() =>
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
 /**
- * The last Records sequence of the committed write. A page whose published
- * revision reaches it contains the write or a newer change to the same
- * field. A deletion covers the artifact and its descendants. A replay can
- * return a later sequence than the original write, never an earlier one.
- * Null for queued writes, writes known to have changed nothing, and writes
- * on a computer.
+ * The last Records sequence of the write the answering server knows about.
+ * A page whose published revision reaches it contains that write or a newer
+ * change to the same field. A deletion covers the artifact and its descendants.
+ * Calls overlapping their own repeats can answer with different sequences or
+ * null. An older value may then appear until a later page covers the write.
+ * Null also covers queued writes, writes known to have changed nothing, and
+ * writes on a computer.
  */
 const artifactWriteCommittedSequenceSchema = lazySchema(() =>
   z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
