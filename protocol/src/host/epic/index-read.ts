@@ -359,15 +359,16 @@ export const EPIC_INDEX_READ_PREPARATION_WAIT_MS = Math.floor(
 export const epicIndexReadResultSchema = lazySchema(() =>
   z.union([
     z
-      .unknown()
-      .refine(
-        (value) =>
-          typeof value !== "object" || value === null || !("kind" in value),
-        {
-          path: ["kind"],
-          message: "A completed page cannot carry a reply kind.",
-        },
-      )
+      .object({
+        ...epicIndexReadResponseSchema.shape,
+        kind: z.never().optional(),
+      })
+      .refine((value) => !("kind" in value), {
+        path: ["kind"],
+        message: "A completed page cannot carry a reply kind.",
+      })
+      // Content references normalize their inputs before the response checks.
+      .transform((page): z.input<typeof epicIndexReadResponseSchema> => page)
       .pipe(epicIndexReadResponseSchema),
     z.strictObject({ kind: z.literal("preparing") }),
   ]),

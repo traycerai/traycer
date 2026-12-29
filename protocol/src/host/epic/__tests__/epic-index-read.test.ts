@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -103,6 +104,46 @@ function windowsAt(count: number) {
 }
 
 describe("epic.index.read@1.0", () => {
+  it("describes both reply branches in the accepted wire surface", () => {
+    const method = "epic.index.read";
+    const surface = buildProtocolSurface({
+      unary: { [method]: entry },
+      unaryFloorMethodNames: [],
+      stream: {},
+    });
+
+    expect(
+      surface.optionalUnary[method]?.schemas["1.0"]?.response,
+    ).toMatchObject({
+      anyOf: [
+        {
+          type: "object",
+          required: expect.arrayContaining([
+            "authorityEpoch",
+            "revision",
+            "windows",
+            "ids",
+            "ancestors",
+            "reveal",
+          ]),
+          properties: {
+            kind: { not: {} },
+            windows: {
+              type: "array",
+              items: { properties: { total: { type: "integer" } } },
+            },
+          },
+        },
+        {
+          type: "object",
+          required: ["kind"],
+          properties: { kind: { const: "preparing" } },
+          additionalProperties: false,
+        },
+      ],
+    });
+  });
+
   it("matches each response to the requested windows, points, IDs and reveal", () => {
     const asked = requestSchema.parse({
       ...request,
@@ -380,6 +421,9 @@ describe("epic.index.read@1.0", () => {
     ).toBe(false);
     expect(
       responseSchema.safeParse({ ...answer, kind: "future" }).success,
+    ).toBe(false);
+    expect(
+      responseSchema.safeParse({ ...answer, kind: undefined }).success,
     ).toBe(false);
     expect(responseSchema.parse({ ...answer, futureField: true })).toEqual(
       answer,
