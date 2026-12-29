@@ -101,7 +101,8 @@
             "group": "Agents & Models",
             "pages": [
               "agents-and-models/coding-agents",
-              "agents-and-models/usage-limits-and-routing"
+              "agents-and-models/usage-limits-and-routing",
+              "agents-and-models/slack-admins"
             ]
           },
           {
