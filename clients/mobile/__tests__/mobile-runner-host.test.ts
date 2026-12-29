@@ -1,3 +1,18 @@
+import { assertListReadEquivalence } from "@traycer/protocol/common/__tests__/list-check-equivalence";
+import {
+  CHECK_BODY_BYTES,
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+  PHONE_BASE_TOTAL_BYTES,
+  canonicalJsonStringify,
+  listAnswerDigest,
+  listRowTag,
+} from "@traycer/protocol/common/list-check";
+import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { readCheckedSandboxList } from "@/hooks/sandboxes/checked-sandbox-list";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { manualRedirectFetch } from "../src/manual-redirect-fetch";
+import { nativeRequest } from "../src/native-environment-transport";
 import {
   afterEach,
   beforeEach,
@@ -112,7 +127,11 @@ const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
   canOpenUrl: vi.fn(),
   httpRequests: new Array<HttpOptions>(),
-  httpAnswers: new Array<{ readonly status: number; readonly data: unknown }>(),
+  httpAnswers: new Array<{
+    readonly status: number;
+    readonly data: unknown;
+    readonly headers?: Record<string, string>;
+  }>(),
   storageKeys: vi.fn(),
   storageGet: vi.fn(),
   storageSet: vi.fn(),
@@ -206,7 +225,7 @@ vi.mock("@capacitor/core", async (importOriginal) => {
         return {
           status: answer?.status ?? 302,
           data: answer?.data ?? "",
-          headers: {},
+          headers: answer?.headers ?? {},
           url: options.url,
         };
       },
@@ -1501,6 +1520,381 @@ describe("MobileRunnerHost", () => {
       opened.push(auth);
       return auth;
     }
+
+    async function phoneLists() {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) =>
+          String(input).includes("/api/v3/hosts")
+            ? Response.json({ hosts: [] })
+            : userRecord(),
+        ),
+      );
+      const host = runner(null);
+      const auth = authService(host);
+      await auth.start();
+      await host.refreshHostFleet();
+      vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
+      let order = 0;
+      const sandboxes = async () => {
+        const session = auth.beginSandboxListQuery(stored.user.id);
+        if (!session) throw new Error("Missing account query");
+        const result = await readCheckedSandboxList(
+          session,
+          "chat-dock:timer",
+          session.current,
+          ++order,
+        );
+        if (!result || !session.current()) {
+          result?.discard();
+          return null;
+        }
+        result.commit();
+        return result.response;
+      };
+      const hosts = async () => {
+        const listing = await host.listRegisteredHosts(stored.token);
+        if (listing.kind !== "ok") throw new Error("Missing directory");
+        expect(host.fleetHoldsListing(listing.response)).toBe(true);
+        return listing.response;
+      };
+      return { host, stored, hosts, sandboxes };
+    }
+
+    const listRows = {
+      hosts: [
+        registryRow("one", "offline", null),
+        registryRow("two", "connectable", null),
+      ],
+      sandboxes: [
+        sandboxSummaryFixture({ id: "first" }),
+        sandboxSummaryFixture({ id: "second" }),
+      ],
+    };
+
+    it.each(["hosts", "sandboxes"] as const)(
+      "matches whole %s reads through the native bridge, including rollback",
+      async (operation) => {
+        const phone = await phoneLists();
+        const query =
+          operation === "hosts" ? { include: "sandboxState,owner,pqKey" } : {};
+        const hint = { [LIST_CHECK_HEADER]: operation + "/1" };
+        const rows = listRows[operation];
+        const original = { [operation]: rows };
+        const changed = { ...rows[0], displayName: "Changed" };
+        const edited = { [operation]: [rows[1], changed] };
+        const digest = (data: object) =>
+          listAnswerDigest(operation, query, data);
+        const base = digest(original);
+        const next = digest(edited);
+        const observations = [
+          { data: original, check: null },
+          {
+            data: original,
+            check: { rev: 1, kind: "unchanged", base, digest: base },
+          },
+          {
+            data: edited,
+            check: {
+              rev: 1,
+              kind: "patch",
+              base,
+              digest: next,
+              order: [1, changed],
+            },
+          },
+          {
+            data: original,
+            check: {
+              rev: 1,
+              kind: "whole",
+              base: next,
+              digest: base,
+              data: original,
+            },
+          },
+          {
+            data: edited,
+            check: { rev: 1, kind: "patch", base, digest: next, order: [1, 0] },
+            fallback: true,
+          },
+          { data: original, check: { status: 404 }, fallback: true, old: true },
+          { data: original, check: null, old: true },
+          { data: original, check: null },
+          {
+            data: original,
+            check: { rev: 1, kind: "unchanged", base, digest: base },
+          },
+        ];
+        let previous: object | null = null;
+        await assertListReadEquivalence(
+          observations,
+          async ({ data }) => {
+            nativeMocks.httpAnswers.push({ status: 200, data, headers: hint });
+            const result =
+              operation === "hosts"
+                ? await fetchRegisteredHostsViaHttp(
+                    runnerOptions.authnBaseUrl,
+                    phone.stored.token,
+                  )
+                : await phone.host.listSandboxes(
+                    phone.stored.token,
+                    "phone-directory:focus",
+                  );
+            if (result.kind !== "ok") throw new Error("Ordinary read failed");
+            expect(nativeMocks.httpRequests.at(-1)?.method).toBe("GET");
+            return result.response;
+          },
+          async ({ data, check, fallback, old }) => {
+            const start = nativeMocks.httpRequests.length;
+            if (check)
+              nativeMocks.httpAnswers.push({
+                status: check.status ?? 200,
+                data: check,
+              });
+            if (!check || fallback)
+              nativeMocks.httpAnswers.push({
+                status: 200,
+                data,
+                headers: old ? {} : hint,
+              });
+            const answer = await phone[operation]();
+            expect(answer).not.toBe(previous);
+            previous = answer;
+            const sent = nativeMocks.httpRequests.slice(start);
+            expect(sent.map((request) => request.method)).toEqual(
+              fallback ? ["POST", "GET"] : [check ? "POST" : "GET"],
+            );
+            if (check) {
+              expect(sent[0].disableRedirects).toBe(true);
+              expect(new URL(sent[0].url).pathname).toBe(
+                LIST_CHECK_ROUTES[operation],
+              );
+              const input =
+                check.base === next || check.status === 404
+                  ? [rows[1], changed]
+                  : rows;
+              const proof = canonicalJsonStringify({
+                ...query,
+                check: {
+                  rev: 1,
+                  base: digest({ [operation]: input }),
+                  map: input
+                    .map((row) => listRowTag(operation, query, row))
+                    .join(""),
+                },
+              });
+              expect(sent[0].data === proof).toBe(true);
+              expect(
+                new TextEncoder().encode(proof).length,
+              ).toBeLessThanOrEqual(CHECK_BODY_BYTES);
+            }
+            return answer;
+          },
+        );
+      },
+    );
+
+    it.each(["older first", "newer first"])(
+      "keeps the newer directory and its hint during rollback (%s)",
+      async (order) => {
+        const phone = await phoneLists();
+        const original = { hosts: listRows.hosts };
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: original,
+          headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+        });
+        await phone.hosts();
+        const query = { include: "sandboxState,owner,pqKey" };
+        const base = listAnswerDigest("hosts", query, original);
+        const latest = { hosts: [listRows.hosts[1]] };
+        const digest = listAnswerDigest("hosts", query, latest);
+        const started = Promise.withResolvers<void>();
+        const older = Promise.withResolvers<Response>();
+        const newer = Promise.withResolvers<Response>();
+        const second = Promise.withResolvers<void>();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockImplementationOnce(() => {
+            started.resolve();
+            return older.promise;
+          })
+          .mockImplementationOnce(() => {
+            second.resolve();
+            return newer.promise;
+          })
+          .mockResolvedValueOnce(Response.json({ hosts: [] }));
+        vi.stubGlobal("fetch", transport);
+        const refresh = phone.host.refreshHostFleet();
+        await started.promise;
+        const listing = phone.hosts();
+        await second.promise;
+        const complete = () =>
+          newer.resolve(
+            Response.json({ rev: 1, kind: "patch", base, digest, order: [1] }),
+          );
+        if (order === "older first") {
+          older.resolve(new Response(null, { status: 404 }));
+          expect((await refresh).kind).toBe("published");
+          expect(phone.host.selectionFleet.snapshot().registryComplete).toBe(
+            false,
+          );
+          complete();
+          expect(await listing).toEqual(latest);
+        } else {
+          complete();
+          expect(await listing).toEqual(latest);
+          older.resolve(new Response(null, { status: 404 }));
+          expect((await refresh).kind).toBe("published");
+        }
+        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
+          order === "older first" ? ["POST", "POST", "GET"] : ["POST", "POST"],
+        );
+        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+          "two",
+        ]);
+        vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: { rev: 1, kind: "unchanged", base: digest, digest },
+        });
+        expect(await phone.hosts()).toEqual(latest);
+        expect(nativeMocks.httpRequests.at(-1)?.method).toBe("POST");
+      },
+    );
+
+    it.each(["rotate", "sign out"])(
+      "retires both pending checks before late recovery on %s",
+      async (change) => {
+        const phone = await phoneLists();
+        for (const operation of ["hosts", "sandboxes"] as const) {
+          nativeMocks.httpAnswers.push({
+            status: 200,
+            data: { [operation]: [] },
+            headers: { [LIST_CHECK_HEADER]: operation + "/1" },
+          });
+          await phone[operation]();
+        }
+        const started = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<Response>();
+        const sends: string[] = [];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn<typeof fetch>(async (url, init) => {
+            if (
+              !String(url).includes("/api/v3/hosts") &&
+              !String(url).includes("/api/sandboxes")
+            )
+              return userRecord();
+            sends.push(init?.method ?? "GET");
+            if (sends.length === 2) started.resolve();
+            if (init?.method === "POST") return answer.promise;
+            return Response.json({ hosts: [] });
+          }),
+        );
+        const fleet = phone.host.refreshHostFleet();
+        const sandboxes = phone.sandboxes();
+        await started.promise;
+        if (change === "sign out")
+          await phone.host.tokenStore.delete(phone.stored.token);
+        else
+          await phone.host.tokenStore.signIn(
+            { token: "rotated", refreshToken: "rotated-refresh" },
+            phone.stored.user,
+          );
+        answer.resolve(new Response(null, { status: 404 }));
+        expect(await fleet).toEqual({ kind: "superseded" });
+        expect(await sandboxes).toBeNull();
+        expect(sends).toEqual(["POST", "POST"]);
+        if (change === "rotate") {
+          const listing = await phone.host.listRegisteredHosts("rotated");
+          expect(listing.kind).toBe("ok");
+          expect(sends.at(-1)).toBe("GET");
+        }
+      },
+    );
+
+    it("stays on ordinary reads when an older bridge returns no headers", async () => {
+      const phone = await phoneLists();
+      for (const operation of ["hosts", "sandboxes"] as const) {
+        const data = { [operation]: [] };
+        for (let i = 0; i < 2; i++) {
+          nativeMocks.httpAnswers.push({ status: 200, data });
+          expect(await phone[operation]()).toEqual(data);
+        }
+      }
+      expect(nativeMocks.httpRequests.map((request) => request.method)).toEqual(
+        ["GET", "GET", "GET", "GET"],
+      );
+    });
+
+    it("evicts the older list when their combined wire bytes exceed the phone budget", async () => {
+      const phone = await phoneLists();
+      const padding = "x".repeat(PHONE_BASE_TOTAL_BYTES / 2);
+      nativeMocks.httpAnswers.push(
+        {
+          status: 200,
+          data: { hosts: [{ ...listRows.hosts[0], displayName: padding }] },
+          headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+        },
+        {
+          status: 200,
+          data: { sandboxes: [{ ...listRows.sandboxes[0], future: padding }] },
+          headers: { [LIST_CHECK_HEADER]: "sandboxes/1" },
+        },
+        { status: 200, data: { hosts: [] } },
+      );
+      await phone.hosts();
+      expect((await phone.sandboxes())?.sandboxes).toHaveLength(1);
+      await phone.hosts();
+      expect(nativeMocks.httpRequests.at(-1)?.method).toBe("GET");
+    });
+
+    it.each([401, 403, 307, 308])(
+      "does not retry or redirect native checks after %i",
+      async (status) => {
+        const phone = await phoneLists();
+        for (const operation of ["hosts", "sandboxes"] as const) {
+          nativeMocks.httpAnswers.push(
+            {
+              status: 200,
+              data: { [operation]: [] },
+              headers: { [LIST_CHECK_HEADER]: operation + "/1" },
+            },
+            {
+              status,
+              data: {},
+              headers: { location: "https://elsewhere.invalid" },
+            },
+          );
+          await phone[operation]();
+          if (operation === "hosts") {
+            const listing = await phone.host.listRegisteredHosts(
+              phone.stored.token,
+            );
+            expect(listing.kind).toBe(
+              status < 400 ? "network-error" : "unauthorized",
+            );
+          } else {
+            await expect(phone.sandboxes()).rejects.toThrow();
+          }
+        }
+        expect(
+          nativeMocks.httpRequests.map((request) => [
+            request.method,
+            request.disableRedirects,
+          ]),
+        ).toEqual([
+          ["GET", true],
+          ["POST", true],
+          ["GET", true],
+          ["POST", true],
+        ]);
+      },
+    );
 
     function pushBinding(): PushBindingPluginSlice {
       return {

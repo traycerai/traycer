@@ -2,6 +2,7 @@ import {
   LIST_CHECK_HEADER,
   LIST_CHECK_ROUTES,
 } from "@traycer/protocol/common/list-check";
+import type { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
@@ -389,6 +390,12 @@ export interface SandboxListSend {
 /** Prepare the proxy before the renderer makes its last authority check.
  * Each prepared id is good for one physical send and one adoption decision. */
 export interface SandboxListTransport {
+  /** An in-process shell can share its list budget and fence a storage
+   * commit before the renderer hears about the credential change. */
+  readonly inProcess?: {
+    reader: ListCheckReader;
+    capture(userId: string, bearer: string): () => boolean;
+  };
   prepare(): Promise<{ id: number; serverBaseUrl: string }>;
   send(id: number, request: SandboxListSend): Promise<SandboxListExchange>;
   finish(

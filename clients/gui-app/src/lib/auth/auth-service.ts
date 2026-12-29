@@ -1143,10 +1143,7 @@ export class AuthService
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
-  private readonly sandboxLists = new ListCheckReader({
-    count: BASE_COUNT,
-    bytes: BASE_TOTAL_BYTES,
-  });
+  private readonly sandboxLists: ListCheckReader;
   private readonly listeners = new Set<AuthListener>();
   private readonly errorListeners = new Set<AuthErrorListener>();
   private readonly cloudAuthorizationRevokedListeners = new Set<
@@ -1525,6 +1522,9 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
+    this.sandboxLists =
+      this.runnerHost.sandboxListTransport?.inProcess?.reader ??
+      new ListCheckReader({ count: BASE_COUNT, bytes: BASE_TOTAL_BYTES });
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -5379,11 +5379,14 @@ export class AuthService
    * the query or retaining it alongside a list. */
   beginSandboxListQuery(userId: string | null) {
     const transport = this.runnerHost.sandboxListTransport;
-    if (!transport || userId === null || this.cloudBearer() === null)
-      return null;
+    if (!transport || userId === null) return null;
+    const initial = this.cloudBearer();
+    if (initial === null) return null;
+    const stored = transport.inProcess?.capture(userId, initial);
     const chosen = this.chosenSignIn();
     const credentialGeneration = this.getCredentialGeneration();
     const current = () =>
+      (stored === undefined || stored()) &&
       userId === chosen.userId &&
       this.signInCurrent(chosen) &&
       this.getCredentialGeneration() === credentialGeneration &&
