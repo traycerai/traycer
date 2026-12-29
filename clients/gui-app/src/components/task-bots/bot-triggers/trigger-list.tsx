@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import {
+  connectorCatalogueIdForProvider,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingDetails,
@@ -11,7 +15,6 @@ import {
 } from "@/components/task-bots/bot-triggers/trigger-row";
 import { Button } from "@/components/ui/button";
 import {
-  canAddTrigger,
   serviceLabels,
   serviceOf,
 } from "@/hooks/bot-triggers/bot-trigger-model";
@@ -73,8 +76,13 @@ export function TriggerList(props: {
   return (
     <>
       {ended.map((service) => {
+        const { provider } = service;
+        const offered = connectorOffered(
+          connectorCatalogueIdForProvider(provider) ?? provider,
+        );
+        if (!offered && !disconnected.lost.has(provider)) return null;
         const { serviceName } = serviceLabels(service);
-        const byPerson = disconnected.has(service.provider);
+        const byPerson = offered && disconnected.byPerson.has(provider);
         const action = byPerson ? "Connect" : "Reconnect";
         return (
           <div
@@ -91,9 +99,7 @@ export function TriggerList(props: {
                 className={undefined}
               />
             )}
-            {mayReconnect &&
-            !props.readOnly &&
-            (!byPerson || canAddTrigger(service)) ? (
+            {mayReconnect && !props.readOnly ? (
               <Button
                 type="button"
                 size="sm"
