@@ -697,7 +697,8 @@ async function isAuthnRefusal(
 }
 
 /**
- * Reads the additive `revocation_scope` off a `needs_reauth` refresh reject.
+ * Only Sign-in's explicit needs_reauth verdict survives a restart. A bare
+ * 401 still ends this attempt but could come from a proxy.
  *
  * authn stamps it ONLY on the per-user epoch gate — the routine "sign out
  * everywhere" tokenVersion bump — and deliberately omits it on the
@@ -719,32 +720,33 @@ async function isAuthnRefusal(
  * this credential; being unable to parse its body must not upgrade the
  * classification, and it must never throw into the refresh path.
  */
-async function readRefreshRejectionScope(
+async function readRefreshRejection(
   response: Response,
   signal: AbortSignal,
-): Promise<"user-epoch" | null> {
+): Promise<AuthTokenRefreshResult> {
   let payload: unknown;
   try {
     payload = await untilAborted(response.json(), signal);
   } catch {
-    return null;
+    payload = null;
   }
-  if (!isRecord(payload)) {
-    return null;
-  }
-  if (payload.revocation_scope === "user_epoch") {
-    return "user-epoch";
-  }
-  // The host reads a nested `error.revocation_scope` too - authn's error
-  // serializer has emitted both shapes - so the client honours the same pair
-  // rather than seeing a routine sign-out as unspecified on one of them.
-  if (
-    isRecord(payload.error) &&
-    payload.error.revocation_scope === "user_epoch"
-  ) {
-    return "user-epoch";
-  }
-  return null;
+  const body = isRecord(payload) ? payload : null;
+  const revoked =
+    body?.revocation_scope === "user_epoch" ||
+    (isRecord(body?.error) && body.error.revocation_scope === "user_epoch");
+  const needsReauth =
+    response.status === 401 &&
+    body?.statusCode === 401 &&
+    typeof body.error === "string" &&
+    body.reason === "needs_reauth";
+  return {
+    kind: "rejected",
+    rejection: {
+      kind: "credential",
+      revocation: revoked ? "user-epoch" : null,
+    },
+    ...(needsReauth ? { needsReauth: true } : {}),
+  };
 }
 
 async function refreshAuthTokenOnceViaHttp(
@@ -828,13 +830,7 @@ async function refreshAuthTokenOnceViaHttp(
   }
 
   if (response.status === 400 || response.status === 401) {
-    return {
-      kind: "rejected",
-      rejection: {
-        kind: "credential",
-        revocation: await readRefreshRejectionScope(response, signal),
-      },
-    };
+    return readRefreshRejection(response, signal);
   }
 
   if (response.status < 200 || response.status >= 300) {

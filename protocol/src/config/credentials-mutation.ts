@@ -79,7 +79,12 @@ export type RefreshResult =
       readonly token: string;
       readonly refreshToken: string;
     }
-  | { readonly kind: "rejected"; readonly rejection: RefreshRejection }
+  | {
+      readonly kind: "rejected";
+      readonly rejection: RefreshRejection;
+      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
+      readonly needsReauth?: true;
+    }
   | { readonly kind: "network-error" };
 
 /**
@@ -1138,6 +1143,98 @@ export function createCredentialsMutationStore(
     return blockedByTombstone ? file : p.credentials;
   }
 
+  // Offline access keeps the local pair. Remember only the digest of a refresh
+  // that Sign-in explicitly retired so a sibling or restart cannot submit it
+  // again. The migration override may differ from the live file's refresh.
+  const reauthPath = `${paths.credentialsPath}.reauth.json`;
+  type Refusal = { digest: string; revocation: "user-epoch" | null };
+  let unsavedRefusal: Refusal | null = null;
+
+  async function readRefusals(): Promise<Refusal[]> {
+    let raw: string;
+    try {
+      raw = await readFile(reauthPath, "utf8");
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return [];
+      throw new CredentialsStoreUnavailableError(
+        "cannot read refresh verdict",
+        error,
+      );
+    }
+    let rows: unknown;
+    try {
+      rows = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(
+      (row: unknown): row is Refusal =>
+        typeof row === "object" &&
+        row !== null &&
+        "digest" in row &&
+        typeof row.digest === "string" &&
+        "revocation" in row &&
+        (row.revocation === null || row.revocation === "user-epoch"),
+    );
+  }
+
+  async function refreshUnlessRefused(
+    token: string,
+    refreshToken: string,
+    file: StoredCredentials | null,
+    marker: SpentBaseMarker | null,
+    signal: AbortSignal | null,
+    markRefreshStarted: () => void,
+  ): Promise<RefreshResult> {
+    const digest = digestToken(refreshToken);
+    const prior = await readRefusals();
+    const known =
+      unsavedRefusal?.digest === digest
+        ? unsavedRefusal
+        : prior.find((row) => row.digest === digest);
+    if (known) {
+      return {
+        kind: "rejected",
+        rejection: { kind: "credential", revocation: known.revocation },
+      };
+    }
+    const rotationCode = await writeSpentBaseMarker(
+      paths.credentialsPath,
+      token,
+      marker,
+    );
+    markRefreshStarted();
+    const result = await refresh({ token, refreshToken, rotationCode, signal });
+    if (
+      result.kind === "rejected" &&
+      result.needsReauth &&
+      result.rejection.kind === "credential"
+    ) {
+      const refused = { digest, revocation: result.rejection.revocation };
+      const current = file === null ? null : digestToken(file.refreshToken);
+      // Keep at most the file and the legacy candidate. A refusal of one
+      // must not make the other eligible again.
+      const retained = prior.find(
+        (row) => current === digest || row.digest === current,
+      );
+      try {
+        await writeJsonFileAtomic(
+          reauthPath,
+          retained ? [refused, retained] : [refused],
+          0o600,
+        );
+        unsavedRefusal = null;
+      } catch {
+        // A disk fault cannot turn a terminal verdict into a network retry.
+        unsavedRefusal = refused;
+      }
+    }
+    if (result.kind === "rejected")
+      await clearSpentBaseMarker(paths.credentialsPath);
+    return result;
+  }
+
   async function rotate(args: {
     readonly expectedUserId: string;
     readonly expectedToken: string;
@@ -1213,19 +1310,14 @@ export function createCredentialsMutationStore(
         // the gate serializes every competitor either way; keying on the
         // override token would make siblings read the marker as an orphan.
         assertPreflight();
-        const rotationCode = await writeSpentBaseMarker(
-          paths.credentialsPath,
+        const refreshed = await refreshUnlessRefused(
           file.token,
+          args.refreshTokenOverride ?? file.refreshToken,
+          file,
           marker,
+          args.signal,
+          markRefreshStarted,
         );
-        const refreshToken = args.refreshTokenOverride ?? file.refreshToken;
-        markRefreshStarted();
-        const refreshed = await refresh({
-          token: file.token,
-          refreshToken,
-          rotationCode,
-          signal: args.signal,
-        });
         if (refreshed.kind === "network-error") {
           // Whether the request spent the base server-side is unknowable, so
           // the marker deliberately stays armed: siblings defer while this
@@ -1237,11 +1329,6 @@ export function createCredentialsMutationStore(
           };
         }
         if (refreshed.kind === "rejected") {
-          // The base is dead regardless of who spends it - nothing left for
-          // the marker to protect. WHICH rejection it was travels on, because
-          // the file is kept either way here and the decision that needs the
-          // distinction is the renderer's.
-          await clearSpentBaseMarker(paths.credentialsPath);
           return {
             outcome:
               refreshed.rejection.kind === "account"
@@ -1773,23 +1860,14 @@ export function createCredentialsMutationStore(
           // marker, and spends it again.
         }
         assertPreflight();
-        const rotationCode = await writeSpentBaseMarker(
-          paths.credentialsPath,
+        const refreshed = await refreshUnlessRefused(
           args.candidate.token,
+          args.candidate.refreshToken,
+          file,
           marker,
+          args.signal,
+          markRefreshStarted,
         );
-        // The sole remote call of the hold - every guard above has passed. A
-        // rejected candidate is the migration's `terminal-dead` signal. A
-        // network failure is AMBIGUOUS - a lost response may have consumed the
-        // candidate server-side - so the marker stays armed while the caller
-        // re-enters, keeping sibling migrators deferred.
-        markRefreshStarted();
-        const refreshed = await refresh({
-          token: args.candidate.token,
-          refreshToken: args.candidate.refreshToken,
-          rotationCode,
-          signal: args.signal,
-        });
         if (refreshed.kind === "network-error") {
           return {
             outcome: "refresh-network",
@@ -1798,10 +1876,6 @@ export function createCredentialsMutationStore(
           };
         }
         if (refreshed.kind === "rejected") {
-          // Dead regardless of who spends it - nothing left to guard. The
-          // credential/account split rides along for the same reason as the
-          // sibling site above.
-          await clearSpentBaseMarker(paths.credentialsPath);
           return {
             outcome:
               refreshed.rejection.kind === "account"

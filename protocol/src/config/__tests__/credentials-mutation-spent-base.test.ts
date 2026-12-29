@@ -397,6 +397,61 @@ describe("credentials mutation store", () => {
       expect(existsSync(markerPath())).toBe(false);
     });
 
+    it("keeps an explicit reauth verdict across stores without disabling a different refresh credential", async () => {
+      const refused = refreshStub(() => ({
+        kind: "rejected",
+        needsReauth: true,
+        rejection: { kind: "credential", revocation: "user-epoch" },
+      }));
+      const first = makeStore(refused.fn);
+      await seedSignedIn(first);
+      const args = {
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+      };
+      const denied = await first.rotate(args);
+      expect(denied.outcome).toBe("refresh-rejected-credential");
+      first.dispose();
+      const next = refreshStub(rotateOk);
+      const restarted = makeStore(next.fn);
+      expect(await restarted.rotate(args)).toEqual(denied);
+      expect(next.calls()).toBe(0);
+      expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
+      const fresh = { ...CREDS, refreshToken: "fresh-login" };
+      await restarted.signIn(fresh, false, null);
+      expect((await restarted.rotate(args)).outcome).toBe("applied");
+      expect(next.calls()).toBe(1);
+    });
+
+    it("does not block the live file after a refused migration override", async () => {
+      const refused = refreshStub(() => ({
+        kind: "rejected",
+        needsReauth: true,
+        rejection: { kind: "credential", revocation: null },
+      }));
+      const store = makeStore(refused.fn);
+      await seedSignedIn(store);
+      const args = {
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: "old-login",
+        signal: null,
+      };
+      await store.rotate(args);
+      const next = refreshStub(rotateOk);
+      const sibling = makeStore(next.fn);
+      expect((await sibling.rotate(args)).outcome).toBe(
+        "refresh-rejected-credential",
+      );
+      expect(next.calls()).toBe(0);
+      expect(
+        (await sibling.rotate({ ...args, refreshTokenOverride: null })).outcome,
+      ).toBe("applied");
+      expect(next.calls()).toBe(1);
+    });
+
     it("a landed interactive sign-in clears any marker", async () => {
       const stub = refreshStub(rotateOk);
       const store = makeStore(stub.fn);
