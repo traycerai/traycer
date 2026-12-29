@@ -1126,6 +1126,14 @@ export class BrowserDebugSession {
     return this.touchFrames.isBusy();
   }
 
+  /** The old finger's next step would use a different compositor transform. */
+  cancelTouchForFitChange(): Promise<void> {
+    return this.raceWithDebugSessionEnd(
+      this.touchFrames.cancelBeforeFitShrink(),
+      "Browser debugger detached during Fit change",
+    ).catch(() => undefined);
+  }
+
   /**
    * Keeps a first finger off the page until `done`: while the page changes
    * scale, a point meant for one scale would land at the other.
@@ -1297,7 +1305,7 @@ export class BrowserDebugSession {
             throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
           }
           if (held === "kept") return {};
-          const start = await this.awaitTouchStart(command, issuedAt);
+          const start = await this.awaitTouchStart(command, issuedAt, refusal);
           if (start === "held") return {};
           try {
             outcome = await this.touchFrames.inTurn(
@@ -1473,6 +1481,7 @@ export class BrowserDebugSession {
   private async awaitTouchStart(
     command: DispatchTouchCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): Promise<"first" | "held" | "other"> {
     if (command.type !== "touchStart" || this.touchFrames.hasFinger())
       return "other";
@@ -1485,7 +1494,8 @@ export class BrowserDebugSession {
     const end = performance.now() + OTHER_TAB_WAIT_MS;
     while (!this.touchFrames.takeWindow()) {
       const remaining = end - performance.now();
-      if (remaining <= 0) return this.holdRefusedStart(command, issuedAt);
+      if (remaining <= 0)
+        return this.holdRefusedStart(command, issuedAt, refusal);
       const stop = AbortSignal.any([
         this.attachmentEnd.signal,
         this.sessionEnd.signal,
@@ -1494,7 +1504,7 @@ export class BrowserDebugSession {
         windowTouchOf(this.webContents).whenLeft(remaining, stop),
         "Browser debugger detached during command",
       );
-      if (!hasLeft) return this.holdRefusedStart(command, issuedAt);
+      if (!hasLeft) return this.holdRefusedStart(command, issuedAt, refusal);
       await this.touchStartHeld();
     }
     if (this.touchFrames.hasLeft()) void this.settleTouch();
@@ -1505,8 +1515,11 @@ export class BrowserDebugSession {
   private holdRefusedStart(
     command: DispatchTouchCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): "held" {
-    if (this.refusedTap.hold(command, command.timestamp, issuedAt))
+    const refused = refusal();
+    if (refused !== null) throw new Error(refused);
+    if (this.refusedTap.hold(command, command.timestamp, issuedAt, refusal))
       return "held";
     this.touchFrames.noteRefused(command.touchPoints);
     throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);

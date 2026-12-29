@@ -287,7 +287,7 @@ async function exercise(
         writeStderr("Destruction confirmed. Checking recorded charges.\n");
         while (elapsed() < 26 * MINUTE) {
           const bill = await observe(async () =>
-            fetchSandboxCostViaHttp(...(await access(cloud)), row.id),
+            fetchSandboxCostViaHttp(...(await access(cloud)), row.id, null),
           );
           check(
             bill.kind === "ok" &&

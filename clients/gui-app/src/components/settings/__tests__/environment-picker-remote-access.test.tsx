@@ -171,7 +171,7 @@ const personalRow = (): string =>
 async function namedPersonalRow(): Promise<string> {
   renderPicker();
   await waitFor(() => {
-    expect(personalRow()).not.toBe("PersonalCloud");
+    expect(personalRow()).not.toBe("PersonalIndividual");
     expect(personalRow()).not.toContain("no hosts yet");
   });
   return personalRow();
@@ -216,7 +216,7 @@ describe("<EnvironmentsPage /> and a computer whose row says Remote access is of
   it("names it under Personal like any other computer", async () => {
     announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toContain("Cloud · 2 hosts");
+    expect(await namedPersonalRow()).toContain("Individual · 2 hosts");
     expect(
       screen.getByTestId("environments-preview-host-host-a").textContent,
     ).toContain("Studio Mac");
@@ -228,7 +228,7 @@ describe("<EnvironmentsPage /> and a computer whose row says Remote access is of
   it("names it when it is the only computer running Personal", async () => {
     announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toContain("Cloud · 1 host");
+    expect(await namedPersonalRow()).toContain("Individual · 1 host");
     expect(
       screen.getByTestId("environments-preview-host-host-c").textContent,
     ).toContain("Garage PC");
@@ -244,7 +244,7 @@ describe("<EnvironmentsPage /> and a computer whose row says Remote access is of
       ),
       authnRow(C, remoteOff),
     ];
-    expect(await namedPersonalRow()).toContain("Cloud · 3 hosts");
+    expect(await namedPersonalRow()).toContain("Individual · 3 hosts");
     expect(
       screen.getByTestId("environments-preview-host-host-a").textContent,
     ).toContain("Studio Mac");

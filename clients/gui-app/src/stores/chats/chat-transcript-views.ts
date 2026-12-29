@@ -122,12 +122,12 @@ type TranscriptSlice = Pick<
   | "transcriptWindow"
   | "transcriptDerived"
   | "coldRewrittenMessageIds"
-  | "jumpTargetOrdinal"
+  | "heldJumpOrdinals"
   | "findReadOrdinal"
   | "heldReadOrdinals"
   | "readerHeldOrdinals"
   | "liveAssistantMessage"
-  | "requestTranscriptOrdinal"
+  | "holdJumpTranscriptOrdinal"
   | "requestFindReadOrdinal"
   | "requestPassiveFollowBodyProof"
   | "completePassiveFollowBodyProof"
@@ -136,6 +136,7 @@ type TranscriptSlice = Pick<
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
   | "askAgainForMissingRows"
+  | "watchActivityReplies"
   | "readOlderFocusedRows"
   | "transcriptReadsSettled"
 >;
@@ -150,12 +151,12 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     transcriptWindow: state.transcriptWindow,
     transcriptDerived: state.transcriptDerived,
     coldRewrittenMessageIds: state.coldRewrittenMessageIds,
-    jumpTargetOrdinal: state.jumpTargetOrdinal,
+    heldJumpOrdinals: state.heldJumpOrdinals,
     findReadOrdinal: state.findReadOrdinal,
     heldReadOrdinals: state.heldReadOrdinals,
     readerHeldOrdinals: state.readerHeldOrdinals,
     liveAssistantMessage: state.liveAssistantMessage,
-    requestTranscriptOrdinal: state.requestTranscriptOrdinal,
+    holdJumpTranscriptOrdinal: state.holdJumpTranscriptOrdinal,
     requestFindReadOrdinal: state.requestFindReadOrdinal,
     requestPassiveFollowBodyProof: state.requestPassiveFollowBodyProof,
     completePassiveFollowBodyProof: state.completePassiveFollowBodyProof,
@@ -164,6 +165,7 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
     askAgainForMissingRows: state.askAgainForMissingRows,
+    watchActivityReplies: state.watchActivityReplies,
     readOlderFocusedRows: state.readOlderFocusedRows,
     transcriptReadsSettled: state.transcriptReadsSettled,
   };
@@ -181,12 +183,12 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     transcriptWindow: emptyTranscriptWindow(),
     transcriptDerived: null,
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
+    heldJumpOrdinals: [],
     findReadOrdinal: null,
     heldReadOrdinals: [],
     readerHeldOrdinals: [],
     liveAssistantMessage: null,
-    requestTranscriptOrdinal: nothingToRelease,
+    holdJumpTranscriptOrdinal: () => nothingToRelease,
     requestFindReadOrdinal: nothingToRelease,
     requestPassiveFollowBodyProof: nothingToRelease,
     completePassiveFollowBodyProof: nothingToRelease,
@@ -195,6 +197,7 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
     askAgainForMissingRows: nothingToRelease,
+    watchActivityReplies: () => nothingToRelease,
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: false,
   };

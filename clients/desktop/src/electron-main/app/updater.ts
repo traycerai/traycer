@@ -1261,7 +1261,7 @@ function canDiscardStagedUpdate(): boolean {
  * raised (`configureAutoUpdater` sets it false there), so this is a no-op for
  * them.
  */
-function disarmQuitInstall(): void {
+export function disarmQuitInstall(): void {
   if (!autoUpdater.autoInstallOnAppQuit) {
     return;
   }
@@ -1405,7 +1405,10 @@ export async function resolveCompatRecovery(input: {
   const holdsCandidate =
     held.status === "available" ||
     held.status === "downloading" ||
-    held.status === "ready";
+    held.status === "ready" ||
+    // A failed Linux install keeps its download: the prepared manual steps
+    // still apply it, so discarding it here would leave no way to finish.
+    (held.status === "error" && held.installGuidance !== null);
   if (
     holdsCandidate &&
     held.latestCompatibilityEpoch !== null &&

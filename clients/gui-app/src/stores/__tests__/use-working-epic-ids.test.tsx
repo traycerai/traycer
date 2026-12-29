@@ -6,6 +6,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import {
+  coolAllEpics,
+  rowAhead,
+  warmEpicAhead,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
@@ -137,7 +142,7 @@ function registerOwnedWarmChat(accessPending: boolean) {
 }
 
 afterEach(() => {
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   disposeAllChatSessions();
   resetAgentActivity();
 });
@@ -205,6 +210,20 @@ function publishBackgroundOnly(agentIds: readonly string[]): void {
     },
   ]);
 }
+
+it("counts a chat drawn ahead of the task's list, until its computer takes it back", () => {
+  const { say, listed } = warmEpicAhead(EPIC_ID, [rowAhead(AGENT_ID, {})]);
+  const { result } = renderHook(() => useWorkingEpicIds());
+  act(() => {
+    publishWorking([AGENT_ID]);
+  });
+  expect(result.current.has(EPIC_ID)).toBe(true);
+
+  say("ended");
+  expect(result.current.has(EPIC_ID)).toBe(false);
+  listed();
+  expect(result.current.has(EPIC_ID)).toBe(true);
+});
 
 describe("useTurnEpicIds", () => {
   it("counts an epic with an agent turn in progress", () => {

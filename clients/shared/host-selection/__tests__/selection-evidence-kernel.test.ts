@@ -1,3 +1,4 @@
+import { TransportEvidenceRelay } from "../transport-evidence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -191,6 +192,28 @@ describe("SelectionEvidenceKernel - session evidence", () => {
 });
 
 describe("SelectionEvidenceKernel - dial evidence shapes", () => {
+  it("passes a relay failure before open through the shared reporter", async () => {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 42,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const relay = new TransportEvidenceRelay();
+    const unbind = relay.bind(kernel);
+    relay.reportDialRefusal("H", "a1", "remote-relay", true);
+    expect(client.reportEvidenceCalls.at(-1)).toMatchObject({
+      kind: "dial",
+      attemptId: "a1",
+      outcome: "confirmed-refusal",
+      beforeRelayOpen: true,
+      absentParkId: null,
+    });
+    unbind();
+  });
+
   it("each reportDial* produces the exact contract shape; confirmed-refusal only comes from reportDialRefusal and reportDialHostAbsent", async () => {
     const client = new FakeAuthorityClient();
     client.attachImpl = () => Promise.resolve(okAttach(0));
@@ -205,7 +228,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
     kernel.reportDialSuccess("H", "a1", "local-ws", undefined);
     kernel.reportDialTimeout("H", "a2", "local-ws");
     kernel.reportDialIndeterminate("H", "a3", "local-ws");
-    kernel.reportDialRefusal("H", "a4", "local-ws");
+    kernel.reportDialRefusal("H", "a4", "local-ws", false);
     kernel.reportDialHostAbsent("H", "a5", "park-1", "remote-relay");
 
     expect(client.reportEvidenceCalls).toEqual([
@@ -347,7 +370,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
     clock.now = 100;
     kernel.sessionLost("H", "s1", "remote-relay");
-    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay", false);
     kernel.reportDialTimeout("H", "a2", "remote-relay");
     kernel.reportDialHostAbsent("H", "a3", "park-1", "remote-relay");
     expect(client.reportEvidenceCalls).toEqual([
@@ -474,7 +497,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
     // The transport retracts the session before it reports the refusal.
     kernel.sessionLost("H", "s1", "remote-relay");
-    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay", false);
     expect(client.reportEvidenceCalls).toEqual([]);
 
     clock.now = 300;
@@ -513,7 +536,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     client.reportEvidenceCalls.length = 0;
 
     kernel.sessionLost("H", "s1", "remote-relay");
-    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay", false);
     expect(client.reportEvidenceCalls).toEqual([]);
 
     clock.now = 400;
@@ -564,7 +587,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     client.reportEvidenceCalls.length = 0;
 
     kernel.sessionLost("H", "s2", "remote-relay");
-    kernel.reportDialRefusal("H", "s2-lost", "remote-relay");
+    kernel.reportDialRefusal("H", "s2-lost", "remote-relay", false);
 
     expect(client.reportEvidenceCalls).toEqual([
       {

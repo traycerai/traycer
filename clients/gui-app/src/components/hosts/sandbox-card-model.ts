@@ -22,6 +22,7 @@ import {
   sandboxWakeRefusalMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
@@ -45,7 +46,6 @@ import {
   SANDBOX_NODE_DELETED_CODE,
   SETUP_BUILD_REMOVAL_LINE,
   sandboxStoppedUnexpectedly,
-  sentenceCase,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -127,18 +127,12 @@ export function sandboxCardActions(
   return actions;
 }
 
-/** The one inline verb; all other allowed verbs stay in More. */
+/** The verb that brings the sandbox back; all other verbs stay in the menu. */
 export function sandboxHeaderPrimaryAction(
   actions: readonly SandboxCardAction[],
 ): SandboxCardAction | null {
   return (
-    actions.find(
-      (action) =>
-        action === "suspend" ||
-        action === "resume" ||
-        action === "start" ||
-        action === "stop",
-    ) ?? null
+    actions.find((action) => action === "resume" || action === "start") ?? null
   );
 }
 
@@ -238,6 +232,26 @@ export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
 }
 
+/** Whether there is a cost to show: a team's unpriced sandbox has none. */
+export function sandboxHasCost(sandbox: HostScopeSandbox): boolean {
+  const { summary, teamOwned } = sandbox;
+  return (
+    summary !== null &&
+    (sandboxCardShowsCostView(teamOwned) || summary.priceMcPerHour !== null)
+  );
+}
+
+/** An agent's sandbox has its idle rule only from a list that answered. */
+export function sandboxIdleRuleKnown(sandbox: HostScopeSandbox): boolean {
+  const { summary, state } = sandbox;
+  if (summary === null) return false;
+  return (
+    !summary.burst ||
+    summary.setupBuild === true ||
+    (state !== null && sandbox.cachedListOnly !== true)
+  );
+}
+
 /** The control plane's code for a host that refused a newer `chat.db`. */
 const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
@@ -263,7 +277,34 @@ function stoppedFailureLine(
     : `The last start didn't finish (${reference}). Start tries again.`;
 }
 
-/** Operational facts stay on Installation; the header owns state and rate. */
+/** Why nothing runs on a sandbox that is not awake; `null` when it is. */
+export function sandboxRestingTitle(
+  state: HostSandboxState | null,
+): string | null {
+  switch (state) {
+    case null:
+    case "awake":
+      return null;
+    case "suspending":
+    case "suspended":
+      return "Nothing runs while this sandbox is suspended";
+    case "stopping":
+    case "stopped":
+    case "released":
+      return "Nothing runs while this sandbox is stopped";
+    case "creating":
+    case "starting":
+    case "resuming":
+      return "Nothing runs until this sandbox has started";
+    case "failed":
+      return "Nothing runs until this sandbox starts again";
+    case "destroying":
+    case "destroyed":
+      return "Nothing runs on a destroyed sandbox";
+  }
+}
+
+/** What a sandbox that is not awake does next, under Running. */
 export function sandboxOperationalLine(
   state: HostSandboxState | null,
   frozen: boolean,
@@ -346,7 +387,7 @@ export function sandboxCardIdleKind(
  * its announced day and one out of credits on its credit deadline; and where the
  * server does not report the rule.
  */
-export function sandboxAsleepLine(
+function sandboxAsleepLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
   frozen: boolean,
@@ -363,8 +404,8 @@ export function sandboxAsleepLine(
   const period = summary.destroyAfterRestingMinutes;
   // `0` is never, as the server spells it.
   return period === null || period === 0
-    ? sentenceCase(KEPT_UNTIL_YOU_DESTROY_IT)
-    : `Destroyed after ${sandboxPeriodLabel(period)}`;
+    ? KEPT_UNTIL_YOU_DESTROY_IT
+    : `destroyed after ${sandboxPeriodLabel(period)} asleep`;
 }
 
 /** Whether the idle settings can be changed: on a sandbox that suspends when idle, once it is awake or at rest. */
@@ -398,30 +439,29 @@ export function sandboxCardKeepOffered(
 }
 
 /**
- * What a sandbox does when idle, as the words after "When idle". It suspends
- * once idle for its period; a failed agent's sandbox is destroyed instead, and a
- * setup build's is removed when its build ends. The Automations row is
- * released, its files kept, once no shell has run for its period.
- * Once released, the state line already says the files are kept and the next
- * shell starts it, so the rule keeps only its period.
+ * How long a sandbox stays on, and what ends it. At rest, the day it is
+ * destroyed, where one is set and `destroyedOn` still vouches for it.
  */
-export function sandboxIdleLine(
+export function sandboxStaysOnLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
+  frozen: boolean,
+  destroyedOn: string | null,
 ): string {
-  const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
+  if (destroyedOn !== null) return `Destroyed on ${destroyedOn}`;
+  const idle = `Until ${formatMinutes(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)} idle`;
   if (summary.kind === "automation") {
-    return state === "released"
-      ? `Stops after ${formatMinutes(minutes)}`
-      : `Stops after ${formatMinutes(minutes)} · files kept · the next shell starts it`;
+    return state === "released" ? idle : `${idle} · files kept`;
   }
   switch (sandboxCardIdleKind(summary, state)) {
     case "destroys":
-      return `Destroyed after ${formatMinutes(minutes)}`;
+      return `${idle}, then destroyed`;
     case "setup-build":
       return SETUP_BUILD_REMOVAL_LINE;
-    case "suspends":
-      return `Suspends after ${formatMinutes(minutes)}`;
+    case "suspends": {
+      const asleep = sandboxAsleepLine(summary, state, frozen);
+      return asleep === null ? idle : `${idle} · ${asleep}`;
+    }
   }
 }
 

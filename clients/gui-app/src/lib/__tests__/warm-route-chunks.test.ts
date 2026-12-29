@@ -5,7 +5,6 @@ const EPIC_MODULES = ["@/components/epic-tabs/epic-surface"];
 
 const DESKTOP_MODULES = [
   ...EPIC_MODULES,
-  "@/components/home-focus/home-focus-view",
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
   "@/components/epics/history-surface",
@@ -219,7 +218,6 @@ describe("routeChunkWarmers", () => {
   it("pins the exact desktop warmer list, in order", () => {
     expect(routeChunkWarmers(false).map((warmer) => warmer.module)).toEqual([
       "@/components/epic-tabs/epic-surface",
-      "@/components/home-focus/home-focus-view",
       "@/components/home/landing-draft-surface",
       "@/providers/draft-surface-provider",
       "@/components/epics/history-surface",

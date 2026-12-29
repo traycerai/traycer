@@ -52,6 +52,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "words said on a call while the chat was away, which the unsent store holds too; cleared by the next snapshot",
   passiveFollowDemands: "one retry ledger per reader until release or reset",
   passiveRetryTimers: "one timer handle per outstanding passive read",
+  pictureTimers:
+    "one timer per saved activity picture until replacement or expiry. On chat disposal clearPictureTimers cancels every timeout and clears the map",
   observedTurnWriteMarks:
     "one sequence number per turn written since the oldest outstanding read",
   observedInterviewSettlements:
@@ -60,6 +62,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "one progress map per fenced ordinal until its fence clears or row changes",
   progress:
     "interview evidence assembled for an outstanding read, a fenced row or a single body reconciliation",
+  keepRequests:
+    "temporary request IDs while a single snapshot preserves reads of unchanged rows",
   overlappingTurns: "temporary deduplication of turns overlapping a range",
   coveredTurns: "temporary coverage check for a single range",
   sources: "temporary index of interview progress sources",
@@ -76,6 +80,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   turnByMessageId: "temporary message to turn lookup for interview evidence",
   unconfirmedInterviewRows:
     "temporary ordinal set for snapshot proof withholding",
+  openingReads:
+    "opening range IDs retired on answer, adoption, the next opening or store release",
   hydrationRequestMarks: "at most eight outstanding range requests",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:
@@ -113,6 +119,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, rebased hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
   unconfirmedColdTurns:
     "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
+  releasedDeliveryRestoreHoldIds:
+    "at most one opening message ID per withdrawn delivery whose visible save-failure action took over; cleared on disposal",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {

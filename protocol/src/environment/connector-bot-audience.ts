@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorProviderIdSchema } from "./connector-bindings";
 
 export const connectorBotAudienceSchema = lazySchema(() =>
   z.enum(["bot_access", "environment"]),
@@ -61,4 +62,52 @@ export const connectorBotAudienceWriteSchema = lazySchema(() =>
 );
 export type ConnectorBotAudienceWrite = z.infer<
   typeof connectorBotAudienceWriteSchema
+>;
+
+/**
+ * Whom a bot helps in one service. `anyone`: the bot decides. `approved`: only
+ * people its team said yes to. Every message reaches the bot either way.
+ */
+export const connectorServiceAudienceSchema = lazySchema(() =>
+  z.enum(["anyone", "approved"]),
+);
+export type ConnectorServiceAudience = z.infer<
+  typeof connectorServiceAudienceSchema
+>;
+
+/** With `provider`, the same route reads and saves one service's choice. An older server refuses it. */
+export const connectorServiceAudienceQuerySchema = lazySchema(() =>
+  connectorBotAudienceQuerySchema.extend({
+    provider: connectorProviderIdSchema,
+  }),
+);
+export type ConnectorServiceAudienceQuery = z.infer<
+  typeof connectorServiceAudienceQuerySchema
+>;
+
+/** `updatedAt` is null while nobody chose for this service. */
+export const connectorServiceAudienceResponseSchema = lazySchema(() =>
+  z.strictObject({
+    audience: connectorServiceAudienceSchema,
+    updatedAt: version,
+  }),
+);
+export const connectorServiceAudienceResponseReaderSchema = lazySchema(() =>
+  z.object({
+    audience: connectorServiceAudienceSchema,
+    updatedAt: version,
+  }),
+);
+export type ConnectorServiceAudienceResponse = z.infer<
+  typeof connectorServiceAudienceResponseSchema
+>;
+
+export const connectorServiceAudienceWriteSchema = lazySchema(() =>
+  connectorServiceAudienceQuerySchema.extend({
+    audience: connectorServiceAudienceSchema,
+    updatedAt: version,
+  }),
+);
+export type ConnectorServiceAudienceWrite = z.infer<
+  typeof connectorServiceAudienceWriteSchema
 >;

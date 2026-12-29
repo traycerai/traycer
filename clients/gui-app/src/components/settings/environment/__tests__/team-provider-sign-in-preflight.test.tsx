@@ -1,7 +1,7 @@
 import "./team-provider-profiles-test-support";
-import { screen, waitFor, within } from "@testing-library/react";
+import { configure, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   deferTeamProfileRecordAnswer,
   mountTeamPageThroughBoundary,
@@ -21,8 +21,10 @@ import {
 
 describe("Team Providers sign-in preflight", () => {
   it.each(["add", "reauth"] as const)(
-    "holds the team $flow until the real pre-start read answers, then starts once",
+    "holds the team %s until the real pre-start read answers, then starts once",
     async (flow) => {
+      configure({ reactStrictMode: true });
+      onTestFinished(() => configure({ reactStrictMode: false }));
       const records =
         flow === "reauth"
           ? [
@@ -66,6 +68,7 @@ describe("Team Providers sign-in preflight", () => {
 
       const entryName = flow === "add" ? "Add a profile" : "Sign in again";
       const entry = await screen.findByRole("button", { name: entryName });
+      const beforeOpen = teamProfileRecordReadCount();
       const held = deferTeamProfileRecordAnswer();
       teamProfileRecordHttpBoundary.nextListAnswer = held;
       await userEvent.click(entry);
@@ -73,7 +76,7 @@ describe("Team Providers sign-in preflight", () => {
         name: flow === "add" ? "Add a profile" : /^Sign in to /,
       });
       await waitFor(() => {
-        expect(teamProfileRecordReadCount()).toBe(2);
+        expect(teamProfileRecordReadCount()).toBe(beforeOpen + 1);
       });
       expect(harness.paramsOf("providers.startLogin")).toEqual([]);
       if (flow === "add")
@@ -85,10 +88,31 @@ describe("Team Providers sign-in preflight", () => {
         status: 200,
         body: teamProfileRecordsBody(records),
       });
-      if (flow === "add")
+      if (flow === "add") {
+        await screen.findByRole("button", { name: "Sign in" });
+        await userEvent.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+        const reopenedRead = deferTeamProfileRecordAnswer();
+        teamProfileRecordHttpBoundary.nextListAnswer = reopenedRead;
+        await userEvent.click(
+          await screen.findByRole("button", { name: entryName }),
+        );
+        const reopened = await screen.findByRole("dialog", { name: entryName });
+        await waitFor(() =>
+          expect(teamProfileRecordReadCount()).toBe(beforeOpen + 2),
+        );
+        expect(
+          within(reopened).queryByRole("button", { name: "Sign in" }),
+        ).toBeNull();
+        reopenedRead.resolve({
+          status: 200,
+          body: teamProfileRecordsBody(records),
+        });
         await userEvent.click(
           await screen.findByRole("button", { name: "Sign in" }),
         );
+      }
       await waitFor(() => {
         expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
       });

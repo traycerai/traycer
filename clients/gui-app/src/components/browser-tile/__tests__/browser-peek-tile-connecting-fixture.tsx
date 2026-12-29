@@ -1,5 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
 import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
+import {
   act,
   cleanup,
   fireEvent,
@@ -11,13 +18,8 @@ import { afterEach, beforeEach, vi } from "vitest";
 import {
   CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
   makeFreshPeekNode,
-  runnerOpenExternalLinkModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {

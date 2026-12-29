@@ -9,14 +9,16 @@ import {
   type ReactNode,
 } from "react";
 import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
+import { useArtifactPageTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import {
   artifactIndexAllSelected,
-  artifactIndexOnlySelected,
   artifactIndexSelectedCount,
   artifactIndexSelectionReducer,
   createArtifactIndexSelection,
+  withoutDeletedArtifactRoots,
   type ArtifactIndexSelectionAction,
+  type ArtifactIndexSelectionState,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 import {
   artifactIndexFolderKey,
@@ -106,17 +108,27 @@ export function ArtifactIndexSelectionProvider(props: {
     return { pendingCreates: pending, outstandingCreateCount: outstanding };
   }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
   const writes = useEpicStore((state) => state.indexWrites);
-  const tree = useArtifactIndexTree(
-    session,
-    {
-      sort,
-      expanded,
-      pendingCreates,
-      acknowledgedCreates,
-      writes,
+  const expand = useCallback(
+    (position: EpicIndexPosition) => {
+      const key = expansionKey(position);
+      if (key !== null)
+        useEpicSidebarExpansionStore.getState().expand(tabId, "artifacts", key);
     },
+    [tabId],
+  );
+  const pages = session.pages ?? null;
+  const view = useMemo(
+    () => ({ sort, expanded, pendingCreates, acknowledgedCreates, writes }),
+    [sort, expanded, pendingCreates, acknowledgedCreates, writes],
+  );
+  const streamTree = useArtifactIndexTree(
+    pages === null ? session : null,
+    view,
     TASK_ROOT,
   );
+  const pageTree = useArtifactPageTree(pages, view, tabId, expand);
+  const paged = pages === null ? null : pageTree;
+  const tree = paged?.tree ?? streamTree;
   const owner = useId();
   // A new layout or session replaces the published one with no cleanup in
   // between, so a drag watching the tab's sidebar sees it directly. Only
@@ -206,19 +218,37 @@ export function ArtifactIndexSelectionProvider(props: {
       return next === previous.state ? previous : { ...previous, state: next };
     });
   }, []);
-  const expand = useCallback(
-    (position: EpicIndexPosition) => {
-      const key = expansionKey(position);
-      if (key !== null)
-        useEpicSidebarExpansionStore.getState().expand(tabId, "artifacts", key);
+  // Not a gesture, so the revision stays: the roots left keep their authority.
+  const dropFrom = useCallback(
+    (
+      revision: number,
+      drop: (state: ArtifactIndexSelectionState) => ArtifactIndexSelectionState,
+    ) => {
+      if (selectionRevision.current !== revision) return;
+      setCurrent((previous) => {
+        if (previous.session !== session) return previous;
+        const next = drop(previous.state);
+        return next === previous.state
+          ? previous
+          : { ...previous, state: next };
+      });
     },
-    [tabId],
+    [session],
   );
+  const dropDeletedRoots = useCallback(
+    (roots: ReadonlySet<string>, revision: number) =>
+      dropFrom(revision, (state) => withoutDeletedArtifactRoots(state, roots)),
+    [dropFrom],
+  );
+  const drawnLayout = useRef(tree.layout);
+  useLayoutEffect(() => {
+    drawnLayout.current = tree.layout;
+  }, [tree.layout]);
   const collapse = useCallback(
     (position: EpicIndexPosition) => {
       const positionKey = epicIndexSelectionPositionKey(position);
       const keys = new Set([expansionKey(position)]);
-      for (const level of tree.layout.levels.values()) {
+      for (const level of drawnLayout.current.levels.values()) {
         if (level.selectionChain.includes(positionKey))
           keys.add(expansionKey(level.level.key.position));
       }
@@ -228,7 +258,7 @@ export function ArtifactIndexSelectionProvider(props: {
       }
       dispatch({ type: "collapse", positionKey });
     },
-    [dispatch, tabId, tree.layout],
+    [dispatch, tabId],
   );
   const collapseAll = useCallback(() => {
     useEpicSidebarExpansionStore
@@ -246,17 +276,24 @@ export function ArtifactIndexSelectionProvider(props: {
     () => ({
       selection: state.selection,
       selectedCount,
-      onlySelected: artifactIndexOnlySelected(state, selectedCount),
       cancelSelection,
       readSelectionRevision,
+      dropDeletedRoots,
     }),
-    [state, selectedCount, cancelSelection, readSelectionRevision],
+    [
+      state,
+      selectedCount,
+      cancelSelection,
+      readSelectionRevision,
+      dropDeletedRoots,
+    ],
   );
   const indexTree = useMemo<SidebarIndexTree>(
     () => ({
       session,
       sort,
       tree,
+      paged,
       state,
       allSelected: artifactIndexAllSelected(state),
       dispatch,
@@ -273,6 +310,7 @@ export function ArtifactIndexSelectionProvider(props: {
       session,
       sort,
       tree,
+      paged,
       state,
       dispatch,
       expand,

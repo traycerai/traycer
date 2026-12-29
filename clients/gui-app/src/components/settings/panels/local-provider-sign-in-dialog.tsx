@@ -1,3 +1,5 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import {
   useEffect,
   useEffectEvent,
@@ -58,6 +60,7 @@ import {
 import type { LocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
 
 interface LocalProviderSignInDialogProps {
+  readonly profileId?: string;
   readonly state: ProviderCliState;
   readonly hostId: string;
   readonly hostName: string;
@@ -272,6 +275,7 @@ function LocalProviderTerminalLogin(
   const [attempt, setAttempt] = useState(0);
   const [allocationFailed, setAllocationFailed] = useState(false);
   const login = useLandingProviderStartTerminalLogin({
+    ...(props.profileId === undefined ? {} : { profileId: props.profileId }),
     providerId: state.providerId,
     hostId,
     launchedFromSessionId: null,
@@ -299,6 +303,10 @@ function LocalProviderTerminalLogin(
     },
     onOpened: (draftId) => {
       if (lifetimeRef.current?.signal.aborted !== false) return false;
+      if (desktopSavedTabsPending()) {
+        setAllocationFailed(true);
+        return false;
+      }
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({
@@ -336,8 +344,11 @@ function LocalProviderTerminalLogin(
     const controller = new AbortController();
     lifetimeRef.current = controller;
     // Let a replayed mount dispose of its controller before starting an RPC.
-    queueMicrotask(() => {
+    const launch = () => {
       if (!controller.signal.aborted) start();
+    };
+    queueMicrotask(() => {
+      if (!controller.signal.aborted && !deferDraftUntilBound(launch)) launch();
     });
     return () => controller.abort(terminalDialogClosed());
   }, [attempt, lifetimeRef]);

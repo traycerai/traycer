@@ -48,7 +48,7 @@ export interface AntigravityAccountSelection {
   readonly isTerminalSharedScope: boolean;
 }
 
-function accountSelectorForProfile(
+export function accountSelectorForProfile(
   profile: ProviderProfile,
 ): ProviderNativeAccountSelector {
   return profile.kind === "ambient"
@@ -57,8 +57,8 @@ function accountSelectorForProfile(
 }
 
 /**
- * Resolves the active Antigravity account for native MCP / Plugins / Skills
- * tabs without ever falling through to the Terminal account when a specific
+ * Resolves the active Antigravity account for native MCP / Plugins tabs
+ * without ever falling through to the Terminal account when a specific
  * `selectedProfileId` is removed or unknown, or when no profiles exist.
  */
 export function resolveAntigravityAccountSelection(args: {

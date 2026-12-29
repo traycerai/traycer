@@ -287,6 +287,13 @@ export interface HeldChatRecordRow
    * held without one: a list answer that states none is recorded nothing.
    */
   readonly ownerEpoch: ChatRecordWatermark;
+  /**
+   * The highest revision held of this copy, where a row was replaced: a
+   * document row states 0 and must not let an older row move the chat.
+   */
+  readonly placeRevision?: number | undefined;
+  /** This copy was of an external conversation, also while `external` is hidden. */
+  readonly externalThread?: boolean | undefined;
 }
 
 /**

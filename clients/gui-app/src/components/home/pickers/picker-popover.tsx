@@ -66,13 +66,14 @@ export function PickerPopoverContent(
 
 /**
  * The popover's box around its contents, without its plate: the sheet draws
- * the plate, a padded body lines up with the heading, and `panel`'s list
- * scrolls in a descendant as it does in the popover.
+ * the plate, a padded body lines up with the heading, and the list of `panel`
+ * and `unfolded` scrolls in a descendant as it does in the popover.
  */
 const SHEET_BODY_LAYOUTS = {
   padded: "gap-2.5 px-4 pb-4",
   bare: "",
   panel: "overflow-hidden",
+  unfolded: "overflow-hidden",
   strip: "flex-row gap-0.5 px-4 pb-4",
   pill: "flex-row items-center gap-0.5 px-4 pb-4",
 } as const;

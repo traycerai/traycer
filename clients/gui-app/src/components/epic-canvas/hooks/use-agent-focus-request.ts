@@ -29,6 +29,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import { pendingAgentTileIn } from "@/components/chat/focus-loading-agent-tile";
 import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
@@ -84,7 +85,11 @@ import {
   useEpicCanvasStore,
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  publicIdsEqual,
+  sameChat,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 
@@ -123,6 +128,8 @@ export type AgentFocusRequest =
       /** The public id the answer stated. */
       readonly publicId: string | null;
       readonly existingInstanceId?: string;
+      /** The agent's own tile, open but showing no agent yet: selected, then judged. */
+      readonly pendingInstanceId?: string;
       readonly heldToken?: string;
       readonly joinConnection?: true;
     }
@@ -440,6 +447,7 @@ export function useRouteFocusRequest(input: {
 
 function describeRouteFocusRequest(
   input: {
+    readonly epicId: string;
     readonly focusArtifactId: string | undefined;
     readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
@@ -464,8 +472,7 @@ function describeRouteFocusRequest(
       input.focusArtifactId ??
       (agentRequestLive ? `agent:${input.focusAgentPublicId}` : undefined),
     activeSatisfiesRequest:
-      requestedArtifactId !== undefined &&
-      input.activeArtifactId === requestedArtifactId &&
+      activeTileMatchesRequest(agentAnswer, input, requestedArtifactId) &&
       activeTileOnRequestedHost(
         input.activeArtifactRef,
         agentTarget?.hostId ?? null,
@@ -474,6 +481,25 @@ function describeRouteFocusRequest(
     asking: agentFocus.kind === "pending" && agentFocus.asking,
     holdsLanding,
   };
+}
+
+function activeTileMatchesRequest(
+  answer: AgentFocusOpen | null,
+  input: {
+    readonly epicId: string;
+    readonly activeArtifactId: string | null;
+    readonly activeArtifactRef: EpicCanvasTileRef | null;
+  },
+  requestedId: string | undefined,
+): boolean {
+  if (answer === null)
+    return requestedId !== undefined && input.activeArtifactId === requestedId;
+  const active = input.activeArtifactRef;
+  return (
+    active?.type === "chat" &&
+    typeof active.publicId === "string" &&
+    sameChat(active, { id: answer.target.id, publicId: answer.publicId })
+  );
 }
 
 /**
@@ -516,6 +542,7 @@ type AnsweredPlacement =
   | "places"
   | "held-by-other-owner"
   | `reuses:${string}`
+  | `pending:${string}`
   | `unproven:${string}`;
 
 /**
@@ -530,14 +557,21 @@ function answeredPlacementIn(
     readonly chatId: string | null;
     readonly hostId: string | null;
     readonly ownerUserId: string | null;
+    readonly publicId: string | null;
   },
+  pendingTile: () => string | null,
 ): AnsweredPlacement {
-  const { chatId, hostId, ownerUserId } = answered;
-  if (chatId === null || hostId === null || ownerUserId === null) {
+  const { chatId, hostId, ownerUserId, publicId } = answered;
+  if (
+    chatId === null ||
+    hostId === null ||
+    ownerUserId === null ||
+    publicId === null
+  ) {
     return "places";
   }
   const probe = {
-    node: { id: chatId, type: "chat" as const, hostId },
+    node: { id: chatId, type: "chat" as const, hostId, publicId },
     dedupe: true,
     modifiers: null,
     addressOwnerUserId: ownerUserId,
@@ -551,10 +585,13 @@ function answeredPlacementIn(
     hasUnprovenChatOccupant(
       state,
       { epicId: tab.epicId, chatId, hostId },
-      ownerUserId,
+      { ownerUserId, publicId },
     )
   ) {
-    return hit === null ? "held-by-other-owner" : `unproven:${hit.instanceId}`;
+    if (hit === null) return "held-by-other-owner";
+    return pendingTile() === hit.instanceId
+      ? `pending:${hit.instanceId}`
+      : `unproven:${hit.instanceId}`;
   }
   return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
@@ -562,14 +599,20 @@ function answeredPlacementIn(
 /** The tile an answered placement lands on, and whether another owner holds its address. */
 function answeredPlacementFacts(placement: AnsweredPlacement): {
   readonly existingInstanceId: string | null;
+  readonly pendingInstanceId: string | null;
   readonly answeredHeldByOtherOwner: boolean;
 } {
+  const existingInstanceId = placement.includes(":")
+    ? placement.slice(placement.indexOf(":") + 1)
+    : null;
+  const pending = placement.startsWith("pending:");
   return {
-    existingInstanceId: placement.includes(":")
-      ? placement.slice(placement.indexOf(":") + 1)
-      : null,
+    existingInstanceId,
+    pendingInstanceId: pending ? existingInstanceId : null,
     answeredHeldByOtherOwner:
-      placement === "held-by-other-owner" || placement.startsWith("unproven:"),
+      placement === "held-by-other-owner" ||
+      pending ||
+      placement.startsWith("unproven:"),
   };
 }
 
@@ -771,6 +814,7 @@ interface FocusOpenInput {
   readonly viewerUserId: string;
   readonly listed: ListedAgentMatch;
   readonly existingInstanceId: string | null;
+  readonly pendingInstanceId: string | null;
   readonly answeredHeldByOtherOwner: boolean;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   /**
@@ -789,7 +833,10 @@ interface FocusOpenInput {
  * line.
  */
 function decideFocusOpen(input: FocusOpenInput): Verdict {
-  const { agent, heldExpectation } = input;
+  const { agent, heldExpectation, pendingInstanceId } = input;
+  if (pendingInstanceId !== null && input.listed === "same") {
+    return pendingTileAnswer(input, pendingInstanceId);
+  }
   const decideAt = (
     servingChatSubscribeVersion: SchemaVersion | null,
   ): AgentOpenVerdict =>
@@ -848,6 +895,19 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
   return focusAnswerVerdict(input, decided);
 }
 
+/** Selects the agent's own tile, which shows no agent yet: it files nothing. */
+function pendingTileAnswer(
+  input: FocusOpenInput,
+  pendingInstanceId: string,
+): Verdict {
+  const { heldExpectation } = input;
+  const decided = {
+    expected: null,
+    ...(heldExpectation === null ? {} : { heldToken: heldExpectation.token }),
+  };
+  return { ...focusOpenAnswer(input, decided, false), pendingInstanceId };
+}
+
 function focusAnswerVerdict(
   input: FocusOpenInput,
   decided: AgentOpenVerdict,
@@ -873,7 +933,7 @@ function focusOpenAnswer(
     "expected" | "focusOnly" | "heldToken"
   >,
   joinConnection: boolean,
-): Verdict {
+): Extract<Verdict, { kind: "open" }> {
   const { agent, existingInstanceId } = input;
   return {
     kind: "open",
@@ -1001,7 +1061,7 @@ function answersFocusRequest(
   return (
     agent.publicId !== null &&
     agent.identity.taskId === epicId &&
-    agent.publicId.toLowerCase() === publicId.toLowerCase()
+    publicIdsEqual(agent.publicId, publicId)
   );
 }
 
@@ -1111,9 +1171,23 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
           chatId: answeredChatId,
           hostId: answeredHostId,
           ownerUserId: answeredOwnerUserId,
+          publicId: agent?.publicId ?? null,
         },
+        () =>
+          agent === null
+            ? null
+            : pendingAgentTileIn(tabId, agent, handle, sessionHostId),
       ),
-    [epicId, tabId, answeredChatId, answeredHostId, answeredOwnerUserId],
+    [
+      epicId,
+      tabId,
+      agent,
+      handle,
+      sessionHostId,
+      answeredChatId,
+      answeredHostId,
+      answeredOwnerUserId,
+    ],
   );
   useChatTileSurfaceRevision();
   const answeredPlacement = useEpicCanvasStore(placementIn);

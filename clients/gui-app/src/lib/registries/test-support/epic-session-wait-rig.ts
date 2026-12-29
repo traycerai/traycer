@@ -176,7 +176,10 @@ export function openTaskLanes(
   act(() => {
     session.status.onConnectionStatus("open", null, null, null);
     session.state.onConnectionStatus("open", null, null, null);
-    session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+    session.status.onSnapshot(
+      { ...poolStatusLaneSnapshot(epoch), artifactPair: "state1" },
+      true,
+    );
     session.state.onSnapshot(stateSnapshot(epoch, artifactIds, deletedIds));
   });
 }
@@ -565,6 +568,11 @@ interface WaitRigOptions {
    * whatever `statesPositions` says: their seeds, answers and saves state none.
    */
   readonly withoutPositionCount: number;
+  /** Supplies index standing for the same epoch as the peer's paged records. */
+  readonly offerIndexForEpoch?: (
+    side: "pool" | "computer",
+    epoch: string,
+  ) => boolean;
 }
 
 export function openWaitRig(options: WaitRigOptions): Promise<WaitRig> {
@@ -607,6 +615,42 @@ async function openWaitRigForHostClientKind(
   const { name } = options;
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
+  function openPeerTask(
+    session: CapturedPoolTaskSession,
+    {
+      side,
+      epoch,
+    }: {
+      readonly side: "pool" | "computer";
+      readonly epoch: string;
+    },
+    ids: readonly string[],
+    deleted: readonly string[],
+  ): void {
+    if (options.offerIndexForEpoch?.(side, epoch) !== true) {
+      openTaskLanes(session, epoch, ids, deleted);
+      return;
+    }
+    assertPoolTaskLanes(session, "expected the paged task lanes");
+    const { onV2Frame } = session.state;
+    assertTestFixture(onV2Frame, "expected the state@2 receiver");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.status.onPairSupport?.(true);
+      session.status.onSnapshot(
+        { ...poolStatusLaneSnapshot(epoch), artifactPair: "state2Index1" },
+        true,
+      );
+      session.state.onNegotiatedMajor?.(2);
+      session.state.onConnectionStatus("open", null, null, null);
+      const {
+        artifactRecords: _rows,
+        deletedArtifacts: _deleted,
+        ...snapshot
+      } = stateSnapshot(epoch, [], []);
+      onV2Frame(snapshot);
+    });
+  }
   const artifactIds = Array.from(
     { length: options.documentCount },
     (_, index) => `spec-${name}-${String(index)}`,
@@ -736,7 +780,12 @@ async function openWaitRigForHostClientKind(
   setEpicSurfaceVisibility(epicId, tabId, true);
   onTestFinished(() => setEpicSurfaceVisibility(epicId, tabId, false));
   const firstComputer = await firstComputerReady;
-  openTaskLanes(firstComputer, `${name}-first`, artifactIds, []);
+  openPeerTask(
+    firstComputer,
+    { epoch: `${name}-first`, side: "pool" },
+    artifactIds,
+    [],
+  );
   const firstWorker = spy.workers.at(0);
   assertTestFixture(firstWorker, "expected the first computer worker");
   await waitForWorkerOutcome(
@@ -755,7 +804,12 @@ async function openWaitRigForHostClientKind(
     const current = registry.peek(epicId);
     return current !== null && current !== firstHandle;
   });
-  openTaskLanes(poolSession, poolEpoch, artifactIds, []);
+  openPeerTask(
+    poolSession,
+    { epoch: poolEpoch, side: "pool" },
+    artifactIds,
+    [],
+  );
   await waitForWorkerOutcome(poolInstalled, poolWorker);
   const poolHandle = registry.peek(epicId);
   assertTestFixture(poolHandle, "expected the pool handle");
@@ -1014,9 +1068,9 @@ async function openWaitRigForHostClientKind(
     assertTestFixture(session, "expected the computer's candidate session");
     assertTestFixture(worker, "expected the computer's candidate worker");
     const epoch = `${name}-computer-${String(sessionIndex)}`;
-    openTaskLanes(
+    openPeerTask(
       session,
-      epoch,
+      { epoch, side: "computer" },
       artifactIds.filter(
         (id) => !missingOnComputer.has(id) && !deletedOnComputer.has(id),
       ),
@@ -1034,9 +1088,9 @@ async function openWaitRigForHostClientKind(
     assertTestFixture(session, "expected the computer's candidate session");
     assertTestFixture(worker, "expected the computer's candidate worker");
     const epoch = `${name}-computer-${String(sessionIndex)}`;
-    openTaskLanes(
+    openPeerTask(
       session,
-      epoch,
+      { epoch, side: "computer" },
       artifactIds.filter(
         (id) => !missingOnComputer.has(id) && !deletedOnComputer.has(id),
       ),
@@ -1349,7 +1403,12 @@ async function openWaitRigForHostClientKind(
       const worker = spy.workers.at(sessionIndex);
       assertTestFixture(worker, "expected the returning pool worker");
       poolEpoch = `${name}-pool-${String(sessionIndex)}`;
-      openTaskLanes(session, poolEpoch, artifactIds, []);
+      openPeerTask(
+        session,
+        { epoch: poolEpoch, side: "pool" },
+        artifactIds,
+        [],
+      );
       for (const d of documents) {
         if (!shownIds.has(d.artifactId)) continue;
         const laneReady = spy.waitForBodyLane(
@@ -1387,7 +1446,12 @@ async function openWaitRigForHostClientKind(
         const mounted = registry.peek(epicId);
         return mounted !== null && mounted !== poolHandle;
       });
-      openTaskLanes(session, poolEpoch, artifactIds, []);
+      openPeerTask(
+        session,
+        { epoch: poolEpoch, side: "pool" },
+        artifactIds,
+        [],
+      );
       await waitForWorkerOutcome(installed, worker);
       const current = registry.peek(epicId);
       assertTestFixture(current, "expected a mounted replacement pool");

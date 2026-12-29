@@ -5,17 +5,22 @@
  * A listing checks listed tombstones against the held-id set (skipping
  * unheld tombstones) and resolves live composer rows through `rowKeyIndex`.
  * A lookup that scans the stored composer rows makes a listing of live rows
- * cost (rows x stored drafts): seconds at this scale. Each budget sits well
- * above the indexed cost and well below the scanning one.
+ * cost (rows x stored drafts). The lookup budgets sit well above the indexed
+ * cost and well below the scanning one; the listing budgets bound the whole
+ * listing, its saves included.
  *
  * A listing also writes composer rows as it goes, and the lookup budgets
  * hold the same contract across its writes: a write that told `rowKeyIndex`
  * which ids it moved leaves the lookup after it costing no pass over the
  * stored drafts.
  */
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { interviewDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  interviewDocument,
+  writesTo,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -31,7 +36,12 @@ import {
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import {
+  STORE_KEYS,
+  persistKey,
+  recordMapStorageKey,
+} from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   applyComposerHostDocument,
   composerDraftIsDirty,
@@ -54,13 +64,18 @@ import {
 
 const HOST_ID = "host-scale";
 const ACCOUNT_ID = "scale-account";
-const STORED_DRAFTS = 10_000;
+const COMPOSER_KEY = recordMapStorageKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  ACCOUNT_ID,
+);
+/** Seeding saves every row and a journal of them, which must fit the storage quota. */
+const STORED_DRAFTS = 2_000;
 const TOMBSTONES = 1_000;
 const BUDGET_MS = 250;
 const WRITES = 100;
 const LOOKUP_BUDGET_MS = 30;
 const LIVE_ROWS = 20;
-const LIVE_BUDGET_MS = 600;
+const LIVE_BUDGET_MS = 1_500;
 
 function typed(text: string): JsonContent {
   return {
@@ -259,7 +274,13 @@ async function timeListing(
   return (await subscribed.promise) - answeredAt;
 }
 
+beforeEach(installDraftStorageLock);
+
 beforeEach(async () => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: ACCOUNT_ID, username: ACCOUNT_ID },
+  });
   await resetTabRecoveryHistory();
   installFreshIndexedDb();
   Reflect.set(globalThis, "runnerHost", {
@@ -272,6 +293,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetStores();
+  useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
 
@@ -289,7 +311,7 @@ describe("drafts listing cost against stored drafts", () => {
 });
 
 describe("drafts listing cost against stored composer rows", () => {
-  it(`lists ${String(LIVE_ROWS)} live rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving the store twice`, async () => {
+  it(`lists ${String(LIVE_ROWS)} live rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving each listed row once`, async () => {
     const documents = Array.from({ length: LIVE_ROWS }, (_, n) =>
       composerLiveDocument(n),
     );
@@ -301,15 +323,11 @@ describe("drafts listing cost against stored composer rows", () => {
 
     const elapsedMs = await timeListing(documents, 0);
 
-    expect(
-      setItem.mock.calls.filter(
-        (call) => call[0] === persistKey(STORE_KEYS.composerDraftByTask),
-      ),
-    ).toHaveLength(2);
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(LIVE_ROWS);
     expect(elapsedMs).toBeLessThan(LIVE_BUDGET_MS);
   }, 60_000);
 
-  it(`lists ${String(LIVE_ROWS)} live composer rows alternating with ${String(LIVE_ROWS)} live interview rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving the composer store twice`, async () => {
+  it(`lists ${String(LIVE_ROWS)} live composer rows alternating with ${String(LIVE_ROWS)} live interview rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving each listed composer row once`, async () => {
     const documents = Array.from({ length: 2 * LIVE_ROWS }, (_, n) => {
       const row = Math.floor(n / 2);
       return n % 2 === 0
@@ -334,11 +352,7 @@ describe("drafts listing cost against stored composer rows", () => {
 
     const elapsedMs = await timeListing(documents, 0);
 
-    expect(
-      setItem.mock.calls.filter(
-        (call) => call[0] === persistKey(STORE_KEYS.composerDraftByTask),
-      ),
-    ).toHaveLength(2);
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(LIVE_ROWS);
     expect(elapsedMs).toBeLessThan(LIVE_BUDGET_MS);
   }, 60_000);
 });

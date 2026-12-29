@@ -74,9 +74,11 @@ import {
   fileChangeCompletedEventSchema,
   fileChangeStartedEventSchema,
   imageResolutionUpdatedEventSchema,
+  connectorLineStampedEventSchema,
   requestStampedEventSchema,
   interviewErroredEventSchema,
   interviewRequestedEventSchema,
+  interviewRequestedEventSchemaPreOutsideConversations,
   interviewResolvedEventSchema,
   planCompletedEventSchema,
   planDeltaEventSchema,
@@ -94,7 +96,9 @@ import {
   subAgentStartedEventSchema,
   textCompletedEventSchema,
   textDeltaEventSchema,
+  textDeltaEventSchemaPreOutsideConversations,
   todoUpdatedEventSchema,
+  toolCallCompletedEventSchemaV174,
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreExternalReply,
   toolCallCompletedEventSchemaPreConnectorProposal,
@@ -102,6 +106,7 @@ import {
   toolCallCompletedEventSchemaPreSkillChange,
   toolCallCompletedEventSchemaPreTriggerProposal,
   toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+  toolCallCompletedEventSchemaPreOutsideConversations,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -116,6 +121,7 @@ import {
   toolCallProgressEventSchema,
   toolCallStartedEventSchema,
   turnCompletedEventSchema,
+  turnCompletedEventSchemaPreProviderUsage,
   turnInterruptedEventSchema,
   turnStartedEventSchema,
   turnStoppedEventSchema,
@@ -156,6 +162,8 @@ export {
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreOutsideConversations,
+  openMessageSchemaV174,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -262,7 +270,7 @@ export const openSteerSubmittedEventSchema = lazySchema(() =>
 
 export const openRuntimeEventSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -279,7 +287,7 @@ export const openRuntimeEventSchemaPreHtml = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -294,7 +302,7 @@ export const openRuntimeEventSchemaPreHtml = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -311,7 +319,7 @@ export const openRuntimeEventSchemaPreHtml = lazySchema(() =>
 
 export const openRuntimeEventSchemaPreArtifact = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -328,7 +336,7 @@ export const openRuntimeEventSchemaPreArtifact = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -343,7 +351,7 @@ export const openRuntimeEventSchemaPreArtifact = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -360,7 +368,7 @@ export const openRuntimeEventSchemaPreArtifact = lazySchema(() =>
 /** Runtime events carried by stream minors through 1.35. */
 export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -377,7 +385,7 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -392,7 +400,7 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -409,7 +417,7 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
 
 // The harness-bearing members use open harness ids. The user-message anchor
 // keeps the same closed per-harness union as the stored session anchor.
-function openRuntimeEvents<
+function openRuntimeEventsOf<
   T extends
     | typeof toolCallCompletedEventSchema
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
@@ -422,10 +430,20 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreNextSteps
     | typeof toolCallCompletedEventSchemaPreSkillChange
     | typeof toolCallCompletedEventSchemaPreTriggerProposal
-    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal,
->(toolCallCompleted: T) {
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreOutsideConversations,
+  D extends
+    | typeof textDeltaEventSchema
+    | typeof textDeltaEventSchemaPreOutsideConversations,
+  Q extends
+    | typeof interviewRequestedEventSchema
+    | typeof interviewRequestedEventSchemaPreOutsideConversations,
+  C extends
+    | typeof turnCompletedEventSchema
+    | typeof turnCompletedEventSchemaPreProviderUsage,
+>(toolCallCompleted: T, textDelta: D, interviewRequested: Q, completion: C) {
   return [
-    textDeltaEventSchema,
+    textDelta,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -442,7 +460,7 @@ function openRuntimeEvents<
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchema,
-    interviewRequestedEventSchema,
+    interviewRequested,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -457,7 +475,7 @@ function openRuntimeEvents<
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    completion,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -470,6 +488,29 @@ function openRuntimeEvents<
     imageResolutionUpdatedEventSchema,
     userMessageAnchorTailUpdatedEventSchema,
   ] as const;
+}
+/** The events of a line through `1.70`: no answered message on a text or a question. */
+function openRuntimeEvents<
+  T extends
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
+    | typeof toolCallCompletedEventSchemaPreSandbox
+    | typeof toolCallCompletedEventSchemaPreRemoteShell
+    | typeof toolCallCompletedEventSchemaPreQuotedPerson
+    | typeof toolCallCompletedEventSchemaPrePersonReaction
+    | typeof toolCallCompletedEventSchemaPreExternalReply
+    | typeof toolCallCompletedEventSchemaPreConnectorProposal
+    | typeof toolCallCompletedEventSchemaPreNextSteps
+    | typeof toolCallCompletedEventSchemaPreSkillChange
+    | typeof toolCallCompletedEventSchemaPreTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreOutsideConversations,
+>(toolCallCompleted: T) {
+  return openRuntimeEventsOf(
+    toolCallCompleted,
+    textDeltaEventSchemaPreOutsideConversations,
+    interviewRequestedEventSchemaPreOutsideConversations,
+    turnCompletedEventSchemaPreProviderUsage,
+  );
 }
 
 export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
@@ -554,10 +595,47 @@ export const openRuntimeEventSchemaPreDeferredTriggerProposal = lazySchema(() =>
     requestStampedEventSchema,
   ]),
 );
+/** The runtime events `chat.subscribe@1.68` through `@1.70` ship. */
+export const openRuntimeEventSchemaPreOutsideConversations = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreOutsideConversations),
+    requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaV174 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEventsOf(
+      toolCallCompletedEventSchemaV174,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+      turnCompletedEventSchemaPreProviderUsage,
+    ),
+    requestStampedEventSchema,
+    connectorLineStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaV176 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEventsOf(
+      toolCallCompletedEventSchema,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+      turnCompletedEventSchemaPreProviderUsage,
+    ),
+    requestStampedEventSchema,
+    connectorLineStampedEventSchema,
+  ]),
+);
 export const openRuntimeEventSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
-    ...openRuntimeEvents(toolCallCompletedEventSchema),
+    ...openRuntimeEventsOf(
+      toolCallCompletedEventSchema,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+      turnCompletedEventSchema,
+    ),
     requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export type OpenRuntimeEvent = z.infer<typeof openRuntimeEventSchema>;
@@ -569,7 +647,7 @@ export type OpenRuntimeEvent = z.infer<typeof openRuntimeEventSchema>;
  */
 export const openRuntimeEventSchemaPreDelivery = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -586,7 +664,7 @@ export const openRuntimeEventSchemaPreDelivery = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -601,7 +679,7 @@ export const openRuntimeEventSchemaPreDelivery = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -619,7 +697,7 @@ export const openRuntimeEventSchemaPreDelivery = lazySchema(() =>
 /** Frozen 1.22 runtime events, before MCP App stamps. */
 export const openRuntimeEventSchemaPreMcpApp = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -636,7 +714,7 @@ export const openRuntimeEventSchemaPreMcpApp = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -651,7 +729,7 @@ export const openRuntimeEventSchemaPreMcpApp = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,

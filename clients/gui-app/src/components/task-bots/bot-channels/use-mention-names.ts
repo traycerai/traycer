@@ -3,7 +3,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorMentionNameUpdateSchema,
@@ -39,6 +39,7 @@ interface NameEdit {
 }
 
 interface Names {
+  readonly unsaved: boolean;
   readonly stamp: string;
   readonly editing: NameEdit | null;
   readonly accepted: ReadonlyMap<string, NameEdit>;
@@ -46,7 +47,13 @@ interface Names {
 }
 
 function initial(stamp: string): Names {
-  return { stamp, editing: null, accepted: new Map(), failed: new Set() };
+  return {
+    stamp,
+    unsaved: false,
+    editing: null,
+    accepted: new Map(),
+    failed: new Set(),
+  };
 }
 
 function writeFor(
@@ -63,6 +70,13 @@ function writeFor(
     scopeKey: workspace.scopeKey,
   });
   return parsed.success ? parsed.data : null;
+}
+
+function answersName(reason: unknown): boolean {
+  return (
+    reason instanceof BotConnectorSettingsError &&
+    (reason.failure.kind === "mention_taken" || reason.failure.kind === "stale")
+  );
 }
 
 type NameTarget = Pick<NameEdit, "provider" | "workspace">;
@@ -87,6 +101,8 @@ export interface MentionNames {
   /** A name is being read for editing, and nothing can leave it yet. */
   readonly opening: boolean;
   readonly dirty: boolean;
+  readonly unsaved: boolean;
+  readonly reportUnsaved: () => Promise<boolean>;
   readonly unavailable: boolean;
   readonly lostTarget: boolean;
   readonly editingService: MentionService | undefined;
@@ -95,14 +111,37 @@ export interface MentionNames {
     workspace: MentionWorkspace,
   ) => void;
   readonly change: (text: string) => void;
-  readonly display: (
-    workspace: MentionWorkspace,
-    profile: string | null,
-  ) => string;
+  readonly display: (workspace: MentionWorkspace) => string;
   readonly accept: () => Promise<boolean>;
-  readonly save: () => Promise<boolean>;
+  readonly mayLeave: () => Promise<boolean>;
+  readonly save: () => Promise<boolean | "unread">;
   readonly discardUnavailable: () => void;
+  /** Drops the accepted names; the one being edited stays. */
+  readonly revert: () => void;
+  /** Drops the one being edited. */
+  readonly giveUp: () => void;
   readonly discardProvider: (provider: MentionProvider) => void;
+}
+
+function holdsEdit(state: Names, edit: NameEdit): boolean {
+  return (
+    state.editing === edit ||
+    (state.editing === null && state.accepted.get(edit.workspace.id) === edit)
+  );
+}
+
+function retireUnread(
+  state: Names,
+  unread: (provider: string) => boolean,
+): Names {
+  const editing =
+    state.editing && unread(state.editing.provider) ? null : state.editing;
+  const accepted = new Map(
+    [...state.accepted].filter(([, edit]) => !unread(edit.provider)),
+  );
+  if (editing === state.editing && accepted.size === state.accepted.size)
+    return state;
+  return { ...state, accepted, editing, unsaved: true };
 }
 
 export function useMentionNames(input: {
@@ -112,6 +151,8 @@ export function useMentionNames(input: {
   services: readonly MentionService[];
   ready: () => boolean;
   currentRows: () => readonly MentionService[];
+  unread: (provider: string) => boolean;
+  unreadNow: (provider: string) => boolean;
 }): MentionNames {
   const { bot, viewer, stamp, services } = input;
   function verified(target: NameTarget) {
@@ -121,10 +162,14 @@ export function useMentionNames(input: {
   }
   const client = useQueryClient();
   const [held, setHeld] = useState(() => initial(stamp));
-  const state = held.stamp === stamp ? held : initial(stamp);
+  const state =
+    held.stamp === stamp ? retireUnread(held, input.unread) : initial(stamp);
   if (state !== held) setHeld(state);
   const update = (fn: (current: Names) => Names) =>
     setHeld((current) => (current.stamp === stamp ? fn(current) : current));
+  // A retry can restore the same workspace, but never a retired edit.
+  const latest = useRef(state);
+  const opening = useRef<MentionWorkspace | null>(null);
   const { editing, accepted } = state;
   const edits = new Map(accepted);
   if (editing) {
@@ -140,9 +185,11 @@ export function useMentionNames(input: {
   const invalid =
     lostTarget ||
     [...edits.values()].some((edit) => !targetService(edit, services));
-  const checking = useRef<{ edit: NameEdit; result: Promise<boolean> } | null>(
-    null,
-  );
+  const checking = useRef<{
+    edit: NameEdit;
+    result: Promise<boolean | "retired">;
+    retire: () => void;
+  } | null>(null);
 
   function recordName(
     provider: MentionProvider,
@@ -234,7 +281,7 @@ export function useMentionNames(input: {
       }
       try {
         const name = await load(provider, workspace);
-        if (!verified(target)) return;
+        if (opening.current !== workspace || !verified(target)) return;
         recordName(provider, name);
         update((current) => ({
           ...current,
@@ -250,6 +297,7 @@ export function useMentionNames(input: {
           },
         }));
       } catch {
+        if (opening.current !== workspace) return;
         update((current) => ({
           ...current,
           failed: new Set(current.failed).add(workspace.id),
@@ -258,7 +306,24 @@ export function useMentionNames(input: {
     },
   });
 
+  useLayoutEffect(() => {
+    const pending = checking.current;
+    if (
+      pending &&
+      latest.current.stamp === state.stamp &&
+      pending.edit === latest.current.editing &&
+      input.unread(pending.edit.provider)
+    )
+      pending.retire();
+    latest.current = state;
+    if (begin.isPending && input.unread(begin.variables.service.provider)) {
+      opening.current = null;
+      begin.reset();
+    }
+  });
+
   async function refuse(edit: NameEdit, reason: unknown) {
+    if (!holdsEdit(latest.current, edit)) return;
     const kind =
       reason instanceof BotConnectorSettingsError ? reason.failure.kind : null;
     let revised = edit;
@@ -272,6 +337,7 @@ export function useMentionNames(input: {
     if (kind === "stale") {
       try {
         const fresh = await load(edit.provider, edit.workspace);
+        if (!holdsEdit(latest.current, edit)) return;
         if (verified(edit)) recordName(edit.provider, fresh);
         revised = {
           ...edit,
@@ -284,6 +350,7 @@ export function useMentionNames(input: {
       }
     }
     update((current) => {
+      if (!holdsEdit(current, edit)) return current;
       const remaining = new Map(current.accepted);
       remaining.delete(edit.workspace.id);
       return {
@@ -319,16 +386,20 @@ export function useMentionNames(input: {
     }
     try {
       await sendBotConnectorRead(viewer, { op: "mention-name.check", write });
-      if (!verified(edit)) return false;
-      update((current) => ({
-        ...current,
-        editing: null,
-        accepted: new Map(current.accepted).set(edit.workspace.id, {
-          ...edit,
-          text: write.mentionName,
-          error: null,
-        }),
-      }));
+      if (latest.current.editing !== edit || !verified(edit)) return false;
+      update((current) =>
+        current.editing !== edit
+          ? current
+          : {
+              ...current,
+              editing: null,
+              accepted: new Map(current.accepted).set(edit.workspace.id, {
+                ...edit,
+                text: write.mentionName,
+                error: null,
+              }),
+            },
+      );
       return true;
     } catch (error) {
       await refuse(edit, error);
@@ -337,25 +408,56 @@ export function useMentionNames(input: {
   }
   const check = useMutation({
     mutationKey: botConnectorMutationKeys.checkMentionName(),
-    mutationFn: validate,
+    mutationFn: ({
+      edit,
+      retired,
+    }: {
+      edit: NameEdit;
+      retired: Promise<"retired">;
+    }) => Promise.race([validate(edit), retired]),
   });
-  // A pointer press outside can both dismiss the popover and activate Save.
+  // A pointer press outside can both dismiss the popover and change tab.
   // Both actions must wait for the same answer to this exact edit.
-  function accept(): Promise<boolean> {
+  function checkEdit(): Promise<boolean | "retired"> {
     if (begin.isPending) return Promise.resolve(false);
     if (!editing) return Promise.resolve(true);
     if (checking.current?.edit === editing) return checking.current.result;
-    const result = check.mutateAsync(editing).finally(() => {
-      if (checking.current?.edit === editing) checking.current = null;
-    });
-    checking.current = { edit: editing, result };
+    // Leaving must not wait on a check whose edit no longer exists.
+    const retired = Promise.withResolvers<"retired">();
+    const result = check
+      .mutateAsync({ edit: editing, retired: retired.promise })
+      .finally(() => {
+        if (checking.current?.edit === editing) checking.current = null;
+      });
+    checking.current = {
+      edit: editing,
+      result,
+      retire: () => retired.resolve("retired"),
+    };
     return result;
   }
 
-  async function save(): Promise<boolean> {
+  function retire(id: string) {
+    update((current) => {
+      const remaining = new Map(current.accepted);
+      remaining.delete(id);
+      return { ...current, accepted: remaining };
+    });
+  }
+
+  async function save(): Promise<boolean | "unread"> {
+    let skipped = false;
     for (const [id, edit] of edits) {
+      if (input.unreadNow(edit.provider)) {
+        retire(id);
+        skipped = true;
+        continue;
+      }
       const write = writeFor(bot, edit);
-      if (!write || !verified(edit)) return false;
+      if (!write || !verified(edit)) {
+        retire(id);
+        return false;
+      }
       try {
         const { name } = await sendBotConnectorRead(viewer, {
           op: "mention-name.update",
@@ -365,17 +467,16 @@ export function useMentionNames(input: {
           await refuse(edit, null);
           return false;
         }
-        update((current) => {
-          const remaining = new Map(current.accepted);
-          remaining.delete(id);
-          return { ...current, accepted: remaining };
-        });
+        recordName(edit.provider, name);
+        retire(id);
       } catch (error) {
-        await refuse(edit, error);
+        // Only an answer about the name opens it again, beside the reason.
+        if (answersName(error)) await refuse(edit, error);
+        else retire(id);
         return false;
       }
     }
-    return true;
+    return skipped ? "unread" : true;
   }
   function retain(keep: (edit: NameEdit) => boolean) {
     update((current) => ({
@@ -389,29 +490,44 @@ export function useMentionNames(input: {
     editing,
     failed: state.failed,
     dirty: edits.size > 0,
+    unsaved: state.unsaved,
+    reportUnsaved: () => {
+      update((current) => ({ ...current, unsaved: false }));
+      return Promise.resolve(false);
+    },
     unavailable: invalid,
     lostTarget,
     editingService,
     pending: begin.isPending || check.isPending,
     opening: begin.isPending,
-    begin: (service, workspace) => begin.mutate({ service, workspace }),
+    begin: (service, workspace) => {
+      opening.current = workspace;
+      begin.mutate({ service, workspace });
+    },
     change: (text) =>
       update((current) =>
         current.editing
           ? { ...current, editing: { ...current.editing, text, error: null } }
           : current,
       ),
-    display: (workspace, profile) => {
+    display: (workspace) => {
       const draft = accepted.get(workspace.id);
-      if (draft && targetService(draft, services)) return draft.text;
-      return workspace.followsDisplayName && profile !== null
-        ? profile
+      return draft && targetService(draft, services)
+        ? draft.text
         : workspace.mentionName;
     },
-    accept,
+    accept: async () => (await checkEdit()) === true,
+    mayLeave: async () => (await checkEdit()) !== false,
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),
+    revert: () =>
+      update((current) => ({
+        ...current,
+        unsaved: false,
+        accepted: new Map(),
+      })),
+    giveUp: () => update((current) => ({ ...current, editing: null })),
     discardProvider: (provider) => retain((edit) => edit.provider !== provider),
   };
 }

@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   within,
 } from "@testing-library/react";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
@@ -23,6 +28,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const state = vi.hoisted(() => ({
+  pendingStudio: null as HostClient<HostRpcRegistry> | null,
   binding: null as FakeSandboxBinding | null,
   unresolvableHostIds: [] as readonly string[],
   requesterHostIds: {} as Record<string, string | null>,
@@ -43,6 +49,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     hostId: string,
   ): HostClient<HostRpcRegistry> | null => {
     state.requesterReads.push(hostId);
+    if (hostId === "studio" && state.pendingStudio !== null)
+      return state.pendingStudio;
     return state.unresolvableHostIds.includes(hostId)
       ? null
       : clientAddressing(
@@ -168,6 +176,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetHostConnectionRegistryForTest();
+  state.pendingStudio = null;
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -244,6 +254,35 @@ describe("Sweep host list", () => {
     expect(
       within(option("studio")).queryByTestId("sweep-host-count"),
     ).toBeNull();
+  });
+
+  it("offers a visible computer when its requester acquires a directory row", () => {
+    const listeners = new Set<() => void>();
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: () => null,
+        onDirectoryChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      },
+      leases: null,
+    });
+    state.pendingStudio = clientAddressing(null);
+    const active = vi.spyOn(state.pendingStudio, "getActiveHostId");
+    const onPick = renderList([LAPTOP, STUDIO], null);
+    const studio = option("studio");
+    intersect(studio, true, 1);
+    expect(studio.getAttribute("aria-disabled")).toBe("true");
+    act(() => {
+      active.mockReturnValue("studio");
+      for (const listener of listeners) listener();
+    });
+    expect(studio.getAttribute("aria-disabled")).toBe("false");
+    fireEvent.click(studio);
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "studio" }),
+    );
   });
 
   it("drops a refusal on exit and counts a recovered host when it returns", () => {

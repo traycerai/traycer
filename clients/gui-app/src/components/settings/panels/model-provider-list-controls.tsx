@@ -24,8 +24,8 @@ import {
  * (`provider-rail-controls.tsx`) so the two search rows in Settings ▸ Providers
  * do not each invent a vocabulary.
  *
- * The search box is COMPOSED rather than modified: it is shared with the MCP,
- * Plugins and Skills tabs, and none of those has a second axis to filter on.
+ * The search box is COMPOSED rather than modified: it is shared with the MCP and
+ * Plugins tabs, and neither has a second axis to filter on.
  */
 export function ModelProviderListControls(props: {
   readonly query: string;

@@ -3,6 +3,8 @@
  * real canvas, store, record list and open paths. Only tile bodies and host
  * reads are faked.
  */
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -17,7 +19,12 @@ import userEvent from "@testing-library/user-event";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import {
+  defaultParseSearch,
+  defaultStringifySearch,
+  type RouterHistory,
+} from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
@@ -82,6 +89,13 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { epicPathname } from "@/lib/routes";
+import {
+  normalizeEpicFocusSearch,
+  type EpicFocusSearch,
+} from "@/routes/epic-route-search";
 
 const USER_ID = "user-1";
 const ASSISTANT_ID = assistantTaskIdFor(USER_ID);
@@ -109,6 +123,9 @@ const opens = vi.hoisted(() => ({
   next: null as TileOpenIntent | null,
 }));
 
+/** The installed app's history, in the phone cases only. */
+const page = vi.hoisted(() => ({ history: null as RouterHistory | null }));
+
 const openSkills = vi.hoisted(() => vi.fn());
 
 vi.mock("@/hooks/skill-store/use-open-bot-skills", () => ({
@@ -118,16 +135,15 @@ vi.mock("@/hooks/skill-store/use-open-bot-skills", () => ({
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useMatch: () => undefined,
-  useNavigate: () => () => Promise.resolve(),
+  useNavigate: () => commitSearch,
   useRouter: () => ({
-    history: {},
-    navigate: () => Promise.resolve(),
-    state: { location: { pathname: "/", search: {} } },
+    history: page.history ?? {},
+    navigate: commitSearch,
+    get state() {
+      const pathname = page.history?.location.pathname ?? "/";
+      return { location: { pathname, search: readAddress() } };
+    },
   }),
-}));
-
-vi.mock("@/lib/persistent-history", () => ({
-  getHistoryController: () => null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -323,16 +339,34 @@ function paneOf(id: string): HTMLElement {
   return found;
 }
 
+function readAddress(): EpicFocusSearch {
+  return normalizeEpicFocusSearch(
+    defaultParseSearch(page.history?.location.search ?? ""),
+  );
+}
+
+function commitSearch(options: {
+  readonly search: (previous: EpicFocusSearch) => EpicFocusSearch;
+  readonly replace: boolean;
+}): Promise<void> {
+  if (page.history === null) return Promise.resolve();
+  const search = defaultStringifySearch(options.search(readAddress()));
+  const href = `${page.history.location.pathname}${search}`;
+  if (options.replace) page.history.replace(href);
+  else page.history.push(href);
+  return Promise.resolve();
+}
+
+function subscribeToAddress(onChange: () => void): () => void {
+  return page.history?.subscribe(onChange) ?? (() => undefined);
+}
+
 function Sync(props: { readonly epicId: string }): null {
+  useSyncExternalStore(subscribeToAddress, () => page.history?.location.search);
   useEpicRouteSynchronization({
     epicId: props.epicId,
     tabId: TAB_ID,
-    focusedAt: undefined,
-    focusArtifactId: undefined,
-    focusAgentPublicId: undefined,
-    focusThreadId: undefined,
-    focusPaneId: undefined,
-    focusTileInstanceId: undefined,
+    ...readAddress(),
   });
   return null;
 }
@@ -350,6 +384,8 @@ function mountWithin(
   session = opened;
   // The open sweep closes a tile whose artifact the task doesn't hold.
   opened.handle.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
     artifacts: {
       allIds: [SPEC_A.id, SPEC_B.id],
       byId: {
@@ -483,6 +519,8 @@ afterEach(() => {
   closeBotSettings();
   openSkills.mockClear();
   __resetHostNotificationsStoreForTests();
+  page.history = null;
+  setPhoneLayoutOnly(false);
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
 });
 
@@ -558,23 +596,34 @@ describe("the assistant task's fixed chat pane", () => {
     ["on its right edge", 390],
   ])("lands a task panel row dropped %s to the right of her chat", (_at, x) => {
     openAssistant();
+    const controller = getEpicSessionController();
+    const tab = controller.readTabSnapshot(ASSISTANT_ID, TAB_ID);
+    const handle = session?.handle;
+    if (handle === undefined) throw new Error("expected the assistant task");
+    const publishedTab = vi
+      .spyOn(controller, "readTabSnapshot")
+      .mockReturnValue({ ...tab, handle });
 
-    drop(
-      {
-        kind: "sidebar-node",
-        epicId: ASSISTANT_ID,
-        viewTabId: TAB_ID,
-        hostId: TEST_HOST_ID,
-        nodeId: SPEC_B.id,
-        ownerUserId: null,
-        chatRow: false,
-        mentionOnly: false,
-        rowKind: null,
-        title: null,
-      },
-      bodyOf(fixedPaneId()),
-      x,
-    );
+    try {
+      drop(
+        {
+          kind: "sidebar-node",
+          epicId: ASSISTANT_ID,
+          viewTabId: TAB_ID,
+          hostId: TEST_HOST_ID,
+          nodeId: SPEC_B.id,
+          ownerUserId: null,
+          chatRow: false,
+          mentionOnly: false,
+          rowKind: null,
+          title: null,
+        },
+        bodyOf(fixedPaneId()),
+        x,
+      );
+    } finally {
+      publishedTab.mockRestore();
+    }
 
     expect(layout()).toEqual([[BOT.id], [SPEC_B.id]]);
   });
@@ -1095,3 +1144,57 @@ function drop(source: Drop["source"], target: DropTarget, x: number): void {
     );
   });
 }
+
+/** The installed phone app, on her task with this in the address. */
+function openPhone(search: Record<string, unknown>): void {
+  setPhoneLayoutOnly(true);
+  page.history = createPersistentMemoryHistory(
+    `${epicPathname({ epicId: ASSISTANT_ID, tabId: TAB_ID })}${defaultStringifySearch(search)}`,
+    null,
+  );
+}
+
+function shownBodies(): ReadonlyArray<string | null> {
+  return screen
+    .queryAllByTestId(/^body-/)
+    .map((body) => body.getAttribute("data-testid"));
+}
+
+describe("her task on the phone, with a worker's chat last in front", () => {
+  const fixedLayout = saved(
+    group("g-root", "horizontal", [
+      fixedPane([BOT.instanceId]),
+      pane("p-side", [WORKER.instanceId]),
+    ]),
+    "p-side",
+    [BOT, WORKER],
+  );
+  const workerTile = {
+    focusPaneId: "p-side",
+    focusTileInstanceId: WORKER.instanceId,
+  };
+  const workerNotice = { focusArtifactId: WORKER.id, focusedAt: 1_000 };
+
+  it.each([
+    ["hers on a plain open of an earlier layout", earlierLayout(), {}, BOT],
+    ["hers on a plain open of a fixed layout", fixedLayout, {}, BOT],
+    ["the worker's on its tile's address", earlierLayout(), workerTile, WORKER],
+    ["the worker's on its notification", earlierLayout(), workerNotice, WORKER],
+  ])("shows %s", (_open, layoutSaved, search, shown) => {
+    openPhone(search);
+    seed(ASSISTANT_ID, layoutSaved);
+    mount(ASSISTANT_ID);
+    recordsArrive(BOT_AND_WORKER);
+
+    expect(shownBodies()).toEqual([`body-${shown.id}`]);
+  });
+
+  it("stays on the worker's chat opened from hers", async () => {
+    openPhone({});
+    openAssistant();
+
+    await openFromChat(artifactIntent(WORKER));
+
+    expect(shownBodies()).toEqual([`body-${WORKER.id}`]);
+  });
+});

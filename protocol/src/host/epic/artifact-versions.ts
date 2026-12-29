@@ -491,6 +491,28 @@ export type DeletedArtifactsReviveResponseV20 = z.infer<
   typeof deletedArtifactsReviveResponseSchemaV20
 >;
 
+export const deletedArtifactsReviveRequestSchemaV21 = lazySchema(() =>
+  deletedArtifactsReviveRequestSchemaV20.extend({
+    // An automatic continuation must never become a saved, offline write.
+    continueWaiting: z.literal(true).optional(),
+  }),
+);
+
+export const deletedArtifactsReviveResponseSchemaV21 = lazySchema(() =>
+  z.union([
+    deletedArtifactsReviveResponseSchemaV20,
+    z.object({
+      source: z.literal("records"),
+      status: z.literal("waiting-for-text"),
+      artifactId: z.string().min(1),
+      deleteId: z.string().min(1),
+    }),
+  ]),
+);
+export type DeletedArtifactsReviveResponseV21 = z.infer<
+  typeof deletedArtifactsReviveResponseSchemaV21
+>;
+
 export const MAX_ARTIFACT_VERSION_RETENTION_DAYS = 3650;
 export const MAX_ARTIFACT_VERSIONS_PER_ARTIFACT = 10_000;
 export const MAX_ARTIFACT_VERSION_BYTES_PER_ARTIFACT = 1024 * 1024 * 1024;

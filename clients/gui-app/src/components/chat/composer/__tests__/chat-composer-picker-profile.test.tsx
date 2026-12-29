@@ -40,6 +40,7 @@ const captured = vi.hoisted(() => ({
     readonly profileId: string | null;
     readonly isActive: boolean;
   }>,
+  agentSkills: undefined as object | null | undefined,
   toolbarStore: null as {
     readonly getState: () => {
       readonly setSelection: (next: {
@@ -65,7 +66,9 @@ vi.mock("../picker/use-composer-picker-items", () => ({
     readonly harnessId: string;
     readonly profileId: string | null;
     readonly isActive: boolean;
+    readonly agentSkills: object | null;
   }) => {
+    captured.agentSkills = params.agentSkills;
     captured.calls.push({
       harnessId: params.harnessId,
       profileId: params.profileId,
@@ -259,24 +262,29 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
     switchOtherTaskChats: () => undefined,
   }),
 }));
-vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: ({
-    sendDisabled,
-  }: {
-    readonly sendDisabled: boolean;
-  }) => ({
-    submitDraft: () => {
-      if (!sendDisabled) captured.sent();
-    },
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
-}));
+vi.mock("../use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: ({
+      sendDisabled,
+    }: {
+      readonly sendDisabled: boolean;
+    }) => ({
+      handover: IDLE_HANDOVER,
+      submitDraft: () => {
+        if (!sendDisabled) captured.sent();
+      },
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    }),
+  };
+});
 
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
   ChatComposerFallbackBanners: () => null,
@@ -422,6 +430,17 @@ describe("ChatComposer forwards the selected toolbar profile to useComposerPicke
       harnessId: "claude",
       profileId: "profile-b",
       isActive: true,
+    });
+  });
+});
+
+describe("ChatComposer names its chat to useComposerPickerItems", () => {
+  it("asks for the skills of the existing chat it writes to", () => {
+    mountComposer();
+
+    expect(captured.agentSkills).toEqual({
+      epicId: "epic-1",
+      chat: { kind: "existing", chatId: "chat-1" },
     });
   });
 });

@@ -47,10 +47,6 @@ import {
 import { retractTileSurfacePresentation } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
-import {
   PendingTask,
   clearTaskReservations,
   taskReservationsSnapshot,
@@ -426,7 +422,7 @@ function resetEverything(): void {
  * waits before it parks. Time does not move while this runs.
  */
 interface WindowOptions {
-  /** The window restores chat R (the oldest tab's chat) as a pending draft. */
+  /** The window restores chat R (the oldest tab's chat) at startup. */
   readonly restoreOldestChat: boolean;
 }
 
@@ -439,14 +435,6 @@ const RESTORED_TILE = {
   viewTabId: OLDEST.id,
   tileInstanceId: chatOf(OLDEST),
 };
-const RESTORED_BINDING: BoundRestoredChatDraft = {
-  tile: RESTORED_TILE,
-  hostId: TEST_HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
-};
-
 function openWindow(parkAfterMs: number, options: WindowOptions): void {
   parkTestState.afterMs = parkAfterMs;
   const refs = [...VISITED, UNVISITED];
@@ -504,9 +492,7 @@ function openWindow(parkAfterMs: number, options: WindowOptions): void {
           restoredChat: { tile: RESTORED_TILE, localHostId: TEST_HOST_ID },
         }}
       >
-        <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
-          {host}
-        </SelectedRestoredChatDraftContext>
+        {host}
       </WindowsBridgeContext>
     ) : (
       host
@@ -689,64 +675,36 @@ describe("opening a sixth tab evicts the least recently used one", () => {
       expect(hostedRecordOf(OLDEST)).not.toBeNull();
     });
 
-    describe("a window restoring the evicted tab's chat as a pending draft", () => {
-      function restoredEditor(): HTMLElement {
-        return screen.getByRole("textbox", {
-          name: "Restored editor",
-          hidden: true,
-        });
-      }
-
-      it("keeps the restored chat's record and editor through eviction and re-activation", async () => {
-        openWindow(PARKING_OFF_MS, { restoreOldestChat: true });
-        const record = hostedRecordOf(OLDEST);
-        const editor = restoredEditor();
-        expect(record).not.toBeNull();
-        const expectSameRestore = (): void => {
-          expect(hostedRecordOf(OLDEST)).toBe(record);
-          expect(restoredEditor()).toBe(editor);
-          expect(editor.isConnected).toBe(true);
-        };
-
-        await pressNewTask();
-        expectSameRestore();
-
-        whenEventHappens(() => pressActivate(OLDEST));
-        expectSameRestore();
-
-        actPastEvictionFrameAndTask();
-        expectSameRestore();
-      });
-
-      it("keeps the restored chat's record and editor through eviction, a park and being shown again", async () => {
-        // The epic parks ahead of the next frame, or behind the frame and task.
-        openWindow(elapsed ? 40 : 5, { restoreOldestChat: true });
-        const record = hostedRecordOf(OLDEST);
-        const editor = restoredEditor();
-        const expectSameRestore = (): void => {
-          expect(hostedRecordOf(OLDEST)).toBe(record);
-          expect(restoredEditor()).toBe(editor);
-          expect(editor.isConnected).toBe(true);
-        };
-        await pressNewTask();
-        expectSameRestore();
-
-        whenEventHappens(() => {
-          act(() => {
-            vi.advanceTimersByTime(elapsed ? 23 : 5);
+    describe("a window restoring the evicted tab's chat at startup", () => {
+      it.each([false, true])(
+        "releases the ordinary record and reopens it after eviction (parking %s)",
+        async (park) => {
+          const delay = elapsed ? 40 : 5;
+          openWindow(park ? delay : PARKING_OFF_MS, {
+            restoreOldestChat: true,
           });
-        });
-        expectSameRestore();
-
-        actPastEvictionFrameAndTask();
-        expectSameRestore();
-
-        pressActivate(OLDEST);
-        expectSameRestore();
-
-        actPastEvictionFrameAndTask();
-        expectSameRestore();
-      });
+          const record = hostedRecordOf(OLDEST);
+          expect(record).not.toBeNull();
+          expect(screen.queryByLabelText("Restored editor")).toBeNull();
+          await pressNewTask();
+          whenEventHappens(() => {
+            if (park)
+              act(() => {
+                vi.advanceTimersByTime(elapsed ? 23 : 5);
+              });
+            else pressActivate(OLDEST);
+          });
+          actPastEvictionFrameAndTask();
+          if (park) {
+            expectEvicted(OLDEST);
+            pressActivate(OLDEST);
+            actPastEvictionFrameAndTask();
+          }
+          expect(hostedRecordOf(OLDEST)).not.toBeNull();
+          expect(hostedRecordOf(OLDEST)).not.toBe(record);
+          expect(screen.queryByLabelText("Restored editor")).toBeNull();
+        },
+      );
     });
 
     it("drops the first evicted tab at once when a second eviction follows", async () => {

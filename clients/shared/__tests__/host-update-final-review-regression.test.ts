@@ -479,7 +479,7 @@ describe("Ticket 02 final-review OSS enforcement", () => {
     const completion = sliceFrom(
       controller,
       "private async completeServiceStart(",
-      "// The three `HostLoginItemStatus` values",
+      "private isCliTakeoverRecoverableStatus(",
     );
     expect(completion).toContain("stampIfNullRuntime");
     const failureSink = sliceFrom(

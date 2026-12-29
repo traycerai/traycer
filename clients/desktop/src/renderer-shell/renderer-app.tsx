@@ -1,11 +1,15 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  APP_FONT_WAIT_LIMIT_MS,
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  installLaunchGroundMemory,
   installTitleBarOverlayThemeSync,
   installWindowReloadDirtyPublisher,
+  setArtifactSharingDogfoodEnvironment,
+  waitForAppFonts,
 } from "@traycer-clients/gui-app";
 import * as Sentry from "@sentry/electron/renderer";
 import { makeFetchTransport } from "@sentry/browser";
@@ -35,7 +39,11 @@ export function bootstrap(): void {
       "window.runnerHost is not installed - preload failed to execute",
     );
   }
+  // Started first so the load runs beside the rest of the start.
+  const fontsReady = waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS);
   initializeWindowLineage(true);
+  installLaunchGroundMemory();
+  setArtifactSharingDogfoodEnvironment(config.environment);
 
   const menu = bridge.menu;
   if (typeof menu.setWindowReloadDirty === "function") {
@@ -83,19 +91,21 @@ export function bootstrap(): void {
     throw new Error("#root element not found in index.html");
   }
 
-  createRoot(container, {
-    onUncaughtError: (error) => {
-      menu.setWindowReloadDialogAvailable?.(false);
-      window.reportError(error);
-    },
-  }).render(
-    <StrictMode>
-      <TraycerApp
-        runnerHost={host}
-        registry={hostRpcRegistry}
-        remoteFetcher={null}
-        initialRoute={bridge.initialRoute}
-      />
-    </StrictMode>,
-  );
+  void fontsReady.then(() => {
+    createRoot(container, {
+      onUncaughtError: (error) => {
+        menu.setWindowReloadDialogAvailable?.(false);
+        window.reportError(error);
+      },
+    }).render(
+      <StrictMode>
+        <TraycerApp
+          runnerHost={host}
+          registry={hostRpcRegistry}
+          remoteFetcher={null}
+          initialRoute={bridge.initialRoute}
+        />
+      </StrictMode>,
+    );
+  });
 }

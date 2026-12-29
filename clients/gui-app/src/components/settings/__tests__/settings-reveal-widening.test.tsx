@@ -91,7 +91,7 @@ function PermissionsModal() {
   );
 }
 
-/** The real Customization page, as either surface draws it. */
+/** The real Appearance page, as either surface draws it. */
 function AppearanceSurface(props: { readonly name: "page" | "modal" }) {
   return (
     <div data-testid={props.name}>

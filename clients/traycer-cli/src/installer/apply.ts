@@ -266,6 +266,84 @@ export type ApplyHostOutcome =
       readonly actualStagedVersion: string;
     };
 
+export async function checkStagedHostFloor(
+  environment: Environment,
+  installed: HostInstallRecord,
+  staged: HostStagedRecord,
+  stagedDir: string,
+  acceptStoreFormatLoss: boolean,
+): Promise<string> {
+  const logger = createCliLogger(environment);
+  const installedBuildVersion = installedFloorVersion(installed);
+  // The one stage reconcile keeps that is not strictly newer is one it
+  // cannot order against the install (a registry build over `local-*`,
+  // staged by `host download`): not promoted while the data folder is moved.
+  if (staged.source.kind === "registry") {
+    refuseOlderHostWhileDataMoved({
+      command: "host apply",
+      environment,
+      installedVersion: installedBuildVersion,
+      targetVersion: staged.version,
+    });
+  }
+
+  // BEFORE the busy gate and before `onWillCommitStaged`: a stage the target
+  // could not read is refused with nothing announced, nothing stopped and the
+  // stage left exactly where its promoter put it.
+  //
+  // Unlike the pre-stage gates, this one CAN read the archive's own
+  // declaration - the tree is already extracted - so an off-ladder stage is
+  // judged here rather than standing aside until the commit tail.
+  const stagedRuntimeDir = dirname(join(stagedDir, staged.executablePath));
+  // The stage's own stamp outranks the version it was recorded under, unless
+  // `floorTargetStamp` withholds it, for the same reason it does at the commit
+  // tail: a stage promoted from a local archive carries a `local-…` record
+  // version that no table can place, and the sidecar is what names the build.
+  // Resolved once and reused as the evidence's `clearedVersion` below, so the
+  // tail - which resolves it the same way from the same two values - agrees
+  // with this gate by construction.
+  const floorTargetVersion = storeFormatFloorBuildVersion(
+    floorTargetStamp(staged),
+    staged.version,
+  );
+  await assertHostStoreFormatFloor({
+    environment,
+    // Both ends: a stage promoted from a signed registry download over an
+    // install that was one too keeps the version shortcuts; a local file on
+    // either end (an `ensure --from` install records the CLI's version) means
+    // the declaration judges.
+    targetIdentity: storeFloorTargetIdentity(staged, installed),
+    surveyRoots: await resolveChatStoreSurveyRoots(environment),
+    targetVersion: floorTargetVersion,
+    publishedStoreFormats: null,
+    declaredStoreFormats: await readExtractedStoreFormats(
+      stagedRuntimeDir,
+      environment,
+      logger,
+    ),
+    installedVersion: installedBuildVersion,
+    // Read off the tree that is actually installed, not looked up: `host
+    // apply` runs on a machine whose install may be build-stamped, and the
+    // table cannot place one of those - so without this the short-circuit is
+    // missed and even a forward apply walks every epic.
+    installedStoreFormats: await readExtractedStoreFormats(
+      dirname(installed.executablePath),
+      environment,
+      logger,
+    ),
+    provenance: {
+      installed: installedProvenanceOf(installed),
+      // The promoted stage's record names no manifest entry.
+      targetEntry: null,
+      sameArchive: isSameArchive(staged.archiveSha256, installed.archiveSha256),
+    },
+    acceptStoreFormatLoss,
+    site: "host apply",
+    logger,
+  });
+  return floorTargetVersion;
+}
+
 export async function applyHost(
   opts: ApplyHostOptions,
 ): Promise<ApplyHostOutcome> {
@@ -345,74 +423,14 @@ export async function applyHost(
       actualStagedVersion: staged.version,
     };
   }
-  const installedBuildVersion = installedFloorVersion(installed);
-  // The one stage reconcile keeps that is not strictly newer is one it
-  // cannot order against the install (a registry build over `local-*`,
-  // staged by `host download`): not promoted while the data folder is moved.
-  if (staged.source.kind === "registry") {
-    refuseOlderHostWhileDataMoved({
-      command: "host apply",
-      environment: opts.environment,
-      installedVersion: installedBuildVersion,
-      targetVersion: staged.version,
-    });
-  }
-
   const stagedDir = hostStagedDir(opts.environment);
-  // BEFORE the busy gate and before `onWillCommitStaged`: a stage the target
-  // could not read is refused with nothing announced, nothing stopped and the
-  // stage left exactly where its promoter put it.
-  //
-  // Unlike the pre-stage gates, this one CAN read the archive's own
-  // declaration - the tree is already extracted - so an off-ladder stage is
-  // judged here rather than standing aside until the commit tail.
-  const stagedRuntimeDir = dirname(join(stagedDir, staged.executablePath));
-  // The stage's own stamp outranks the version it was recorded under, unless
-  // `floorTargetStamp` withholds it, for the same reason it does at the commit
-  // tail: a stage promoted from a local archive carries a `local-…` record
-  // version that no table can place, and the sidecar is what names the build.
-  // Resolved once and reused as the evidence's `clearedVersion` below, so the
-  // tail - which resolves it the same way from the same two values - agrees
-  // with this gate by construction.
-  const floorTargetVersion = storeFormatFloorBuildVersion(
-    floorTargetStamp(staged),
-    staged.version,
+  const floorTargetVersion = await checkStagedHostFloor(
+    opts.environment,
+    installed,
+    staged,
+    stagedDir,
+    opts.acceptStoreFormatLoss,
   );
-  await assertHostStoreFormatFloor({
-    environment: opts.environment,
-    // Both ends: a stage promoted from a signed registry download over an
-    // install that was one too keeps the version shortcuts; a local file on
-    // either end (an `ensure --from` install records the CLI's version) means
-    // the declaration judges.
-    targetIdentity: storeFloorTargetIdentity(staged, installed),
-    surveyRoots: await resolveChatStoreSurveyRoots(opts.environment),
-    targetVersion: floorTargetVersion,
-    publishedStoreFormats: null,
-    declaredStoreFormats: await readExtractedStoreFormats(
-      stagedRuntimeDir,
-      opts.environment,
-      logger,
-    ),
-    installedVersion: installedBuildVersion,
-    // Read off the tree that is actually installed, not looked up: `host
-    // apply` runs on a machine whose install may be build-stamped, and the
-    // table cannot place one of those - so without this the short-circuit is
-    // missed and even a forward apply walks every epic.
-    installedStoreFormats: await readExtractedStoreFormats(
-      dirname(installed.executablePath),
-      opts.environment,
-      logger,
-    ),
-    provenance: {
-      installed: installedProvenanceOf(installed),
-      // The promoted stage's record names no manifest entry.
-      targetEntry: null,
-      sameArchive: isSameArchive(staged.archiveSha256, installed.archiveSha256),
-    },
-    acceptStoreFormatLoss: opts.acceptStoreFormatLoss,
-    site: "host apply",
-    logger,
-  });
 
   // Past every no-op decision and BEFORE the busy gate, `--force` included: a
   // desktop apply never stops a host a person started in a terminal, and a

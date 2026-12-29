@@ -21,11 +21,13 @@ import { browserSessionTileSchema } from "./browser-tile";
 import { gitDiffTileSchema } from "./git-diff-tile";
 import { snapshotDiffTileSchema } from "./snapshot-diff-tile";
 import { managedCommandOutputTileSchema } from "./managed-command-output-tile";
+import { botsDepthTileSchema } from "./bots-depth-tile";
 import { commGraphTileSchema } from "./comm-graph-tile";
 import { dashboardTileSchema } from "./dashboard-tile";
 import { deletedArtifactsTileSchema } from "./deleted-artifacts-tile";
 import { publishedChatTileSchema } from "./published-chat-tile";
 import { agentConversationTileSchema } from "./agent-conversation-tile";
+import { outsideActivityTileSchema } from "./outside-activity-tile";
 import { prDetailTileSchema } from "./pr-detail-tile";
 import { prDiffTileSchema } from "./pr-diff-tile";
 import { simulatorTileSchema } from "./simulator-tile";
@@ -82,10 +84,12 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "snapshot-diff": snapshotDiffTileSchema,
   "managed-command-output": managedCommandOutputTileSchema,
   "comm-graph": commGraphTileSchema,
+  "bots-depth": botsDepthTileSchema,
   dashboard: dashboardTileSchema,
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,
   "agent-conversation": agentConversationTileSchema,
+  "outside-activity": outsideActivityTileSchema,
   // Drawn from this window's memory, so no copy of the canvas may name one.
   "chat-opening": {
     parse: () => null,

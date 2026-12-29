@@ -221,9 +221,10 @@ export function EnvironmentSidebarGroupTop(
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
           <TruncatedTextWithTooltip
-            text={`${returnTarget.envLabel} · This Mac`}
+            text={returnTarget.envLabel}
             className="min-w-0 truncate"
           />
+          <span className="shrink-0">{` · ${returnTarget.localLabel}`}</span>
         </button>
       )}
       {status.moved === null ? null : (
@@ -303,7 +304,7 @@ function useSwitcherDisplay(input: {
   return {
     tileKind: "personal",
     titleNode: "Personal",
-    subtitle: "Cloud",
+    subtitle: "Individual",
   };
 }
 
@@ -437,11 +438,12 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     disabled: boolean,
   ): ReactNode => {
     const id = environmentPickValue(target);
+    const kindWord = target.kind === "personal" ? "individual" : target.kind;
     return (
       <CommandItem
         key={id}
         value={id}
-        keywords={[name, target.kind]}
+        keywords={[name, kindWord]}
         data-checked={selected === id}
         disabled={disabled}
         onSelect={() => props.onPick(target)}
@@ -473,7 +475,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       <CommandList>
         <CommandEmpty>No matching environments</CommandEmpty>
         <CommandGroup>
-          {item({ kind: "personal" }, "Personal", null, false)}
+          {item({ kind: "personal" }, "Personal", "Individual", false)}
         </CommandGroup>
         {teams.length === 0 ? null : (
           <CommandGroup heading="Teams">

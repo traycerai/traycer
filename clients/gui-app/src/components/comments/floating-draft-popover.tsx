@@ -3,6 +3,12 @@ import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collabora
 import { registerCollaborationAnchor } from "@/editor-core/translate-collaboration-anchor";
 import { useEditorOverlayAttachment } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import {
+  bindCommentOrigin,
+  captureCommentOrigin,
+} from "@/lib/comments/comment-write-origin";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { EditorView } from "@tiptap/pm/view";
 import {
@@ -41,6 +47,9 @@ import {
   type DraftRange,
   useDraftRange,
 } from "@/stores/comments/comment-threads-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -84,6 +93,31 @@ function draftSubmission<T>(
   request: T,
 ): T | NonNullable<NonNullable<DraftRange["composer"]>["submission"]> {
   return draft.composer?.submission ?? request;
+}
+
+const submissionsWithFixedOrigin = new WeakSet<object>();
+
+/** An unsent submission keeps its write key and can bind to a new press. */
+function bindFloatingCommentPress(
+  submission: { readonly epicId: string },
+  session: OpenEpicStoreHandle | null,
+): void {
+  if (submissionsWithFixedOrigin.has(submission)) return;
+  const { epicId } = submission;
+  bindCommentOrigin(
+    submission,
+    captureCommentOrigin(session ?? getOpenEpicRegistry().peek(epicId), epicId),
+  );
+}
+
+function keepOriginUnlessUnsent(submission: object, error: unknown): never {
+  // A later unsent refusal cannot settle an earlier attempt that may have run.
+  if (
+    !(error instanceof HostRpcError) ||
+    hostWriteFailureOutcome(error, null) !== "not-sent"
+  )
+    submissionsWithFixedOrigin.add(submission);
+  throw error;
 }
 
 export interface FloatingDraftPopoverProps {
@@ -139,6 +173,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       : null;
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
+  const session = useMaybeOpenEpicHandle();
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
@@ -449,11 +484,15 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         content,
         quotedText: current.quotedText,
       });
+      bindFloatingCommentPress(submission, session);
       updateDraftComposer(epicId, current.draftId, { submission });
-      const data = await createThread.mutateAsync(submission).finally(() => {
-        editor.off("transaction", mapSubmittedRange);
-        updateDraftComposer(epicId, current.draftId, { pending: false });
-      });
+      const data = await createThread
+        .mutateAsync(submission)
+        .catch((error: unknown) => keepOriginUnlessUnsent(submission, error))
+        .finally(() => {
+          editor.off("transaction", mapSubmittedRange);
+          updateDraftComposer(epicId, current.draftId, { pending: false });
+        });
       // The thread is saved even if decorating the document fails. Retiring
       // this draft first prevents an attachment failure from offering a retry
       // that would create another thread.
@@ -481,6 +520,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       canUseServer,
       canSubmit,
       createThread,
+      session,
       epicId,
       artifactType,
       artifactId,

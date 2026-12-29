@@ -105,10 +105,10 @@ const ROWS: ReadonlyArray<ChangeableRow> = [
   pressed("Word wrap", "Diff viewer", "Word wrap"),
   pressed("Ignore whitespace", "Diff viewer", "Ignore whitespace"),
   {
-    row: "Worker office default view",
-    section: "Worker office",
+    row: "Office default view",
+    section: "Office",
     change: () => {
-      press("Worker office default view");
+      press("Office default view");
       press("Building");
     },
     reset: null,

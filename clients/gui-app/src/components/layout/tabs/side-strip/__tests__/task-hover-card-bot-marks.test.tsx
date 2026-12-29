@@ -25,7 +25,13 @@ import {
 } from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  rowAhead,
+  warmEpic,
+  warmEpicAhead,
+} from "./warm-epic-fixture";
 
 /**
  * Each bot on a task's hover card says what it is doing, then Needs you and
@@ -215,6 +221,22 @@ function nameOf(row: HTMLElement): string {
 }
 
 describe("a bot's marks on the hover card of an open task", () => {
+  it("draws bots that came ahead of the task's list as that will leave them", () => {
+    const { listed } = warmEpicAhead(
+      OPEN_TASK,
+      ["bot-1", "bot-2"].map((chatId) =>
+        rowAhead(chatId, { ownerUserId: OWNER, originHostId: SESSION_HOST }),
+      ),
+    );
+    failChats(["bot-2"]);
+    renderCard(OPEN_TASK);
+    const drawnAhead = document.body.innerHTML;
+    expect(cardRows().map(nameOf)).toEqual(["The bot-1", "The bot-2"]);
+
+    listed();
+    expect(document.body.innerHTML).toBe(drawnAhead);
+  });
+
   it("says Working with Needs you and Failed beside it, with no count", () => {
     warmBots(1);
     reportActivity(["bot-1"], []);

@@ -26,8 +26,12 @@ import {
   serviceRegistrationDisabledError,
   type ServiceRegistrationDisabled,
 } from "../service/registration-disabled";
+import { readWindowsServiceTaskOwnership } from "../service/platforms/windows";
 import { withServiceInstallReport } from "../service/registration-repair";
-import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
+import {
+  isServiceTaskNotOwnedError,
+  serviceTaskNotOwnedError,
+} from "../service/platforms/windows-task-gate";
 import {
   releasedHostUpdateShutdown,
   updateShutdownDeferred,
@@ -373,6 +377,23 @@ export async function provisionHost(
       registerService: opts.registerService,
     });
     return noopResult(fast);
+  }
+  // Only provisioning requires registration to succeed. A plain install
+  // can keep the new files and warn. Registration checks again at the write.
+  if (
+    opts.registerService &&
+    !fast.registered &&
+    process.platform === "win32"
+  ) {
+    const owner = await readWindowsServiceTaskOwnership(label);
+    if (owner.kind === "not-owned" && owner.reason === "other-owner") {
+      // Denied access to the definition does not identify its principal.
+      throw serviceTaskNotOwnedError(
+        label,
+        "create",
+        owner.probe === "hidden-from-caller" ? "unconfirmed" : owner.reason,
+      );
+    }
   }
   const contenderOptions = {
     environment: opts.runtime.environment,
@@ -1527,18 +1548,27 @@ async function runServiceRegister(
   ) {
     throw updateShutdownDeferred();
   }
-  await installHostServiceWithAttempt(
-    capability,
-    contenderOptions,
-    opts.lifecycleOrigin,
-    controller,
-    {
-      label,
-      cli,
-      enableLinger: opts.enableLinger,
-      windowsBootRunLevel: null,
-    },
+  const report = await withServiceInstallReport(() =>
+    installHostServiceWithAttempt(
+      capability,
+      contenderOptions,
+      opts.lifecycleOrigin,
+      controller,
+      {
+        label,
+        cli,
+        enableLinger: opts.enableLinger,
+        windowsBootRunLevel: null,
+      },
+    ),
   );
+  if (report.keptDisabled) {
+    throw serviceRegistrationDisabledError(
+      opts.runtime.environment,
+      label,
+      "Registration kept the task disabled",
+    );
+  }
   const post = await readProvisionState(controller, label, opts.runtime);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,

@@ -344,13 +344,14 @@ describe("useOpenLink in the installed mobile app", () => {
 
   // The setting is hidden there, but a value persisted before the build was
   // installed (or synced from a desktop) may still say "in-app".
-  it("opens a configured in-app link in the phone's browser, alt-click included", () => {
+  it("opens the link in the phone's browser, alt-click included", () => {
     const { current: openLink } = renderOpenLink();
 
     void openLink(DOCS_URL, "markdown", null);
     void openLink(DOCS_URL, "markdown", click({ altKey: true }));
+    void openLink(DOCS_URL, "service", null);
 
-    expect(harness.bridged).toEqual([DOCS_URL, DOCS_URL]);
+    expect(harness.bridged).toEqual([DOCS_URL, DOCS_URL, DOCS_URL]);
     expect(openTab).not.toHaveBeenCalled();
     expect(harness.intents).toEqual([]);
   });
@@ -392,6 +393,31 @@ describe("useOpenLink in the installed mobile app", () => {
 });
 
 describe("useOpenLink", () => {
+  it("uses the explicit link setting and the Markdown per-kind value for service links", async () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "service", null);
+
+    expect(harness.bridged).toEqual([DOCS_URL]);
+    expect(openTab).not.toHaveBeenCalled();
+    harness.bridged = [];
+    useSettingsStore.getState().setLinkOpen({ default: "in-app" });
+    void openLink(DOCS_URL, "service", null);
+
+    await waitFor(() => expect(openTab).toHaveBeenCalledWith(null, DOCS_URL));
+    expect(harness.bridged).toEqual([]);
+
+    useSettingsStore.getState().setLinkOpen({
+      default: "per-kind",
+      markdown: "external",
+    });
+    void openLink(DOCS_URL, "service", null);
+
+    expect(harness.bridged).toEqual([DOCS_URL]);
+    expect(openTab).toHaveBeenCalledTimes(1);
+    expect(harness.intents).toHaveLength(1);
+  });
+
   it("opens a configured in-app link as a browser tile", async () => {
     const { current: openLink } = renderOpenLink();
 
@@ -454,7 +480,7 @@ describe("useOpenLink", () => {
   });
 
   it.each(["auth", "docs", "account", "app"] as const)(
-    "sends a %s link straight out and never touches sessions",
+    "opens a %s link outside with untouched defaults",
     (kind) => {
       const { current: openLink } = renderOpenLink();
 

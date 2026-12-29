@@ -1,5 +1,6 @@
 import {
   focusManager,
+  QueriesObserver,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
@@ -26,27 +27,212 @@ import {
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { queryKeys } from "@/lib/query-keys";
 
 const binding = vi.hoisted(
-  (): { client: HostClient<HostRpcRegistry> | null } => ({ client: null }),
+  (): {
+    hostClient: HostClient<HostRpcRegistry> | null;
+    replacement?: { hostClient: HostClient<HostRpcRegistry> };
+  } => ({
+    hostClient: null,
+  }),
 );
 vi.mock("@/lib/host", async (original) => ({
   ...(await original<typeof import("@/lib/host")>()),
   useHostBinding: () =>
-    binding.client === null ? null : { hostClient: binding.client },
+    binding.replacement ?? (binding.hostClient === null ? null : binding),
 }));
 afterEach(() => {
   cleanup();
-  binding.client = null;
+  binding.hostClient = null;
+  delete binding.replacement;
   resetNegotiatedManifests();
+});
+
+it("keeps the answers observer on equal computer inputs and uses a new route immediately", async () => {
+  const hostId = "moving-computer";
+  const read = vi.fn(() => environmentStatusFixture({}));
+  const replacement = vi.fn(() => environmentStatusFixture({}));
+  const clientFor = (handler: typeof read) =>
+    buildEnvironmentClient({
+      hostId,
+      handlers: { "environment.status": handler },
+    }).client;
+  binding.hostClient = clientFor(read);
+  recordNegotiatedHostManifest(hostId, {
+    "environment.status": { major: 1, minor: 2 },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const key = queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+  const setQueries = vi.spyOn(QueriesObserver.prototype, "setQueries");
+  try {
+    const first = [{ hostId, connectable: true, label: "first" }];
+    const hook = renderHook(
+      (rows: typeof first) => useRegisteredHostEnvironmentAnswers(rows),
+      {
+        initialProps: first,
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(hook.result.current.get(hostId)).toEqual(
+        environmentStatusFixture({}),
+      ),
+    );
+    const held = hook.result.current;
+    setQueries.mockClear();
+    hook.rerender(first);
+    hook.rerender([{ hostId, connectable: true, label: "renamed" }]);
+    expect(hook.result.current).toBe(held);
+    expect(setQueries).not.toHaveBeenCalled();
+
+    hook.rerender([{ hostId, connectable: false, label: "renamed" }]);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: key });
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    hook.rerender(first);
+    binding.replacement = { hostClient: clientFor(replacement) };
+    hook.rerender(first);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: key });
+    });
+    expect(replacement).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    const prior = useAuthStore.getState();
+    try {
+      setQueries.mockClear();
+      act(() =>
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: "other", username: "Ada" },
+        }),
+      );
+      await waitFor(() => expect(setQueries).toHaveBeenCalled());
+      expect(replacement).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => useAuthStore.setState(prior, true));
+    }
+    hook.rerender([]);
+    expect(hook.result.current.size).toBe(0);
+  } finally {
+    setQueries.mockRestore();
+  }
+});
+
+it("follows new directory and placement evidence with the same answers inputs", async () => {
+  const hostId = "same-computer";
+  const viewer = "viewer";
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const environmentId = "first";
+  const placement = environmentCloudQuery(
+    "environment.host.list",
+    { environmentId },
+    viewer,
+    hostListKeyIdentity("listed"),
+  ).queryKey;
+  queryClient.setQueryData(
+    environmentCloudQuery("environment.list", {}, viewer, []).queryKey,
+    { environments: [{ environmentId }] },
+  );
+  queryClient.setQueryData(placement, {
+    hosts: [{ hostId, kind: "personal" }],
+  });
+  let reads = 0;
+  const fixture = buildEnvironmentClient({
+    hostId,
+    handlers: {
+      "environment.status": () => {
+        reads += 1;
+        if (reads === 1) throw new Error("unavailable");
+        return environmentStatusFixture({ bindingGeneration: reads });
+      },
+    },
+  });
+  recordNegotiatedHostManifest(hostId, {
+    "environment.status": { major: 1, minor: 2 },
+  });
+  let publish: () => void = () => undefined;
+  let entry = hostEntryFixture(hostId);
+  const route = {
+    hostClient: fixture.client,
+    directory: {
+      findById: () => entry,
+      onChange: (listener: () => void) => {
+        publish = listener;
+        return {
+          dispose: () => {
+            publish = () => undefined;
+          },
+        };
+      },
+    },
+  };
+  binding.replacement = route;
+  const prior = useAuthStore.getState();
+  try {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: viewer, username: "Ada" },
+    });
+    const hosts = [{ hostId, connectable: true }];
+    const hook = renderHook(() => useRegisteredHostEnvironmentAnswers(hosts), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    const key = queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+      hostId,
+      "environment.status",
+      {},
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryState(key)?.status).toBe("error"),
+    );
+    entry = { ...entry, websocketUrl: "ws://127.0.0.1:1" };
+    act(() => publish());
+    const expectAnswer = (generation: number) =>
+      waitFor(() =>
+        expect(hook.result.current.get(hostId)?.bindingGeneration).toBe(
+          generation,
+        ),
+      );
+    await expectAnswer(2);
+    entry = { ...entry, owner: { kind: "user", id: viewer } };
+    act(() => publish());
+    await expectAnswer(3);
+    act(() => {
+      queryClient.setQueryData(placement, { hosts: [] });
+    });
+    await expectAnswer(4);
+    hook.unmount();
+  } finally {
+    act(() => useAuthStore.setState(prior, true));
+  }
 });
 
 it("re-enables a failed status observer when the route returns", async () => {
   const hostId = "reconnected-host";
   let reads = 0;
   const answer = environmentStatusFixture({});
-  binding.client = buildEnvironmentClient({
+  binding.hostClient = buildEnvironmentClient({
     hostId,
     handlers: {
       "environment.status": () => {
@@ -100,7 +286,7 @@ it("keeps the answers reader still while a failed computer is asked again", asyn
   let reads = 0;
   let failSecondRead: () => void = () => undefined;
   const answer = environmentStatusFixture({});
-  binding.client = buildEnvironmentClient({
+  binding.hostClient = buildEnvironmentClient({
     hostId,
     handlers: {
       "environment.status": () => {
@@ -205,9 +391,23 @@ describe("status polling while a computer's move runs", () => {
     });
   }
 
+  function useSettingsStatuses(
+    hosts: { hostId: string; connectable: boolean }[],
+  ) {
+    return useRegisteredHostEnvironmentStatuses(hosts).statuses;
+  }
+
   function mountStatuses(
     hostIds: readonly string[],
     answerForRead: (read: number) => EnvironmentStatusResponseV14,
+  ) {
+    return mountRows(hostIds, answerForRead, useSettingsStatuses);
+  }
+
+  function mountRows(
+    hostIds: readonly string[],
+    answerForRead: (read: number) => EnvironmentStatusResponseV14,
+    useRows: typeof useSettingsStatuses,
   ) {
     let reads = 0;
     const fixture = buildEnvironmentClient({
@@ -227,21 +427,19 @@ describe("status polling while a computer's move runs", () => {
         "environment.status": { major: 1, minor: 3 },
       });
     }
-    binding.client = fixture.client;
+    binding.hostClient = fixture.client;
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const hosts = hostIds.map((hostId) => ({ hostId, connectable: true }));
-    const hook = renderHook(
-      () => useRegisteredHostEnvironmentStatuses(hosts).statuses,
-      {
-        wrapper: ({ children }: { readonly children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>
-            {children}
-          </QueryClientProvider>
-        ),
-      },
-    );
+    const hook = renderHook((rows: typeof hosts) => useRows(rows), {
+      initialProps: hosts,
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
     const keyOf = (hostId: string) =>
       queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
         hostId,
@@ -276,6 +474,40 @@ describe("status polling while a computer's move runs", () => {
     const status = statuses.get(hostId) ?? null;
     return status === null ? "unread" : localRowCohort(status).kind;
   }
+
+  it("keeps answers and the move poll with the right computer on reorder", async () => {
+    const rig = mountRows(
+      [MOVED_HOST, RESTING_HOST],
+      (read) => {
+        if (read === 1) return answer("local", "running");
+        if (read === 2) return answer("moved", null);
+        return read === 3 ? answer("local", "done") : answer("moved", "done");
+      },
+      useRegisteredHostEnvironmentAnswers,
+    );
+    await advance(0);
+    await deliverSettledRead();
+    rig.hook.rerender(
+      [RESTING_HOST, MOVED_HOST].map((hostId) => ({
+        hostId,
+        connectable: true,
+      })),
+    );
+    expect(rowOf(rig.hook.result.current, MOVED_HOST)).toBe("local");
+    expect(rowOf(rig.hook.result.current, RESTING_HOST)).toBe("none");
+    await advance(2_000);
+    await deliverSettledRead();
+    expect(rig.hook.result.current.get(MOVED_HOST)).toMatchObject({
+      move: { state: "done" },
+    });
+    expect(rig.readsOf(MOVED_HOST)).toBe(2);
+    await advance(5_000);
+    await deliverSettledRead();
+    expect(rowOf(rig.hook.result.current, MOVED_HOST)).toBe("none");
+    await advance(10_000);
+    expect(rig.readsOf(MOVED_HOST)).toBe(3);
+    expect(rig.readsOf(RESTING_HOST)).toBe(1);
+  });
 
   it("normal path: the planes flip before done, so the row clears while the move runs and the poll ends at done", async () => {
     // The settle re-read answers running with the planes local, the next poll running

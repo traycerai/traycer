@@ -17,6 +17,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
 import { UnusableRemoteIdentityError } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { LocalStreamAdmission } from "@traycer-clients/shared/host-transport/remote/local-stream-admission";
+import { readHostSignIn } from "@traycer-clients/shared/host-transport/host-sign-in";
 import { LocalCredentialProvisioner } from "@traycer-clients/shared/host-transport/remote/local-credential-provisioner";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
@@ -569,7 +570,9 @@ export function buildHostStreamClient(
       // so the app-wide adoption claim still expires only on its TTL.
       onHostCredentialState: (hostId, state) => {
         noteHostCredentialState(hostId, state);
-        useHostCredentialStatusStore.getState().report(hostId, state);
+        useHostCredentialStatusStore
+          .getState()
+          .report(hostId, state, params.userId, null);
       },
       // The LOCAL host's long-lived connection, so this is the leg that hears a
       // restart tombstone from a local host restarted by somebody other than
@@ -685,6 +688,18 @@ export function buildHostStreamClient(
               bearerAtAcquire.identity.userId === params.userId;
             const live = (): boolean =>
               sameAccount() && identityCurrent() && sameGeneration();
+            let currentOpening: (() => boolean) | null = null;
+            const evidence = transportEvidenceRelay.localSessionEvidence(
+              () => currentOpening?.() === true,
+            );
+            const endOpening = () => {
+              if (currentOpening === null) return;
+              useHostCredentialStatusStore
+                .getState()
+                .clear(hostId, currentOpening);
+              currentOpening = null;
+              evidence.endOpening();
+            };
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -723,13 +738,44 @@ export function buildHostStreamClient(
                   : null;
               },
               auth: admission.auth,
-              prepareOpen: admission.prepareOpen.bind(admission),
+              prepareOpen: async (...args) => {
+                const open = await admission.prepareOpen(...args);
+                if (!open) return null;
+                currentOpening = open.mayContinue;
+                return {
+                  ...open,
+                  onEnded: () => {
+                    if (currentOpening === open.mayContinue) endOpening();
+                    open.onEnded();
+                  },
+                };
+              },
               onLegacyRequired,
-              onHostCredentialState: (state, canProvision) => {
+              onHostCredentialState: (
+                state,
+                canProvision,
+                sessionId,
+                signInState,
+              ) => {
                 admission.noteCredentialState(state);
                 noteHostCredentialState(hostId, state);
-                useHostCredentialStatusStore.getState().report(hostId, state);
+                if (currentOpening !== null)
+                  useHostCredentialStatusStore
+                    .getState()
+                    .report(hostId, state, params.userId, {
+                      opening: currentOpening,
+                      canProvision,
+                    });
                 provisioner.observe(state, canProvision);
+                const signedIn = readHostSignIn(
+                  signInState ?? state,
+                  canProvision,
+                );
+                if (signedIn !== null)
+                  evidence.reportHostSignIn(hostId, sessionId, {
+                    userId: params.userId,
+                    signedIn,
+                  });
               },
               cloudAuthorized: () => live() && params.cloudAuthorized(),
               showsNobodySignedIn: false,
@@ -740,13 +786,14 @@ export function buildHostStreamClient(
               streamRegistry: hostStreamRpcRegistry,
               webSocketFactory: browserStreamWebSocketFactory,
               requestId: uuidv4,
-              evidence: transportEvidenceRelay,
+              evidence,
               clientIdentity: getGuiClientIdentity(),
               livenessProbe: null,
               ...dialTraceFor(hostId, "host-stream"),
             });
             session.onClosed(() => {
               closed = true;
+              endOpening();
               provisioner.close();
             });
             return session;

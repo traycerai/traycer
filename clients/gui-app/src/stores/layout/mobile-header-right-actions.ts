@@ -38,11 +38,8 @@ export function resolveMobileHeaderRightActionsKey(
       return epicTabRightActionsKey(focused.id);
     case "history":
       return historyRightActionsKey("page");
-    // Home is never a strip ref, so it cannot be the focused one; it also
-    // presents nothing of its own, which is the same answer either way.
     case "settings":
     case "sample-workspace":
-    case "home":
       return null;
   }
 }

@@ -5,7 +5,7 @@ import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import {
   createsThreads,
@@ -45,12 +45,16 @@ interface BotFacts {
  */
 export function useCourierChatScopeValue(
   taskId: string,
-  chatId: string,
+  chatId: string | null,
   sessionHostId: string | null,
   messageInput: boolean,
 ): CourierChatScope | null {
-  const facts = useEpicStore(
-    useShallow((s) => botFactsOf(s, chatId, sessionHostId)),
+  const facts = useMaybeEpicStoreWhen(
+    useShallow((s) =>
+      chatId !== null ? botFactsOf(s, chatId, sessionHostId) : null,
+    ),
+    null,
+    chatId !== null,
   );
   const hostIds = useMemo(
     () => (facts === null || facts.botHostId === null ? [] : [facts.botHostId]),
@@ -58,9 +62,9 @@ export function useCourierChatScopeValue(
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
   const writableSession = useWritableSession(chatId);
-  const assistantTask = useIsAssistantTask(taskId);
+  const assistantTask = useIsAssistantTask(chatId === null ? null : taskId);
   return useMemo(() => {
-    if (facts === null) return null;
+    if (facts === null || chatId === null) return null;
     const version =
       facts.botHostId === null ? null : (versions.get(facts.botHostId) ?? null);
     return {
@@ -105,7 +109,7 @@ export function useCourierChatScopeValue(
  * copy (`inapplicable`), a refusal that leaves the message box open
  * (`task-denied`, `not-owner`) and a verdict not settled yet do not.
  */
-function useWritableSession(chatId: string): boolean {
+function useWritableSession(chatId: string | null): boolean {
   const handle = useContext(ChatSessionHandleContext);
   const bound = handle !== null && handle.chatId === chatId ? handle : null;
   const subscribe = useCallback(

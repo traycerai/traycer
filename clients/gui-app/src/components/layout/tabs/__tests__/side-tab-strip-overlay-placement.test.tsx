@@ -284,7 +284,6 @@ function resetSharedState(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
   __resetHostNotificationsStoreForTests();
@@ -638,45 +637,6 @@ describe("<SideTabStrip /> hover card and top-block label delays", () => {
       vi.advanceTimersByTime(200);
     });
     expect(screen.getByRole("tooltip")).toBeTruthy();
-  });
-
-  it("opens no hover card on the expanded Home row, but still opens one on the collapsed rail's Home tile", async () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-    renderHarness(
-      <WindowsBridgeContext.Provider
-        value={{ bridge: null, hasHydrated: true }}
-      >
-        <SideTabStrip edge="left" ownsTitleBar={false} />
-      </WindowsBridgeContext.Provider>,
-    );
-    const expandedHome = await screen.findByTestId("tab-home");
-
-    vi.useFakeTimers();
-    act(() => {
-      hoverIn(expandedHome);
-      vi.advanceTimersByTime(1000);
-    });
-    expect(screen.queryByTestId("side-tab-hover-card")).toBeNull();
-
-    cleanup();
-    vi.useRealTimers();
-    useSideTabStripStore.setState({ collapsed: true });
-    renderHarness(
-      <WindowsBridgeContext.Provider
-        value={{ bridge: null, hasHydrated: true }}
-      >
-        <SideTabStrip edge="left" ownsTitleBar={false} />
-      </WindowsBridgeContext.Provider>,
-    );
-    const collapsedHome = await screen.findByTestId("tab-home");
-
-    vi.useFakeTimers();
-    act(() => {
-      hoverIn(collapsedHome);
-      vi.advanceTimersByTime(550);
-    });
-    const card = screen.getByTestId("side-tab-hover-card");
-    expect(card.textContent).toBe("Home");
   });
 
   it("waits 500 ms again on another row after closing the row whose card was open", async () => {

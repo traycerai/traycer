@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, settledLayer } from "./support/fixtures.ts";
 
 /** Noon of the fixture's last day, its `DASHBOARD_NOW`. */
 const NOW = new Date("2026-12-21T12:00:00Z");
@@ -12,6 +12,7 @@ async function openTab(page: Page, tabId: string): Promise<void> {
   await page.clock.setFixedTime(NOW);
   await page.goto(`${fixture("task-dashboard")}?open=${tabId}&names=long`);
   await page.getByRole("button", { name: "Open dashboard" }).click();
+  await settledLayer(page, page.getByRole("dialog"));
 }
 
 /** What in the dialog scrolls sideways, or reaches past its right edge. */

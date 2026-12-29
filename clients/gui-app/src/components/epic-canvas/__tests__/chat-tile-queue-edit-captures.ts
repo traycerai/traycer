@@ -46,8 +46,10 @@ export const selectorCapture: { editSessionId: string | null } = {
  * those commands up. A host that answered `agent.gui.listCommands` per
  * directory would need a request harness this suite does not have.
  */
-export const tileSlashLookups: { workingDirectories: ReadonlyArray<string> }[] =
-  [];
+export const tileSlashLookups: {
+  workingDirectories: ReadonlyArray<string>;
+  agentSkills: object | null;
+}[] = [];
 
 export const submitCapture: {
   onSubmitMessage:

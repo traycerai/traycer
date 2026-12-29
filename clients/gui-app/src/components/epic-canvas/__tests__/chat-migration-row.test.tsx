@@ -4,6 +4,7 @@ import { ChatMigrationRowView } from "@/components/epic-canvas/chat-migration-ro
 import type { ChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import {
   chatMigrationRowCopy,
+  chatMigrationRowForReadiness,
   chatMigrationRowState,
   type ChatMigrationRowState,
 } from "@/components/epic-canvas/chat-migration-row-state";
@@ -94,6 +95,40 @@ describe("the chat migration row", () => {
     );
     expect(tryAgain()).toBeNull();
     expect(report()).toBeNull();
+  });
+
+  it.each(["waiting-for-next-open", "done"] as const)(
+    "names new chats only while the file holds them, even with %s and no older chats",
+    (outcome) => {
+      const held = {
+        ...DONE,
+        outcome,
+        chatCreateReadiness: "file-converting",
+        counts: { ...DONE.counts, labelled: 0 },
+      } as const;
+      const row = chatMigrationRowState(held, null);
+      const waiting = chatMigrationRowForReadiness(row, held);
+      if (!waiting) throw new Error("missing held-file row");
+      renderRow(waiting, {});
+      expect(screen.getByRole("status").textContent).toBe(
+        "New chats and some older ones have to wait until the update finishes.",
+      );
+      expect(tryAgain()).toBeNull();
+      expect(report()).toBeNull();
+      for (const chatCreateReadiness of ["ready", "unknown"] as const)
+        expect(
+          chatMigrationRowForReadiness(row, { ...held, chatCreateReadiness }),
+        ).toBe(row);
+    },
+  );
+
+  it("keeps retry and the older-computer notice ahead of the wait", () => {
+    const held = { ...DONE, chatCreateReadiness: "file-converting" } as const;
+    for (const state of [
+      stateOf({ outcome: "could-not-finish" }),
+      chatMigrationRowState(held, "older"),
+    ])
+      expect(chatMigrationRowForReadiness(state, held)).toBe(state);
   });
 
   it("could not finish offers Try again, and Report with the outcome and reason in its code", () => {

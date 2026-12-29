@@ -149,16 +149,19 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
-import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
+import {
+  kiroProfileAvailable,
+  providerCanStartProfileOauth,
+} from "@/components/providers/provider-signin-availability";
 import {
   readLocalProviderSignInMode,
   useLocalProviderSignInMode,
+  useProviderSignInComputerName,
   type LocalProviderSignInMode,
 } from "./use-local-provider-sign-in-mode";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
-import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
-import { computerNameFromLabel } from "@/lib/host/host-name";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import { KiroProfileDialog } from "./kiro-profile-dialog";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderEnvOverridesSection } from "./provider-env-overrides-section";
@@ -220,15 +223,21 @@ function localProvidersDescription(hostName: string): string {
   return `Sign-ins, keys and tools for each coding agent on ${hostName}.`;
 }
 
-// Initial tab for the deep-linked (or first) provider: honor `focusTab` when
-// the target supports it, else the first supported tab in
-// {@link PROVIDER_TAB_ORDER} (account → usage → general → …).
+// Ordinary links honor the requested tab, then fall back to the provider’s first tab.
 function initialActiveTab(
   state: ProviderCliState,
   permissionsTab: boolean,
   resumedTab: ProviderTabKey | undefined,
+  startProfileSignIn: boolean,
 ): ProviderTabKey {
   const tabs = providerTabs(state, permissionsTab);
+  // Kiro's Account form writes a provider-wide key. Only Usage mounts the profile sign-in.
+  if (
+    startProfileSignIn &&
+    state.providerId === "kiro" &&
+    tabs.includes("usage")
+  )
+    return "usage";
   // `focusTab` is a plain `string` in the store, so a deep link CAN name the
   // client-only `account` tab even though it is absent from the wire enum.
   const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
@@ -910,8 +919,20 @@ function ProvidersRailLayout({
     "agent.gui.listHarnesses",
   );
   const permissionsTab = catalogLineKnowsAutoMode(listHarnessesLine);
+  // A missing provider can leave the rail showing a different provider with the same profile ID.
+  const profileFocus =
+    initialFocus.harnessId === providerIdToGuiHarnessId(active.providerId)
+      ? initialFocus
+      : null;
+  const startProfileSignIn =
+    profileFocus?.startSignIn === true && profileFocus.profileId !== null;
   const [activeTab, setActiveTab] = useState<ProviderTabKey>(() =>
-    initialActiveTab(active, permissionsTab, resumedAttempt?.tab),
+    initialActiveTab(
+      active,
+      permissionsTab,
+      resumedAttempt?.tab,
+      startProfileSignIn,
+    ),
   );
   useEffect(() => {
     const store = useProvidersFocusStore.getState();
@@ -954,8 +975,8 @@ function ProvidersRailLayout({
         onActiveTabChange={setActiveTab}
         hostId={hostId}
         isSelectedHostLocal={isSelectedHostLocal}
-        initialProfileId={initialFocus.profileId}
-        initialSignIn={initialFocus.startSignIn}
+        initialProfileId={profileFocus?.profileId ?? null}
+        initialSignIn={startProfileSignIn}
         onInitialSignInOpened={onInitialSignInOpened}
         permissionsTab={permissionsTab}
       />
@@ -1251,9 +1272,10 @@ function profilesWithLocalSignIn(state: ProviderListState): ProviderProfile[] {
   ];
 }
 
-function useScopedLocalSignIn(
-  input: ScopedLocalSignInInput,
-): LocalSignInStart | undefined {
+function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
+  readonly localSignIn: LocalSignInStart | undefined;
+  readonly profileSignInRequested: boolean;
+} {
   const {
     state,
     hostId,
@@ -1262,7 +1284,7 @@ function useScopedLocalSignIn(
     onInitialSignInOpened,
   } = input;
   const open = useContext(ScopedLocalSignInContext)?.open;
-  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
+  const hostName = useProviderSignInComputerName(hostId);
   const availableMode = useLocalProviderSignInMode(
     state,
     hostId,
@@ -1289,10 +1311,16 @@ function useScopedLocalSignIn(
       onInitialSignInOpened();
     }
   }, [focusMode, onInitialSignInOpened, request]);
-  if (state.localSignIn === undefined) return undefined;
   return {
-    needed: scopedLocalSignInNeeded(state),
-    start: availableMode === null ? null : () => request(availableMode),
+    // A legacy terminal login can own the focus even without a localSignIn row.
+    profileSignInRequested: input.initialSignIn && focusMode === null,
+    localSignIn:
+      state.localSignIn === undefined
+        ? undefined
+        : {
+            needed: scopedLocalSignInNeeded(state),
+            start: availableMode === null ? null : () => request(availableMode),
+          },
   };
 }
 
@@ -1379,7 +1407,7 @@ function ProviderDetail({
   // for one provider must never appear in another's field.
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [addProfileOpen, setAddProfileOpen] = useState(false);
-  const localSignIn = useScopedLocalSignIn({
+  const { localSignIn, profileSignInRequested } = useScopedLocalSignIn({
     state,
     hostId,
     isSelectedHostLocal,
@@ -1435,12 +1463,19 @@ function ProviderDetail({
   // choosing anything, which is why this gate used to read the sticky mode
   // instead of the effective flag.
   const detailPaneInert = !state.enabled;
-  const canAddProfile = providerCanStartProfileOauth(
-    state,
-    isSelectedHostLocal,
+  const canCreateKiroProfile = useHostSupportsMethod(
+    hostId,
+    "providers.createKiroProfile",
   );
+  const accountHost = hostId ?? hostClient.getActiveHostId();
+  const canAddProfile =
+    providerId === "kiro"
+      ? canCreateKiroProfile &&
+        accountHost !== null &&
+        kiroProfileAvailable(state)
+      : providerCanStartProfileOauth(state, isSelectedHostLocal);
   const shouldStartInReauth = startsFocusedProfileReauth({
-    initialSignIn,
+    initialSignIn: profileSignInRequested,
     initialProfileId,
     selectedProfileId,
     state,
@@ -1523,7 +1558,17 @@ function ProviderDetail({
           />
         )}
       />
-      {addProfileOpen ? (
+      {addProfileOpen && providerId === "kiro" && accountHost !== null ? (
+        <KiroProfileDialog
+          key={accountHost}
+          canStart={canAddProfile}
+          state={state}
+          hostId={accountHost}
+          onCreated={setSelectedProfileId}
+          onClose={() => setAddProfileOpen(false)}
+        />
+      ) : null}
+      {addProfileOpen && providerId !== "kiro" ? (
         <AddProviderProfileDialog
           target={null}
           targetResult={null}
@@ -1549,7 +1594,7 @@ function ProviderDetail({
 // API key is a different question (how the provider authenticates at all) and
 // moved to its own `account` tab. Bundled into one object rather than eight
 // individual props on `ProviderTabBody`, since the other tabs
-// (general/account/env/mcp/plugins/skills) are provider-level and never touch
+// (general/account/env/mcp/plugins) are provider-level and never touch
 // it.
 interface ProviderProfileTabProps {
   readonly profileRecordsEnvironmentId: string | undefined;

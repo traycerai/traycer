@@ -12,17 +12,18 @@ import {
 import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
+  chooseMode,
   findListRow,
   mountSkillsPage,
-  searchBoxText,
+  rowAround,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
 import {
   WORLD_NAMES,
   box,
-  columnHead,
-  funnel,
+  chips,
   groupBy,
   heading,
   hotfixBot,
@@ -30,9 +31,10 @@ import {
   openFilter,
   searchBox,
   showsRows,
-  showsRowsInOrder,
   skill,
+  sortBy,
   sortOf,
+  sortedBy,
   table,
   world,
 } from "./skill-store-list-test-support";
@@ -70,10 +72,10 @@ describe("Group by", () => {
       expect(heading("Release 2.1").textContent).toContain("3");
     });
     expect(
-      within(heading("Release 2.1")).getByText("A change is waiting."),
+      within(heading("Release 2.1")).getByText("A change needs approval."),
     ).toBeTruthy();
     expect(
-      within(heading("All of Acme")).queryByText("A change is waiting."),
+      within(heading("All of Acme")).queryByText("A change needs approval."),
     ).toBeNull();
     // Where the heading is a row's only place, its cell says nothing more.
     expect(
@@ -81,15 +83,15 @@ describe("Group by", () => {
         selector: "[aria-hidden] *",
       }),
     ).toBeNull();
-    for (const row of screen.getAllByRole("button", { name: /zeta/ }))
-      expect(row.textContent).toContain("Hotfix bot");
+    for (const opener of screen.getAllByRole("button", { name: "zeta" }))
+      expect(rowAround(opener).textContent).toContain("Hotfix bot");
 
     await user.click(heading("All of Acme"));
     await showsRows("alpha", "delta", "beta", "epsilon");
     expect(headingIsOpen("All of Acme")).toBe(false);
   });
 
-  it("starts a repository's heading folded, says how it comes in by all its skills, and folds or opens every heading from the menu", async () => {
+  it("starts every heading open, says how a repository comes in by all its skills, folds or opens them all from the menu, and leaves nothing that a search finds under a folded one", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       ...world(),
@@ -104,12 +106,12 @@ describe("Group by", () => {
 
     await groupBy(user, "Source");
 
-    await waitFor(() => {
-      expect(headingIsOpen("acme/skills")).toBe(false);
-    });
+    await showsRows(...WORLD_NAMES);
     expect(headingIsOpen("Made here")).toBe(true);
+    expect(headingIsOpen("acme/skills")).toBe(true);
     expect(heading("acme/skills").textContent).toContain("Followed");
-    expect(screen.queryByRole("button", { name: /^alpha/ })).toBeNull();
+    // The source is in the heading, so the row's cell is empty.
+    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
 
     // A search that leaves only the imported one still says it is followed.
     await user.type(searchBox(), "copied");
@@ -119,52 +121,52 @@ describe("Group by", () => {
     expect(heading("acme/skills").textContent).toContain("Followed");
     await user.clear(searchBox());
 
-    await pressInGroupMenu(user, "Open all");
-    await showsRows(...WORLD_NAMES);
-    // The source is in the heading, so the row's cell is empty.
-    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
-
     await pressInGroupMenu(user, "Fold all");
     await showsRows();
     expect(headingIsOpen("Made here")).toBe(false);
+
+    await user.type(searchBox(), "copied");
+    expect(await screen.findByRole("button", { name: "copied" })).toBeTruthy();
+    // It can still be folded.
+    await user.click(heading("acme/skills"));
+    expect(screen.queryByRole("button", { name: "copied" })).toBeNull();
+    await user.clear(searchBox());
+
+    await pressInGroupMenu(user, "Open all");
+    await showsRows(...WORLD_NAMES);
   });
 
-  it("opens a repository's heading that is ticked", async () => {
-    const user = mountWorld();
+  it("puts them under their mode, as Filter counts them, and under on or off, where Traycer's that are off stand too", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      { ...skill("gamma", [WHOLE_ENVIRONMENT], 5), mode: "frozen" },
+      skill("alpha", [WHOLE_ENVIRONMENT], 10),
+    ];
+    shell.traycerSkills = [
+      traycerSkill({ name: "traycer-debate" }),
+      traycerSkill({ name: "traycer-review", off: { by: "Dana", at: 1 } }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
     await findListRow("gamma");
-    const source = await openFilter(user, "Source");
-    await user.click(box(source, "acme/skills"));
+
+    // Traycer's are on the mode of a skill the app updates.
+    const filter = await openFilter(user);
+    expect(box(filter, "Auto-update").textContent).toBe("Auto-update2");
     await user.keyboard("{Escape}");
 
-    await groupBy(user, "Source");
+    await groupBy(user, "Mode");
+    await waitFor(() => {
+      expect(heading("Frozen").textContent).toBe("Frozen1");
+    });
+    expect(heading("Self-evolving").textContent).toBe("Self-evolving1");
+    expect(heading("Auto-update").textContent).toBe("Auto-update2");
 
-    await showsRows("alpha");
-    expect(headingIsOpen("acme/skills")).toBe(true);
-  });
-
-  it("shows Clear while anything is ticked or grouped, which clears both, keeps the search and the sort, and gives the keyboard to the search", async () => {
-    const user = mountWorld();
-    await findListRow("gamma");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-    await user.type(searchBox(), "a");
-    await user.click(columnHead("Name"));
-    await groupBy(user, "Who gets it");
-    const filter = await openFilter(user, "Who gets it");
-    await user.click(box(filter, "All of Acme"));
-    await user.keyboard("{Escape}");
-    await showsRows("gamma");
-
-    await user.click(screen.getByRole("button", { name: "Clear" }));
-
-    // "epsilon" is the one name with no "a".
-    await showsRowsInOrder("alpha", "beta", "delta", "gamma");
-    expect(searchBoxText()).toBe("a");
-    expect(funnel("Who gets it").textContent).toBe("");
-    expect(
-      within(table()).queryByRole("button", { name: /^All of Acme/ }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-    expect(document.activeElement).toBe(searchBox());
+    await groupBy(user, "On or off");
+    await waitFor(() => {
+      expect(heading("On").textContent).toBe("On3");
+    });
+    expect(heading("Off").textContent).toBe("Off1");
   });
 });
 
@@ -229,19 +231,19 @@ describe("what was set on the list", () => {
     shell.environmentId = null;
     const user = userEvent.setup();
     await findListRow("gamma");
-    await user.click(columnHead("Name"));
+    await sortBy(user, "Name");
     await groupBy(user, "Who gets it");
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
     await user.click(box(filter, "Release 2.1"));
     await user.keyboard("{Escape}");
     await user.click(heading("Release 2.1"));
     await showsRows();
 
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await user.click(screen.getByRole("tab", { name: "Shared" }));
 
-    expect(sortOf("Name")).toBe("ascending");
-    expect(funnel("Who gets it").textContent).toBe("1");
+    expect([sortedBy(), sortOf("Skill")]).toEqual(["Name", "ascending"]);
+    expect(chips()).toEqual(["Release 2.1"]);
     expect(headingIsOpen("Release 2.1")).toBe(false);
 
     act(() => {
@@ -249,8 +251,49 @@ describe("what was set on the list", () => {
     });
 
     await findListRow("personal-one");
-    expect(sortOf("Last changed")).toBe("descending");
-    expect(funnel("Who gets it").textContent).toBe("");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect([sortedBy(), sortOf("Skill")]).toEqual(["Last changed", "none"]);
+    expect(chips()).toEqual([]);
+  });
+});
+
+describe("the keyboard after a save in an opened skill", () => {
+  it("is on the skill's row when its window closes, also where the save moved it under another heading", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skill("gamma", [WHOLE_ENVIRONMENT], 5),
+      { ...skill("alpha", [WHOLE_ENVIRONMENT], 10), mode: "supervised" },
+    ];
+    const answer = shell.onWrite;
+    shell.onWrite = (operation) => {
+      shell.skills = shell.skills.map((each) =>
+        each.skillId === operation.skillId
+          ? { ...each, mode: "supervised" }
+          : each,
+      );
+      return answer(operation);
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("gamma");
+    await groupBy(user, "Mode");
+    await user.click(screen.getByRole("button", { name: "gamma" }));
+    const dialog = await screen.findByRole("dialog", { name: "gamma" });
+
+    await chooseMode(user, dialog, "Mode", "Supervised");
+    // Behind the window, gamma's row is now under alpha's heading.
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^Supervised/, hidden: true })
+          .textContent,
+      ).toBe("Supervised2");
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "gamma" }),
+      ),
+    );
   });
 });

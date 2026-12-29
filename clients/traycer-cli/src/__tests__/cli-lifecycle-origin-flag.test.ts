@@ -207,6 +207,34 @@ describe("--lifecycle-origin on the eight start-capable commands", () => {
     vi.restoreAllMocks();
   });
 
+  it("forwards one-shot fallback consent only with its own flag", async () => {
+    const spy = vi
+      .spyOn(serviceInstallModule, "buildServiceInstallCommand")
+      .mockImplementation(stubCommand);
+    const path = ["host", "service", "install"];
+    const args = [
+      "--lifecycle-origin",
+      "desktop",
+      "--takeover",
+      "--only-if-host-down",
+    ];
+    await parseCommand(path, args);
+    await parseCommand(path, [
+      ...args,
+      "--enable-disabled-fallback",
+      "--expect-install-generation",
+      "id:repair-generation",
+    ]);
+    expect(spy.mock.calls.map(([call]) => call.enableDisabledFallback)).toEqual(
+      [false, true],
+    );
+    expect(spy.mock.calls[1]?.[0]).toMatchObject({
+      takeover: true,
+      expectedHost: "down",
+      expectedInstallGeneration: "id:repair-generation",
+    });
+  });
+
   for (const flagCase of ORIGIN_FLAG_CASES) {
     const name = flagCase.path.join(" ");
 

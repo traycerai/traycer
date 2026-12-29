@@ -13,7 +13,11 @@ import {
   revealCommentThreadAnchor,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
-import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
+import { isEditableRole } from "@/lib/epic-permissions";
+import {
+  useEpicCommentRoomAvailability,
+  useEpicPermissionRole,
+} from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useArtifactAnchorPositions } from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -59,6 +63,7 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   const setFlashThread = useCommentThreadsStore((s) => s.setFlashThread);
   const anchorPositions = useArtifactAnchorPositions(epicId, activeArtifactId);
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const canModerate = isEditableRole(useEpicPermissionRole());
 
   if (artifact === null || !artifact.commentable) return null;
   const artifactKind = artifact.kind;
@@ -82,7 +87,7 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
         commentRoomAvailability={commentRoomAvailability}
         anchorPositions={anchorPositions}
         currentUserId={currentUserId}
-        canModerate={false}
+        canModerate={canModerate}
         onActivateThread={(threadId) => {
           setFlashThread(epicId, threadId);
           if (artifactKind === "canvas" || artifactKind === "file")

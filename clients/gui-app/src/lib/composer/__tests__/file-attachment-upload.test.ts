@@ -45,7 +45,11 @@ import {
   fakeDraftImagesMain,
   installDesktopDraftImages,
 } from "@/lib/composer/__tests__/fake-draft-images-main";
-import { type ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
+import {
+  type ComposerFileAttachmentAttrs,
+  promptWithFileContent,
+  pendingFileAttachmentIds,
+} from "@/lib/composer/file-attachments";
 import {
   ensureMeasuredImageSizes,
   getImageBytes,
@@ -201,6 +205,51 @@ describe("showRemoteAttachRefusedToast", () => {
 });
 
 describe("attachFileAttachment", () => {
+  it("keeps the original upload running when its pending copy is removed from the clone", async () => {
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const prior = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    const { carryComposerDraft } =
+      await import("@/lib/drafts/carry-composer-draft");
+    const { useComposerDraftStore, readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    onTestFinished(() => {
+      useComposerDraftStore.setState({ drafts: {} });
+      useAuthStore.setState(prior);
+    });
+    const source = { epicId: "epic", chatId: "source" };
+    const clone = { ...source, chatId: "clone" };
+    const { put, started, release } = heldPut();
+    const file = new File(["data"], "report.pdf", { type: "application/pdf" });
+    const { attrs, settle } = await attach({
+      file,
+      hostId: freshHostId("host"),
+      put,
+    });
+    await started;
+    try {
+      const content = promptWithFileContent("read this", attrs);
+      useComposerDraftStore.getState().replaceDraft(source, content, null);
+      carryComposerDraft(source, clone);
+      const copy = readComposerDraftSnapshot(clone).content;
+      const [id] = pendingFileAttachmentIds(copy);
+      expect(id).toBeTruthy();
+      cancelFileAttachmentUpload(id);
+      expect(put.mock.calls[0][0].signal.aborted).toBe(false);
+      expect(id).not.toBe(attrs.id);
+      expect(copy).toEqual(
+        promptWithFileContent("read this", { ...attrs, id }),
+      );
+      expect(readComposerDraftSnapshot(source).content).toEqual(content);
+    } finally {
+      release();
+    }
+    await settled(attrs.id);
+    expect(settle).toHaveBeenCalledWith(attrs.id, { kind: "stored" });
+  });
+
   it("inserts a pending node and puts the bytes as a file on the composer's host", async () => {
     const put = okPut();
     const hostId = freshHostId("host");

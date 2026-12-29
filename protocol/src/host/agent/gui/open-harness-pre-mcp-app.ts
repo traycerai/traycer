@@ -9,7 +9,7 @@ import {
   compactionBlockSchemaPreNotApplied,
   errorBlockSchema,
   fileChangeBlockSchemaPreRequest,
-  interviewBlockSchema,
+  interviewBlockSchemaPreOutsideConversations,
   reasoningBlockSchema,
   subAgentBlockSchema,
   todoBlockSchema,
@@ -39,7 +39,7 @@ const openContentBlockSchemaPreMcpApp = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );

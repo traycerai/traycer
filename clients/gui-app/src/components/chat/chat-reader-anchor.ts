@@ -1,3 +1,9 @@
+import {
+  type ClosedLayout,
+  type ReadingRow,
+  closedReadingRows,
+  sameReadingRows,
+} from "./closed-reading-rows";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
   assistantRowTurnKey,
@@ -12,6 +18,10 @@ import {
   tailBlockHead,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  foldHoldsRowId,
+  type ClosedOldHistoryFold,
+} from "@/lib/chat/old-history-cut";
 import { contentFingerprint } from "@/lib/text-hash";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
@@ -20,10 +30,19 @@ import {
   type SavedChatReaderAnchorReading,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import {
+  activityPartKey,
+  activitySourceId,
+  activityLineForRow,
+} from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
-import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
+import {
+  skeletonOrdinalByRowId,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
 /** How far the reading may stand from where the reader's anchor saw it. */
@@ -59,20 +78,61 @@ function turnMessageWithBlock(
   );
 }
 
-function remapReadingRow(
-  messages: ReadonlyArray<ChatMessageModel>,
-  rowId: string,
-  blockId: string | null,
+function readingCandidates(
+  reading: ChatTimelineReaderAnchorCapture["reading"],
+  messages: readonly ChatMessageModel[],
   splitLongTurns: boolean,
-): string {
-  const steerOwner =
-    blockId === null ? null : turnMessageWithBlock(messages, rowId, blockId);
-  return chatTimelineRowKeyForBlock(
+  switching: boolean,
+) {
+  if (reading === null) return null;
+  const { rowId, segmentId } = reading.row;
+  const savedKey = segmentId === null ? rowId : rowId + "#" + segmentId;
+  const blockId = reading.blockId ?? segmentId;
+  const owner =
+    blockId === null ? rowId : turnMessageWithBlock(messages, rowId, blockId);
+  // Navigation can target the beginning of a turn. That fallback says
+  // nothing about whether a paragraph survived a change of view.
+  if (switching && owner === null) return { savedKey, choices: [] };
+  const mappedKey = chatTimelineRowKeyForBlock(
     messages,
-    steerOwner ?? rowId,
+    owner ?? rowId,
     blockId,
     splitLongTurns,
   );
+  if (switching) return { savedKey, choices: [mappedKey] };
+  // A named part still describes the captured point when no painted block
+  // supplied a better identity. A guessed segment can map to its unsplit owner.
+  const choices =
+    reading.blockId === null ? [savedKey, mappedKey] : [mappedKey, savedKey];
+  return { savedKey, choices };
+}
+
+// During an automatic change keep the actual paragraph, even when clipped.
+// When work disappears, a reply in its own turn wins, then the next row
+// below the reading line. A deliberate switch uses placeInOtherView instead.
+function adjacentReadingKey(
+  view: NonNullable<ChatTimelineReaderAnchorCapture["view"]>,
+  source: string,
+  current: ReadonlyMap<string, number>,
+): string | undefined {
+  const at = view.index.get(source);
+  if (at === undefined) return undefined;
+  let above: string | undefined;
+  for (const [key, index] of view.index) {
+    if (!current.has(key)) continue;
+    if (index > at) return key;
+    above = key;
+  }
+  return above;
+}
+
+/** Only the closed fold that actually took the reading can own a miss. */
+export function foldTookReading(
+  capture: ChatTimelineReaderAnchorCapture | null,
+  fold: ClosedOldHistoryFold | null,
+): boolean {
+  const at = capture?.reading?.row ?? capture?.rows.at(0);
+  return !!at && fold !== null && foldHoldsRowId(fold, at.rowId);
 }
 
 export function placeChatReaderAnchor(
@@ -80,42 +140,53 @@ export function placeChatReaderAnchor(
   {
     rows,
     listIndex,
+    activityTargets,
+    folded = false,
+    focused,
   }: {
+    readonly folded?: boolean;
+    readonly focused?: boolean;
+    readonly activityTargets?: FoldedOutsideRows["targets"];
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
   },
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
-  const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
+  const switching =
+    capture.view !== undefined &&
+    focused !== undefined &&
+    capture.view.focused !== focused;
+  const activityChoices = (
+    row: ChatTimelineReaderAnchorCapture["rows"][number],
+  ): string[] => {
+    const target = activityTargets?.get(row.activity?.key ?? row.rowId);
+    if (!target) return [];
+    return row.activity?.suffix
+      ? [target.line + row.activity.suffix, target.line]
+      : [target.line];
+  };
+  const candidates = capture.rows.map((row) => {
+    const { rowId, segmentId, screenTop } = row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    return { savedKey, choices: [savedKey, rowId, firstSlice], screenTop };
+    return {
+      savedKey,
+      choices: switching
+        ? [savedKey, ...activityChoices(row)]
+        : [savedKey, rowId, firstSlice, ...activityChoices(row)],
+      screenTop,
+    };
   });
   const reading = capture.reading;
-  let preferred: { savedKey: string; choices: string[] } | null = null;
-  if (reading !== null) {
-    const { rowId, segmentId } = reading.row;
-    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
-    const mappedKey = remapReadingRow(
-      messages,
-      rowId,
-      reading.blockId ?? segmentId,
-      splitLongTurns,
-    );
-    // A named part still describes the captured point when no painted block
-    // supplied a better identity. A segment guessed from its key may also
-    // map through the unsplit owner, which would move the reader up a part.
-    preferred = {
-      savedKey,
-      choices:
-        reading.blockId === null
-          ? [savedKey, mappedKey]
-          : [mappedKey, savedKey],
-    };
-  }
+  const preferred = readingCandidates(
+    reading,
+    messages,
+    splitLongTurns,
+    switching,
+  );
 
   // A preferred key outside the height-capped slice can still trigger a
   // re-seat. On a miss, check all the capture's alternatives in one pass,
@@ -139,18 +210,24 @@ export function placeChatReaderAnchor(
 
   const placements = new Map<string, ReaderAnchorPlacement>();
   if (reading !== null && preferred !== null) {
+    preferred.choices.push(...activityChoices(reading.row));
     const key = preferred.choices.find(hasKey);
     if (key !== undefined) {
       placements.set(key, {
         key,
         captureKey: preferred.savedKey,
-        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
+        offsetInRow:
+          key === preferred.savedKey || reading.row.activity !== undefined
+            ? reading.offsetInRow
+            : 0,
         screenOffset: reading.screenOffset,
         reading,
       });
     }
   }
   for (const { savedKey, choices, screenTop } of candidates) {
+    // The same row key can now name a different first block.
+    if (switching && preferred?.savedKey === savedKey) continue;
     const key = choices.find(hasKey);
     if (key !== undefined && !placements.has(key)) {
       placements.set(key, {
@@ -162,7 +239,80 @@ export function placeChatReaderAnchor(
       });
     }
   }
-  return Array.from(placements.values());
+  return placementsForView(
+    capture,
+    { focused, listIndex, rows, folded },
+    Array.from(placements.values()),
+  );
+}
+
+// Compare the old positions, not the ordinals after work was folded.
+// On a tie, prefer the continuation below the reading line.
+function nearestReply(
+  rows: readonly TranscriptListRow[],
+  before: ReadonlyMap<string, number>,
+  saved: string,
+  turn: string,
+): string | undefined {
+  const at = before.get(saved);
+  let best: string | undefined;
+  let distance = Infinity;
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || assistantRowTurnKey(row.model.id) !== turn)
+      continue;
+    best ??= row.key;
+    // Part zero loses its suffix. Its first surviving segment can have
+    // occupied a much later part in the original turn.
+    const first =
+      row.key === row.model.id ? row.model.segments.at(0) : undefined;
+    const position =
+      (first && before.get(row.model.id + "#" + first.id)) ??
+      before.get(row.key) ??
+      before.get(row.model.id);
+    if (position === undefined || at === undefined) continue;
+    const gap = Math.abs(position - at);
+    if (gap < distance || (gap === distance && position > at)) {
+      best = row.key;
+      distance = gap;
+    }
+  }
+  return best;
+}
+
+function placementsForView(
+  capture: ChatTimelineReaderAnchorCapture,
+  view: {
+    folded: boolean;
+    focused: boolean | undefined;
+    rows: readonly TranscriptListRow[];
+    listIndex: ReadonlyMap<string, number>;
+  },
+  placements: readonly ReaderAnchorPlacement[],
+): readonly ReaderAnchorPlacement[] {
+  const origin = capture.view;
+  if (!origin || view.focused === undefined || origin.focused === view.focused)
+    return placements;
+  const at = capture.reading?.row ?? capture.rows.at(0);
+  if (!at) return placements;
+  const saved =
+    at.segmentId === null ? at.rowId : at.rowId + "#" + at.segmentId;
+  const same = placements.find((candidate) => candidate.captureKey === saved);
+  if (same) return [same, ...placements.filter((other) => other !== same)];
+  // A closed fold owns the missing rows. Keep a surviving visible row,
+  // or let the fold arrival place the reader before inventing a neighbour.
+  if (view.folded) return placements;
+  // The visible reply can be a different slice of this turn even when
+  // none of the blocks from the work under the reader survived.
+  const turn = assistantRowTurnKey(at.rowId);
+  const reply =
+    turn === null
+      ? undefined
+      : nearestReply(view.rows, origin.index, saved, turn);
+  const key = reply ?? adjacentReadingKey(origin, saved, view.listIndex);
+  if (key === undefined) return placements;
+  return [
+    { key, captureKey: saved, offsetInRow: 0, screenOffset: 0, reading: null },
+  ];
 }
 
 export function sameReaderAnchorPlacements(
@@ -237,6 +387,172 @@ function savedReadingCandidates(
     (node) =>
       node.tagName === reading.tagName &&
       contentFingerprint(tailBlockHead(node)) === reading.headFingerprint,
+  );
+}
+
+// Key this proof by the exact final save, after the canvas has swept the
+// closed tile. A disk read, another view or a later save gets no shortcut.
+// Keep measurements only, never a session, list, or transcript body.
+interface ReadingBox {
+  readonly width: number;
+  readonly height: number;
+  readonly rowWidth: number;
+  readonly rowHeight: number;
+}
+
+interface ClosedPlace extends ReadingBox {
+  readonly rows: readonly ReadingRow[] | null;
+  readonly rule: number | undefined;
+  readonly skeleton: WeakRef<object>;
+  readonly stream: WeakRef<object>;
+  readonly epoch: number;
+  readonly index: number;
+  readonly records: number;
+  readonly count: number;
+  readonly inset: number;
+}
+
+const closedPlaces = new WeakMap<SavedChatTabScrollState, ClosedPlace>();
+
+function measuredReading(
+  saved: SavedChatTabScrollState,
+  list: LegendListRef | null,
+  positionFromList: boolean,
+): ReadingBox | null {
+  // Only this row and its paragraph define the restored reading position.
+  // Rows below it may correctly move down under a new unread marker.
+  const key = saved.anchorMessageId;
+  if (
+    !list ||
+    !key ||
+    saved.mode !== "free-scrolling" ||
+    list.getState().scrollAdjustPending !== 0
+  )
+    return null;
+  const row = renderedRow(list, key);
+  const viewport = list.getScrollableNode().getBoundingClientRect();
+  if (!row || !viewport.height || !viewport.width) return null;
+  const box = row.getBoundingClientRect();
+  if (
+    box.bottom <= viewport.top ||
+    box.top >= viewport.bottom ||
+    (!positionFromList &&
+      Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX)
+  )
+    return null;
+  const reading = saved.readerAnchorReading;
+  if (reading) {
+    const paragraph = savedReadingCandidates(row, reading).at(
+      reading.occurrence,
+    );
+    if (
+      !paragraph ||
+      Math.abs(
+        paragraph.getBoundingClientRect().top - box.top - reading.offsetInRow,
+      ) > SAVED_READING_HELD_PX
+    )
+      return null;
+  }
+  return {
+    width: viewport.width,
+    height: viewport.height,
+    rowWidth: box.width,
+    rowHeight: box.height,
+  };
+}
+
+// Never reveal on a DOM match alone. The pending restore can still move
+// the row if the list's absolute target disagrees with the scroller.
+function heldAtTarget(
+  rows: readonly ReadingRow[],
+  saved: SavedChatTabScrollState,
+  list: LegendListRef,
+) {
+  const key = saved.anchorMessageId;
+  const row = rows.find((item) => item.key === key);
+  if (!row || !key) return false;
+  const target = readingViewOffset(
+    list,
+    key,
+    saved.offset,
+    saved.readerAnchorReading ?? null,
+  );
+  return Math.abs(row.top - target) <= SAVED_READING_HELD_PX;
+}
+
+export function rememberClosedReading(
+  saved: SavedChatTabScrollState,
+  window: TranscriptWindow | null,
+  list: LegendListRef | null,
+  layout: ClosedLayout,
+): void {
+  if (!window?.screenStream || window.invalidated || !window.skeletonComplete)
+    return;
+  if (!list || !saved.anchorMessageId || saved.mode !== "free-scrolling")
+    return;
+  const rows = closedReadingRows(window, list, layout, false);
+  if (rows && !heldAtTarget(rows, saved, list)) return;
+  const box = measuredReading(saved, list, rows !== null);
+  if (!box) return;
+  closedPlaces.set(saved, {
+    ...box,
+    rows,
+    rule: window.focused?.ruleVersion,
+    skeleton: new WeakRef(window.skeleton),
+    inset: layout.inset,
+    stream: new WeakRef(window.screenStream),
+    epoch: window.epoch,
+    index: window.indexRevision,
+    records: window.records.revision,
+    count: window.rowCount,
+  });
+}
+
+export function showsClosedReading(
+  saved: SavedChatTabScrollState | null,
+  window: TranscriptWindow | null,
+  list: LegendListRef | null,
+  layout: ClosedLayout,
+): boolean {
+  if (
+    !saved ||
+    !window?.screenStream ||
+    window.invalidated ||
+    !window.skeletonComplete
+  )
+    return false;
+  const before = closedPlaces.get(saved);
+  if (!before || !sameWindow(before, window) || before.inset !== layout.inset)
+    return false;
+  const box = measuredReading(saved, list, false);
+  if (!box || !sameReadingBox(box, before) || !list) return false;
+  if (!before.rows) return true;
+  const rows = closedReadingRows(window, list, layout, true);
+  return (
+    rows !== null &&
+    heldAtTarget(rows, saved, list) &&
+    sameReadingRows(before.rows, rows)
+  );
+}
+
+function sameWindow(before: ClosedPlace, window: TranscriptWindow) {
+  return (
+    before.stream.deref() === window.screenStream &&
+    before.epoch === window.epoch &&
+    before.index === window.indexRevision &&
+    before.skeleton.deref() === window.skeleton &&
+    before.count === window.rowCount &&
+    before.rule === window.focused?.ruleVersion &&
+    (before.rows !== null || before.records === window.records.revision)
+  );
+}
+
+function sameReadingBox(box: ReadingBox, before: ReadingBox): boolean {
+  return (
+    box.width === before.width &&
+    box.height === before.height &&
+    box.rowWidth === before.rowWidth &&
+    box.rowHeight === before.rowHeight
   );
 }
 
@@ -359,6 +675,59 @@ function captureChatReaderFallbacks(
     .sort((left, right) => Math.abs(left.offset) - Math.abs(right.offset));
 }
 
+function activityAnchorFor(row: TranscriptListRow | null) {
+  if (row?.kind !== "hydrated") return undefined;
+  const activity = row.activity;
+  if (!activity || activity.content.kind === "thread") return undefined;
+  const source = activity.line.conversations[0].parts[0];
+  return {
+    rowId: activitySourceId(source.row),
+    part: activityPartKey(source),
+    cards: activity.content.kind === "preview",
+  };
+}
+
+/** A handoff may name a real event that this view draws inside a closed line.
+ * Keep the event itself when its conversation is already open. */
+function handedActivityLine(
+  saved: SavedChatTabScrollState,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): string | undefined {
+  const key = saved.anchorMessageId;
+  if (saved.standIns === undefined || !key || keys.includes(key))
+    return undefined;
+  const owner = saved.anchorRowKey ?? key;
+  const part = key.startsWith(owner + "#")
+    ? key.slice(owner.length + 1)
+    : undefined;
+  return activityLineForRow(targets, owner, part);
+}
+
+export function placeInActivityLine(
+  saved: SavedChatTabScrollState | null,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): SavedChatTabScrollState | null {
+  if (saved?.mode !== "free-scrolling" || !targets.size) return null;
+  const anchor = saved.activityAnchor;
+  const line = anchor
+    ? activityLineForRow(targets, anchor.rowId, anchor.part)
+    : handedActivityLine(saved, targets, keys);
+  if (!line) return null;
+  const cards = line + ":cards";
+  const key = anchor?.cards && keys.includes(cards) ? cards : line;
+  const index = keys.indexOf(key);
+  if (index < 0) return null;
+  return {
+    ...saved,
+    anchorMessageId: key,
+    anchorIndex: index,
+    anchorRowKey: undefined,
+    readerAnchorReading: anchor ? saved.readerAnchorReading : undefined,
+  };
+}
+
 export function savedReaderAnchorFields(input: {
   readonly mode: ChatTabScrollMode;
   readonly row: TranscriptListRow | null;
@@ -368,7 +737,10 @@ export function savedReaderAnchorFields(input: {
   readonly key: string | null;
 }): Pick<
   SavedChatTabScrollState,
-  "anchorRowKey" | "readerAnchorFallbacks" | "readerAnchorReading"
+  | "anchorRowKey"
+  | "activityAnchor"
+  | "readerAnchorFallbacks"
+  | "readerAnchorReading"
 > {
   const { mode, row, list, node, capture, key } = input;
   const owner =
@@ -376,6 +748,7 @@ export function savedReaderAnchorFields(input: {
       ? { anchorRowKey: row.model.id }
       : {};
   if (mode !== "free-scrolling") return owner;
+  const activityAnchor = activityAnchorFor(row);
   const readerAnchorFallbacks = captureChatReaderFallbacks(
     list,
     node,
@@ -390,6 +763,7 @@ export function savedReaderAnchorFields(input: {
   );
   return {
     ...owner,
+    ...(activityAnchor && { activityAnchor }),
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };
@@ -458,8 +832,9 @@ function isAcrossUnheldRows(
  */
 function rowsStandingInAt(
   index: ChatViewRows["index"],
-  at: number,
-): readonly string[] {
+  at: number | undefined,
+): readonly string[] | null {
+  if (at === undefined) return null;
   const nearest = [
     ...index.slice(0, at).reverse(),
     ...index.slice(at + 1),
@@ -488,6 +863,24 @@ function placeInOwnRow(
   };
 }
 
+/** A header and its cards exist only in Focused. Hand Detailed their
+ * source even if its body or its position in the index is still loading. */
+function activitySourcePlace(
+  place: SavedChatTabScrollState,
+  { rowId, part }: NonNullable<SavedChatTabScrollState["activityAnchor"]>,
+  index: ChatViewRows["index"],
+): SavedChatTabScrollState {
+  const ordinal = skeletonOrdinalByRowId(index).get(rowId);
+  return {
+    mode: place.mode,
+    anchorMessageId: part === rowId ? rowId : `${rowId}#${part}`,
+    anchorRowKey: rowId,
+    anchorIndex: ordinal ?? null,
+    offset: place.offset,
+    standIns: rowsStandingInAt(index, ordinal) ?? [],
+  };
+}
+
 /**
  * A place in the view that draws `shown` of its `rows`, for the view that draws
  * `others`: at the block being read or the nearest there. `null` if it names no
@@ -507,12 +900,14 @@ export function placeInOtherView(
   const { anchorMessageId, readerAnchorReading: reading } = place;
   if (anchorMessageId === null)
     return place.mode === "following-end" ? place : null;
+  if (place.activityAnchor)
+    return activitySourcePlace(place, place.activityAnchor, rows.index);
   const owner = place.anchorRowKey ?? anchorMessageId;
   const at = shown.findIndex(({ id }) => id === owner);
   const message = nearestIn(others, shown, at);
   const ordinalOf = skeletonOrdinalByRowId(rows.index);
   const row = ordinalOf.get(owner);
-  const standIns = row === undefined ? null : rowsStandingInAt(rows.index, row);
+  const standIns = rowsStandingInAt(rows.index, row);
   // A message that is not loaded has one name in both views.
   if (
     at === -1 ||
@@ -678,9 +1073,9 @@ export function savedCourierBodyInsetFor(
   saved: SavedCourierAnchorBodyInset | null,
   key: string | null,
   outerOffset: number,
-  wasCollapsedHide: boolean,
+  restoresBody: boolean,
 ): number | null {
-  return wasCollapsedHide &&
+  return restoresBody &&
     saved !== null &&
     key !== null &&
     saved.key === key &&

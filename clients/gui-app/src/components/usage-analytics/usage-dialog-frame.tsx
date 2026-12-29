@@ -7,22 +7,6 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
-/**
- * Phone tier (viewport < 28rem): the centered dialog becomes a bottom
- * sheet. Viewport-keyed (`max-[28rem]:`) deliberately, unlike the content
- * folds inside the body, which key on the dialog's own container width -
- * whether the frame is a sheet is a property of the screen, not of the
- * dialog's width. Tailwind emits variant rules after base utilities, so
- * these override the primitive's centered positioning without
- * `!important`. Heights stay dialog-owned: the epic dialog adds
- * `max-[28rem]:h-[94dvh]`; the chat dialog keeps its shorter fixed height.
- * A dialog using these also carries `data-phone-sheet`, which the installed
- * app's dialog width cap leaves full width at this tier
- * (`clients/mobile/src/web/index.native.css`).
- */
-export const USAGE_DIALOG_SHEET_CLASSES =
-  "max-[28rem]:top-auto max-[28rem]:bottom-0 max-[28rem]:left-0 max-[28rem]:translate-x-0 max-[28rem]:translate-y-0 max-[28rem]:w-safe-dvw max-[28rem]:max-w-none max-[28rem]:rounded-b-none";
-
 export interface UsageDialogFrameProps {
   readonly title: ReactNode;
   readonly description: ReactNode;

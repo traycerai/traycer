@@ -17,10 +17,14 @@ const WORKING_AGENT: StripAgent = {
 afterEach(cleanup);
 
 describe("StripAgentRow's marks", () => {
-  function renderRow(agent: StripAgent): HTMLElement {
+  function renderRow(
+    agent: StripAgent,
+    pausedService: string | null,
+  ): HTMLElement {
     render(
       <StripAgentRow
         agent={agent}
+        pausedService={pausedService}
         onScreen={false}
         onClick={undefined}
         onHoverChange={undefined}
@@ -30,7 +34,7 @@ describe("StripAgentRow's marks", () => {
   }
 
   it("says Working beside the typing dots for an agent in a turn", () => {
-    const row = renderRow(WORKING_AGENT);
+    const row = renderRow(WORKING_AGENT, null);
 
     expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
       "Working",
@@ -40,32 +44,45 @@ describe("StripAgentRow's marks", () => {
     expect(row.getAttribute("aria-label")).toBe("Runs, working");
   });
 
+  it("names a paused service in the task strip as in the Bots panel", () => {
+    const row = renderRow(WORKING_AGENT, "Slack");
+    expect(within(row).getByTestId("bot-paused-label").textContent).toContain(
+      "Slack paused",
+    );
+    expect(row.getAttribute("aria-label")).toBe("Runs, working, Slack paused");
+  });
+
   it("draws the Needs you label for a waiting agent, without the word Reply", () => {
-    const row = renderRow({
-      ...WORKING_AGENT,
-      status: "waiting",
-      marks: { activity: "idle", needsYou: "reply", failed: false },
-    });
+    const row = renderRow(
+      {
+        ...WORKING_AGENT,
+        status: "waiting",
+        marks: { activity: "idle", needsYou: "reply", failed: false },
+      },
+      null,
+    );
 
     expect(
       within(row).getByTestId("bot-needs-you-label").textContent,
     ).toContain("Needs you");
     expect(within(row).queryByText("Reply")).toBeNull();
     expect(row.querySelector(".working-dots")).toBeNull();
-    expect(row.getAttribute("aria-label")).toBe(
-      "Runs, idle, needs you: a question",
-    );
+    expect(within(row).queryByTestId("bot-activity-word")).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Runs, needs you: a question");
   });
 
   it("draws the Failed mark for a failed agent", () => {
-    const row = renderRow({
-      ...WORKING_AGENT,
-      status: "failed",
-      marks: { activity: "idle", needsYou: null, failed: true },
-    });
+    const row = renderRow(
+      {
+        ...WORKING_AGENT,
+        status: "failed",
+        marks: { activity: "idle", needsYou: null, failed: true },
+      },
+      null,
+    );
 
     expect(within(row).getByTestId("bot-failed-ping")).toBeTruthy();
-    expect(row.getAttribute("aria-label")).toBe("Runs, idle, failed");
+    expect(row.getAttribute("aria-label")).toBe("Runs, failed");
   });
 
   it("bolds and names an unread agent, then clears only those cues when read", () => {

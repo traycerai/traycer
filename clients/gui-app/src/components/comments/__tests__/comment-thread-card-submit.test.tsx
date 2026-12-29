@@ -669,7 +669,7 @@ describe("<CommentThreadCard /> edit submit", () => {
     await saveEdit(" with more");
     await waitFor(() => expect(edits).toHaveLength(1));
 
-    editAt(0).answer.reject(new Error("network error"));
+    editAt(0).answer.reject(writeNotStartedWireAnswer("epic.editComment"));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       SAVE_COMMENT_FAILED,
@@ -683,17 +683,18 @@ describe("<CommentThreadCard /> edit submit", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps an edit the pool could not confirm on screen as failed", async () => {
+  it("returns an edit the pool could not confirm to its composer", async () => {
     hostClient = poolHostClient;
     unknownMethod = "epic.editComment";
     await renderExpandedCard(thread, false);
 
     await saveEdit(" (pool edit)");
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      SAVE_COMMENT_FAILED,
-    );
-    expect(screen.getByText(/\(pool edit\)/)).toBeDefined();
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+    expect(composerEditorAt(0).getText()).toBe("original comment (pool edit)");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("original comment")).toBeDefined();
     expect(
       messenger.calls.find((call) => call.method === "epic.editComment")
         ?.authority.endpoint.hostId,
@@ -967,7 +968,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   // edit show in both rather than only in whichever one the person is
   // looking at. The host is real, same as the suites above - only the
   // outcome of the one in-flight request is what the test decides.
-  function pairElement() {
+  function pairElement(showFirst: boolean) {
     const drafts = canvasCommentDraftStore(hostClient, "shared-pair");
     const card = (
       <ShownThreadCard
@@ -989,7 +990,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={epicHandle}>
           <CanvasCommentDraftContext value={drafts}>
-            {card}
+            {showFirst ? card : null}
             {card}
           </CanvasCommentDraftContext>
         </EpicSessionContext.Provider>
@@ -998,7 +999,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   }
 
   it("mirrors a typed reply into the other instance and clears both at the press", async () => {
-    render(pairElement());
+    render(pairElement(true));
     await screen.findAllByRole("button", { name: /^Reply/ });
 
     typeIntoEditor(composerEditorAt(0), "shared reply text");
@@ -1015,7 +1016,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   });
 
   it("focuses the edit box of the card whose menu chose Edit, and the menu button again on Escape", async () => {
-    render(pairElement());
+    render(pairElement(true));
     await screen.findAllByRole("button", { name: /^Reply/ });
 
     await chooseEdit(1);
@@ -1037,8 +1038,36 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     );
   });
 
+  it("keeps typing after a returned edit across the two canvas cards", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.editComment";
+    const { rerender } = render(pairElement(true));
+    await screen.findAllByRole("button", { name: /^Reply/ });
+
+    await chooseEdit(0);
+    typeIntoEditor(composerEditorAt(0), " (before failed Save)");
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0]);
+    await waitFor(() => {
+      expect(composerEditors()).toHaveLength(4);
+      expect(composerEditorAt(2).getText()).toContain("(before failed Save)");
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(2);
+    });
+
+    typeIntoEditor(composerEditorAt(0), " (after returned Save)");
+    const typed = composerEditorAt(0).getText();
+    expect(typed).toContain("(after returned Save)");
+    await waitFor(() =>
+      expect(composerEditorAt(2).getText()).toContain("(after returned Save)"),
+    );
+
+    rerender(pairElement(false));
+
+    expect(composerEditors()).toHaveLength(2);
+    expect(composerEditorAt(0).getText()).toBe(typed);
+  });
+
   it("mirrors an in-progress edit's text into the other instance", async () => {
-    render(pairElement());
+    render(pairElement(true));
     const user = userEvent.setup();
 
     await user.click(
@@ -1055,7 +1084,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   });
 
   it("keeps what was typed when Edit is chosen again for the comment already being edited", async () => {
-    render(pairElement());
+    render(pairElement(true));
     const user = userEvent.setup();
 
     await user.click(

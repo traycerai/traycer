@@ -67,7 +67,7 @@ it("asks main nothing while a chat draft is typed, and asks when it writes", asy
   ]);
 });
 
-it("keeps an edit under an id another window's send retired away from the host", async () => {
+it("saves a stale edit only under the successor after another window sends", async () => {
   const projections = { hold: () => {}, release: () => {} };
   const { main, ledger, renderer: seed } = await start();
   const held = holdComposerProjections(main, "stale");
@@ -115,13 +115,15 @@ it("keeps an edit under an id another window's send retired away from the host",
     .getState()
     .replaceDraft(address, editedContent, null);
   stale.composer.recordComposerAuthoredEdit(address);
-  expect(stale.composer.readComposerDraftSnapshot(address).draftId).toBe(
-    draftId,
-  );
+  const successorId = stale.composer.readComposerDraftSnapshot(address).draftId;
+  expect(successorId).not.toBeNull();
+  expect(successorId).not.toBe(draftId);
   await vi.advanceTimersByTimeAsync(0);
-
   expect(checks()).toContainEqual(
-    expect.objectContaining({ kind: "check-draft", draftId }),
+    expect.objectContaining({ kind: "check-draft", draftId: successorId }),
   );
-  expect(host.upserts.map((write) => write.draftId)).toEqual([draftId]);
+  expect(host.upserts).toMatchObject([
+    { draftId },
+    { draftId: successorId, portable: { content: editedContent } },
+  ]);
 });

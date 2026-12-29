@@ -93,7 +93,7 @@ function BatchTargetRowIcon(props: {
   if (props.host.kind === "sandbox") {
     return <Server className="size-4 shrink-0 text-muted-foreground" />;
   }
-  if (props.host.isThisMac) {
+  if (props.host.localLabel !== null) {
     return <Laptop className="size-4 shrink-0 text-muted-foreground" />;
   }
   return <Monitor className="size-4 shrink-0 text-muted-foreground" />;
@@ -208,9 +208,9 @@ function HostsBatchUpdateDialogInner(props: BatchUpdateDialogProps): ReactNode {
                   {formatTargetVersionLine(host, sharedVersion === null)}
                 </span>
               </div>
-              {host.isThisMac ? (
+              {host.localLabel !== null ? (
                 <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-ui-xs font-semibold text-primary">
-                  This Mac
+                  {host.localLabel}
                 </span>
               ) : null}
             </li>

@@ -257,7 +257,6 @@ describe("<SandboxShapeSheet />", () => {
           context={{
             audience: "private",
             reachHost: null,
-            unmovedComputer: null,
           }}
           onUseShape={() => undefined}
         />,
@@ -267,7 +266,7 @@ describe("<SandboxShapeSheet />", () => {
         document.getElementById(dialog.getAttribute("aria-describedby") ?? "")
           ?.textContent,
       ).toBe(
-        "Created when you send your message. Remembered for your next sandbox.",
+        "Created when you start it or send a message. Remembered for your next sandbox.",
       );
       expect(screen.queryByText(/^Everyone in /)?.textContent ?? null).toBe(
         disclosure,
@@ -278,6 +277,31 @@ describe("<SandboxShapeSheet />", () => {
       expect(dialog.textContent).not.toContain("visible to everyone");
     },
   );
+
+  it("describes both ways to create the sandbox when the team needs credits", () => {
+    state.teamBalancesMc.set("team-1", 0);
+    renderWithQueryClient(
+      <SandboxShapeSheet
+        open
+        onOpenChange={() => undefined}
+        configuration={{ kind: "team", teamId: "team-1", teamName: "Acme" }}
+        defaults={null}
+        initialShape={null}
+        initialName=""
+        context={{ audience: "private", reachHost: null }}
+        onUseShape={() => undefined}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(
+      "Created when you start it or send a message.",
+    );
+    expect(dialog.textContent).toContain("Remembered for your next sandbox.");
+    expect(dialog.textContent).not.toContain(
+      "Created when you send your message.",
+    );
+  });
 
   it("does not describe empty-catalogue guidance as a remembered choice", () => {
     state.catalogueInUse = { providers: [] };

@@ -32,10 +32,6 @@ const OLD_VERSION_11_RAIL: ReadonlyArray<RailEntry> = [
 
 function saveLegacyLayoutChoices(): void {
   localStorage.setItem(
-    persistKey(STORE_KEYS.settings),
-    JSON.stringify({ state: { homeTabEnabled: true }, version: 1 }),
-  );
-  localStorage.setItem(
     persistKey(STORE_KEYS.leftPanel),
     JSON.stringify({
       state: { panelVisibilityOverrideById: { comments: false } },
@@ -88,7 +84,6 @@ it.each(["without edits", "with one edit"])(
       const inherited = layout.getLayoutSnapshot();
       expect(inherited.arrangement.tabStripPlacement).toBe("top");
       expect(inherited.overrides.railComments).toEqual({ shown: "hidden" });
-      expect(layout.isHomeTabEnabled()).toBe(true);
       let arrangement = inherited.arrangement;
       if (scenario === "with one edit")
         arrangement = { ...inherited.arrangement, sidebarSide: "right" };

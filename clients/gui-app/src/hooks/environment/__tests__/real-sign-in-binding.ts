@@ -13,7 +13,7 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 
 /**
  * A host binding over a real `AuthService`, signed in as `user-a`. Another

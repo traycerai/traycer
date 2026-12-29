@@ -1,23 +1,35 @@
+import { decideLandingWrite } from "./landing-write-decision";
+import { supportsLandingDelete } from "./checked-draft-delete";
+import { deleteSentLanding } from "./sent-landing-cleanup";
+import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
-import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { type DraftDeleteSelection } from "./checked-draft-delete";
 import {
   deleteCloudDraft,
   draftPlace,
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
+import {
+  supersededLandingView,
+  landingSaveFor,
+  landingSaveDigest,
+} from "./landing-save-evidence";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { cloudDraftChanges } from "./cloud-draft-changes";
 import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
-import { forkLandingDraftInPlace } from "./landing-draft-fork";
+import {
+  copyConflictingLandingDraft,
+  forkLandingDraftInPlace,
+} from "./landing-draft-fork";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
 } from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
+import { composerDraftTakeSourceForContent } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -28,7 +40,13 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
+import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  closingDraftCopyId,
+  landingDraftContentFingerprint,
+  type SentLanding,
+  type LandingDraftDeleteTarget,
+} from "@traycer-clients/shared/landing-send-operations";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -45,10 +63,12 @@ import {
 } from "@/lib/composer/pending-ingest-image-roots";
 import {
   admitDesktopDraftPublication,
+  claimDesktopComposerSave,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
+  currentDesktopLandingDelivery,
   type DesktopDraftDelivery,
   observeDesktopTakenDraftOnHost,
   resolveDeliveredLandingDraftDelete,
@@ -119,6 +139,7 @@ import {
   applyLandingHostDelete,
   applyLandingHostDocument,
   applyLandingHostDocuments,
+  applyLandingViewConflict,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -139,6 +160,9 @@ import {
   restoreLandingMirrorsAfterAccountChange,
   supersededDraftHoldsLocalWork,
   useLandingDraftStore,
+  installSurvivingLandingDraft,
+  dropKeptLandingCopy,
+  dropUntouchedLandingCopy,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -147,6 +171,7 @@ import {
   applyComposerHostDocumentsForOwner,
   pendingComposerInstall,
   collectComposerDirtyWrites,
+  noteUnansweredComposerSave,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
@@ -158,9 +183,12 @@ import {
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
+  admittedComposerDraftId,
   readComposerDraftSnapshot,
+  reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
+  useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
 import type { TabRef } from "@/stores/tabs/types";
 import {
@@ -226,6 +254,7 @@ import {
   landingDraftMayRestore,
   listedDraftsAllowedToRestore,
   landingDraftPresentation,
+  sentLandingVersion,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
   pendingLandingDraftRetractHostId,
@@ -717,6 +746,8 @@ export function bindComposerDraftHost(
   hostId: string,
 ): void {
   composerHostByDraftKey.set(chatDraftKey(address), hostId);
+  const { draftId } = readComposerDraftSnapshot(address);
+  if (draftId !== null) sessions.get(hostId)?.session.composerOpened(draftId);
 }
 
 /**
@@ -738,6 +769,8 @@ export function unbindComposerDraftHost(
   const key = chatDraftKey(address);
   if (composerHostByDraftKey.get(key) === hostId) {
     composerHostByDraftKey.delete(key);
+    const { draftId } = readComposerDraftSnapshot(address);
+    if (draftId) sessions.get(hostId)?.session.composerClosed(draftId);
   }
 }
 
@@ -849,7 +882,87 @@ function collectHeldDraftIds(): ReadonlySet<string> {
   return ids;
 }
 
+// A keyboard may still be choosing the first character. The store is
+// clean until it commits, but applying a frame now would erase that word.
+function composingDraft(draftId: string): boolean {
+  const address = findComposerDraftAddressByDraftId(draftId);
+  if (!address) return false;
+  return waitForDraftWord(address, () => {
+    const hostId = composerBoundHostId(address);
+    if (hostId && !composerDraftIsDirty(draftId))
+      void sessions.get(hostId)?.session.refresh();
+  });
+}
+
 const sink: DraftMirrorSink = {
+  shareComposerEdits(draftId) {
+    if (!desktopLandingSends()) return false;
+    const address = findComposerDraftAddressByDraftId(draftId);
+    return (
+      address !== null &&
+      readComposerDraftSnapshot(address).draftEditId !== undefined
+    );
+  },
+  async reconcileComposer(
+    draftId,
+    document,
+    hostId,
+    { stillCurrent, settled, deletedRevision },
+  ) {
+    const address = findComposerDraftAddressByDraftId(draftId);
+    if (!address) return "rejected";
+    // Closing the chat is temporary. Rebinding asks the session to retry
+    // this exact candidate, including a tombstone for a sent message.
+    if (composerBoundHostId(address) !== hostId) return;
+    if (
+      document &&
+      (document.kind !== "chat-composer" ||
+        document.ownerHostId !== hostId ||
+        document.origin !== "own" ||
+        document.target.chatId !== address.chatId ||
+        document.target.epicId !== address.epicId ||
+        predatesComposerDelete(document))
+    )
+      return "rejected";
+    const install = () => {
+      if (stillCurrent() && composerBoundHostId(address) === hostId)
+        reconcileComposerDraft(
+          address,
+          draftId,
+          document ??
+            (deletedRevision === undefined
+              ? null
+              : { deletedRevision, hostId }),
+        );
+    };
+    const holder = document && holdDocumentBlobs(document);
+    const release = () => {
+      if (holder !== null) releasePendingIngestImageHashes(holder);
+      // Finishing a refresh need not wait for a keyboard, but only now
+      // can the session decide whether a newer revision needs another pass.
+      settled();
+    };
+    let deferred = false;
+    try {
+      if (
+        document &&
+        (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
+      )
+        return;
+      // Until the keyboard finishes, the draft itself does not yet own
+      // these bytes. Hand the hold to the callback that installs the edit.
+      deferred = waitForDraftWord(address, () => {
+        try {
+          install();
+        } finally {
+          release();
+        }
+      });
+      if (!deferred) install();
+    } finally {
+      if (!deferred) release();
+    }
+  },
   heldDraftIds() {
     return collectHeldDraftIds();
   },
@@ -865,6 +978,7 @@ const sink: DraftMirrorSink = {
     return (
       landingDraftIsDirty(draftId) ||
       composerDraftIsDirty(draftId) ||
+      composingDraft(draftId) ||
       interviewDraftIsDirty(draftId) ||
       newChatDraftIsDirty(draftId)
     );
@@ -877,6 +991,7 @@ const sink: DraftMirrorSink = {
       composerDraftWriteIsRetired(draftId)
     );
   },
+  retryLandingSend,
   pendingDeletesForHost(hostId) {
     return [
       ...pendingLandingDraftDeletesForHost(hostId),
@@ -907,6 +1022,13 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
+  applyLandingViewConflict(document, context) {
+    return applyHostDocument(document, {
+      ...context,
+      stashImages: null,
+      queue: null,
+    });
+  },
   async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
     if (
       !stillCurrent() ||
@@ -930,7 +1052,11 @@ const sink: DraftMirrorSink = {
       sessionOwner,
       storeId,
     });
-    return document.kind !== "chat-composer" || installed;
+    // A submitting editor can refuse the stream row. Acknowledging that
+    // row would let a later save overwrite a version it never installed.
+    return document.kind === "landing" || document.kind === "chat-composer"
+      ? installed
+      : true;
   },
   openListing({ storeId, draftIds, stillCurrent }) {
     const composerInstalls = new ComposerListingInstalls(storeId, stillCurrent);
@@ -939,7 +1065,7 @@ const sink: DraftMirrorSink = {
       queueUpsert: (document, stillHeld, sessionOwner) =>
         queueHostDocument(
           document,
-          { admitted, stillHeld, stillCurrent, composerInstalls },
+          { admitted, stillHeld, stillCurrent, composerInstalls, storeId },
           sessionOwner,
         ),
       install: () => {
@@ -967,8 +1093,10 @@ const sink: DraftMirrorSink = {
   flushEdit(draftId) {
     draftRuntimeRegistry.flush(draftId);
   },
+  protectLandingDelete,
   applyDelete(draftId, revision, hostId) {
     rememberDeletedDraftTab(draftId);
+    dropKeptLandingCopy(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -1203,7 +1331,31 @@ function rememberDraftSynced(sync: DraftSync): void {
 // alone, exactly as its own fence does.
 function rememberSyncedOutsideComposer(sync: DraftSync): void {
   const { draftId, hostRevision, collectedGeneration, numberedBy } = sync;
-  landingDraftRememberSynced(draftId, hostRevision, collectedGeneration, sync);
+  const saved = sync.ownerHostId
+    ? landingSaveFor(draftId, sync.ownerHostId)
+    : undefined;
+  landingDraftRememberSynced(
+    draftId,
+    hostRevision,
+    collectedGeneration,
+    saved && !saved.outstandingDigest && saved.expectedRevision === hostRevision
+      ? {
+          ...sync,
+          mirrorBase: saved.proof,
+        }
+      : sync,
+  );
+  if (
+    saved &&
+    sync.ownerHostId &&
+    Number.isFinite(collectedGeneration) &&
+    useLandingSendStamps
+      .getState()
+      .view?.deliveries.some((d) =>
+        d.keptEdits?.some((k) => k.successorId === draftId),
+      )
+  )
+    void sessions.get(sync.ownerHostId)?.session.refresh();
   interviewDraftRememberSynced(
     draftId,
     hostRevision,
@@ -1313,6 +1465,7 @@ interface WaitingComposerRow {
 
 /** What the rows of one listing share. */
 interface ListingRowContext {
+  readonly storeId: string | null;
   /**
    * The listed drafts main admitted when the listing opened, or `null` for
    * each row to ask. Every install asks again before it writes.
@@ -1333,6 +1486,7 @@ interface ApplyQueue extends ListingRowContext {
 }
 
 interface HostDocumentApplyContext {
+  readonly keepLandingView?: (install: () => boolean) => Promise<boolean>;
   readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -1501,6 +1655,9 @@ function rejectRetiredDraftDocument(
 }
 
 function handleRejectedDraftDocument(document: DraftDocument): boolean {
+  // A delivery with version evidence belongs exclusively to checked cleanup.
+  if (document.kind === "landing" && sentLandingVersion(document.draftId))
+    return true;
   const retractHost = pendingLandingDraftRetractHostId(document.draftId);
   if (retractHost !== null) {
     void retractDraftThroughHost(retractHost, document.draftId);
@@ -1523,6 +1680,32 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
   if (pendingLandingDraftDeleteHostId(document.draftId) !== null) {
     routeLandingDelete(document.draftId, null);
   }
+  return true;
+}
+
+// A peer can delete the submitted version while create is unresolved.
+// Only a refusal leaves a protected editor to re-key after settlement.
+function protectLandingDelete(
+  draftId: string,
+  current: () => boolean,
+): boolean {
+  const local = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === draftId);
+  if (!local) return false;
+  const action = decideLandingWrite({
+    phase: "delete",
+    local,
+    submitting: draftRuntimeRegistry.isSubmitting(draftId),
+  });
+  if (action.kind === "hold") {
+    const stop = draftRuntimeRegistry.onWorkSettled(() => {
+      if (current() && draftRuntimeRegistry.isSubmitting(draftId)) return;
+      stop();
+      if (current()) protectLandingDelete(draftId, current);
+    });
+  } else if (action.kind === "separate") copyConflictingLandingDraft(draftId);
+  else return false;
   return true;
 }
 
@@ -1815,9 +1998,14 @@ function queueHostDocument(
     const installed = applyHostDocument(document, {
       stashImages: null,
       queue: { ...row, queued },
+      storeId: row.storeId,
       stillCurrent: () => row.stillHeld() && row.stillCurrent(),
       sessionOwner,
-    }).then((taken) => document.kind !== "chat-composer" || taken);
+    }).then((taken) =>
+      document.kind === "landing" || document.kind === "chat-composer"
+        ? taken
+        : true,
+    );
     installed.then(queued, queued);
   });
 }
@@ -1838,7 +2026,17 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, stillCurrent, queue);
+    // A listing can establish a different numbering line. A stream in
+    // an already bound store continues that listing's line.
+    const incoming =
+      context.keepLandingView || queue !== null
+        ? { ...document, mirrorStoreId: context.storeId }
+        : document;
+    if (context.keepLandingView)
+      return context.keepLandingView(
+        () => stillCurrent() && applyLandingViewConflict(incoming),
+      );
+    return installLandingHostDocument(incoming, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {
     return installComposerHostDocument(document, context);
@@ -1863,6 +2061,195 @@ function checksBeforeDispatch(
   return { admitted: queue.admitted, stillCurrent: queue.stillHeld };
 }
 
+type ListedLanding = Extract<DraftDocument, { kind: "landing" }>;
+
+function sameLandingStore(
+  document: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+) {
+  return (
+    storeId !== null &&
+    storeId === sent.landing.storeId &&
+    document.ownerHostId === sent.hostId &&
+    document.revision > 0
+  );
+}
+
+function isSubmittedLanding(
+  document: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+): boolean {
+  const proof = sent.landing;
+  // A replica without a revision or its original folders cannot prove
+  // equality, even if the displayed text and empty local workspace match.
+  if (
+    proof.route === "foreign" &&
+    proof.expectedRevision === null &&
+    proof.boundRevision === undefined &&
+    !proof.baseDigest
+  )
+    return false;
+  const sameStore = sameLandingStore(document, storeId, sent);
+  // A late reply can expose either the base or our outstanding save. A
+  // different write can occupy the very same revision on the other device.
+  if (proof.contentDigest || proof.baseDigest) {
+    const digest = landingAuthoredDigest(document);
+    if (proof.contentDigest === digest) return true;
+    if (
+      sameStore &&
+      document.revision === proof.baseRevision &&
+      proof.baseDigest === digest
+    )
+      return true;
+  }
+  if (
+    sameStore &&
+    document.revision === proof.expectedRevision &&
+    proof.outstandingDigest
+  )
+    return landingSaveDigest(document) === proof.outstandingDigest;
+  if (proof.contentDigest || proof.baseDigest) return false;
+
+  return matchesOlderReceipt(document, proof, sameStore);
+}
+
+function matchesOlderReceipt(
+  document: ListedLanding,
+  proof: SentLanding["landing"],
+  sameStore: boolean,
+): boolean {
+  // Older receipts lack a digest of the complete authored document.
+  const revision = proof.boundRevision ?? proof.expectedRevision;
+  if (sameStore && revision && revision !== document.revision) return false;
+  return (
+    landingDraftContentFingerprint(document.portable.content) ===
+    proof.contentFingerprint
+  );
+}
+
+function matchingKeptEdit(
+  row: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+) {
+  if (
+    !desktopLandingSends() ||
+    row.origin !== "own" ||
+    !sameLandingStore(row, storeId, sent)
+  )
+    return;
+  const delivery = currentDesktopLandingDelivery(row.draftId);
+  // Only a fresh view of this removal can establish a negative match.
+  if (delivery?.sentLanding?.landing.operationId !== sent.landing.operationId)
+    return null;
+  const digest = landingAuthoredDigest(row);
+  return delivery.keptEdits?.find((edit) => edit.digest === digest);
+}
+
+async function removePublishedSiblingSource(
+  row: ListedLanding,
+  sent: SentLanding,
+  { successorId, retired }: { successorId: string; retired: boolean },
+  current: () => boolean,
+): Promise<void> {
+  const { accountId, hostId, landing } = sent;
+  const place = mirroredDraftPlace(hostId);
+  if (!place || place.kind === "cloud" || !supportsLandingDelete(hostId))
+    return;
+  if (!retired) {
+    // A plan or an unacknowledged local edit alone cannot justify deleting D.
+    const listed = await place.list([successorId]);
+    if (
+      listed.storeId !== landing.storeId ||
+      !listed.drafts.some(
+        (d) =>
+          d.draftId === successorId &&
+          d.kind === "landing" &&
+          d.origin === "own" &&
+          d.ownerHostId === hostId &&
+          d.revision > 0,
+      )
+    )
+      return;
+  }
+  if (
+    !current() ||
+    sentLandingVersion(row.draftId)?.landing.operationId !== landing.operationId
+  )
+    return;
+  // The submitted revision's conflict is final. A different revision gets
+  // a different command, stable across simultaneous windows and restarts.
+  const { draftId, revision } = row;
+  const { storeId, contentFingerprint } = landing;
+  const operationId = closingDraftCopyId(
+    accountId,
+    draftId,
+    landing.operationId,
+    ["kept", revision],
+  );
+  const proof = {
+    storeId,
+    contentFingerprint,
+    operationId,
+    expectedRevision: revision,
+  };
+  await deleteSentLanding(
+    draftId,
+    { accountId, hostId, landing: proof },
+    place,
+  );
+}
+
+async function applySurvivingLanding(
+  document: ListedLanding,
+  context: HostDocumentApplyContext,
+  applySeq: number,
+  sent: SentLanding,
+): Promise<boolean> {
+  if (isSubmittedLanding(document, context.storeId ?? null, sent)) return false;
+  const { stillCurrent, sessionOwner } = context;
+  const { draftId } = document;
+  if (
+    (await prefetchDocumentBlobs(document, applySeq, stillCurrent)) !==
+      "continue" ||
+    cloudIngestSeqByDraft.get(draftId) !== applySeq ||
+    !stillCurrent() ||
+    sessionOwner !== sent.accountId ||
+    currentDraftBlobOwnerId() !== sessionOwner ||
+    sentLandingVersion(draftId)?.landing.operationId !==
+      sent.landing.operationId
+  )
+    return false;
+  const kept = matchingKeptEdit(document, context.storeId ?? null, sent);
+  if (kept === null) {
+    sessions.get(sent.hostId)?.session.retryListing();
+    return false;
+  }
+  // The operation survives a restart. Every listing and stream event for
+  // that delivery addresses the same independent local draft.
+  const id = closingDraftCopyId(
+    sent.accountId,
+    draftId,
+    sent.landing.operationId,
+    "listed",
+  );
+  if (kept) {
+    dropUntouchedLandingCopy(id, [kept]);
+    // A failed read leaves both rows for the next listing. On rc.1 only
+    // suppress the local duplicate, never delete the extra row by ID.
+    await removePublishedSiblingSource(
+      document,
+      sent,
+      kept,
+      stillCurrent,
+    ).catch(() => undefined);
+    return false;
+  }
+  return installSurvivingLandingDraft(id, document);
+}
+
 async function applyHeldHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
@@ -1884,6 +2271,10 @@ async function applyHeldHostDocument(
   const applySeq = cloudIngestSeq;
   if (queue !== null && applyWaitsAcrossTask(document))
     queue.composerInstalls.install();
+  if (document.kind === "landing") {
+    const sent = sentLandingVersion(document.draftId);
+    if (sent) return applySurvivingLanding(document, context, applySeq, sent);
+  }
   const admitted = queue === null ? null : queue.admitted;
   if (rejectRetiredDraftDocument(document, admitted)) return false;
   if (composerDraftWriteIsRetired(document.draftId)) {
@@ -1925,7 +2316,25 @@ async function installComposerHostDocument(
       sessionOwner,
       storeId ?? null,
     );
-    if (key === null) return false;
+    if (key === null) {
+      // A sibling's edit can arrive while this document reads its images.
+      // Join over that edit without acknowledging the unmodified host row.
+      if (
+        document.ownerHostId &&
+        sink.shareComposerEdits?.(document.draftId) &&
+        composerDraftIsDirty(document.draftId)
+      )
+        await sink.reconcileComposer?.(
+          document.draftId,
+          document,
+          document.ownerHostId,
+          {
+            stillCurrent,
+            settled: () => undefined,
+          },
+        );
+      return false;
+    }
     const saving = pendingComposerInstall(
       key,
       document,
@@ -2103,6 +2512,24 @@ function savedFromRevision(
   return sameDraftNumbering(draft, { numberedBy }) ? draft.hostRevision : 0;
 }
 
+// A moved chat keeps its id. The previous computer's revision cannot
+// authorize a write to the new computer, even at the same number.
+function composerSaveRevision(
+  hostId: string,
+  draft: DraftNumbering & {
+    readonly ownerHostId: string | null;
+    readonly hostRevision: number;
+  },
+): number {
+  if (
+    draft.ownerHostId !== null &&
+    draft.ownerHostId !== hostId &&
+    mirroredDraftPlace(hostId)?.kind !== "cloud"
+  )
+    return 0;
+  return savedFromRevision(hostId, draft);
+}
+
 function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
   const pending = draft.pendingView;
   // A genuine body edit can sync before placement decides the local view.
@@ -2137,6 +2564,50 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       write: landingComposerWrite(hostId, draft),
+      landingRow: draft,
+      readLanding: () =>
+        useLandingDraftStore
+          .getState()
+          .drafts.find(
+            (row) =>
+              row.id === draft.id &&
+              row.adoption.state === "adopted" &&
+              row.adoption.hostId === hostId,
+          ),
+      landingSubmitting: () => draftRuntimeRegistry.isSubmitting(draft.id),
+      separateLandingEdit: (deleted) => {
+        draftRuntimeRegistry.flush(draft.id);
+        const live = useLandingDraftStore
+          .getState()
+          .drafts.find((row) => row.id === draft.id);
+        if (
+          live?.adoption.state !== "adopted" ||
+          live.adoption.hostId !== hostId ||
+          live.origin === "replica" ||
+          !landingDraftIsDirty(draft.id)
+        )
+          return null;
+        if (
+          decideLandingWrite({
+            phase: "install",
+            local: live,
+            supersededView:
+              deleted !== null &&
+              supersededLandingView(
+                live,
+                hostId,
+                deleted.storeId,
+                deleted.revision,
+              ),
+          }).kind === "take" &&
+          !draftHasWorkInFlight(live)
+        )
+          return {
+            dropMissingMirror: () =>
+              useLandingDraftStore.getState().dropLocalMirror(live.id),
+          };
+        return copyConflictingLandingDraft(draft.id);
+      },
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
@@ -2147,6 +2618,31 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      composerEditId: draft.draftEditId,
+      claimComposerSave: (revision, cloud) => {
+        if (!desktopLandingSends() || !draft.draftId) return undefined;
+        const owner = currentDraftBlobOwnerId();
+        if (owner === null) return "stale";
+        try {
+          return claimDesktopComposerSave(
+            owner,
+            chatDraftKey(address),
+            { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+            { hostId, revision, cloud },
+          );
+        } catch (error) {
+          noteUnansweredComposerSave(draft);
+          throw error;
+        }
+      },
+      composerGeneration: () => {
+        const live = readComposerDraftSnapshot(address);
+        return live.draftId === draft.draftId &&
+          live.draftEditId === draft.draftEditId &&
+          live.generation > live.syncedGeneration
+          ? live.generation
+          : null;
+      },
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
@@ -2155,7 +2651,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           chatId: address.chatId,
           blockId: null,
         }),
-        revision: savedFromRevision(hostId, draft),
+        revision: composerSaveRevision(hostId, draft),
         lastTouchedAt: draft.lastTouchedAt,
         content: draft.content,
         selection: draft.selection,
@@ -2306,7 +2802,32 @@ function deleteBoundNewChat(
       void session.deleteOnHostOutcome(draftId, press);
   });
 }
+async function retryLandingSend(draftId: string): Promise<void> {
+  const target = sentLandingVersion(draftId);
+  if (
+    !target ||
+    desktopLandingSends() ||
+    pendingLandingDraftDeleteHostId(draftId) !== target.hostId
+  )
+    return;
+  const lifetime = draftMirrorWriteSignal();
+  await sessions.get(target.hostId)?.session.drainWrites([draftId]);
+  if (!draftMirrorWriteIsCurrent(lifetime)) return;
+  const result = await deleteDeliveredLandingDraft(target, draftId, null);
+  if (
+    (result === "deleted" || result === "absent" || result === "conflict") &&
+    draftMirrorWriteIsCurrent(lifetime) &&
+    sentLandingVersion(draftId)?.landing.operationId ===
+      target.landing.operationId
+  )
+    completeLandingDraftDelete(draftId);
+}
+
 function routeLandingDelete(draftId: string, press: WritePress | null): void {
+  if (sentLandingVersion(draftId)) {
+    void retryLandingSend(draftId);
+    return;
+  }
   // A receipt that names a host is an explicit route (History deleting an
   // own row through the host that holds it, whichever host the landing
   // placement points at) and takes precedence over the placement rule.
@@ -2476,12 +2997,35 @@ export function captureMirroredDraftDelivery(
 }
 
 export function captureComposerDraftDeliveries(
-  address: ChatDraftAddress,
+  target:
+    | ChatDraftAddress
+    | {
+        readonly address: ChatDraftAddress;
+        readonly submittedContent: JsonContent;
+        readonly displayedDraftId?: string | null | undefined;
+      },
   hostId: string | null,
 ): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
+  const address = "address" in target ? target.address : target;
+  const submittedContent =
+    "submittedContent" in target ? target.submittedContent : undefined;
   const row = readComposerDraftSnapshot(address);
+  const displayed =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
+  // A send in the same turn as the edit can precede the editor's layout effect.
+  const displayedDraftId =
+    displayed &&
+    displayed !== row.draftId &&
+    hostId === composerBoundHostId(address)
+      ? (admittedComposerDraftId(row, displayed, hostId, submittedContent) ??
+        displayed)
+      : displayed;
+  const effectiveDraftId =
+    displayedDraftId !== undefined && displayedDraftId !== null
+      ? displayedDraftId
+      : row.draftId;
   const delivery = captureMirroredDraftDelivery(
-    row.draftId,
+    effectiveDraftId,
     row.ownerHostId ?? hostId,
   );
   const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
@@ -2493,7 +3037,11 @@ export function captureComposerDraftDeliveries(
           {
             ...delivery,
             sourceChatId: address.chatId,
-            source: composerDraftTakeSource(address),
+            source: composerDraftTakeSourceForContent(
+              address,
+              submittedContent,
+              displayedDraftId,
+            ),
           },
         ]),
     ...(ancestor === null
@@ -2512,7 +3060,21 @@ export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
   place: DraftPlace | null,
-): Promise<DraftDeleteOutcome> {
+): Promise<DraftDeleteOutcome | "conflict"> {
+  if (target.landing) {
+    const result = await deleteSentLanding(
+      draftId,
+      {
+        accountId: target.accountId,
+        hostId: target.hostId,
+        landing: target.landing,
+      },
+      mirroredDraftPlace(target.hostId) ?? place,
+    );
+    if (result === "conflict")
+      void sessions.get(target.hostId)?.session.refresh();
+    return result;
+  }
   const session = sessions.get(target.hostId)?.session;
   if (session !== undefined)
     return session.deleteDeliveredOnHost(
@@ -2539,6 +3101,22 @@ export async function deleteDeliveredLandingDraft(
   }
 }
 
+// A sibling may close its tab before it ever starts a save. Arm the
+// ordinary debounce in every other window that still has this chat open.
+useComposerDraftProjection.subscribe(() => {
+  if (!desktopLandingSends()) return;
+  const { drafts } = useComposerDraftStore.getState();
+  for (const [key, hostId] of composerHostByDraftKey) {
+    const row = drafts[key];
+    if (
+      row?.draftEditId &&
+      row.draftId &&
+      row.generation > row.syncedGeneration
+    )
+      sessions.get(hostId)?.session.noteDirty(row.draftId);
+  }
+});
+
 useLandingSendStamps.subscribe(({ view }, previous) => {
   if (previous.view !== null || view === null) return;
   for (const { session } of sessions.values()) void session.refresh();
@@ -2555,7 +3133,11 @@ export interface AcquireDraftMirrorArgs {
 
 /** The one way to save a draft for computer `owner.hostId` in its place. */
 export function upsertMirroredDraft(
-  owner: { readonly hostId: string; readonly place: DraftPlace },
+  owner: {
+    readonly hostId: string;
+    readonly place: DraftPlace;
+    readonly checkedStoreId?: string | null;
+  },
   draft: DraftWrite,
   signal: AbortSignal,
   supersedesRevision: number | null,
@@ -2589,7 +3171,11 @@ export function upsertMirroredDraft(
   }
   const sent = owner.place.save(
     draft,
-    { signal, dispatchSignal },
+    {
+      signal,
+      dispatchSignal,
+      ...(owner.checkedStoreId ? { checkedStoreId: owner.checkedStoreId } : {}),
+    },
     supersedesRevision,
   );
   if (dispatchSignal !== signal)
@@ -2650,9 +3236,9 @@ function buildDraftMirrorSession(
         const request = listCloudDrafts(hostId, held);
         return request !== null && inCloud ? listed(request) : request;
       },
-      upsert: (draft, signal, supersedesRevision) =>
+      upsert: (draft, signal, supersedesRevision, checkedStoreId) =>
         upsertMirroredDraft(
-          { hostId, place },
+          { hostId, place, checkedStoreId },
           draft,
           signal,
           supersedesRevision,

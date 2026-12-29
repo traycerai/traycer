@@ -3,7 +3,7 @@ import { LAYOUT_EDITOR_HELD_ELSEWHERE_REASON } from "@/lib/layout/editor-lease";
 import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { useLayoutEditorDoor } from "@/lib/layout/use-layout-editor-door";
 import { navigateToLayoutArea } from "@/lib/settings-navigation";
-import { CUSTOMIZATION_LABEL } from "@/lib/settings-sections";
+import { APPEARANCE_LABEL } from "@/lib/settings-sections";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
@@ -28,7 +28,7 @@ export const customizeSource: ReactCommandSource = {
       const settingsItem: CommandItem = {
         id: "customize:layout-settings",
         label: "Layout settings",
-        description: `Open Settings, ${CUSTOMIZATION_LABEL}.`,
+        description: `Open Settings, ${APPEARANCE_LABEL}.`,
         keywords: ["layout", "settings", "appearance", "chrome"],
         group: "actions",
         scope: "actions",

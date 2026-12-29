@@ -39,7 +39,7 @@ export const stubRouter: KeybindingRouter = {
 
 /**
  * Which rows the category pages list. "stub": plain leaves. "rich": rows
- * carrying the chat metadata the real Bots, Threads and Workers views read,
+ * carrying the chat metadata the real Bots and Threads views read,
  * active and archived. "sparse": Bots with one active and one archived row.
  */
 export type ChatRowsMode = "stub" | "rich" | "sparse";
@@ -68,14 +68,14 @@ function stubLeaf(ctx: CommandContext, id: string, label: string): CommandItem {
 }
 
 function isChatSubpageId(id: string): boolean {
-  return id === "open:bots" || id === "open:threads" || id === "open:agents";
+  return id === "open:bots" || id === "open:threads";
 }
 
 function chatRow(
   ctx: CommandContext,
   label: string,
   meta: {
-    readonly kind: "bot" | "thread" | "worker";
+    readonly kind: "bot" | "thread";
     readonly archived: boolean;
     readonly parentBot: string | null;
   },
@@ -107,17 +107,6 @@ function chatRow(
               label: meta.parentBot,
             },
     },
-    ...(meta.kind === "worker"
-      ? {
-          agentTreeRow: {
-            nodeId: id,
-            depth: 0,
-            ancestorIds: [],
-            hasChildren: false,
-            activity: "idle" as const,
-          },
-        }
-      : {}),
   };
 }
 
@@ -147,30 +136,16 @@ function chatRowsFor(
       maple,
     ];
   }
-  if (subpageId === "open:threads") {
-    return [
-      chatRow(ctx, "Apricot", {
-        kind: "thread",
-        archived: false,
-        parentBot: "Alpha bot",
-      }),
-      chatRow(ctx, "Birch thread", {
-        kind: "thread",
-        archived: true,
-        parentBot: "Alpha bot",
-      }),
-    ];
-  }
   return [
-    chatRow(ctx, "Delta worker", {
-      kind: "worker",
+    chatRow(ctx, "Apricot", {
+      kind: "thread",
       archived: false,
-      parentBot: null,
+      parentBot: "Alpha bot",
     }),
-    chatRow(ctx, "Quill worker", {
-      kind: "worker",
+    chatRow(ctx, "Birch thread", {
+      kind: "thread",
       archived: true,
-      parentBot: null,
+      parentBot: "Alpha bot",
     }),
   ];
 }
@@ -195,9 +170,6 @@ function rowsForSubpage(
   }
   if (subpage.id === "open:threads") {
     return [stubLeaf(ctx, "open:chats:gamma", "Gamma thread")];
-  }
-  if (subpage.id === "open:agents") {
-    return [stubLeaf(ctx, "open:chats:delta", "Delta worker")];
   }
   return [stubLeaf(ctx, `${subpage.id}:leaf`, `${subpage.title} leaf`)];
 }

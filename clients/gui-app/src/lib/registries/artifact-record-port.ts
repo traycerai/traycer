@@ -1,17 +1,67 @@
-import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   indexPinOf,
-  isHeldRangeCurrent,
-  type ArtifactIndexState,
   type ArtifactPinAnswer,
 } from "@/stores/epics/artifact-index/artifact-index-store";
-import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { readArtifactPin } from "@/stores/epics/artifact-index/artifact-index-pin";
+import { artifactIndexPinConfirmsAbsence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
+import {
+  drawablePin,
+  identityRowsInSession,
+  listedArtifactsInSession,
+  readLaggingArtifactCopies,
+} from "@/stores/epics/artifact-index/artifact-index-record-rows";
+
+export { readPressedArtifact } from "@/stores/epics/artifact-index/artifact-index-record-rows";
+export { listedArtifactsOf } from "@/stores/epics/artifact-index/artifact-index-stream-records";
+
 import {
   PENDING_ARTIFACT_RECORD,
+  type ArtifactIdentityAnswer,
   type ArtifactRecord,
   type ArtifactRecordPort,
 } from "@/stores/epics/open-epic/artifact-record";
+
+import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
+
+function pinnedIdentity(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  identity: LaneArtifactIdentity | null,
+): ArtifactIdentityAnswer {
+  if (!session.pinAnswerConfirmed(artifactId)) return null;
+  const pin = readArtifactPin(session, artifactId, "row");
+  if (
+    pin.state === "pending" ||
+    (pin.state === "unknownId" &&
+      !artifactIndexPinConfirmsAbsence(session, pin.state))
+  )
+    return null;
+  if (pin.state !== "live") return "refuted";
+  return identity === null || sameLaneIdentity(identity, pin.row.artifact)
+    ? pin.row.artifact
+    : "refuted";
+}
+
+/** The present pin takes precedence over held levels for the pressed creation. */
+export function readArtifactIdentity(
+  session: ArtifactIndexSession | null,
+  artifactId: string,
+  identity: LaneArtifactIdentity | null,
+): ArtifactIdentityAnswer {
+  if (session === null) return null;
+  const pin = pinnedIdentity(session, artifactId, identity);
+  if (pin !== null) return pin;
+  let sawAnother = false;
+  const rows = identityRowsInSession(session, artifactId);
+  for (const row of rows) {
+    if (row.id !== artifactId) continue;
+    if (identity === null || sameLaneIdentity(identity, row)) return row;
+    sawAnother = true;
+  }
+  return sawAnother ? "refuted" : null;
+}
 
 /** What one handle's record port is built from, all read when asked. */
 export interface ArtifactRecordSources {
@@ -124,15 +174,26 @@ export function createArtifactRecordPort(
     },
     listedArtifact(artifactId) {
       const session = laneSession();
+      if (session === null) return null;
+      return listedArtifactsInSession(session, artifactId)[0] ?? null;
+    },
+    laggingCopies(artifactId) {
+      const session = laneSession();
       return session === null
         ? null
-        : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
+        : readLaggingArtifactCopies(session, artifactId);
     },
+    drawnPin(artifactId) {
+      const session = laneSession();
+      return session === null ? null : drawablePin(session, artifactId);
+    },
+    identityAnswer: (artifactId, identity) =>
+      readArtifactIdentity(laneSession(), artifactId, identity),
     listedUnder(artifactId, parentId, identity) {
       const session = laneSession();
       return (
         session !== null &&
-        listedArtifactsOf(session.store.getState(), artifactId).some(
+        listedArtifactsInSession(session, artifactId).some(
           (artifact) =>
             artifact.parentId === parentId &&
             artifact.kind === identity.kind &&
@@ -142,6 +203,8 @@ export function createArtifactRecordPort(
     },
     authorityEpoch: () =>
       laneSession()?.store.getState().authorityEpoch ?? null,
+    indexConfirmed: () =>
+      laneSession()?.store.getState().indexConfirmed ?? false,
     answerConfirmed: (artifactId) =>
       laneSession()?.pinAnswerConfirmed(artifactId) ?? false,
     refreshNegative(artifactId) {
@@ -152,6 +215,7 @@ export function createArtifactRecordPort(
       if (
         answer === null ||
         answer.state === "live" ||
+        answer.state === "held" ||
         !state.indexConfirmed ||
         refreshedNegatives.has(answer) ||
         session.pinAnswerConfirmed(artifactId)
@@ -195,25 +259,6 @@ export function createArtifactRecordPort(
   };
 }
 
-/** Every row current ranges of held levels list for the artifact. */
-export function listedArtifactsOf(
-  state: ArtifactIndexState,
-  artifactId: string,
-): EpicIndexArtifact[] {
-  const listed: EpicIndexArtifact[] = [];
-  for (const level of Object.values(state.levels)) {
-    for (const range of level.ranges) {
-      if (!isHeldRangeCurrent(level, range)) continue;
-      for (const row of range.rows) {
-        if (row.row === "artifact" && row.artifact.id === artifactId) {
-          listed.push(row.artifact);
-        }
-      }
-    }
-  }
-  return listed;
-}
-
 function recordOf(
   session: ArtifactIndexSession,
   artifactId: string,
@@ -225,7 +270,9 @@ function recordOf(
     case "deleted":
       return { state: "deleted" };
     case "unknownId":
-      return { state: "unknown" };
+      return artifactIndexPinConfirmsAbsence(session, view.state)
+        ? { state: "unknown" }
+        : PENDING_ARTIFACT_RECORD;
     case "pending":
       return PENDING_ARTIFACT_RECORD;
   }

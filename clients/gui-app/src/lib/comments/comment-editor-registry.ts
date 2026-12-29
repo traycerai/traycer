@@ -198,13 +198,20 @@ export function commentDraftOwner(
   epicId: string,
   artifactId: string,
   draft: AnchoredCommentDraft,
+  scope: "origin" | "any",
 ): AnchoredDraftOwner | null {
   const owners = activeFirstEditors(epicId, artifactId).flatMap(
     ({ draftOwner }) => (draftOwner === undefined ? [] : [draftOwner]),
   );
+  if (scope === "origin" && draft.commentCardId !== undefined) {
+    return (
+      owners.find((owner) => owner.commentCardId === draft.commentCardId) ??
+      null
+    );
+  }
   return (
     owners.find((owner) => ownsAnchoredDraft(draft, owner)) ??
-    owners.at(0) ??
+    (scope === "any" ? owners.at(0) : undefined) ??
     null
   );
 }

@@ -1720,7 +1720,7 @@ test.describe("reply quote glide motion", () => {
     const originalOutcomes = outcomes?.filter(
       (outcome) => outcome.requestId === original?.requestId,
     );
-    expect(originalOutcomes?.length).toBeGreaterThan(0);
+    expect(originalOutcomes).toHaveLength(1);
     expect(
       originalOutcomes?.every((outcome) => outcome.outcome === "cancelled"),
     ).toBe(true);

@@ -10,8 +10,8 @@ import {
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "@/components/chat/composer/restored-chat-composer";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+} from "@/components/chat/composer/opening-chat-composer";
+import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
 import { SandboxReadyLineRoom } from "@/components/composer/sandbox-setup-line";
 import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import {
@@ -19,7 +19,7 @@ import {
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { OpeningRows } from "@/stores/chats/rendered-messages";
@@ -59,8 +59,10 @@ export function OpeningChatView(props: {
   readonly isActive: boolean;
   /** Keep its identity while the message is the same: the rows are made from it. */
   readonly message: FirstMessage;
-  /** What is happening to the message, on the box. */
+  /** The sandbox start and delivery, above the first message. */
   readonly status: ReactNode;
+  /** Notices about the next message, on its box. */
+  readonly notices: ReactNode;
   /** The computer it waits for, under the box. */
   readonly computer: ReactNode;
   /** Keep its identity while the box is the same: another one mounts its editor again. */
@@ -90,7 +92,7 @@ export function OpeningChatView(props: {
     (composing: boolean) => reportChatTileComposing(instanceId, composing),
     [instanceId],
   );
-  const restoredDraft = useMemo(() => unsentDraft(nextMessage), [nextMessage]);
+  const openingDraft = useMemo(() => unsentDraft(nextMessage), [nextMessage]);
   const preLive = useMemo<OpeningComposerPreLive>(
     () => ({
       isActive,
@@ -98,20 +100,20 @@ export function OpeningChatView(props: {
       workspaceControls: computer,
       onSubmitMessage: null,
       topSpacing: "normal",
-      restoredDraft,
+      openingDraft,
       sendDisabled: true,
       sendDisabledHint: stillGoesOut ? SEND_OFF_REASON : null,
       sendDisabledNotice: "tooltip",
       activeTurnStatus: null,
       stopDisabled: true,
     }),
-    [computer, isActive, restoredDraft, settings, stillGoesOut],
+    [computer, isActive, openingDraft, settings, stillGoesOut],
   );
   return (
     // `contain-layout`: the box's sheet for a long message is laid out against
     // this view, as a chat's is.
     <div
-      className="relative h-full min-h-0 contain-layout [anchor-scope:--restored-chat-pane]"
+      className="relative h-full min-h-0 contain-layout [anchor-scope:--opening-chat-pane]"
       data-testid={props.testId}
     >
       <OpeningBotContext value={openingBot}>
@@ -126,7 +128,12 @@ export function OpeningChatView(props: {
             liveReadOnly={false}
             composing={false}
           >
-            <OpeningMessage chat={chat} rows={rows} status={props.status} />
+            <OpeningMessage
+              chat={chat}
+              rows={rows}
+              status={props.status}
+              notices={props.notices}
+            />
           </OpeningChatComposerOwner>
         </ComposerCompositionContext>
       </OpeningBotContext>
@@ -134,14 +141,14 @@ export function OpeningChatView(props: {
   );
 }
 
-/** The message at the top of the view, and its state in the dock on the box. */
 function OpeningMessage(props: {
   readonly chat: OpeningChat;
   readonly rows: OpeningRows;
   readonly status: ReactNode;
+  readonly notices: ReactNode;
 }): ReactNode {
-  const { chat, rows, status } = props;
-  const owner = use(RestoredComposerContext);
+  const { chat, rows, status, notices } = props;
+  const owner = use(OpeningComposerContext);
   const dockRows = owner?.dockRows ?? null;
   return (
     <>
@@ -149,13 +156,15 @@ function OpeningMessage(props: {
         chat={chat}
         opening={rows}
         liveDrawn={false}
-        top={<SandboxReadyLineRoom />}
+        firstMessageHeader={
+          <SandboxReadyLineRoom>{status}</SandboxReadyLineRoom>
+        }
         dock={owner?.dock ?? null}
         dockRows={null}
       />
-      {dockRows === null
+      {dockRows === null || notices === null
         ? null
-        : createPortal(<ChatDockStatus>{status}</ChatDockStatus>, dockRows)}
+        : createPortal(<ChatDockStatus>{notices}</ChatDockStatus>, dockRows)}
     </>
   );
 }
@@ -181,7 +190,7 @@ function firstMessageRows(message: FirstMessage, userId: string): OpeningRows {
 
 const mayAlwaysEdit = (): boolean => true;
 
-function unsentDraft(box: NextMessageBox): RestoredChatDraft {
+function unsentDraft(box: NextMessageBox): OpeningChatDraft {
   const kept = box.read();
   return {
     mayEdit: mayAlwaysEdit,

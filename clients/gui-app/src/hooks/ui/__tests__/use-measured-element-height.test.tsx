@@ -127,7 +127,12 @@ const HeldContext = createContext(false);
 
 /** Measures for its owner, as `ChatTileOnScreen` does for the chat's tile. */
 function MeasuresForOwner(props: { readonly dock: MeasuredElement }): null {
-  useMeasureElement(props.dock.element, use(HeldContext), props.dock.setHeight);
+  useMeasureElement(
+    props.dock.element,
+    use(HeldContext),
+    props.dock.setHeight,
+    "before-paint",
+  );
   return null;
 }
 
@@ -218,8 +223,11 @@ describe("useMeasuredElementHeight while held", () => {
     const view = render(<HeldContext value={false}>{owner}</HeldContext>);
     deliver();
     setTargetHeight(140);
-    deliver();
-    expect(reportedHeight()).toBe("140");
+    act(() => {
+      DeliverableResizeObserver.deliver();
+      // The visible dock and its owner's inset must paint together.
+      expect(reportedHeight()).toBe("140");
+    });
     ownerDraws.mockClear();
 
     setTargetHeight(90);

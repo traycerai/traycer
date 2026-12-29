@@ -1,3 +1,5 @@
+import { chatViewTabKeys } from "./chat-tab-persistence-key";
+import { forgetChatScreens, forgetDrawnScreens } from "./drawn-screen";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   deleteReadingPositionViews,
@@ -18,6 +20,13 @@ export interface SavedChatTabScrollState {
   readonly anchorMessageId: string | null;
   /** Owning unsplit row key. Absent in saved states from older clients. */
   readonly anchorRowKey?: string | null;
+  /** A synthetic line is absent from the index. Load its source row and
+   * follow the precise part when that row straddles two lines. */
+  readonly activityAnchor?: {
+    readonly rowId: string;
+    readonly part: string;
+    readonly cards: boolean;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -82,8 +91,13 @@ function validReaderAnchorFallbacks(value: unknown): boolean {
 
 /** The rows that can serve the place where the anchor's row does not. */
 function validOtherRows(value: Record<string, unknown>): boolean {
-  const { readerAnchorFallbacks, standIns } = value;
+  const { readerAnchorFallbacks, standIns, activityAnchor } = value;
   return (
+    (activityAnchor === undefined ||
+      (isRecord(activityAnchor) &&
+        typeof activityAnchor.rowId === "string" &&
+        typeof activityAnchor.part === "string" &&
+        typeof activityAnchor.cards === "boolean")) &&
     validReaderAnchorFallbacks(readerAnchorFallbacks) &&
     (standIns === undefined ||
       (Array.isArray(standIns) &&
@@ -292,6 +306,7 @@ export function savedAnchorIsInRow(
   saved: SavedChatTabScrollState,
   rowId: string,
 ): boolean {
+  if (saved.activityAnchor?.rowId === rowId) return true;
   const keys = [rowId];
   return (
     savedChatTabAnchorRowKey(saved, keys) === rowId ||
@@ -473,6 +488,7 @@ export function restoreNeighboringChatAnchor(
   return {
     ...saved,
     anchorMessageId: fallback.key,
+    activityAnchor: undefined,
     anchorRowKey: null,
     anchorIndex: rowKeys.indexOf(fallback.key),
     offset: fallback.offset,
@@ -538,12 +554,36 @@ export function saveChatTabState(input: SaveChatTabStateInput): void {
 
 export function commitChatTabStateToDurable(
   input: SaveChatTabStateInput,
-): void {
+): SavedChatTabScrollState {
   const { identity, ...anchor } = input;
   saveReadingPositionContentFallback(
     readingPositionIdentityForChat(identity),
     "chat",
     anchor,
+  );
+  return anchor;
+}
+
+export function exactChatTabState(
+  identity: ChatTabPersistenceIdentity,
+): SavedChatTabScrollState | null {
+  return readExactReadingPosition(
+    readingPositionIdentityForChat(identity),
+    "chat",
+    isSavedChatTabScrollState,
+  );
+}
+
+// Back restores this instance without moving the shared place another tile
+// may have written while it was closed.
+export function seedChatTabView(
+  identity: ChatTabPersistenceIdentity,
+  place: SavedChatTabScrollState,
+): void {
+  saveReadingPosition(
+    { ...readingPositionIdentityForChat(identity), contentKey: null },
+    "chat",
+    place,
   );
 }
 
@@ -551,22 +591,21 @@ export function promoteChatTabStateToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
   const globalIdentity = readingPositionIdentityForChat(identity);
-  const exact = readExactReadingPosition(
-    globalIdentity,
-    "chat",
-    isSavedChatTabScrollState,
-  );
+  const exact = exactChatTabState(identity);
   if (exact === null) return;
   saveReadingPositionContentFallback(globalIdentity, "chat", exact);
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  deleteReadingPositionViews(keys);
+  const views = chatViewTabKeys(keys);
+  forgetDrawnScreens(views);
+  deleteReadingPositionViews(views);
 }
 
 export function evictChatTabStateForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
+  forgetChatScreens(identity.epicId, identity.chatId);
   deleteReadingPositionsForContent(
     readingPositionIdentityForChat({
       ...identity,
@@ -576,5 +615,6 @@ export function evictChatTabStateForChat(
 }
 
 export function evictChatTabStateForEpic(epicId: string): void {
+  forgetChatScreens(epicId, null);
   deleteReadingPositionsForEpic(epicId);
 }

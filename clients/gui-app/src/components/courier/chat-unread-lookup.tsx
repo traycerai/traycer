@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useId, useLayoutEffect, useMemo } from "react";
 import type { ChatUnreadRepliesResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -24,7 +25,7 @@ interface LookupProps {
 export function ChatUnreadLookup({ source, showing, report }: LookupProps) {
   const client = useChatTranscriptRequester(source);
   const supported = useHostMethodSupport(
-    client?.getActiveHostId() ?? null,
+    useRequesterHostId(client),
     "chat.unreadReplies",
   );
   const fence = chatQueryFence(source.poolStream);

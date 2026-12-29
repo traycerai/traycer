@@ -431,7 +431,6 @@ function forkTarget(): ChatForkDialogTarget {
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: { ...SETTINGS_SEED, model: dialogMocks.seedModel },
     workspaceSeed: {
@@ -451,9 +450,6 @@ function forkTarget(): ChatForkDialogTarget {
         ],
       },
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId: null,
     onlyHostIds: null,
     stagedSandbox: null,
@@ -727,6 +723,26 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     unmount();
 
     expect(readStagedSandbox(FORK_SURFACE)).toBeNull();
+  });
+
+  it("hands a whole-chat clone intent to a new sandbox without sending the draft", async () => {
+    dialogMocks.publication = { kind: "covered" };
+    renderStagedTarget({
+      ...stagedForkTarget(NEW_SANDBOX),
+      assistantMessageId: null,
+      carriesComposerDraft: true,
+    });
+    fillTitle();
+    fireEvent.click(forkButton());
+    await waitFor(() =>
+      expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(onlyPendingSend().request).toMatchObject({
+      kind: "fork",
+      carriesComposerDraft: true,
+      forkSource: { boundary: "latest", sourceChatId: "source-chat" },
+    });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
   });
 
   it("hands Fork to the task as a pending fork, and sends nothing on the tab's host", async () => {

@@ -45,6 +45,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   const { auth } = harness;
   const directory = {
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     getLocalEntry: () => null,
     getLocalHostId: () => null,

@@ -1,7 +1,14 @@
 import { notificationMenuEntry } from "../notification-menu-entry";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, onTestFinished } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -27,13 +34,26 @@ import { HostRuntimeContext } from "@/lib/host/runtime";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import {
+  OpenChatRowsContext,
+  type OpenChatRows,
+} from "@/providers/open-chat-rows-context";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { NotificationWatch } from "../notification-watch-menu";
 
-it("saves task and thread overrides on their respective hosts", async () => {
-  const taskHost = mockLocalHostEntry;
-  const threadHost = mockRemoteHostEntry;
-  const method = "host.notifications.watch";
+afterEach(cleanup);
+
+const taskHost = mockLocalHostEntry;
+const threadHost = mockRemoteHostEntry;
+const method = "host.notifications.watch";
+const thread = {
+  epicId: "task-id",
+  chatId: "thread",
+  hostId: threadHost.hostId,
+};
+
+/** Two hosts that keep what is asked of them, a mute once `mute` resolves. */
+function openTaskOnTwoHosts() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -72,39 +92,57 @@ it("saves task and thread overrides on their respective hosts", async () => {
     hostId: taskHost.hostId,
   }) as HostRuntimeBinding<HostRpcRegistry>;
   const epic = newEmptyEpicSession("task-id", taskHost.hostId).handle;
-  const thread = {
-    epicId: "task-id",
-    chatId: "thread",
-    hostId: threadHost.hostId,
-  };
-  const user = userEvent.setup();
-  render(
+  const saves = () =>
+    messenger.calls.filter(
+      (call) =>
+        call.method === method &&
+        typeof call.params === "object" &&
+        call.params !== null &&
+        "mode" in call.params &&
+        call.params.mode !== undefined,
+    );
+  const inTask = (children: ReactNode) => (
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={queryClient}>
-        <EpicSessionContext value={epic}>
-          <NotificationWatch surface="indicator" {...thread} />
-          <DropdownMenu>
-            <DropdownMenuTrigger>Task</DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <NotificationWatch
-                surface="dropdown"
-                epicId="task-id"
-                chatId={null}
-                hostId={null}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger>Thread</DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <SidebarDropdownMenuItems
-                entries={[notificationMenuEntry(thread)]}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </EpicSessionContext>
+        <EpicSessionContext value={epic}>{children}</EpicSessionContext>
       </QueryClientProvider>
-    </HostRuntimeContext.Provider>,
+    </HostRuntimeContext.Provider>
+  );
+  return { inTask, saves, mute };
+}
+
+function ThreadMenu() {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger>Thread</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <SidebarDropdownMenuItems entries={[notificationMenuEntry(thread)]} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+it("saves task and thread overrides on their respective hosts", async () => {
+  const { inTask, saves, mute } = openTaskOnTwoHosts();
+  const user = userEvent.setup();
+  render(
+    inTask(
+      <>
+        <NotificationWatch surface="indicator" {...thread} />
+        <DropdownMenu>
+          <DropdownMenuTrigger>Task</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <NotificationWatch
+              surface="dropdown"
+              epicId="task-id"
+              chatId={null}
+              hostId={null}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <ThreadMenu />
+      </>,
+    ),
   );
   async function choose(target: string, level: string) {
     await user.click(screen.getByRole("button", { name: target }));
@@ -126,16 +164,7 @@ it("saves task and thread overrides on their respective hosts", async () => {
       screen.queryByRole("img", { name: "Notifications muted" }),
     ).toBeNull(),
   );
-  expect(
-    messenger.calls.filter(
-      (call) =>
-        call.method === method &&
-        typeof call.params === "object" &&
-        call.params !== null &&
-        "mode" in call.params &&
-        call.params.mode !== undefined,
-    ),
-  ).toMatchObject([
+  expect(saves()).toMatchObject([
     {
       authority: { endpoint: { hostId: taskHost.hostId } },
       params: { epicId: "task-id", chatId: null, mode: "watch" },
@@ -146,4 +175,34 @@ it("saves task and thread overrides on their respective hosts", async () => {
     },
     { params: { epicId: "task-id", chatId: "thread", mode: "automatic" } },
   ]);
+});
+
+it("shows a chat's setting and takes no choice while its row is drawn ahead of the task's list", async () => {
+  const { inTask, saves } = openTaskOnTwoHosts();
+  const AHEAD: OpenChatRows = { aheadOfList: true, read: (state) => state };
+  const menu = (rows: OpenChatRows | null) =>
+    inTask(
+      <OpenChatRowsContext value={rows}>
+        <ThreadMenu />
+      </OpenChatRowsContext>,
+    );
+  const user = userEvent.setup();
+  const { rerender } = render(menu(AHEAD));
+  await user.click(screen.getByRole("button", { name: "Thread" }));
+  screen.getByRole("menuitem", { name: "Notifications" }).focus();
+  await user.keyboard("{ArrowRight}");
+  const automatic = await screen.findByRole("menuitemradio", {
+    name: "Automatic",
+  });
+  const muted = screen.getByRole("menuitemradio", { name: "Mute" });
+  expect(automatic.getAttribute("aria-checked")).toBe("true");
+  expect(muted.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(muted);
+  expect(saves()).toEqual([]);
+
+  rerender(menu(null));
+
+  expect(muted.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(muted);
+  await waitFor(() => expect(saves()).toHaveLength(1));
 });

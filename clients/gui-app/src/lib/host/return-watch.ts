@@ -15,6 +15,7 @@ import type { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selec
 import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
 import {
   hasReadyRemoteSession,
+  waitingRemoteSessionHostIds,
   subscribeRemoteSessionReadiness,
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
@@ -117,6 +118,34 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       userId,
     })?.remoteTransport?.session ?? null;
 
+  // A grant can already be pending when a sibling window gives up its
+  // last socket. Recheck on lease changes and attach as well as dial start.
+  let reported = new Set<string>();
+  let attachment: symbol | null = null;
+  let epoch: string | undefined;
+  const reportDemand = (userId: string, authEpoch: string): void => {
+    const token = options.kernel.settledAttachment;
+    if (token !== attachment || epoch !== authEpoch) {
+      reported.clear();
+      attachment = token;
+      epoch = authEpoch;
+    }
+    const awaiting = waitingRemoteSessionHostIds(userId, authEpoch);
+    const pending = new Set<string>();
+    for (const lease of options.kernel.snapshot().leases) {
+      if (
+        token &&
+        lease.status === "connecting" &&
+        awaiting.has(lease.hostId)
+      ) {
+        pending.add(lease.hostId);
+        if (!reported.has(lease.hostId))
+          options.kernel.reportRelayDemand(lease.hostId);
+      }
+    }
+    reported = pending;
+  };
+
   // Named by the selection, an awake sandbox with a chat open here, or read
   // unreachable off a dead lease (below); listed remote, and dialable.
   const wantedWatches = (
@@ -125,6 +154,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const authEpoch = authEpochFor(context.credentials);
     const wanted = new Map<string, WantedWatch>();
     const snapshot = options.kernel.snapshot();
+    reportDemand(context.identity.userId, authEpoch);
     const offline = new Set<string>();
     const watched = new Set([
       ...(snapshot.returnWatchHostIds ?? []),
@@ -144,6 +174,9 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       }
     }
     observeSandboxSetup(options.directory.snapshot(), offline);
+    // The selection already names the account's whole fleet while the rows may
+    // still be those of the last launch, which cannot say who is gone since.
+    if (options.directory.awaitsFirstListing()) return wanted;
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (
@@ -167,6 +200,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   const reconcile = (retryFatal: boolean): void => {
     const context = disposed ? null : options.requestContextProvider.current();
     if (owner !== context?.identity.userId) {
+      reported.clear();
       owner = context?.identity.userId;
       setup.resetSandboxSetupOwner();
     }

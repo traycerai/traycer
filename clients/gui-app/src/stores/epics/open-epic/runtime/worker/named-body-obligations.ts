@@ -22,7 +22,8 @@ import type {
   HotBodyBudget,
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
-import type { SessionRecords } from "../session-records";
+import type { PlacementReceipts } from "./owed-body-work";
+import { heldSince, type SessionRecords } from "../session-records";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
@@ -70,6 +71,7 @@ export interface RestoredBodyEdits {
 }
 
 export interface StagedBodySettlement {
+  readonly receipts?: PlacementReceipts;
   readonly update: Uint8Array;
   readonly completion: ReplayCompletion;
 }
@@ -183,6 +185,7 @@ function acknowledgedSource(
     includedLocalSequence: edit.sequence,
     rawUpdate: edit.update,
     restored: edit.basis.restored,
+    knownSeq: edit.basis.knownSeq,
     get baseUpdate() {
       return read().baseUpdate;
     },
@@ -330,6 +333,8 @@ interface Options {
      * those of the worker's `sources` included. None when it holds no edit.
      */
     readonly heldSessions: (sources: readonly OwedSource[]) => string[];
+    /** A saved version from before all of those edits; see `heldSince`. */
+    readonly heldSince: (sources: readonly OwedSource[]) => number | undefined;
     /**
      * Checks whether `seed`, the worker's answer to this attempt, is
      * installable. Refusing it is final for this attempt: a refused answer is
@@ -986,7 +991,38 @@ export function createNamedBodyObligations(options: Options) {
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
 
+  // A subsequent edit can depend on the identities in this settlement.
+  // Keep the order even if the journal transaction is still in flight.
+  const writing = new WeakMap<PendingSettlement, Promise<boolean>>();
   function submitSettlement(room: Room, pending: PendingSettlement): void {
+    const { receipts } = pending.staged;
+    const written = receipts?.pending();
+    if (!written || !receipts) {
+      dispatchSettlement(room, pending);
+      return;
+    }
+    pending.sending = true;
+    const expected = binding;
+    const sent = written.then(() => {
+      if (!roomIsCurrent(room, expected) || room.pending !== pending)
+        return false;
+      if (
+        !receipts.current() ||
+        !workerAlive ||
+        usableDisplay(room) !== pending.target
+      ) {
+        pending.sending = false;
+        pending.awaitingSubmission = false;
+        wakeCapture(room, false);
+        return false;
+      }
+      dispatchSettlement(room, pending);
+      return true;
+    });
+    writing.set(pending, sent);
+  }
+
+  function dispatchSettlement(room: Room, pending: PendingSettlement): void {
     const { completion, update } = pending.staged;
     const expected = binding;
     pending.sending = true;
@@ -1443,6 +1479,11 @@ export function createNamedBodyObligations(options: Options) {
         sourceGuid: installed?.docGuid ?? null,
         completionIds: attempt.completionIds,
         heldSessions: (sources) => heldSessions(room, sources),
+        heldSince: (sources) =>
+          heldSince([
+            ...sources.map(({ knownSeq }) => knownSeq),
+            ...[...room.edits.values()].map(({ basis }) => basis?.knownSeq),
+          ]),
         accept: (seed) => {
           if (willInstall(room, attempt, seed) === null) {
             attempt.refused = true;
@@ -1720,7 +1761,17 @@ export function createNamedBodyObligations(options: Options) {
           },
         );
     };
-    send();
+    const ahead = room.pending && writing.get(room.pending);
+    if (ahead)
+      void ahead.then((sent) => {
+        if (sent && usableDisplay(room) === target) send();
+        else {
+          const retained = room.edits.get(edit.sequence);
+          if (retained) retained.inFlight = false;
+          wakeCapture(room, false);
+        }
+      });
+    else send();
     return true;
   }
 

@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { SquareSplitHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  selectMobileTile,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -11,7 +14,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * would fit.
  */
 export function MobileTileSplitButton(props: {
-  readonly onSplit: () => void;
+  readonly onSplit: (() => void) | undefined;
 }): ReactNode {
   return (
     <Button
@@ -21,6 +24,7 @@ export function MobileTileSplitButton(props: {
       aria-label="Open a second tile"
       data-testid="mobile-tile-split"
       className="shrink-0"
+      disabled={props.onSplit === undefined}
       onClick={props.onSplit}
     >
       <SquareSplitHorizontal aria-hidden="true" />
@@ -89,7 +93,12 @@ export function MobilePrimaryTileClose(props: {
             ),
           "user",
         );
-        store.setMobileSecondaryTile(tabId, null);
+        const current = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (
+          current &&
+          selectMobileTile(current)?.ref.instanceId === secondary.ref.instanceId
+        )
+          store.setMobileSecondaryTile(tabId, null);
       }}
     >
       <X aria-hidden="true" />

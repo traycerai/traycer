@@ -1,11 +1,20 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { useEffect } from "react";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
+import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
 import {
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  MessageSegment,
+  TextSegment,
+} from "@/stores/composer/chat-store";
 import {
   isTailHydrated,
   unhydratedRowCount,
@@ -17,6 +26,26 @@ import {
   type CourierThreadNewest,
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
+
+/** Who an outside message is from and what it says, for the chip's one line. */
+function externalLine(
+  external: NonNullable<ChatMessage["externalMessage"]>,
+  content: string,
+): { readonly name: string; readonly text: string } {
+  if (external.webhook === undefined) {
+    return { name: externalSenderName(external.sender), text: content };
+  }
+  const { name, title } = webhookRequestParts(external.webhook);
+  return { name, text: title };
+}
+
+function isThreadReply(segment: MessageSegment): segment is TextSegment {
+  return (
+    segment.kind === "text" &&
+    isReplyBubble(segment) &&
+    segment.markdown.trim().length > 0
+  );
+}
 
 /**
  * The messages a thread's conversation draws: each of the person's messages
@@ -30,26 +59,25 @@ export function courierThreadSummary(
 ): CourierThreadSummary {
   let count = 0;
   let newest: CourierThreadNewest | null = null;
-  // A line naming other bots is no message, so none is drawn here.
+  // A line naming other bots is no message, so none is drawn here, nor is a
+  // note of what happened in a place outside.
   for (const row of projectCourierTranscript({
     messages,
     judgingApprovalIds,
     exchangePeers: NO_EXCHANGE_PEERS,
   })) {
+    if (isExternalNoteLine(row)) continue;
     if (row.role === "user") {
       count += 1;
       const external = row.externalMessage;
       if (external !== undefined) {
+        const { name, text } = externalLine(external, row.content);
         // Admission time, not the vendor clock: the chip's instant is where
         // the row sits in the thread, and a late event must not rewind it.
         newest = {
           author: "external",
-          sender: {
-            userId: "",
-            name: externalSenderName(external.sender),
-            avatarUrl: null,
-          },
-          text: row.content,
+          sender: { userId: "", name, avatarUrl: null },
+          text,
           at: row.createdAt,
         };
         continue;
@@ -72,9 +100,7 @@ export function courierThreadSummary(
       continue;
     }
     for (const segment of row.segments) {
-      if (segment.kind !== "text" || segment.markdown.trim().length === 0) {
-        continue;
-      }
+      if (!isThreadReply(segment)) continue;
       count += 1;
       newest = {
         author: "bot",

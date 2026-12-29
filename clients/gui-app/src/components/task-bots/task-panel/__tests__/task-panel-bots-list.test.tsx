@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
   cleanup,
@@ -23,6 +24,12 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -46,10 +53,12 @@ import {
   botRow,
   botRowIds,
   botsListState,
+  chatAhead,
   cleanupBotsListAfterEach,
   EPIC_ID,
   HOST,
   mountBotsList,
+  mountBotsListAhead,
   OWNER,
   PERSIST_KEY,
   resetBotsListBeforeEach,
@@ -304,6 +313,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanupBotsListAfterEach();
+  useListeningAgentsStore.setState({ given: new Map() });
 });
 
 /** Every stored state of the filter the Bots panel ever had, and what each shows. */
@@ -458,6 +468,49 @@ describe("the Bots panel lists bots and threads only", () => {
     if (handle === null) throw new Error("Expected a mounted task");
     return handle;
   }
+
+  it("shows Moving without lifting the restrictions on an updating bot and a set-aside thread", () => {
+    mountBotsList([
+      chatProjection("botA", { title: "Bot A", userId: OWNER, hostId: HOST }),
+      thread("th1", "botA", 760),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: true,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: OWNER, chatId: "th1" }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 1 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+    expect(botRow("botA").textContent).toContain("Read-only until updated");
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Couldn't be updated",
+    );
+    moveRow(EPIC_ID, "botA");
+    moveRow(EPIC_ID, "th1");
+    const movingBot = botRow("botA");
+    expect(movingBot.dataset.chatPowers).toBe("updating");
+    expect(movingBot.textContent).toContain("Moving");
+    expect(movingBot.textContent).not.toContain("Read-only until updated");
+    const movingThread = screen.getByTestId("task-panel-thread-row");
+    expect(movingThread.dataset.chatPowers).toBe("set-aside");
+    expect(movingThread.textContent).toContain("Moving");
+    expect(movingThread.textContent).not.toContain("Couldn't be updated");
+  });
 
   it.each(["stream-first", "parsed-list-1.13-first"] as const)(
     "lists the same anchored thread after a %s load",
@@ -860,6 +913,49 @@ describe("the Bots panel lists bots and threads only", () => {
 
     const row = screen.getByTestId("task-panel-thread-row");
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
+  });
+
+  it("marks a thread that listens, once when it also came from that service", () => {
+    botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
+    setGivenPlaces("botA", "slack", [
+      givenPlace("th-ext", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+      givenPlace("th-given", {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: null,
+      }),
+    ]);
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-ext", {
+        title: "Thread th-ext",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 800,
+        createdAt: 1,
+        external: {
+          provider: "slack",
+          conversationId: "C1",
+          title: "Release channel",
+          url: null,
+        },
+      }),
+      thread("th-given", "botA", 700),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows.map(
+        (row) => within(row).queryAllByRole("img", { name: "Slack" }).length,
+      ),
+    ).toEqual([1, 1]);
   });
 
   it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
@@ -1824,5 +1920,63 @@ describe("compact last-active time on thread rows", () => {
     expect(
       within(archivedRow).getByTestId("chat-row-idle-time").textContent,
     ).toBe("3h");
+  });
+});
+
+describe("the chats that came ahead of the task's own list of them", () => {
+  const ROWS = [
+    chatAhead("botA", { updatedAt: 40 }),
+    chatAhead("botB", { updatedAt: 30 }),
+    chatAhead("th1", {
+      title: "Thread th1",
+      chatKind: "thread",
+      threadOf: "botA",
+      parentChatId: "botA",
+      parentKind: "chat",
+      starterUserId: OWNER,
+    }),
+    chatAhead("botZ", { archived: true, archivedAt: 5 }),
+  ];
+
+  it("are listed as that list has them: nothing is drawn anew when it is in", () => {
+    setShowArchived(true);
+    const { view, answer } = mountBotsListAhead(ROWS);
+    expect(botRowIds()).toEqual(["botA", "botB"]);
+    expect(screen.getAllByTestId("task-panel-thread-row")).toHaveLength(1);
+    expect(screen.getAllByTestId("task-panel-archived-bot-row")).toHaveLength(
+      1,
+    );
+    const drawn = view.container.innerHTML;
+    const row = botRow("botA");
+
+    answer();
+
+    expect(view.container.innerHTML).toBe(drawn);
+    expect(botRow("botA")).toBe(row);
+  });
+
+  it("are not met before it is in", () => {
+    const { answer } = mountBotsListAhead(ROWS);
+    expect(useThreadReadStore.getState().byChatId).toEqual({});
+
+    answer();
+
+    expect(Object.keys(useThreadReadStore.getState().byChatId)).toContain(
+      "th1",
+    );
+  });
+
+  it("open at a press, in a tab that keeps none of their names", async () => {
+    mountBotsListAhead(ROWS);
+    await userEvent
+      .setup()
+      .click(within(botRow("botB")).getByRole("button", { name: "Bot botB" }));
+
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+        ?.tilesByInstanceId ?? {},
+    );
+    expect(tiles.map((tile) => tile?.id)).toEqual(["botB"]);
+    expect(JSON.stringify(tiles)).not.toContain("Bot botB");
   });
 });

@@ -203,7 +203,10 @@ function host(options: {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -238,8 +241,8 @@ const SERVER_CALLS: ReadonlyArray<{
   { name: "listEnvironments", call: (h) => h.listEnvironments(BEARER) },
   { name: "listSandboxes", call: (h) => h.listSandboxes(BEARER) },
   { name: "getSandbox", call: (h) => h.getSandbox(BEARER, ID) },
-  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID) },
-  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER) },
+  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID, null) },
+  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER, null) },
   {
     name: "getSandboxCatalogue",
     call: (h) => h.getSandboxCatalogue(BEARER, null),
@@ -329,19 +332,6 @@ const SERVER_CALLS: ReadonlyArray<{
     name: "attachTaskEnvironment",
     call: (h) =>
       h.attachTaskEnvironment(BEARER, { taskId: ID, environmentId: ID }),
-  },
-  {
-    name: "getTeamChatAutoArchive",
-    call: (h) => h.getTeamChatAutoArchive(BEARER, ID),
-  },
-  {
-    name: "setTeamChatAutoArchive",
-    call: (h) =>
-      h.setTeamChatAutoArchive(BEARER, ID, {
-        enabled: true,
-        includeUserCreated: false,
-        idleSeconds: 86_400,
-      }),
   },
   {
     name: "listSandboxSetupBuilds",

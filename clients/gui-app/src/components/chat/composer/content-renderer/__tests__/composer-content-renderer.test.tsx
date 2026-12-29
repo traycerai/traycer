@@ -4,6 +4,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { ComposerContentRenderer } from "../composer-content-renderer";
+import {
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "../../__tests__/dropped-path-test-support";
 
 afterEach(() => {
   cleanup();
@@ -54,6 +58,48 @@ describe("blockquote submit round-trip", () => {
     expect(blockquote.className).toContain("border-primary/60");
     expect(blockquote.className).toContain("text-muted-foreground");
     expect(container.textContent).toContain("my reply");
+  });
+});
+
+describe("code marks with dropped-path facts", () => {
+  it("renders the same inline code markup with and without the facts", () => {
+    const withFacts = droppedPathDocument(
+      DROPPED_PATH_RECORD,
+      "data/orders.csv",
+    );
+    const withoutFacts: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "data/orders.csv",
+              marks: [{ type: "code" }],
+            },
+          ],
+        },
+      ],
+    };
+    const renderContent = (value: JsonContent): string => {
+      const { container, unmount } = render(
+        <ComposerContentRenderer
+          content={value}
+          variant={undefined}
+          className={undefined}
+          testId={undefined}
+        />,
+      );
+      const markup = container.innerHTML;
+      unmount();
+      return markup;
+    };
+
+    expect(renderContent(withFacts)).toBe(renderContent(withoutFacts));
+    expect(renderContent(withFacts)).toContain(
+      '<code class="rounded bg-muted/80 px-1 py-0.5 font-mono text-[0.85em]">data/orders.csv</code>',
+    );
   });
 });
 

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { indexLaneOn } from "@/lib/registries/artifact-index-seam";
-import { lanePresence } from "@/lib/registries/return-wait-artifact-presence";
+import { lanePresence } from "@/lib/registries/return-wait-stream-artifact-presence";
 
 const EPIC_ID = "epic-lane-presence";
 

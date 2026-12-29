@@ -29,7 +29,8 @@ import {
   type EpicStatusSnapshotFrame,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
-import { EPIC_STATUS_ARTIFACT_PAIR_MINOR } from "@traycer/protocol/host/epic/status-subscribe";
+import { EPIC_STATE_ARTIFACT_NOTICES_MINOR } from "@traycer/protocol/host/epic/state-subscribe";
+import { isIndexedArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   timeOpenStream,
   type OpenStreamMark,
@@ -37,6 +38,7 @@ import {
 import {
   ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -54,6 +56,7 @@ import {
   STREAM_PROXY_CANNOT_PIN_CODE,
   STREAM_PROXY_UNKNOWN_METHOD_CODE,
   type EpicWorkerStreamMethod,
+  type StreamProxyFrame,
 } from "./stream-proxy-protocol";
 import { takeBytesForTransfer, NO_TRANSFER } from "./transferable-bytes";
 
@@ -98,14 +101,45 @@ export interface StreamProxyHost {
  * mapped literal over the union, so a key it owns IS a member. This is why the proxy needs no
  * cast anywhere: everything downstream of this guard is typed.
  */
-/** The client frames of `artifact.subscribe` a host takes only from a minor on. */
-const MINOR_BY_CLIENT_FRAME: { readonly [kind: string]: number | undefined } = {
-  needPublishedSeq: ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
-  needSessionRecords: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
-};
-
 function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
   return Object.hasOwn(EPIC_WORKER_STREAM_METHODS, method);
+}
+
+/** Main may have renegotiated while the worker's frame was in flight. */
+function sendArtifactFrame(
+  session: IStreamSession,
+  { envelope, binaryPayload }: StreamProxyFrame,
+  cycle: number,
+  placing: StreamProxyFrame["placing"],
+): void {
+  const version = session.getNegotiatedSchemaVersion();
+  const minor = version?.major === 1 ? version.minor : -1;
+  if (
+    envelope.kind === "applyUpdate" &&
+    envelope.placed !== undefined &&
+    (minor < ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR ||
+      (placing !== undefined &&
+        (placing.cycle !== cycle || !(Date.now() < placing.expires))))
+  ) {
+    // An older peer could accept the deletion without its statement. Reset
+    // the attachment so the worker reclaims the write waiting for its ack.
+    session.requestReconnect();
+    return;
+  }
+  if (envelope.kind === "needSessionRecords") {
+    if (minor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR) return;
+    if (minor < ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR) {
+      const { heldSince: _since, ...question } = envelope;
+      session.sendClientFrame(question, binaryPayload);
+      return;
+    }
+  }
+  if (
+    envelope.kind === "needPublishedSeq" &&
+    minor < ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR
+  )
+    return;
+  session.sendClientFrame(envelope, binaryPayload);
 }
 
 /**
@@ -142,7 +176,8 @@ function subscribeProxied(
     ) => {
       if (
         requiredStateVersion !== undefined &&
-        version?.major !== requiredStateVersion.major
+        (version?.major !== requiredStateVersion.major ||
+          version.minor < requiredStateVersion.minor)
       )
         throw new Error("The transport changed the task's selected state line");
       const answer = parseStateOpenParams(
@@ -197,6 +232,7 @@ interface StatusSelectionProof {
   readonly streamId: number;
   readonly cycle: number;
   readonly stateMajor: number;
+  readonly minStateMinor: number;
 }
 
 interface StatusSelectionEvidence {
@@ -274,7 +310,7 @@ export function createStreamProxyHost(
    * Each `artifact.subscribe` stream's identity guard as it opened, `null` for
    * none. A guarded stream stays pinned and keeps that guard for its life.
    */
-  const openedGuards = new Map<number, unknown>();
+  const openedGuards = new Map<number, { identity: unknown; cycle: number }>();
   let disposed = false;
   let nextStatusCycle = 0;
   let currentStatus: StatusSelectionProof | null = null;
@@ -288,15 +324,20 @@ export function createStreamProxyHost(
     let statusEvidence: StatusSelectionEvidence | null = null;
     let statusProof: StatusSelectionProof | null = null;
     let statusOpen = false;
+    const artifact = openedGuards.get(streamId);
     session.onServerFrame((envelope, binaryPayload) => {
+      if (
+        artifact &&
+        ["doc", "docUpdate", "docAck", "unavailable", "placedRefused"].includes(
+          envelope.kind,
+        )
+      )
+        artifact.cycle++;
       if (method === "epic.status.subscribe" && binaryPayload === null) {
         const version = session.getNegotiatedSchemaVersion();
         const frame =
           version?.major === 1
-            ? parseEpicStatusFrame(
-                envelope,
-                version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR,
-              )
+            ? parseEpicStatusFrame(envelope, version.minor)
             : null;
         const next = selectionEvidenceAfter(frame, statusEvidence);
         if (selectionEvidenceChanged(statusEvidence, next)) {
@@ -304,13 +345,17 @@ export function createStreamProxyHost(
           if (
             next !== null &&
             next.permissionRole !== null &&
-            (next.pair === "state1" || next.pair === "state2Index1")
+            (next.pair === "state1" || isIndexedArtifactPair(next.pair))
           ) {
             nextStatusCycle += 1;
             statusProof = {
               streamId,
               cycle: nextStatusCycle,
               stateMajor: next.pair === "state1" ? 1 : 2,
+              minStateMinor:
+                next.pair === "state2Read1"
+                  ? EPIC_STATE_ARTIFACT_NOTICES_MINOR
+                  : 0,
             };
           } else {
             statusProof = null;
@@ -335,6 +380,9 @@ export function createStreamProxyHost(
             streamId,
             envelope,
             binaryPayload: prepared === null ? null : prepared.bytes,
+            ...(artifact && envelope.kind === "sessionRecords"
+              ? { artifactCycle: artifact.cycle }
+              : {}),
             ...(method === "epic.status.subscribe"
               ? {
                   selectionCycle:
@@ -349,6 +397,7 @@ export function createStreamProxyHost(
       );
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (artifact) artifact.cycle++;
       if (method === "epic.status.subscribe") {
         if (currentStatus?.streamId === streamId) currentStatus = null;
         statusOpen = status === "open" && sessions.get(streamId) === session;
@@ -509,7 +558,8 @@ export function createStreamProxyHost(
               () =>
                 stateSelectionCycle !== undefined &&
                 currentStatus?.cycle === stateSelectionCycle &&
-                currentStatus.stateMajor === requiredStateVersion?.major,
+                currentStatus.stateMajor === requiredStateVersion?.major &&
+                requiredStateVersion.minor >= currentStatus.minStateMinor,
               () =>
                 push(
                   { kind: "stream/state-declaration", streamId },
@@ -535,7 +585,7 @@ export function createStreamProxyHost(
           mark?.bind(session);
           sessions.set(streamId, session);
           if (method === "artifact.subscribe")
-            openedGuards.set(streamId, guard);
+            openedGuards.set(streamId, { identity: guard, cycle: 0 });
           wire(streamId, session, method, mark);
           return;
         }
@@ -549,7 +599,7 @@ export function createStreamProxyHost(
           if (
             openedGuards.has(event.params.streamId) &&
             identityGuardOf(event.params.params) !==
-              openedGuards.get(event.params.streamId)
+              openedGuards.get(event.params.streamId)?.identity
           ) {
             onReject("stream/params rejected: the identity guard changed");
             return;
@@ -565,16 +615,19 @@ export function createStreamProxyHost(
           }
           const session = sessions.get(parsed.frame.streamId);
           if (session === undefined) return;
-          const { envelope, binaryPayload } = parsed.frame;
-          const neededMinor = MINOR_BY_CLIENT_FRAME[envelope.kind];
-          if (neededMinor !== undefined) {
-            // A reset may have renegotiated while the worker's frame was in flight.
-            const version = session.getNegotiatedSchemaVersion();
-            if (version?.major !== 1 || version.minor < neededMinor) {
-              return;
-            }
-          }
-          session.sendClientFrame(envelope, binaryPayload);
+          const artifact = openedGuards.get(parsed.frame.streamId);
+          if (artifact)
+            sendArtifactFrame(
+              session,
+              parsed.frame,
+              artifact.cycle,
+              event.frame.placing,
+            );
+          else
+            session.sendClientFrame(
+              parsed.frame.envelope,
+              parsed.frame.binaryPayload,
+            );
           return;
         }
         case "stream/reconnect": {

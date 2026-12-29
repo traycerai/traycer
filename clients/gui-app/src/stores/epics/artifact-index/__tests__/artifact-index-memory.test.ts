@@ -10,7 +10,7 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { createArtifactIndexSession } from "../artifact-index-session";
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
 import { createIndexMemorySizer } from "../artifact-index-memory";
 import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -184,6 +184,7 @@ describe("the index memory sizer", () => {
           grade: "row",
           answer: rowAnswer,
           answeredGrade: "row",
+          answeredUnder: null,
           previous: rowAnswer,
           retainedContent: null,
         },

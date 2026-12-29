@@ -27,7 +27,8 @@ import {
   DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
 } from "@/lib/history-search";
-import { relativeTimeInSentence, useSampledNow } from "@/lib/relative-time";
+import { TaskPickerTime } from "@/components/epics/task-picker-time";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 
 export interface PickedTask {
   readonly epicId: string;
@@ -138,10 +139,8 @@ function TaskList(props: {
                 data-checked={task.epicId === props.pickedId}
                 onSelect={() => props.onPick(task)}
               >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{task.title}</span>
-                  <TaskLastActive at={task.lastActiveAt} />
-                </span>
+                <span className="min-w-0 flex-1 truncate">{task.title}</span>{" "}
+                <TaskPickerTime at={task.lastActiveAt} />
               </CommandItem>
             ))}
             {canShowMore ? (
@@ -158,16 +157,6 @@ function TaskList(props: {
         />
       </CommandList>
     </Command>
-  );
-}
-
-/** Tells tasks of one title apart. Its own leaf, so the minute clock does not repaint the row. */
-function TaskLastActive(props: { readonly at: number }): ReactNode {
-  const now = useSampledNow();
-  return (
-    <span className="truncate text-ui-xs text-muted-foreground">
-      Last active {relativeTimeInSentence(props.at, now)}
-    </span>
   );
 }
 
@@ -219,7 +208,7 @@ function copyTargetOf(
     {
       epicId: light.id,
       title: epicDisplayTitle(light),
-      lastActiveAt: Math.max(light.updatedAt, task.recentAt ?? light.updatedAt),
+      lastActiveAt: taskActivityAt(light.updatedAt, task.recentAt),
     },
   ];
 }

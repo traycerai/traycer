@@ -17,7 +17,7 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 // whether a drag / double-click / triple-click selection is still there once
 // the gesture has settled, whether a keystroke survives autosave's refetch and
 // a tile resize with the SAME editor still focused - all of that is layout and
-// input dispatch, and jsdom has neither. Five claims, each on its own page
+// input dispatch, and jsdom has neither. Six claims, each on its own page
 // load:
 //
 //   - end-of-file context expands, collapses and expands again;
@@ -25,7 +25,8 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 //   - click-to-edit keeps drag, double-click and whole-line selections;
 //   - keystrokes land, and focus and caret survive autosave and a resize;
 //   - keys typed the moment the editor attaches land in order, the caret
-//     after them.
+//     after them;
+//   - a failed redraw leaves the next insertion and autosave in order.
 //
 // The input is real: mouse gestures and key presses dispatched by Chrome, not
 // simulated events.
@@ -720,4 +721,30 @@ test("keys typed the moment the editor attaches land in order, the caret after t
     afterTyping.character,
     `the caret sits at character ${String(afterTyping.character)} (${afterTyping.distance.toFixed(1)}px off it), not after the typed "${typed}"`,
   ).toBe(attached.character + typed.length);
+});
+
+test("a redraw failure in an editable diff preserves the next insertion and autosave", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const { lineText, character } = await lineCaret(page);
+  const expected =
+    lineText.slice(0, character) + "abc" + lineText.slice(character);
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.text().includes("[diffs/editor] redraw failed"))
+      errors.push(msg.text());
+  });
+  await lineThirty(page).evaluate((line) => {
+    const replace = line.replaceChildren.bind(line);
+    line.replaceChildren = () => {
+      line.replaceChildren = replace;
+      throw new Error("test diff redraw failed");
+    };
+  });
+  await page.keyboard.type("abc");
+  await expect(testState(page)).toHaveAttribute("data-line", expected);
+  await expect(lineThirty(page)).toHaveText(expected);
+  await expect(testState(page)).toHaveAttribute("data-saved-line", expected);
+  expect(errors).toHaveLength(1);
 });

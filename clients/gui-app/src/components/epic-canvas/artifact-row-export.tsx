@@ -5,7 +5,7 @@ import {
 } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useIndexArtifactExport } from "@/hooks/epic/use-index-artifact-export";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowExportAction {
   readonly isPending: boolean;
@@ -20,7 +20,7 @@ interface ArtifactRowExportProps {
 
 /** The row owns the export so its pending state outlasts the menu. */
 export function ArtifactRowExport(props: ArtifactRowExportProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   return session === null ? (
     <LegacyArtifactRowExport>{props.children}</LegacyArtifactRowExport>
   ) : (
@@ -46,33 +46,11 @@ function IndexedArtifactRowExport({
     mutate: ({
       artifacts,
       format,
-      archive,
-      archiveTitle,
       includeNested,
     }: EpicExportArtifactsInput) => {
       if (epicId !== session.epicId) return;
-      if (!includeNested && !archive) {
-        if (artifacts.length === 1 && artifacts[0].id === artifactId)
-          indexed.startSingle(artifactId, format);
-        return;
-      }
-      indexed.start(
-        {
-          request: {
-            epicId,
-            selection: {
-              kind: "selection",
-              selection: { positions: [], include: [artifactId], exclude: [] },
-              includeNested,
-            },
-          },
-          format,
-          archive,
-          archiveTitle,
-          minimumPlanned: 1,
-        },
-        undefined,
-      );
+      if (artifacts.length !== 1 || artifacts[0].id !== artifactId) return;
+      indexed.startRow(artifactId, format, includeNested);
     },
   });
 }

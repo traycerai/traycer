@@ -1,5 +1,7 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { useCallback } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -37,45 +39,72 @@ export function useStartHostLandingDraft(
   const restoreWorkspace = options?.restoreWorkspace ?? true;
   const navigate = useNavigate();
   const start = useCallback(
-    (content: JsonContent): boolean => {
+    function open(content: JsonContent): boolean {
       if (hostId === null) return false;
-      const authority = useSelectionAuthorityStore.getState();
-      if (
-        !canStartHostDraft(
-          hostId,
-          authority.attached,
-          authority.leases,
-          requirePublishedLease,
-        )
-      )
-        return false;
-      const draftId = allocateLandingDraftId();
-      const drafts = useLandingDraftStore.getState();
-      try {
-        drafts.installLandingDraft({
-          id: draftId,
-          content,
-          selection: null,
-          lastTouchedAt: Date.now(),
-          settings: useComposerRunSettingsStore
-            .getState()
-            .getGlobalRunSettings(hostId),
-          workspace: emptyLandingDraftWorkspaceSnapshot(),
-          closed: false,
-          returnedSandbox: null,
-          namedHostId: hostId,
-          durability: "in-memory",
-        });
-      } catch {
-        // Storage refused the row; it stays readable until the window closes.
-      }
-      if (restoreWorkspace) {
-        drafts.restoreDraftWorkspaceForHost(draftId, hostId);
-      }
-      drafts.openDraft(draftId);
-      return activateTabIntent(navigate, draftTabIntent(draftId), undefined);
+      if (deferDraftUntilBound(() => open(content))) return true;
+      const draftId = installHostLandingDraft({
+        hostId,
+        content,
+        requirePublishedLease,
+        restoreWorkspace,
+      });
+      return draftId !== null && openHostLandingDraft(navigate, draftId);
     },
     [hostId, navigate, requirePublishedLease, restoreWorkspace],
   );
   return start;
+}
+
+/** Writes a draft pinned to the host and returns its id; null when the host can't take one. */
+export function installHostLandingDraft(input: {
+  readonly hostId: string;
+  readonly content: JsonContent;
+  readonly requirePublishedLease: boolean;
+  readonly restoreWorkspace: boolean;
+}): string | null {
+  // Direct sends must leave the message in the form for the person to retry.
+  if (desktopSavedTabsPending()) return null;
+  const { hostId, content } = input;
+  const authority = useSelectionAuthorityStore.getState();
+  if (
+    !canStartHostDraft(
+      hostId,
+      authority.attached,
+      authority.leases,
+      input.requirePublishedLease,
+    )
+  )
+    return null;
+  const draftId = allocateLandingDraftId();
+  const drafts = useLandingDraftStore.getState();
+  try {
+    drafts.installLandingDraft({
+      id: draftId,
+      content,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: useComposerRunSettingsStore
+        .getState()
+        .getGlobalRunSettings(hostId),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: hostId,
+      durability: "in-memory",
+    });
+  } catch {
+    // Storage refused the row; it stays readable until the window closes.
+  }
+  if (input.restoreWorkspace)
+    drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+  return draftId;
+}
+
+/** Shows a draft {@link installHostLandingDraft} wrote. */
+export function openHostLandingDraft(
+  navigate: UseNavigateResult<string>,
+  draftId: string,
+): boolean {
+  useLandingDraftStore.getState().openDraft(draftId);
+  return activateTabIntent(navigate, draftTabIntent(draftId), undefined);
 }

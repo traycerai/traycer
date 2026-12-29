@@ -48,6 +48,7 @@ export function directoryOf(entry: HostDirectoryEntry): HostDirectoryService {
     findById: (hostId: string) => (hostId === entry.hostId ? entry : null),
     onChange: () => ({ dispose: () => undefined }),
     hasConcludedDiscovery: () => true,
+    awaitsFirstListing: () => false,
     hasFailedDiscovery: () => false,
   });
 }

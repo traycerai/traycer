@@ -40,9 +40,7 @@ import {
  * agree on their box and on nothing else: one is an `li` with a nested button
  * and a dnd ref, one is a `div` with an inline `paddingLeft` for its tree
  * depth, one carries a drag handle and a drop indicator. A component would be
- * a box with five escape hatches through it. `home-focus-row-style.ts` is the
- * same shape for the same reason.
- *
+ * a box with five escape hatches through it.
  */
 
 /**

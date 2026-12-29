@@ -1,4 +1,5 @@
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
+import { ThemeProvider } from "@/providers/theme-provider";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -9,6 +10,7 @@ import { expect } from "vitest";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { openFixtureSessionAtHost } from "@/__tests__/browser/chat-tree-fixture-session";
+import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -27,6 +29,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { KEPT_CHATS_HOST_ID, keptChatsHost } from "./kept-chats-host";
 
@@ -39,11 +42,16 @@ import { KEPT_CHATS_HOST_ID, keptChatsHost } from "./kept-chats-host";
 
 /** One task's chat, which runs in a folder of its own. */
 export interface KeptChat {
+  readonly line?: 1 | 2;
   readonly epicId: string;
   readonly chatId: string;
   readonly folder: string;
+  readonly turnRunning?: boolean;
+  readonly send?: React.ComponentProps<typeof ChatComposer>["onSubmitMessage"];
   /** What stands above the message box: a routing card, say. */
   readonly topSlot: ReactNode;
+  /** `wait` while the computer still asks whether the chat may be opened. */
+  readonly access: StoreApi<{ readonly wait: ChatAccessWait | undefined }>;
 }
 
 export function keptChat(name: string): KeptChat {
@@ -52,6 +60,7 @@ export function keptChat(name: string): KeptChat {
     chatId: name,
     folder: `/${name}`,
     topSlot: null,
+    access: createStore(() => ({ wait: undefined })),
   };
 }
 
@@ -119,7 +128,8 @@ function KeptChatComposer(props: {
 }): ReactNode {
   const { chat, viewTabId, saved } = props;
   const settings = useStore(saved, (byChat) => byChat[chat.chatId]);
-  return (
+  const awaitsAccess = useStore(chat.access, (access) => access.wait);
+  const composer = (
     <ChatComposer
       taskId={chat.chatId}
       isActive
@@ -134,12 +144,12 @@ function KeptChatComposer(props: {
       settingsSeed={settings}
       fallbackSettingsSeed={settings}
       providerFallback={NO_PROVIDER_FALLBACK}
-      onSubmitMessage={() => false}
-      onSideChat={null}
+      onSubmitMessage={chat.send ?? (() => false)}
+      onSideChat={chat.line ? () => true : null}
       onSettingsChange={null}
-      activeTurnStatus={null}
-      steerCapable={false}
-      steerProtocolSupported={false}
+      activeTurnStatus={chat.turnRunning ? "running" : null}
+      steerCapable={chat.turnRunning === true}
+      steerProtocolSupported={chat.turnRunning === true}
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
       supplyFiles={() => null}
@@ -158,7 +168,15 @@ function KeptChatComposer(props: {
       topSpacing="normal"
       topSlot={chat.topSlot}
       restingSandbox={null}
+      awaitsAccess={awaitsAccess}
     />
+  );
+  return chat.line ? (
+    <ChatOpencodeLineContext value={chat.line}>
+      {composer}
+    </ChatOpencodeLineContext>
+  ) : (
+    composer
   );
 }
 
@@ -262,7 +280,9 @@ export function renderKeptChats(
       <HostRuntimeTestProvider>
         <LazyMotion features={domMax}>
           <TooltipProvider>
-            <Window />
+            <ThemeProvider>
+              <Window />
+            </ThemeProvider>
           </TooltipProvider>
         </LazyMotion>
       </HostRuntimeTestProvider>

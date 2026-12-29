@@ -1,3 +1,9 @@
+import type { ReactNode } from "react";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import {
+  advanceEnvironmentTime,
+  startEnvironmentListClock,
+} from "./environment-list-test-clock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -418,6 +424,100 @@ describe("useEnvironmentListQuery - error retry pause and recovery", () => {
       stopReask,
     };
   }
+
+  it.each(["success", "error"] as const)(
+    "keeps the same team list enabled after %s when a chat leaves rest",
+    async (status) => {
+      startEnvironmentListClock();
+      const fixture = mountFailingListFixture();
+      try {
+        viewer.current = "user-a";
+        setSignedInViewer("user-a");
+        if (status === "success") fixture.allow();
+        const reader = renderHook(
+          (atRest: boolean) =>
+            useEnvironmentListQuery(atRest ? "at-once" : true),
+          { wrapper: fixture.Wrapper, initialProps: true },
+        );
+        await advanceEnvironmentTime(1_000);
+        expect(reader.result.current.status).toBe(status);
+        expect(fixture.reads()).toBe(1);
+        reader.rerender(false);
+        expect(reader.result.current.isEnabled).toBe(true);
+        fixture.allow();
+        await advanceEnvironmentTime(5_000);
+        reader.rerender(true);
+        await advanceEnvironmentTime(5_000);
+        expect(fixture.reads()).toBe(1);
+        reader.rerender(false);
+        await advanceEnvironmentTime(30_000);
+        expect(fixture.reads()).toBe(1);
+      } finally {
+        fixture.stopReask();
+      }
+    },
+  );
+
+  it("shares the last directory failure across full and Personal at-once readers", async () => {
+    startEnvironmentListClock();
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      const full = renderHook(() => useEnvironmentListQuery("at-once"), {
+        wrapper: fixture.Wrapper,
+      });
+      await advanceEnvironmentTime(10_000);
+      expect(full.result.current.isError).toBe(true);
+      expect(fixture.reads()).toBe(1);
+      const personal = renderHook(
+        () => useEnvironmentListQuery("personal-at-once"),
+        { wrapper: fixture.Wrapper },
+      );
+      await advanceEnvironmentTime(1);
+      expect(personal.result.current.isError).toBe(true);
+      await advanceEnvironmentTime(19_999);
+      expect(fixture.reads()).toBe(2);
+      fixture.allow();
+      await advanceEnvironmentTime(11_000);
+      expect(fixture.reads()).toBe(3);
+      for (const reader of [full, personal]) {
+        expect(reader.result.current.data?.environments[0]?.environmentId).toBe(
+          "env-mine",
+        );
+      }
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("does not retry an at-once environment list while its tab body is unselected", async () => {
+    startEnvironmentListClock();
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      const hiddenTab = (props: {
+        readonly children: ReactNode;
+      }): ReactNode => (
+        <fixture.Wrapper>
+          <TabBodySelectedContext value={false}>
+            {props.children}
+          </TabBodySelectedContext>
+        </fixture.Wrapper>
+      );
+      const mounted = renderHook(() => useEnvironmentListQuery("at-once"), {
+        wrapper: hiddenTab,
+      });
+      await advanceEnvironmentTime(1_000);
+      expect(mounted.result.current.isError).toBe(true);
+      fixture.allow();
+      await advanceEnvironmentTime(30_000);
+      expect(fixture.reads()).toBe(1);
+    } finally {
+      fixture.stopReask();
+    }
+  });
 
   it("pauses mount retries for 30 s across 10 remounts and recovers when sign-in moves while open", async () => {
     const fixture = mountFailingListFixture();

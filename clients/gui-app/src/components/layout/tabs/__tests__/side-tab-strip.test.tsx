@@ -1,3 +1,5 @@
+import "@/components/layout/shell/__tests__/row-menu-list-host-stubs";
+
 /**
  * `SideTabStrip`, the vertical presentation of the task tabs, mounted over the
  * real controller, the real per-tab hook and the real row kit. It pins what
@@ -109,10 +111,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -129,6 +128,7 @@ import {
 } from "@/stores/layout/layout-store";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -487,21 +487,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
-    >();
-  // One value each, as the real hooks return: every row is keyed on them.
-  const setPinned = { mutate: vi.fn() };
-  const pending = new Set<string>();
-  return {
-    ...actual,
-    useEpicSetPinned: () => setPinned,
-    usePendingSetPinnedEpicIds: () => pending,
-  };
-});
 
 // The tab menu's pin row asks the epic's host; no host transport is mounted.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -903,13 +888,6 @@ function listNothingUnderTasks(): void {
   }));
 }
 
-function setHomeTabEnabled(enabled: boolean): void {
-  useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-  useLayoutStore
-    .getState()
-    .setRegionValues("homeTab", { shown: enabled ? "shown" : "hidden" });
-}
-
 function resetStores(): void {
   useMobileNavStore.setState({ open: false });
   historyRows.unopened = [];
@@ -933,6 +911,7 @@ function resetStores(): void {
     groupBy: "kind",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
+  useDockedSidebarStore.setState(useDockedSidebarStore.getInitialState(), true);
 }
 
 /** Opens one epic tab per name, the first one active. */
@@ -1169,7 +1148,7 @@ describe("<SideTabStrip />", () => {
     listing.tasks = [];
     listing.viewerId = null;
     motion.enabled = false;
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
     resetStores();
   });
 
@@ -1177,17 +1156,16 @@ describe("<SideTabStrip />", () => {
     cleanup();
     delete (window as { runnerHost?: unknown }).runnerHost;
     queryClient.clear();
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
     resetStores();
   });
 
-  it("keeps the top block and the foot with no tabs, Home off, on the landing route", async () => {
+  it("keeps the top block and the foot with no tabs, on the landing route", async () => {
     const strip = await renderStrip("/", LEFT_STRIP);
 
     expect(strip.getAttribute("data-edge")).toBe("left");
     expect(strip.getAttribute("data-collapsed")).toBe("false");
     expectTopBlockAndFoot();
-    expect(screen.queryByTestId("tab-home")).toBeNull();
     const scroller = screen.getByTestId("header-tab-strip-scroll");
     expect(scroller.querySelectorAll("[data-strip-item-id]")).toHaveLength(0);
     // The drag spacer is the nav's own child, between the rows and the foot.
@@ -1328,18 +1306,6 @@ describe("<SideTabStrip />", () => {
   });
 
   describe("in the phone shell's expanded strip", () => {
-    it("draws Home in the top block when it is shown", async () => {
-      setHomeTabEnabled(true);
-      await renderStrip("/", PHONE_EXPANDED_STRIP);
-
-      const home = screen.getByTestId("tab-home");
-      expect(home.getAttribute("role")).toBe("tab");
-      expect(home.getAttribute("aria-selected")).toBe("true");
-      expect(screen.getByTestId("side-strip-top-block").contains(home)).toBe(
-        true,
-      );
-    });
-
     it("lists History's tasks, open in a tab or not, and no open-tab rows", async () => {
       openEpicTabs(["Alpha"]);
       historyRows.unopened = ["Never opened"];
@@ -1392,7 +1358,7 @@ describe("<SideTabStrip />", () => {
           phoneForm: "hidden",
           phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
         },
-        "300px",
+        "100%",
         [],
       ],
       ["on a desktop", LEFT_STRIP, "240px", ["side-tab-strip-resize-handle"]],
@@ -1524,6 +1490,54 @@ describe("<SideTabStrip />", () => {
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(300);
       fireEvent(handle, phonePointer("pointerup", 240));
 
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+    });
+
+    it("puts the sidebar away on a release far past the minimum, keeping the person's width", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      // A frame on the way stores its width, which the release must undo.
+      fireEvent(handle, phonePointer("pointermove", 300));
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent(handle, phonePointer("pointerup", 40));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(false);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+    });
+
+    it("clears the dim when the finger comes back, and keeps the sidebar at its minimum", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 100));
+      expect(strip.style.opacity).toBe("0.5");
+      expect(strip.style.width).toBe("192px");
+      fireEvent(handle, phonePointer("pointermove", 150));
+      expect(strip.style.opacity).toBe("");
+      fireEvent(handle, phonePointer("pointerup", 150));
+
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(192);
+    });
+
+    it("puts nothing away when Escape cancels a dimmed drag", async () => {
+      useDockedSidebarStore.setState({ docked: true });
+      const handle = await pressPhoneHandle();
+      const strip = screen.getByTestId("side-tab-strip");
+
+      fireEvent(handle, phonePointer("pointermove", 40));
+      expect(strip.style.opacity).toBe("0.5");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(strip.style.opacity).toBe("");
+      expect(strip.style.width).toBe("240px");
+      expect(useDockedSidebarStore.getState().docked).toBe(true);
       expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
     });
   });
@@ -2001,16 +2015,7 @@ describe("<SideTabStrip />", () => {
     ).toBe(screen.getByTestId("split-quick-actions-split-a"));
   });
 
-  describe("Home's fixed row over the task list (Home on)", () => {
-    const follows = (earlier: HTMLElement, later: HTMLElement): boolean =>
-      (earlier.compareDocumentPosition(later) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-      0;
-
-    beforeEach(() => {
-      setHomeTabEnabled(true);
-    });
-
+  describe("Fixed system tabs over the task list", () => {
     it("shows the held Settings row selected on its route and closes it from the strip", async () => {
       openHeldSettingsTab();
       await renderStrip("/settings/general", LEFT_STRIP);
@@ -2450,99 +2455,6 @@ describe("<SideTabStrip />", () => {
         expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
       });
     });
-
-    it("draws one row in the top block, under the controls and above the list, selected only while no task is in front", async () => {
-      await renderStrip("/", LEFT_STRIP);
-
-      const home = screen.getByTestId("tab-home");
-      expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
-      expect(home.getAttribute("role")).toBe("tab");
-      expect(home.getAttribute("aria-label")).toBe("Home");
-      expect(screen.getByTestId("side-strip-top-block").contains(home)).toBe(
-        true,
-      );
-      expect(
-        follows(screen.getByTestId("side-strip-list-controls"), home),
-      ).toBe(true);
-      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
-        true,
-      );
-      expect(home.getAttribute("aria-selected")).toBe("true");
-      cleanup();
-
-      openEpicTabs(["Alpha"]);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-      expect(screen.getByTestId("tab-home").getAttribute("aria-selected")).toBe(
-        "false",
-      );
-    });
-
-    it.each([
-      { how: "a click", act: (home: HTMLElement) => fireEvent.click(home) },
-      {
-        how: "Enter",
-        act: (home: HTMLElement) =>
-          fireEvent.keyDown(home, { key: "Enter", code: "Enter" }),
-      },
-    ])("opens Home on $how", async ({ act }) => {
-      openEpicTabs(["Alpha"]);
-      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
-      render(<RouterProvider router={router} />);
-      const home = await screen.findByTestId("tab-home");
-      expect(router.state.location.pathname).toBe("/elsewhere");
-
-      act(home);
-      await flushNav();
-
-      expect(router.state.location.pathname).toBe("/home");
-    });
-
-    it("keeps the row out of the macOS title row and after it", async () => {
-      await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-
-      const home = screen.getByTestId("tab-home");
-      const titleRow = screen.getByTestId("side-strip-title-row");
-      expect(titleRow.contains(home)).toBe(false);
-      expect(follows(titleRow, home)).toBe(true);
-    });
-
-    it("draws the rail's divider and then Home's tile, above the rail's list", async () => {
-      useSideTabStripStore.setState({ collapsed: true });
-      openEpicTabs(["Alpha"]);
-      await renderStrip("/", LEFT_STRIP);
-
-      const toggle = screen.getByTestId("side-tab-strip-collapse");
-      const divider = screen.getByTestId("side-strip-rail-divider");
-      const home = screen.getByTestId("tab-home");
-      expect(follows(toggle, divider)).toBe(true);
-      expect(follows(divider, home)).toBe(true);
-      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
-        true,
-      );
-    });
-
-    it("draws neither the rail's divider nor Home's tile on the desktop with Home off", async () => {
-      setHomeTabEnabled(false);
-      useSideTabStripStore.setState({ collapsed: true });
-      await renderStrip("/", LEFT_STRIP);
-
-      expect(screen.queryByTestId("tab-home")).toBeNull();
-      expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
-    });
-
-    // A collapse kept from a wide desktop window draws no rail on a phone.
-    it.each([false, true])(
-      "draws Home once in the phone's strip with the collapse stored as %s",
-      async (collapsed) => {
-        useSideTabStripStore.setState({ collapsed });
-        await renderStrip("/", PHONE_EXPANDED_STRIP);
-
-        expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
-        expect(
-          screen.getByTestId("side-tab-strip").getAttribute("data-collapsed"),
-        ).toBe("false");
-      },
-    );
   });
 
   it("leaves Enter and Space on a row's close button to the button, never activating the row", async () => {
@@ -2577,7 +2489,7 @@ describe("<SideTabStrip />", () => {
       useStripDisclosureStore.setState({ expanded: {} });
       indicatorState.value = { epics: {}, chats: {} };
       useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-      useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+      useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
       usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
     });
 
@@ -3067,12 +2979,6 @@ describe("<SideTabStrip />", () => {
             : "right";
         }
 
-        function requestedJump(chatId: string) {
-          return useChatTranscriptJumpStore.getState().requestsByChatId[
-            chatTranscriptJumpKey(HOST_ID, chatId)
-          ]?.target;
-        }
-
         async function renderAlphaWithChats(): Promise<void> {
           openEpicTabs(["Alpha"]);
           warmEpic(
@@ -3284,7 +3190,18 @@ describe("<SideTabStrip />", () => {
             expect(focusedPaneOf("e-alpha")).toBe(focused);
             const flash = usePaneEmphasisStore.getState().flash;
             expect(flash?.instanceId).toBe(flashes ? "tile-c-side" : undefined);
-            expect(requestedJump(chat)).toEqual({ kind: "end" });
+            const canvas =
+              useEpicCanvasStore.getState().canvasByTabId["e-alpha"];
+            const pane = collectPanes(canvas?.root ?? null).find(
+              ({ id }) => id === canvas?.activePaneId,
+            );
+            const instanceId = pane?.activeTabId;
+            if (instanceId === null || instanceId === undefined)
+              throw new Error("expected the receiving tab");
+            const pending =
+              useChatTranscriptJumpStore.getState().requestsByTileId;
+            expect(Object.keys(pending)).toEqual([instanceId]);
+            expect(pending[instanceId]?.target).toEqual({ kind: "end" });
           },
         );
 
@@ -3322,7 +3239,9 @@ describe("<SideTabStrip />", () => {
             "tile-c-side",
           );
           // The prompt's own landing is the live point: nothing parks an end jump.
-          expect(requestedJump("c-side")).toBeUndefined();
+          expect(
+            useChatTranscriptJumpStore.getState().requestsByTileId,
+          ).toEqual({});
         });
       });
     });

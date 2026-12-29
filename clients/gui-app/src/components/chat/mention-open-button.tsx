@@ -77,6 +77,7 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -564,7 +565,7 @@ function heldChatOpening(
   if (row.pendingMove) return CHAT_NOT_READY;
   const opened = (): boolean =>
     isOwnListedChat(row)
-      ? openTaskChat(taskId, row.record.id, mobileTarget)
+      ? openTaskChat(taskId, row.record.id, mobileTarget) !== null
       : openListedTaskChat(
           taskId,
           {
@@ -671,9 +672,11 @@ function ArtifactChip(
     if (handle === null) return ARTIFACT_GONE;
     let artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">;
     if (indexSession === null) {
-      const artifacts = handle.store.getState().artifacts.byId;
-      if (!Object.hasOwn(artifacts, artifactId)) return ARTIFACT_GONE;
-      artifact = artifacts[artifactId];
+      const state = handle.store.getState();
+      const answer = wholeListArtifactAnswer(state, artifactId);
+      if (answer === "deleted") return ARTIFACT_GONE;
+      if (answer === "unanswered") return ARTIFACT_NOT_READY;
+      artifact = state.artifacts.byId[artifactId];
     } else {
       if (pinned === null || pinned.state === "pending") {
         return ARTIFACT_NOT_READY;

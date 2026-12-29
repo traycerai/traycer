@@ -9,7 +9,6 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /** The signed-in person's computer, which takes a request and never answers. */
 function silentComputer(): HostClient<HostRpcRegistry> {
@@ -52,7 +51,6 @@ describe("addresses whose page the tabs draw", () => {
         { userId: "user-1", username: "User One" },
         [],
       );
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
     useEpicCanvasStore.getState().openEpicTabWithId("tab-1", "epic-1", "Task");
   });
 
@@ -60,12 +58,10 @@ describe("addresses whose page the tabs draw", () => {
     vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   });
 
   it.each([
     { address: "/", asks: 0 },
-    { address: "/home", asks: 0 },
     { address: "/draft/new", asks: 0 },
     { address: "/draft/draft-1", asks: 0 },
     { address: "/epics", asks: 1 },

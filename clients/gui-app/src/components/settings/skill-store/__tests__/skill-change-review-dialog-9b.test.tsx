@@ -235,22 +235,22 @@ describe("a repository's update to a skill edited here", () => {
       button: "Keep yours",
       resultVersion: "ours-v1",
       reason: "Declined",
-      hint: "Keeps yours.",
     },
     {
       button: "Take theirs",
       resultVersion: "upstream-v1",
       reason: "Accepted",
-      hint: "Replaces yours with acme/skills's.",
     },
   ] as const)(
     "$button reconciles the update to the selected version",
-    async ({ button, resultVersion, reason, hint }) => {
+    async ({ button, resultVersion, reason }) => {
+      // The last to decide on, so the review closes after it.
+      const update = {
+        ...repositoryUpdate("upstream-v1"),
+        at: minutesAgo(60),
+      };
       const other = ordinaryWaitingSkill();
-      const shell = shellWith(
-        editedSkill([repositoryUpdate("upstream-v1")], {}),
-        other,
-      );
+      const shell = shellWith(editedSkill([update], {}), other);
       shell.onWrite = () => {
         shell.skills = [editedSkill([], { shared: "reconciled-v2" }), other];
         return answered({
@@ -268,8 +268,9 @@ describe("a repository's update to a skill edited here", () => {
         if (choice.hasAttribute("disabled"))
           throw new Error("Review choice is disabled");
       });
-      await user.hover(choice);
-      expect(await screen.findByText(hint)).toBeTruthy();
+      expect(
+        within(review).getByText("Taking theirs replaces your team's edits."),
+      ).toBeTruthy();
       await user.click(choice);
 
       await waitFor(() => {
@@ -286,7 +287,7 @@ describe("a repository's update to a skill edited here", () => {
         ]);
       });
       await waitFor(() => {
-        const strip = screen.getByRole("region", { name: "Needs approval" });
+        const strip = screen.getByRole("table", { name: "Needs approval" });
         expect(
           queryNeedsApprovalRowButton(strip, "review-rules", false),
         ).toBeNull();
@@ -297,15 +298,15 @@ describe("a repository's update to a skill edited here", () => {
     },
   );
 
-  it("opens the next repository update against yours, whichever comparison the last one was on, and cannot take it until it is drawn", async () => {
+  it("opens the next repository update against yours, whichever comparison the last one was on, once it is drawn", async () => {
     const reviewUpdate = {
       ...repositoryUpdate("upstream-v1"),
-      at: minutesAgo(60),
+      at: minutesAgo(30),
     };
     const planUpdate = {
       ...repositoryUpdate("plan-v1"),
       name: "plan-rules",
-      at: minutesAgo(30),
+      at: minutesAgo(60),
     };
     const planSkill = editedSkill([planUpdate], {
       skillId: "plan-rules",
@@ -339,26 +340,31 @@ describe("a repository's update to a skill edited here", () => {
       within(review).getByRole("button", { name: "Next change" }),
     );
 
+    // The one before stays on screen until the next is drawn, and neither
+    // can be taken.
+    await waitFor(() =>
+      expect(within(review).getAllByTestId("diff-patch")).toHaveLength(2),
+    );
+    expect(screen.getByRole("dialog", { name: "review-rules" })).toBe(review);
+    expect(diffLines().removed).toEqual(["the repository's wording"]);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Take theirs" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    draw();
+
     const next = await screen.findByRole("dialog", { name: "plan-rules" });
     expect(
       within(next)
         .getByRole("button", { name: "Against yours" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["our plan wording"],
-        added: ["plan-v1 wording"],
-      });
+    expect(diffLines()).toEqual({
+      removed: ["our plan wording"],
+      added: ["plan-v1 wording"],
     });
-    expect(
-      within(next)
-        .getByRole("button", { name: "Take theirs" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-
-    draw();
-
     await waitFor(() => {
       expect(
         within(next)
@@ -371,7 +377,7 @@ describe("a repository's update to a skill edited here", () => {
   it.each([
     { button: "Decline both", resultVersion: "ours-v1", reason: "Declined" },
     {
-      button: "Accept Scribe's",
+      button: "Approve Scribe's",
       resultVersion: "agent-v1",
       reason: "Accepted",
     },
@@ -402,7 +408,7 @@ describe("a repository's update to a skill edited here", () => {
       const review = await openReview(user, "review-rules");
 
       expect(
-        within(review).getByText("Accepting one drops the other."),
+        within(review).getByText("Approving one drops the other."),
       ).toBeTruthy();
       await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
       const choice = within(review).getByRole("button", { name: button });
@@ -448,7 +454,9 @@ describe("a repository's update to a skill edited here", () => {
     expect(
       within(review).queryByRole("button", { name: "Take theirs" }),
     ).toBeNull();
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+    expect(
+      within(review).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
   });
 
   it("opens a fresh host-pinned landing draft with the request and leaves it unsent", async () => {
@@ -552,7 +560,7 @@ describe("a repository's update to a skill edited here", () => {
     );
     expect(
       JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
-    ).toContain("Merge acme/skills's update into ours");
+    ).toContain("Merge its update into ours");
     expect(
       JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
     ).toContain("acme/skills updated review-for-payments");
@@ -787,7 +795,7 @@ describe("declining a new skill that only waits", () => {
     await user.click(decline);
 
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
     releaseList();
   });
@@ -795,9 +803,9 @@ describe("declining a new skill that only waits", () => {
 
 describe("accepting an agent or member change on a skill that follows its source", () => {
   const TEAM_NOTICE =
-    "Accepting moves this skill to Supervised so future changes wait for approval.";
+    "Approving moves this skill to Supervised so future changes wait for approval.";
   const PERSONAL_NOTICE =
-    "Accepting moves this skill to Supervised so future changes wait for your approval.";
+    "Approving moves this skill to Supervised so future changes wait for your approval.";
 
   /** The repository's skill as it follows it, with `change` waiting on it. */
   function following(
@@ -863,7 +871,7 @@ describe("accepting an agent or member change on a skill that follows its source
       role: "admin",
     },
     {
-      label: "a removal",
+      label: "a deletion",
       change: waitingChange({
         version: "remove-v1",
         name: "review-rules",
@@ -890,7 +898,7 @@ describe("accepting an agent or member change on a skill that follows its source
     async ({ change, reviewer, role }) => {
       mountSkillsPage(following(change, { reviewer }), "team", role);
       const review = await openReview(userEvent.setup(), "review-rules");
-      await within(review).findByText(/(Change|Removal) from Scribe/);
+      await within(review).findByText(/(Change|Deletion) from Scribe/);
 
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();

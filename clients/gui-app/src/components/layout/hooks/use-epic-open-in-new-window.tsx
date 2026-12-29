@@ -1,3 +1,5 @@
+import { chatViewTabKeys } from "@/stores/chats/chat-tab-persistence-key";
+import { saveStartupKeysBeforeMove } from "@/lib/composer/startup-keys";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
@@ -148,6 +150,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
         // any structural mutation can conceal or unmount their DOM. The flush
         // drains the service's debounced localStorage writes synchronously;
         // the destination still tolerates cross-process storage-event delay.
+        if (!saveStartupKeysBeforeMove(request.tabId)) return;
         flushLiveReadingPositions(request.epicId);
         // Step 2: synchronous separate. `separateBeforeMove` refuses
         // identically (`{separated: false, splitId: null}`) whether the ref
@@ -197,7 +200,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
           request.tabId,
         );
         if (result.result !== "moved") return;
-        preserveReadingPositionViewsForMove(movingViewKeys);
+        preserveReadingPositionViewsForMove(chatViewTabKeys(movingViewKeys));
         // Step 6: post-move removal routed through the coordinator (which
         // applies its own echo suppression around the same underlying
         // `discardTabState` source mutation) instead of calling the source

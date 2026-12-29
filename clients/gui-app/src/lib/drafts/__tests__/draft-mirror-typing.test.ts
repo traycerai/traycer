@@ -1,3 +1,4 @@
+import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
@@ -75,6 +76,7 @@ async function openDraft(): Promise<{
   readonly savedTexts: string[];
   readonly sentFrames: string[];
 }> {
+  const storeId = checkedLandingHost(OWNER_HOST_ID);
   const savedTexts: string[] = [];
   const stream = drivenDraftStreamClient(() => undefined);
   const session = acquireDraftMirrorSession({
@@ -85,6 +87,7 @@ async function openDraft(): Promise<{
           return Promise.resolve({
             drafts: [DRAFT],
             tombstones: [],
+            storeId,
             snapshotSeq: 1,
             scopeId: null,
           });

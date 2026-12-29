@@ -88,3 +88,15 @@ describe("the host-absence-ended report at the raw boundary", () => {
     ).toMatchObject({ kind: "host-absence-ended", transportKind: "unknown" });
   });
 });
+
+it("preserves a failure before relay open without weakening a host absence answer", () => {
+  const fields = { outcome: "confirmed-refusal", beforeRelayOpen: true };
+  expect(parseSelectionEvidenceReport(dialReport(fields))).toMatchObject(
+    fields,
+  );
+  expect(
+    parseSelectionEvidenceReport(
+      dialReport({ ...fields, absentParkId: "park-1" }),
+    ),
+  ).not.toHaveProperty("beforeRelayOpen");
+});

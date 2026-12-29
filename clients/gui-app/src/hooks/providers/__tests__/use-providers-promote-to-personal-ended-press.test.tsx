@@ -154,10 +154,9 @@ function renderPromote(current: Harness) {
   });
 }
 
-function input(entryKind: "mcp" | "skills") {
+function input() {
   return {
     providerId: "claude-code" as const,
-    entryKind,
     scope: "global" as const,
     workspaceRoot: null,
     name: "scratch",
@@ -199,13 +198,13 @@ afterEach(() => {
 });
 
 describe("a promote to Personal whose press's sign-in ended", () => {
-  it("sends no upload for a skill once the sign-in ended before the dispatch, and fails as never sent", async () => {
+  it("sends nothing once the sign-in ended before the dispatch, and fails as never sent", async () => {
     harness = await mountHarness();
     const current = harness;
     const { result } = renderPromote(current);
     onlineManager.setOnline(false);
 
-    act(() => result.current.mutate(input("skills")));
+    act(() => result.current.mutate(input()));
     await waitFor(() =>
       expect(
         current.queryClient.getMutationCache().getAll()[0]?.state.isPaused,
@@ -239,7 +238,7 @@ describe("a promote to Personal whose press's sign-in ended", () => {
       const current = harness;
       const { result } = renderPromote(current);
 
-      act(() => result.current.mutate(input("mcp")));
+      act(() => result.current.mutate(input()));
       await waitFor(() =>
         expect(current.calls("environment.host.read")).toBe(1),
       );
@@ -267,7 +266,7 @@ describe("a promote to Personal whose press's sign-in ended", () => {
     current.hostRead.resolve(BINDING);
     const { result } = renderPromote(current);
 
-    act(() => result.current.mutate(input("mcp")));
+    act(() => result.current.mutate(input()));
 
     await waitFor(() => expect(mutationStatus(current)).toBe("error"));
     expect(current.calls("providers.nativeMutate")).toBe(1);
@@ -294,7 +293,7 @@ describe("a promote to Personal whose press's sign-in ended", () => {
     );
     const { result } = renderPromote(current);
 
-    act(() => result.current.mutate(input("mcp")));
+    act(() => result.current.mutate(input()));
     await waitFor(() => expect(current.calls("environment.host.read")).toBe(1));
     const rotation = await current.signIn.runnerHost.tokenStore.rotate({
       token: "token-a",

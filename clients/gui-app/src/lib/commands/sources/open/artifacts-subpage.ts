@@ -15,8 +15,16 @@ import type {
   EpicIndexAncestor,
   EpicIndexArtifact,
 } from "@traycer/protocol/host/epic/index-subscribe";
+import { useDrawnIndexAnswer } from "@/hooks/epic/use-drawn-index-answer";
+import {
+  epicIndexConfirmationOf,
+  useEpicIndexConfirmation,
+} from "@/hooks/epic/use-epic-index-question";
 import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
-import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
+import {
+  useRegisteredArtifactIndexDisplaySession,
+  useRegisteredArtifactIndexSession,
+} from "@/hooks/epic/use-registered-artifact-index-session";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -27,11 +35,12 @@ import {
   openerTruncatedHint,
 } from "@/lib/commands/sources/open/open-leaf";
 import {
+  useActiveEpicArtifactsAwaitIndex,
   useActiveEpicHostId,
   useActiveEpicProjection,
 } from "@/lib/commands/sources/open/use-active-epic-projection";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
-import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
 
@@ -47,7 +56,7 @@ const EVERY_ARTIFACT_KIND: readonly EpicArtifactKind[] = [];
 export function useArtifactsPageRankedByComputer(
   epicId: string | null,
 ): boolean {
-  return useRegisteredArtifactIndexSession(epicId) !== null;
+  return useActiveEpicArtifactsAwaitIndex(epicId);
 }
 
 function artifactTileName(title: string, kind: EpicArtifactKind): string {
@@ -61,17 +70,17 @@ export function useArtifactsOpenerItems(
   // never the app-wide host, which may already point elsewhere mid re-point.
   const activeEpicHostId = useActiveEpicHostId(ctx.activeEpicId);
   const defaultHostId = activeEpicHostId ?? UNKNOWN_HOST_PLACEHOLDER;
-  const session = useRegisteredArtifactIndexSession(ctx.activeEpicId);
+  const awaitsIndex = useActiveEpicArtifactsAwaitIndex(ctx.activeEpicId);
   const titleSearchItems = useTitleSearchItems({
     ctx,
-    session,
+    awaitsIndex,
     serveHostId: activeEpicHostId,
     defaultHostId,
   });
   // A task read through the index lane lists no tree, so its page does not
   // follow the task's projection.
   const projection = useActiveEpicProjection(
-    session === null ? ctx.activeEpicId : null,
+    awaitsIndex ? null : ctx.activeEpicId,
   );
   const epicId = ctx.activeEpicId;
 
@@ -131,17 +140,24 @@ export function useArtifactsOpenerItems(
 /**
  * The page for a task read through the index lane: the serving computer's
  * title hits for the typed query, or `null` where the task holds its own
- * artifacts. The previous hits stay up while the next query is answered.
+ * artifacts. The previous hits stay up while the next query is answered, and
+ * the last hits for the same query while the index is held and until it
+ * answers again. A hit opens only while the answer it came in is in force.
  */
 function useTitleSearchItems(args: {
   readonly ctx: CommandContext;
-  /** The task's index session; `null` where the task holds its own artifacts. */
-  readonly session: ArtifactIndexSession | null;
+  /** `false` where the task holds its own artifacts. */
+  readonly awaitsIndex: boolean;
   /** The host serving the task, which answers its index questions. */
   readonly serveHostId: string | null;
   readonly defaultHostId: string;
 }): ReadonlyArray<CommandItem> | null {
-  const { ctx, session, defaultHostId } = args;
+  const { ctx, awaitsIndex, defaultHostId } = args;
+  const session = useRegisteredArtifactIndexSession(ctx.activeEpicId);
+  const displaySession = useRegisteredArtifactIndexDisplaySession(
+    ctx.activeEpicId,
+  );
+  const confirmation = useEpicIndexConfirmation(session);
   const client = useHostClientForHostId(args.serveHostId);
   const liveQuery = usePaletteLiveQuery();
   const query = useDebouncedValue(liveQuery, TITLE_SEARCH_DEBOUNCE_MS).trim();
@@ -156,15 +172,26 @@ function useTitleSearchItems(args: {
     keepPreviousAnswer: true,
   });
   const { data, error, fetchStatus, isPlaceholderData } = search;
+  const answer = data?.kind === "answer" ? data : null;
+  // A failure with no ask in flight is settled, even over an `unavailable`
+  // answer the gate will not ask again under this confirmation.
+  const failed =
+    answer === null && error !== null && fetchStatus !== "fetching";
+  const settled = !isPlaceholderData && (data !== undefined || failed);
+  const kept = useDrawnIndexAnswer({
+    displaySession,
+    client,
+    hostId: args.serveHostId,
+    question: [ctx.activeEpicId, query, EPIC_INDEX_MAX_SEARCH_HITS],
+    activeAnswer: settled ? answer : undefined,
+  });
+  const drawn = answer ?? kept;
   return useMemo(() => {
     const epicId = ctx.activeEpicId;
-    if (session === null || epicId === null) return null;
-    if (data?.kind !== "answer") {
-      // A failure with no ask in flight is settled, even over an
-      // `unavailable` answer the gate will not ask again under this
-      // confirmation.
+    if (!awaitsIndex || epicId === null) return null;
+    if (drawn === null) {
       return [
-        error !== null && fetchStatus !== "fetching"
+        failed
           ? titleSearchNotice("error", "Artifacts could not be loaded")
           : titleSearchNotice("loading", "Loading artifacts…"),
       ];
@@ -172,10 +199,16 @@ function useTitleSearchItems(args: {
     // A hit is matched for the query it was asked with; the previous query's
     // hits, shown while the next is answered, are not.
     const matchedFor = isPlaceholderData ? undefined : query;
-    const rows = data.hits.map((hit) =>
-      titleHitItem({ ctx, epicId, defaultHostId, hit, matchedFor }),
-    );
-    if (data.nextCursor === null) return rows;
+    const readDisabled = (): boolean =>
+      answer === null ||
+      session === null ||
+      getEpicSessionController().readArtifactIndexSession(epicId) !== session ||
+      epicIndexConfirmationOf(session) !== confirmation;
+    const rows = drawn.hits.map((hit) => ({
+      ...titleHitItem({ ctx, epicId, defaultHostId, hit, matchedFor }),
+      readDisabled,
+    }));
+    if (drawn.nextCursor === null) return rows;
     // A hint, not a destination: it cannot be chosen, and the opener's root
     // search leaves it out.
     const truncated: CommandItem = {
@@ -185,11 +218,13 @@ function useTitleSearchItems(args: {
     };
     return [...rows, truncated];
   }, [
+    answer,
+    awaitsIndex,
+    confirmation,
     ctx,
-    data,
     defaultHostId,
-    error,
-    fetchStatus,
+    drawn,
+    failed,
     isPlaceholderData,
     query,
     session,

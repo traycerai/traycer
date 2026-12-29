@@ -1,10 +1,7 @@
-import { cleanup } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkSchedules } from "./screencast-typing-places-schedule-cases";
+import { describe, expect, it } from "vitest";
 import {
   PRESS_KINDS,
-  expectNoTypingLostToInertContact,
-  expectOneOrder,
-  accessScheduleRows,
   plainScheduleRows,
   parseWire,
   runSchedule,
@@ -42,25 +39,5 @@ describe("a Backspace made after a reconnect, before B, with no letter typed", (
 });
 
 describe("the page receives what the person did, in the order they did it", () => {
-  const rows = [...plainScheduleRows(), ...accessScheduleRows()];
-  it.each(
-    rows.filter(({ kind, answer }) => kind.movesFocus || answer !== "honoured"),
-  )("$name", ({ kind, answer, order }) => {
-    expectOneOrder(order, runSchedule(kind, answer, order));
-  });
-
-  it.each(
-    rows.filter(
-      ({ kind, answer }) => !kind.movesFocus && answer === "honoured",
-    ),
-  )("$name: the contact costs no typing", ({ kind, answer, order }) => {
-    const run = runSchedule(kind, answer, order);
-    expectNoTypingLostToInertContact(order, run.world);
-    expectOneOrder(order, run);
-  });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
+  checkSchedules(plainScheduleRows());
 });

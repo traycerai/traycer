@@ -30,6 +30,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => ({ auth }),
 }));
 
+// The Destroy dialog asks the sandbox's own host what is open on it.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
+  useRunnerHostOrNull: () => ({}),
+}));
+
 afterEach(() => {
   cleanup();
   auth.fetchAuthenticatedUser.mockReset();
@@ -93,8 +102,6 @@ interface CardExtra {
   readonly busySessionCount?: number | null;
   readonly busyBreakdown?: HostBusyBreakdown | null;
   readonly healthAction?: ReactNode;
-  readonly lifecycleLine?: ReactNode;
-  readonly costLine?: ReactNode;
 }
 
 function renderCardWithTeamName(
@@ -119,11 +126,13 @@ function renderCardWithTeamName(
           busyBreakdown={extra?.busyBreakdown ?? null}
           actions={null}
           healthAction={extra?.healthAction ?? null}
-          lifecycleLine={extra?.lifecycleLine ?? null}
-          costLine={extra?.costLine}
         >
           {host.sandbox === null ? null : (
-            <SandboxHeaderNotices sandbox={host.sandbox} teamName={teamName} />
+            <SandboxHeaderNotices
+              sandbox={host.sandbox}
+              teamName={teamName}
+              onDestroyed={null}
+            />
           )}
         </HostIdentityCard>
       </TooltipProvider>
@@ -236,19 +245,6 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
       "Awake",
     );
     expect(screen.queryByTestId("host-identity-health")).toBeNull();
-  });
-
-  it("draws an online host's presence dot without a ring", () => {
-    renderCard(
-      hostScopeOptionFixture({ hostId: "host-a", name: "laptop" }),
-      null,
-    );
-
-    const health = screen.getByTestId("host-identity-health");
-    expect(health.textContent).toBe("Online");
-    const row = health.parentElement;
-    expect(row?.querySelector(".bg-emerald-500") ?? null).not.toBeNull();
-    expect(row?.querySelector(".status-ping") ?? null).toBeNull();
   });
 
   it("shows Personal's frozen credits beside the state when its owner is known", () => {

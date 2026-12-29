@@ -1,3 +1,4 @@
+import type { RegisterLoginRemoval } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -15,6 +16,7 @@ import {
 } from "@/stores/auth/auth-store";
 
 export interface DurableStreamTransport {
+  readonly registerLoginRemoval?: RegisterLoginRemoval;
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   /**
    * Tears down wake + endpoint-change wiring then the socket. The owning session
@@ -183,6 +185,12 @@ export function openDurableStreamTransport(
   };
   return {
     wsStreamClient,
+    registerLoginRemoval: (send) =>
+      params.runnerHost.browserView?.registerDirectLoginRemoval(
+        params.userId,
+        params.target.hostId,
+        () => params.bearer()?.identity.userId === params.userId && send(),
+      ) ?? null,
     close: () => {
       closeWithReason("durable-transport-closed");
     },

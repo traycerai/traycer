@@ -9,6 +9,7 @@ import {
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { toast } from "sonner";
 import {
+  SandboxReadyLineRoom,
   SandboxSetupLine,
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
@@ -77,7 +78,6 @@ const ACTIONS: SandboxSetupLineActions = {
 
 function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
   return {
-    costLine: "",
     regionLabel: "US East",
     shapeLabel: "2 vCPU · 4 GB",
     smallerShapeAffordable,
@@ -523,6 +523,27 @@ describe("SandboxSetupLine's agent refusals", () => {
 
 describe("SandboxSetupLine's failed start", () => {
   const RAW_CODE = "create:kube-create-service-account";
+
+  it("keeps a slow opening chat compact until a failure needs attention", () => {
+    const stage = { ...created(), startedAt: Date.now() - 200_000 };
+    const view = (failure: StagedSandboxFailure | null) => (
+      <SandboxReadyLineRoom>
+        <SandboxSetupLine
+          stage={{ ...stage, failure }}
+          name="api-refactor"
+          facts={facts(false)}
+          actions={ACTIONS}
+        />
+      </SandboxReadyLineRoom>
+    );
+    const { rerender } = renderWithQueryClient(view(null));
+    expect(screen.queryByTestId("sandbox-setup-line-detail")).toBeNull();
+    const toggle = screen.getByTestId("sandbox-setup-line-toggle");
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    rerender(view({ kind: "failed", code: RAW_CODE, step: "creating" }));
+    expect(screen.getByTestId("sandbox-setup-line-detail")).toBeTruthy();
+  });
 
   function mountFailed(): void {
     renderWithQueryClient(

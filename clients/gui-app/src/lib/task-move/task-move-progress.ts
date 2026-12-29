@@ -4,11 +4,9 @@ import type {
   TaskMovePlace,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { displayTitle } from "@/lib/display-title";
+import { displayPersonName } from "@/lib/identity/person-name";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
-import {
-  displayPersonName,
-  listWords,
-} from "@/lib/task-move/task-move-overview";
+import { listWords } from "@/lib/task-move/task-move-overview";
 
 /**
  * Pure models for the task-scoped moving progress overlay, hidden bar,

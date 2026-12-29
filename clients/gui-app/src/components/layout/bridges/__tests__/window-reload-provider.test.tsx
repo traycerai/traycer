@@ -195,7 +195,7 @@ describe("WindowReloadProvider", () => {
         error={new Error("render failed")}
         capture={null}
         onRefresh={onRefresh}
-        onReturnHome={() => undefined}
+        onReturnToStart={() => undefined}
       />,
     );
 
@@ -335,7 +335,7 @@ describe("WindowReloadProvider", () => {
         error={new Error("render failed")}
         capture={null}
         onRefresh={onRefresh}
-        onReturnHome={() => undefined}
+        onReturnToStart={() => undefined}
       />,
     );
 

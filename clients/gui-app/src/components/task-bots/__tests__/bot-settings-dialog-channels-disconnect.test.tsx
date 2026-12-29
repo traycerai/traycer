@@ -5,21 +5,18 @@ import {
   OWNER_ID,
   deferred,
   dialogState,
-  host,
   openDialog,
-  saveButton,
   setupDialogChannelsHooks,
+  writesSettled,
 } from "./bot-settings-dialog-channels-support";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { formSaveButton } from "./bot-settings-dialog-trigger-support";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  choosePlace,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
@@ -29,6 +26,7 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  buttonOf,
   createServer,
   opsOf,
   type Server,
@@ -131,15 +129,6 @@ function createGatedServer(
   );
 }
 
-async function chooseScope(
-  user: UserEvent,
-  scope: HTMLElement,
-  optionName: string,
-): Promise<void> {
-  fireEvent.keyDown(scope, { key: "ArrowDown" });
-  await user.click(await screen.findByRole("option", { name: optionName }));
-}
-
 async function openChannelsWithEditedHandle(server: Server): Promise<{
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
@@ -163,70 +152,46 @@ async function openChannelsWithEditedHandle(server: Server): Promise<{
   return { user, dialog, channels, slack };
 }
 
-async function openChannelsTab(
-  user: UserEvent,
-  dialog: HTMLElement,
-): Promise<HTMLElement> {
-  await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
-  return within(dialog).findByRole("region", { name: "Channels" });
-}
-
-async function switchSlackOffInDraft(
-  user: UserEvent,
-  dialog: HTMLElement,
-): Promise<HTMLElement> {
-  const channels = await openChannelsTab(user, dialog);
-  await user.click(within(channels).getByRole("switch", { name: "Slack" }));
-  return channels;
-}
-
-async function openWithStagedHandleAndGitLab(server: Server): Promise<{
+async function openWithGitLabDraft(server: Server): Promise<{
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   readonly gitlab: HTMLElement;
 }> {
-  const { user, dialog, slack } = await openChannelsWithEditedHandle(server);
-  await user.click(within(slack).getByRole("button", { name: "Close Slack" }));
+  const user = userEvent.setup();
+  openDialog(server, OWNER_ID, false);
+  const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-  await openService("GitLab");
+  const gitlab = await openService("GitLab");
 
-  const gitlab = await within(dialog).findByTestId(
-    "bot-trigger-service-gitlab",
-  );
-  const scope = await within(gitlab).findByRole("combobox", { name: "Scope" });
-  await chooseScope(user, scope, "Sample project");
+  await within(gitlab).findByTestId("bot-trigger-scope-gitlab");
+  await choosePlace(user, "gitlab", "Sample project");
   await user.click(
     within(gitlab).getByRole("checkbox", { name: "Issue opened" }),
   );
   await waitFor(() => {
-    expect(saveButton().disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
   });
   return { user, dialog, gitlab };
 }
 
-function expectNoWrites(server: Server): void {
-  expect(opsOf(server, "channels.update")).toHaveLength(0);
-  expect(opsOf(server, "bindings.create")).toHaveLength(0);
+/** The Slack switch, on the tab it is drawn on. */
+function slackSwitch(dialog: HTMLElement): HTMLButtonElement {
+  return buttonOf(within(dialog).getByRole("switch", { name: "Slack" }));
 }
 
-function expectSlackRemoved(server: Server, times: number): void {
-  const removal = {
-    op: "channels.update",
-    write: {
-      ...KEY,
-      provider: "slack",
-      installKey: "T1",
-      enabled: false,
-      handle: null,
+function expectSlackRemoved(server: Server): void {
+  expect(opsOf(server, "channels.update")).toEqual([
+    {
+      op: "channels.update",
+      write: {
+        ...KEY,
+        provider: "slack",
+        installKey: "T1",
+        enabled: false,
+        handle: null,
+      },
     },
-  };
-  expect(opsOf(server, "channels.update")).toEqual(
-    Array.from({ length: times }, () => removal),
-  );
-}
-
-function expectSlackRemovedOnce(server: Server): void {
-  expectSlackRemoved(server, 1);
+  ]);
 }
 
 async function showTab(
@@ -234,20 +199,15 @@ async function showTab(
   dialog: HTMLElement,
   name: "Profile" | "Channels" | "Triggers",
 ): Promise<HTMLElement> {
-  await user.click(within(dialog).getByRole("tab", { name }));
+  await user.click(
+    within(dialog).getByRole("tab", { name: new RegExp(`^${name}`) }),
+  );
   return dialog;
-}
-
-/** Save is held while the removal write is out; GitLab's refused write was sent before it. */
-function expectLockedAfterGitLabRefusal(server: Server): void {
-  expect(saveButton().disabled).toBe(true);
-  expectSlackRemovedOnce(server);
-  expect(opsOf(server, "bindings.create")).toHaveLength(1);
 }
 
 function expectGitLabDraftVisible(gitlab: HTMLElement): void {
   expect(
-    within(gitlab).getByRole("combobox", { name: "Scope" }).textContent,
+    within(gitlab).getByTestId("bot-trigger-scope-gitlab").textContent,
   ).toContain("Sample project");
   expect(
     within(gitlab)
@@ -256,65 +216,75 @@ function expectGitLabDraftVisible(gitlab: HTMLElement): void {
   ).toBe("true");
 }
 
-async function expectGitLabSurvivedAndSaveCloses(args: {
+const gitlabCreate = {
+  binding: {
+    provider: "gitlab",
+    installKey: "GL1",
+    scopeKey: "project:1",
+    triggers: [{ kind: "issue.opened", parameters: {} }],
+  },
+};
+
+/** The kept draft is saved by its own button, and Slack is not removed again. */
+async function expectGitLabSurvivedAndAdds(args: {
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   readonly server: Server;
-  /** How many times the removal was sent: a refused one stays staged for the retry. */
-  readonly removals: number;
 }): Promise<void> {
   const { user, dialog, server } = args;
   await showTab(user, dialog, "Triggers");
-  const gitlab = await within(dialog).findByTestId(
-    "bot-trigger-service-gitlab",
-  );
+  const gitlab = await within(dialog).findByRole("group", {
+    name: "New GitLab trigger",
+  });
   await waitFor(() => {
     expectGitLabDraftVisible(gitlab);
   });
   await waitFor(() => {
-    expect(saveButton().disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
   });
 
-  await user.click(saveButton());
+  await user.click(formSaveButton());
   await waitFor(() => {
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(opsOf(server, "bindings.create")).toHaveLength(2);
   });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expectSlackRemoved(server, args.removals);
-  const gitlabCreate = {
-    binding: {
-      provider: "gitlab",
-      installKey: "GL1",
-      scopeKey: "project:1",
-      triggers: [{ kind: "issue.opened", parameters: {} }],
-    },
-  };
-  // The refused write, then the retry: Slack is not removed a second time.
+  await writesSettled();
+  expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+  expectSlackRemoved(server);
+  // The refused Save, then the retry.
   expect(opsOf(server, "bindings.create")).toMatchObject([
     gitlabCreate,
     gitlabCreate,
   ]);
 }
 
-describe("bot settings dialog deferred Slack Disconnect with handle and GitLab edits", () => {
-  it("keeps Slack removal as a draft until Save, then waits for channel readback after GitLab is written", async () => {
+/** The GitLab Save is refused once, so the draft is still held. */
+async function refuseGitLabAdd(
+  user: UserEvent,
+  gitlab: HTMLElement,
+  server: Server,
+): Promise<void> {
+  server.state.bindingCreateFailure = { kind: "unavailable" };
+  await user.click(formSaveButton());
+  await within(gitlab).findByText("Couldn't save");
+  await writesSettled();
+  expect(opsOf(server, "bindings.create")).toHaveLength(1);
+}
+
+describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", () => {
+  it("removes Slack as it is switched off and keeps Save off until the channels are read back", async () => {
     const { server, gatedClient } = createGatedServer(null);
-    const { user, dialog } = await openWithStagedHandleAndGitLab(server);
-    await switchSlackOffInDraft(user, dialog);
-    expectNoWrites(server);
+    const { user, dialog } = await openWithGitLabDraft(server);
+    await showTab(user, dialog, "Channels");
 
     const disconnectGate = deferred();
     const readbackGate = deferred();
     server.state.channelUpdateGate = disconnectGate.promise;
     const channelsReadsBefore = gatedClient.channelsListStarted;
-    await user.click(saveButton());
+    await user.click(slackSwitch(dialog));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
-      expect(opsOf(server, "bindings.create")).toHaveLength(1);
     });
-    expect(saveButton().disabled).toBe(true);
     gatedClient.holdNextChannelsRead(readbackGate.promise);
-
     server.state.channelUpdateGate = null;
     disconnectGate.resolve();
     await waitFor(() => {
@@ -322,123 +292,65 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
         channelsReadsBefore,
       );
     });
-    expect(saveButton().disabled).toBe(true);
+    await showTab(user, dialog, "Triggers");
+    const gitlab = within(dialog).getByRole("group", {
+      name: "New GitLab trigger",
+    });
+    expect(formSaveButton().disabled).toBe(true);
+    expect(opsOf(server, "bindings.create")).toEqual([]);
 
     readbackGate.resolve();
+    await writesSettled();
+    await waitFor(() => expect(formSaveButton().disabled).toBe(false));
+    expectGitLabDraftVisible(gitlab);
+    await user.click(formSaveButton());
     await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(opsOf(server, "bindings.create")).toHaveLength(1);
     });
-    expectSlackRemovedOnce(server);
-    expect(opsOf(server, "bindings.create")).toMatchObject([
-      {
-        binding: {
-          provider: "gitlab",
-          installKey: "GL1",
-          scopeKey: "project:1",
-          triggers: [{ kind: "issue.opened", parameters: {} }],
-        },
-      },
-    ]);
-    expect(
-      server.requests
-        .filter(
-          (request) =>
-            request.op === "bindings.create" ||
-            request.op === "channels.update",
-        )
-        .map((request) => request.op),
-    ).toEqual(["bindings.create", "channels.update"]);
+    await writesSettled();
+    expectSlackRemoved(server);
+    expect(opsOf(server, "bindings.create")).toMatchObject([gitlabCreate]);
   });
 
-  it("locks Save while Triggers readback fails after Slack removal, then saves the retained GitLab draft on Retry", async () => {
+  it("keeps the GitLab draft while Triggers readback fails after Slack removal, then adds it after Retry", async () => {
     const { server } = createGatedServer(null);
-    const { user, dialog } = await openWithStagedHandleAndGitLab(server);
+    const { user, dialog, gitlab } = await openWithGitLabDraft(server);
+    await refuseGitLabAdd(user, gitlab, server);
+    await showTab(user, dialog, "Channels");
 
-    const disconnectGate = deferred();
-    server.state.channelUpdateGate = disconnectGate.promise;
-    server.state.bindingCreateFailure = { kind: "unavailable" };
-    await switchSlackOffInDraft(user, dialog);
-    expectNoWrites(server);
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(opsOf(server, "channels.update")).toHaveLength(1);
-    });
-    expectLockedAfterGitLabRefusal(server);
-
-    const bindingsGate = deferred();
     const bindingsReadsBefore = opsOf(server, "bindings.list").length;
     server.state.bindingsFailure = { kind: "unavailable" };
-    server.state.bindingsGate = bindingsGate.promise;
-    server.state.channelUpdateGate = null;
-    disconnectGate.resolve();
+    await user.click(slackSwitch(dialog));
     await waitFor(() => {
       expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
         bindingsReadsBefore,
       );
     });
-    expect(saveButton().disabled).toBe(true);
-
-    server.state.bindingsGate = null;
-    bindingsGate.resolve();
     const triggers = await showTab(user, dialog, "Triggers");
     await within(triggers).findByText("Couldn't load Triggers.");
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    expect(saveButton().disabled).toBe(true);
-    expectSlackRemovedOnce(server);
+    await writesSettled();
+    expectSlackRemoved(server);
 
     server.state.bindingsFailure = null;
     server.state.bindingCreateFailure = null;
     await user.click(within(triggers).getByRole("button", { name: "Retry" }));
-    await expectGitLabSurvivedAndSaveCloses({
-      user,
-      dialog,
-      server,
-      removals: 1,
-    });
+    await expectGitLabSurvivedAndAdds({ user, dialog, server });
   });
 
-  it("retains the GitLab draft without reactivating Slack when removal succeeds but Channels readback fails, then saves after Retry", async () => {
-    const { server, gatedClient } = createGatedServer(null);
-    const { user, dialog } = await openWithStagedHandleAndGitLab(server);
+  it("keeps the GitLab draft without reactivating Slack when removal succeeds but Channels readback fails", async () => {
+    const { server } = createGatedServer(null);
+    const { user, dialog, gitlab } = await openWithGitLabDraft(server);
+    await refuseGitLabAdd(user, gitlab, server);
+    await showTab(user, dialog, "Channels");
 
-    const disconnectGate = deferred();
-    const readbackGate = deferred();
-    server.state.channelUpdateGate = disconnectGate.promise;
-    server.state.bindingCreateFailure = { kind: "unavailable" };
-    await switchSlackOffInDraft(user, dialog);
-    expectNoWrites(server);
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(opsOf(server, "channels.update")).toHaveLength(1);
-    });
-    expectLockedAfterGitLabRefusal(server);
-
-    const channelsReadsBefore = gatedClient.channelsListStarted;
-    gatedClient.holdNextChannelsRead(readbackGate.promise);
     server.state.channelsFailure = { kind: "unavailable" };
-    server.state.channelUpdateGate = null;
-    disconnectGate.resolve();
-    await waitFor(() => {
-      expect(gatedClient.channelsListStarted).toBeGreaterThan(
-        channelsReadsBefore,
-      );
-    });
-    expect(saveButton().disabled).toBe(true);
-
-    readbackGate.resolve();
-    const channels = await showTab(user, dialog, "Channels");
-    await within(channels).findByText("Couldn't load Channels.");
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    expect(opsOf(server, "channels.update")).toHaveLength(1);
+    await user.click(slackSwitch(dialog));
+    await within(dialog).findByText("Couldn't load Channels.");
+    await writesSettled();
+    expectSlackRemoved(server);
     await showTab(user, dialog, "Triggers");
     expectGitLabDraftVisible(
-      await within(dialog).findByTestId("bot-trigger-service-gitlab"),
+      await within(dialog).findByRole("group", { name: "New GitLab trigger" }),
     );
 
     server.state.channelsFailure = null;
@@ -448,54 +360,33 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
         name: "Retry",
       }),
     );
-    await expectGitLabSurvivedAndSaveCloses({
-      user,
-      dialog,
-      server,
-      removals: 1,
-    });
+    await expectGitLabSurvivedAndAdds({ user, dialog, server });
   });
 
-  it("holds Save when Slack removal and Channels readback both fail, then saves only GitLab once Retry confirms Slack is disabled", async () => {
-    const { server, gatedClient } = createGatedServer({ kind: "unavailable" });
-    const { user, dialog } = await openWithStagedHandleAndGitLab(server);
+  it("does not send the removal again when its answer and the Channels readback both fail", async () => {
+    const { server } = createGatedServer({ kind: "unavailable" });
+    const { user, dialog, gitlab } = await openWithGitLabDraft(server);
+    await refuseGitLabAdd(user, gitlab, server);
+    await showTab(user, dialog, "Channels");
 
+    // The removal reaches the server, but neither its answer nor the next
+    // read comes back.
+    server.state.channels = [ENABLED_SLACK];
     const disconnectGate = deferred();
     server.state.channelUpdateGate = disconnectGate.promise;
-    server.state.bindingCreateFailure = { kind: "unavailable" };
-    await switchSlackOffInDraft(user, dialog);
-    expectNoWrites(server);
-    await user.click(saveButton());
+    await user.click(slackSwitch(dialog));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
     });
-    expectLockedAfterGitLabRefusal(server);
-
-    const readbackGate = deferred();
-    const channelsReadsBefore = gatedClient.channelsListStarted;
-    gatedClient.holdNextChannelsRead(readbackGate.promise);
     server.state.channels = [DISABLED_SLACK];
     server.state.channelsFailure = { kind: "unavailable" };
     server.state.channelUpdateGate = null;
     disconnectGate.resolve();
-    await waitFor(() => {
-      expect(gatedClient.channelsListStarted).toBeGreaterThan(
-        channelsReadsBefore,
-      );
-    });
-    expect(saveButton().disabled).toBe(true);
-
-    readbackGate.resolve();
-    const channels = await showTab(user, dialog, "Channels");
-    await within(channels).findByText("Couldn't load Channels.");
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    expect(saveButton().disabled).toBe(true);
+    await within(dialog).findByText("Couldn't load Channels.");
+    await writesSettled();
     await showTab(user, dialog, "Triggers");
     expectGitLabDraftVisible(
-      await within(dialog).findByTestId("bot-trigger-service-gitlab"),
+      await within(dialog).findByRole("group", { name: "New GitLab trigger" }),
     );
 
     server.state.channelUpdateFailure = null;
@@ -506,47 +397,24 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
         name: "Retry",
       }),
     );
-    await expectGitLabSurvivedAndSaveCloses({
-      user,
-      dialog,
-      server,
-      removals: 2,
-    });
+    await waitFor(() =>
+      expect(slackSwitch(dialog).getAttribute("aria-checked")).toBe("false"),
+    );
+    await expectGitLabSurvivedAndAdds({ user, dialog, server });
   });
 });
 
-async function openWithEditedSlackHandle(
-  fields: "Handle" | "Handle and Mascot",
-): Promise<{
+async function openWithEditedSlackHandle(): Promise<{
   readonly server: Server;
   readonly gatedClient: ChannelsReadGateClient;
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   readonly channels: HTMLElement;
 }> {
-  if (fields === "Handle and Mascot") {
-    host.methods.add("epic.setChatAppearance");
-    host.appearanceUpdated = false;
-  }
   const { server, gatedClient } = withChannelsGate(
     createServer({ channels: [ENABLED_SLACK] }),
   );
   const { user, dialog, channels } = await openChannelsWithEditedHandle(server);
-  if (fields === "Handle and Mascot") {
-    await user.click(
-      within(await screen.findByRole("dialog", { name: "Slack" })).getByRole(
-        "button",
-        { name: "Close Slack" },
-      ),
-    );
-    await showTab(user, dialog, "Profile");
-    const [otherMascot] = within(dialog).getAllByRole("button", {
-      name: /^Mascot: /,
-      pressed: false,
-    });
-    await user.click(otherMascot);
-    await showTab(user, dialog, "Channels");
-  }
   await waitFor(() => {
     expect(dialogState.queryClient.isFetching()).toBe(0);
   });
@@ -569,62 +437,25 @@ async function openSlackAgain(
 }
 
 describe("bot settings dialog Slack rename verification and stale preflight", () => {
-  const workspaceChanged =
-    "The Slack workspace changed. Check the handle before saving.";
-  const mascotRetry = "Couldn't save Mascot. Save again to retry.";
+  const workspaceChanged = "The Slack workspace changed. Check the handle.";
 
-  /** Slack reads as off, and the handle typed for it is still there. */
-  async function expectSlackOffWithDraftHandle(
-    user: UserEvent,
-    dialog: HTMLElement,
-  ): Promise<void> {
-    expect(within(dialog).queryByText(workspaceChanged)).toBeNull();
+  /** Slack reads as off, and no edit waits to be discarded. */
+  async function expectSlackOff(dialog: HTMLElement): Promise<void> {
     expect(within(dialog).queryByText(/Connection changed/)).toBeNull();
-    const slack = await openSlackAgain(user, dialog);
-    expect(
-      within(slack).getByRole("button", { name: "Edit handle" }).textContent,
-    ).toBe("@night-watch");
     const toggle = within(dialog).getByRole("switch", { name: "Slack" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(toggle).toHaveProperty("disabled", false);
-    await user.click(
-      within(slack).getByRole("button", { name: "Close Slack" }),
-    );
+    await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
   }
 
-  /** A replacement install blocks Save until its stale edits are discarded. */
-  async function discardReplacedInstall(
-    user: UserEvent,
-    dialog: HTMLElement,
-    server: Server,
-    renamesSent: number,
-  ): Promise<void> {
-    await within(dialog).findByText(/Connection changed/);
-    expect(saveButton().disabled).toBe(true);
-    expect(opsOf(server, "channels.update")).toHaveLength(renamesSent);
-    await user.click(
-      within(dialog).getByRole("button", { name: "Discard unavailable edits" }),
-    );
-    await waitFor(() => {
-      expect(within(dialog).queryByText(/Connection changed/)).toBeNull();
-    });
-  }
-
-  it.each([
-    ["Handle", "replacement"],
-    ["Handle and Mascot", "replacement"],
-    ["Handle", "disabled"],
-    ["Handle and Mascot", "disabled"],
-  ] as const)(
-    "does not retry a rename when saving %s finds a %s Slack install at verification",
-    async (fields, install) => {
-      const mascotFailed = fields === "Handle and Mascot";
+  it.each(["replacement", "disabled"] as const)(
+    "does not retry a rename when it finds a %s Slack install at verification",
+    async (install) => {
       const { server, gatedClient, user, dialog } =
-        await openWithEditedSlackHandle(fields);
+        await openWithEditedSlackHandle();
 
       const updateGate = deferred();
       server.state.channelUpdateGate = updateGate.promise;
-      await user.click(saveButton());
+      await user.keyboard("{Enter}");
       await waitFor(() => {
         expect(opsOf(server, "channels.update")).toEqual([
           {
@@ -657,58 +488,30 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
           : { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
       ];
       verificationGate.resolve();
+      await writesSettled();
       await waitFor(() => {
-        expect(dialogState.queryClient.isMutating()).toBe(0);
         expect(dialogState.queryClient.isFetching()).toBe(0);
       });
 
-      expect(screen.getByRole("dialog")).toBe(dialog);
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       if (install === "disabled") {
-        await expectSlackOffWithDraftHandle(user, dialog);
+        await expectSlackOff(dialog);
       } else {
-        await discardReplacedInstall(user, dialog, server, 1);
         const slack = await openSlackAgain(user, dialog);
         expect(
           within(slack).getByRole("button", { name: "Edit handle" })
             .textContent,
         ).toBe("@other-bot");
-        await user.click(
-          within(slack).getByRole("button", { name: "Close Slack" }),
-        );
       }
-      if (mascotFailed) {
-        expect(within(dialog).getByText(mascotRetry)).not.toBeNull();
-        host.appearanceUpdated = true;
-      } else {
-        expect(within(dialog).queryByText(/Save again to retry/)).toBeNull();
-      }
-      expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
-      expect(
-        within(dialog).queryByText(
-          "Select Save to apply your changes to Channels.",
-        ),
-      ).toBeNull();
-      await waitFor(() => {
-        expect(saveButton().disabled).toBe(false);
-      });
-
-      await user.click(saveButton());
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
-      expect(screen.queryByRole("dialog")).toBeNull();
       expect(opsOf(server, "channels.update")).toHaveLength(1);
-      if (mascotFailed) expect(host.appearanceWrites).toBe(2);
     },
   );
 
   it.each(["T1", "T2"] as const)(
     "does not enable Slack when the rename preflight finds disabled %s",
     async (installKey) => {
-      const { server, user, dialog } =
-        await openWithEditedSlackHandle("Handle and Mascot");
-      // Save must discover the disabled install on its own preflight read.
+      const { server, user, dialog } = await openWithEditedSlackHandle();
+      // The send must discover the disabled install on its own preflight read.
       await act(async () => {
         await dialogState.queryClient.invalidateQueries({
           queryKey: ["bot-connector-settings", "channels"],
@@ -716,37 +519,23 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
         });
       });
       server.state.channels = [{ ...DISABLED_SLACK, installKey }];
-      await user.click(saveButton());
+      await user.keyboard("{Enter}");
 
-      await within(dialog).findByText(mascotRetry);
-      expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
-      if (installKey === "T2") {
-        await discardReplacedInstall(user, dialog, server, 0);
-        const slack = await openSlackAgain(user, dialog);
-        expect(
-          within(slack).getByRole("button", { name: "Edit handle" })
-            .textContent,
-        ).toBe("@triage-bot");
-        await user.click(
-          within(slack).getByRole("button", { name: "Close Slack" }),
-        );
-      } else {
-        await expectSlackOffWithDraftHandle(user, dialog);
-      }
-
-      host.appearanceUpdated = true;
-      await user.click(saveButton());
+      await writesSettled();
       await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(dialogState.queryClient.isFetching()).toBe(0);
       });
-      expect(host.appearanceWrites).toBe(2);
+      await expectSlackOff(dialog);
+      // Only a replacement install is another workspace.
+      expect(within(dialog).queryByText(workspaceChanged) !== null).toBe(
+        installKey === "T2",
+      );
       expect(opsOf(server, "channels.update")).toHaveLength(0);
     },
   );
 
   it("does not send an old rename after Escape and reopen once a newer Slack switch-off is pending", async () => {
-    const { server, gatedClient, user } =
-      await openWithEditedSlackHandle("Handle");
+    const { server, gatedClient, user } = await openWithEditedSlackHandle();
 
     const refetchGate = deferred();
     const refetchReadsBefore = gatedClient.channelsListStarted;
@@ -761,12 +550,11 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
         refetchReadsBefore,
       );
     });
-    expect(saveButton().disabled).toBe(false);
 
     const preflightGate = deferred();
     const preflightReadsBefore = gatedClient.channelsListStarted;
     gatedClient.holdNextChannelsRead(preflightGate.promise);
-    await user.click(saveButton());
+    await user.keyboard("{Enter}");
     await waitFor(() => {
       expect(gatedClient.channelsListStarted).toBeGreaterThan(
         preflightReadsBefore,
@@ -775,6 +563,11 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
     refetchGate.resolve();
     expect(opsOf(server, "channels.update")).toHaveLength(0);
 
+    // Escape for the Slack menu, then for the window, which waits for the write
+    // being sent; a second one closes it at once.
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -786,14 +579,13 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
 
     const disconnectGate = deferred();
     server.state.channelUpdateGate = disconnectGate.promise;
-    await switchSlackOffInDraft(user, reopened);
-    expect(opsOf(server, "channels.update")).toHaveLength(0);
-    await user.click(saveButton());
+    await showTab(user, reopened, "Channels");
+    await user.click(slackSwitch(reopened));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
     });
-    expect(saveButton().disabled).toBe(true);
-    expectSlackRemovedOnce(server);
+    expect(slackSwitch(reopened).disabled).toBe(true);
+    expectSlackRemoved(server);
 
     preflightGate.resolve();
     await waitFor(() => {
@@ -803,15 +595,12 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
         }),
       ).toBe(0);
     });
-    expect(saveButton().disabled).toBe(true);
-    expectSlackRemovedOnce(server);
+    expect(slackSwitch(reopened).disabled).toBe(true);
+    expectSlackRemoved(server);
 
     server.state.channelUpdateGate = null;
     disconnectGate.resolve();
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(dialogState.queryClient.isMutating()).toBe(0);
-    expectSlackRemovedOnce(server);
+    await writesSettled();
+    expectSlackRemoved(server);
   });
 });

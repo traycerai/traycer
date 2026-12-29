@@ -6,17 +6,28 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
+import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
-export function useOpenA2AMessagePeer(): (
+export function useOpenA2AMessagePeer() {
+  const open = useOpenA2AMessagePeerAt();
+  return useCallback(
+    (peer: AgentMessagePeer, name: string) => open(peer, name, null),
+    [open],
+  );
+}
+
+export function useOpenA2AMessagePeerAt(): (
   peer: AgentMessagePeer,
   name: string,
+  jump: ChatTranscriptJumpTarget | null,
 ) => void {
   const epicId = useMaybeOpenEpicId();
-  const { openTile } = useEpicTileNavigation();
+  const { openTile, openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
   return useCallback(
-    (peer, name) => {
+    (peer, name, jump) => {
       // A bot's session belongs to no task (its `epicId` is the bot's id), so
       // there is nothing to open.
       if (peer.bot !== null) return;
@@ -27,8 +38,14 @@ export function useOpenA2AMessagePeer(): (
         name,
         hostId: peer.hostId,
       };
+      const onPlacement =
+        jump === null
+          ? undefined
+          : jumpOnPlacement({ chatId: peer.agentId, publicId: null }, jump);
       if (peer.epicId === epicId) {
-        openTile(tileIntent(node, { epicId }, "explicit", "direct_ui"), "user");
+        const intent = tileIntent(node, { epicId }, "explicit", "direct_ui");
+        if (onPlacement === undefined) openTile(intent, "user");
+        else onPlacement(openTileReportingPlacement(intent, "user").placement);
         return;
       }
       // Tile placement alone does not activate another task's header tab.
@@ -45,12 +62,17 @@ export function useOpenA2AMessagePeer(): (
             focusThreadId: undefined,
             migrationSource: undefined,
           },
-          preparation: { kind: "open-tile", node, gesture: "explicit" },
+          preparation: {
+            kind: "open-tile",
+            node,
+            gesture: "explicit",
+            onPlacement,
+          },
           includeNestedFocus: true,
         }),
         undefined,
       );
     },
-    [epicId, navigate, openTile],
+    [epicId, navigate, openTile, openTileReportingPlacement],
   );
 }

@@ -17,11 +17,15 @@ import {
  * It runs in one step from the check to the removal, which ends the comment's
  * sending, so no send can leave with the old ids in between.
  */
-export function editPendingComment(epicId: string, threadId: string): void {
+export function editPendingComment(
+  epicId: string,
+  threadId: string,
+  scope: "origin" | "any",
+): void {
   const entry = readPendingComment(epicId, threadId);
   if (entry === null || !isPendingCommentEditable(entry.status)) return;
   const { draft, status } = entry;
-  const owner = commentDraftOwner(epicId, draft.artifactId, draft);
+  const owner = commentDraftOwner(epicId, draft.artifactId, draft, scope);
   if (owner === null || !yieldOpenDraft(epicId, false)) return;
   // The page may have moved since the press; the pin has moved with it.
   const pin = document

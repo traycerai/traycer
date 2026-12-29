@@ -399,7 +399,7 @@ describe("the Detailed view eye", () => {
       at: 1,
     };
 
-    it("is not drawn while nothing has been sent since the update", () => {
+    it("explains how to switch and ignores a press until the chat folds", () => {
       setCourierDetailedView(BOT, false);
 
       mountToggleFor({
@@ -410,10 +410,17 @@ describe("the Detailed view eye", () => {
         hidden: false,
       });
 
-      expect(toggle()).toBeNull();
+      const eye = screen.getByRole("button", {
+        name: "Send a message to switch to Focused view",
+      });
+      expect(eye.getAttribute("aria-disabled")).toBe("true");
+      eye.focus();
+      expect(document.activeElement).toBe(eye);
+      fireEvent.click(eye);
+      expect(toggle()?.getAttribute("aria-disabled")).toBe("true");
     });
 
-    it("is drawn pressed when the chat is kept in Detailed view, and gone once the person leaves it", () => {
+    it("is drawn pressed when the chat is kept in Detailed view, and disabled once the person leaves it", () => {
       setCourierDetailedView(BOT, true);
       mountToggleFor({
         headerChat: null,
@@ -426,7 +433,7 @@ describe("the Detailed view eye", () => {
 
       fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
 
-      expect(toggle()).toBeNull();
+      expect(toggle()?.getAttribute("aria-disabled")).toBe("true");
     });
 
     it("is drawn once her first message has folded the old conversation", () => {

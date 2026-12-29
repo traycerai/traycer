@@ -7,6 +7,9 @@ export interface ConnectorCatalogueEntry {
   id: string;
   name: string;
   url: string;
+  /** Where the service was before. A connection made there keeps working and
+   * stays the service's own; a new one is made at `url`. */
+  formerUrls?: readonly string[];
   signIn: ConnectorSignIn;
   category: string;
 }
@@ -36,7 +39,8 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
   {
     id: "atlassian",
     name: "Atlassian (Jira, Confluence)",
-    url: "https://mcp.atlassian.com/v1/mcp",
+    url: "https://mcp.atlassian.com/v2/mcp",
+    formerUrls: ["https://mcp.atlassian.com/v1/mcp"],
     signIn: "browser",
     category: "Productivity",
   },
@@ -144,13 +148,6 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     url: "https://huggingface.co/mcp",
     signIn: "none",
     category: "Development",
-  },
-  {
-    id: "canva",
-    name: "Canva",
-    url: "https://mcp.canva.com/mcp",
-    signIn: "browser",
-    category: "Productivity",
   },
   {
     id: "asana",
@@ -352,14 +349,45 @@ export interface ConnectorServiceOnlyEntry {
   category: string | null;
 }
 
+const SERVICE_ONLY_PLACES = {
+  discord: { connectScope: "environment", category: "Productivity" },
+  telegram: { connectScope: "bot", category: "Productivity" },
+  teams: { connectScope: "environment", category: "Productivity" },
+  webhook: { connectScope: "bot", category: "Development" },
+  // Nobody connects it, and only the bot of an assistant task is offered it.
+  traycer: { connectScope: "bot", category: null },
+} as const satisfies Partial<
+  Record<
+    ConnectorProviderId,
+    Pick<ConnectorServiceOnlyEntry, "connectScope" | "category">
+  >
+>;
+
+/**
+ * Services that sign in only the apps on their own list, which Traycer isn't
+ * on yet: connecting one always fails.
+ */
+const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
+  "vercel",
+  "figma",
+  "intercom",
+  "circleci",
+  "dropbox",
+]);
+
+/** Whether a service may be offered to somebody who hasn't connected it. */
+export function connectorOffered(catalogueId: string): boolean {
+  return !CLOSED_TO_TRAYCER.has(catalogueId);
+}
+
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
-  (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
-    id,
-    name: connectorProviderLabel(id),
-    ...(id === "webhook" || id === "telegram"
-      ? { connectScope: "bot", category: null }
-      : { connectScope: "environment", category: "Productivity" }),
-  }));
+  (["discord", "telegram", "teams", "webhook", "traycer"] as const).map(
+    (id) => ({
+      id,
+      name: connectorProviderLabel(id),
+      ...SERVICE_ONLY_PLACES[id],
+    }),
+  );
 
 /** The direct-install provider behind each catalogue id that has one. */
 export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
@@ -376,6 +404,7 @@ export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
   telegram: "telegram",
   teams: "teams",
   webhook: "webhook",
+  traycer: "traycer",
 };
 
 /** An MCP-only catalogue id, or an id no catalogue lists, has no provider. */
@@ -563,17 +592,27 @@ export function isGithubMcpUrl(value: string | null): boolean {
   return true;
 }
 
+/** Every address at which a connection is the entry's own. */
+export function catalogueEntryUrls(
+  entry: ConnectorCatalogueEntry,
+): readonly string[] {
+  return [entry.url, ...(entry.formerUrls ?? [])];
+}
+
 /** Matches an HTTP(S) MCP URL to its built-in MCP catalogue entry, if any. */
 export function mcpCatalogueEntryForUrl(
   raw: string | null | undefined,
 ): ConnectorCatalogueEntry | null {
   const target = canonicalizeMcpEndpointUrl(raw);
   if (target === null) return null;
-  for (const entry of CONNECTOR_CATALOGUE) {
-    const candidate = canonicalizeMcpEndpointUrl(entry.url);
-    if (candidate?.canonicalUrl === target.canonicalUrl) return entry;
-  }
-  return null;
+  return (
+    CONNECTOR_CATALOGUE.find((entry) =>
+      catalogueEntryUrls(entry).some(
+        (url) =>
+          canonicalizeMcpEndpointUrl(url)?.canonicalUrl === target.canonicalUrl,
+      ),
+    ) ?? null
+  );
 }
 
 /** Matches a case-folded id or display name strictly against MCP-capable catalogue entries. */

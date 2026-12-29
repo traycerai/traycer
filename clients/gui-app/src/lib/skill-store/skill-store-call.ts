@@ -8,8 +8,8 @@ import {
   SupersededAuthEraError,
   type AuthService,
 } from "@/lib/auth/auth-service";
+import type { AppliesToWire } from "./skill-applies-to";
 import {
-  laterTraycerSkillsSchema,
   skillRepositoryCheckedSchema,
   skillRepositoryFollowAnswerSchema,
   skillRepositoryImportAnswerSchema,
@@ -17,20 +17,19 @@ import {
   skillRepositoryScanAnswerSchema,
   skillRepositoryStoppedSchema,
   skillSeenSchema,
-  skillsSwitchSchema,
-  newSkillsSettingSchema,
+  skillSettingSavedSchema,
   skillNameTakenSchema,
   skillStaleSchema,
   skillWrittenSchema,
   workerSkillChangesSchema,
-  type NewSkillsIn,
   type NewSkillsMode,
-  type NewSkillsSetting,
   type SkillMode,
   traycerSkillSettingSchema,
+  type SkillRepositoryChecked,
   type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
+  type SkillRepositorySource,
   type SkillWritten,
   type WorkerSkillChange,
 } from "./skill-store-answers";
@@ -74,6 +73,14 @@ export class SkillStoreNotAdmittedError extends Error {
   }
 }
 
+/** The store refused a read of a skill or a version that this environment does not have, or has no longer. */
+export class SkillNotHereError extends Error {
+  constructor() {
+    super();
+    this.name = "SkillNotHereError";
+  }
+}
+
 /** The server could not read a repository, and `message` says why. */
 export class SkillRepositoryUnreadableError extends Error {
   constructor(cause: string) {
@@ -86,6 +93,11 @@ export class SkillRepositoryUnreadableError extends Error {
 const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
   "environment_not_found",
   "environment_action_forbidden",
+]);
+
+const NOT_HERE_CODES: ReadonlySet<string> = new Set([
+  "skill_not_in_environment",
+  "skill_version_not_found",
 ]);
 
 /** The refusals explained by their code alone, each with the line its notice shows under the first. */
@@ -102,6 +114,7 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "It is followed already. Its new skills come by themselves.",
   ],
   ["skill_decide_first", DECIDE_FIRST],
+  ["skill_name_off", "A skill that is off has this name."],
   ["skill_new_skills_elsewhere", "New skills no longer go to that repository."],
 ]);
 
@@ -111,7 +124,7 @@ function explainedRefusal(body: unknown): string | undefined {
   if (taken.success) {
     const { name, repository } = taken.data.details;
     return repository === undefined
-      ? `${name} is already here. Remove it first to restore this one.`
+      ? `${name} is already here. Delete it first to restore this one.`
       : `${name} already comes from ${repository}.`;
   }
   const code = errorBodyCode(body);
@@ -213,9 +226,7 @@ export async function readSkillStore<T>(
     | "places"
     | "worker-changes"
     | "seen"
-    | "new-skills"
-    | "switch"
-    | "later-traycer-skills"
+    | "settings"
     | "repository/scan"
     | "repository/import"
     | "repository/check"
@@ -231,11 +242,11 @@ export async function readSkillStore<T>(
     route,
     requestInEnvironment(caller, fields),
   );
-  if (
-    answer.status !== 200 &&
-    NOT_ADMITTED_CODES.has(errorBodyCode(answer.body) ?? "")
-  )
-    throw new SkillStoreNotAdmittedError();
+  if (answer.status !== 200) {
+    const refusal = errorBodyCode(answer.body) ?? "";
+    if (NOT_ADMITTED_CODES.has(refusal)) throw new SkillStoreNotAdmittedError();
+    if (NOT_HERE_CODES.has(refusal)) throw new SkillNotHereError();
+  }
   return answerAs(answer, schema);
 }
 
@@ -277,8 +288,8 @@ export async function readWorkerSkillChanges(
 }
 
 /**
- * Moves the person's seen moment in the caller's environment to `upTo`, an
- * activity answer's `readAt`. The store never moves it back, so a late or
+ * Moves the person's seen moment in the caller's environment to `upTo`, a log
+ * answer's `readAt`. The store never moves it back, so a late or
  * repeated call changes nothing.
  */
 export async function writeSkillsSeen(
@@ -295,15 +306,38 @@ export async function writeSkillsSeen(
 }
 
 /**
- * A change of an environment's settings for new skills: only what the person
- * changed, so that it never undoes what somebody else set meanwhile. What is
- * undefined stays as it is. A null `createdIn` makes new skills in Traycer.
+ * One setting of an environment for its skills, as `settings` takes it: one at
+ * a time, so that a page never undoes what somebody else set meanwhile.
+ *
+ * - `agents_change_skills`: off, agents use every skill and change none.
+ * - `new_skills`: how a skill starts that an agent creates. `folder` is where in
+ *   the folder followed; null is beside the skills already there. A folder counts
+ *   only for the repository new skills go to already, which is picked without one.
+ * - `later_traycer_skills`: whether a skill Traycer adds later arrives on.
+ * - `later_repository_skills`: how one starts that a followed repository adds
+ *   later. It changes no skill that is here.
  */
-export interface NewSkillsChange {
-  readonly mode: NewSkillsMode | undefined;
-  readonly createdIn: NewSkillsIn | null | undefined;
-  readonly followedSkillsPropose: boolean | undefined;
-}
+export type SkillSettingChange =
+  | { readonly setting: "agents_change_skills"; readonly on: boolean }
+  | {
+      readonly setting: "new_skills";
+      readonly start:
+        | { readonly as: NewSkillsMode }
+        | {
+            readonly as: "pull_request";
+            readonly sourceId: string;
+            readonly folder: string | null;
+          };
+    }
+  | { readonly setting: "later_traycer_skills"; readonly on: boolean }
+  | {
+      readonly setting: "later_repository_skills";
+      readonly sourceId: string;
+      readonly to:
+        | { readonly set: "applies_to"; readonly appliesTo: AppliesToWire }
+        | { readonly set: "agents_propose"; readonly agentsPropose: boolean }
+        | { readonly set: "on"; readonly on: boolean };
+    };
 
 /** GitHub acts by itself on what lies in the folder chosen for new skills, or no folder can have the name. */
 export class NewSkillsFolderRefusedError extends Error {
@@ -313,18 +347,25 @@ export class NewSkillsFolderRefusedError extends Error {
   }
 }
 
-/** Sets the caller's environment's setting for new skills, and answers the one now held. Only the environment's reviewer is let. */
-export async function writeNewSkillsSetting(
+/**
+ * Changes one of the environment's settings for its skills, which only its
+ * reviewer may. Changes sent with one `press` are one entry in History.
+ */
+export async function writeSkillSetting(
   caller: SkillStoreCaller,
-  change: NewSkillsChange,
-): Promise<NewSkillsSetting> {
+  press: string,
+  change: SkillSettingChange,
+): Promise<void> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
-    "new-skills",
-    requestInEnvironment(caller, change),
+    "settings",
+    requestInEnvironment(caller, { press, change }),
   );
-  const folder = change.createdIn?.folder ?? null;
+  const folder =
+    change.setting === "new_skills" && change.start.as === "pull_request"
+      ? change.start.folder
+      : null;
   // 400 is the server's word for a folder that is no path in a repository.
   if (
     folder !== null &&
@@ -332,35 +373,7 @@ export async function writeNewSkillsSetting(
       errorBodyCode(answer.body) === "skill_new_skills_folder_refused")
   )
     throw new NewSkillsFolderRefusedError(folder);
-  return answerAs(answer, newSkillsSettingSchema);
-}
-
-/** Turns the caller's environment's skills on or off, and answers which they now are. Only the environment's reviewer is let. */
-export async function writeSkillsSwitch(
-  caller: SkillStoreCaller,
-  on: boolean,
-): Promise<boolean> {
-  const answer = await callSkillStore(
-    caller.auth,
-    caller.userId,
-    "switch",
-    requestInEnvironment(caller, { on }),
-  );
-  return answerAs(answer, skillsSwitchSchema).on;
-}
-
-/** Sets whether a skill Traycer adds later arrives on, and answers which now holds. Only the environment's reviewer is let. */
-export async function writeLaterTraycerSkills(
-  caller: SkillStoreCaller,
-  enabled: boolean,
-): Promise<boolean> {
-  const answer = await callSkillStore(
-    caller.auth,
-    caller.userId,
-    "later-traycer-skills",
-    requestInEnvironment(caller, { enabled }),
-  );
-  return answerAs(answer, laterTraycerSkillsSchema).enabled;
+  answerAs(answer, skillSettingSavedSchema);
 }
 
 /** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
@@ -368,14 +381,24 @@ export async function writeTraycerSkillSetting(
   caller: SkillStoreCaller,
   name: string,
   enabled: boolean,
+  press: string | null,
 ): Promise<void> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "traycer-skill",
-    requestInEnvironment(caller, { name, enabled }),
+    requestInEnvironment(caller, { name, enabled, ...pressField(press) }),
   );
   answerAs(answer, traycerSkillSettingSchema);
+}
+
+/**
+ * The id that every write of one press carries, which makes them one entry in
+ * History (`sendEachSkillWrite`). Null for a press that sends one write, which
+ * is an entry without it.
+ */
+function pressField(press: string | null): { readonly press?: string } {
+  return press === null ? {} : { press };
 }
 
 export type SkillStoreWriteAnswer =
@@ -391,12 +414,13 @@ export type SkillStoreWriteAnswer =
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
+  press: string | null,
 ): Promise<SkillStoreWriteAnswer> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "write",
-    requestInEnvironment(caller, { operation }),
+    requestInEnvironment(caller, { operation, ...pressField(press) }),
   );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };
@@ -425,16 +449,9 @@ export async function scanSkillRepository(
 export async function importSkillRepository(
   caller: SkillStoreCaller,
   body: {
-    readonly source: {
-      readonly owner: string;
-      readonly repo: string;
-      readonly refKind: "branch" | "pinned";
-      readonly ref: string;
-      readonly commitSha: string;
-      readonly subpath: string;
-    };
+    readonly source: Omit<SkillRepositorySource, "label">;
     readonly skillNames: readonly string[];
-    readonly appliesTo: object;
+    readonly appliesTo: AppliesToWire;
     readonly mode: SkillMode;
   },
 ): Promise<SkillRepositoryImportAnswer> {
@@ -447,24 +464,28 @@ export async function importSkillRepository(
   return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
 }
 
-/** Checks one repository for changes now. Throws with the cause when it could not be read. */
+/** Checks one repository for changes now, and answers what came. Throws with the cause when it could not be read. */
 export async function checkSkillRepository(
   caller: SkillStoreCaller,
   sourceId: string,
-): Promise<void> {
+): Promise<SkillRepositoryChecked> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "repository/check",
     requestInEnvironment(caller, { sourceId }),
   );
-  const { failures } = repositoryAnswerAs(answer, skillRepositoryCheckedSchema);
+  const { failures, ...came } = repositoryAnswerAs(
+    answer,
+    skillRepositoryCheckedSchema,
+  );
   if (failures.length > 0)
     throw new SkillRepositoryUnreadableError(failures[0].message);
+  return came;
 }
 
-/** What becomes of a repository's skills here once it is no longer followed: they stay as skills made here, or go to Deleted. */
-export type SkillsOfStopped = "keep" | "remove";
+/** What becomes of a repository's skills here once it is no longer followed: they stay as skills made here, or are deleted. */
+export type SkillsOfStopped = "keep" | "delete";
 
 export async function stopFollowingSkillRepository(
   caller: SkillStoreCaller,
@@ -475,29 +496,32 @@ export async function stopFollowingSkillRepository(
     caller.auth,
     caller.userId,
     "repository/stop",
-    requestInEnvironment(caller, {
-      sourceId,
-      // The store keeps them unless it is told to remove them.
-      skills: skills === "remove" ? "remove" : undefined,
-    }),
+    requestInEnvironment(caller, { sourceId, skills }),
   );
   repositoryAnswerAs(answer, skillRepositoryStoppedSchema);
+}
+
+/**
+ * What is picked on following, beside who gets the skills. All start on
+ * Auto-update. `startsOff` names those that come in off, and `laterOn` says
+ * whether one that the repository adds later comes in on.
+ */
+export interface FollowedSkillsStart {
+  readonly agentsPropose: boolean;
+  readonly startsOff: readonly string[];
+  readonly laterOn: boolean;
 }
 
 /** Follows a branch of a scanned GitHub repository, or a folder in it, with every skill it holds. */
 export async function followSkillRepository(
   caller: SkillStoreCaller,
   body: {
-    readonly source: {
-      readonly owner: string;
-      readonly repo: string;
-      readonly ref: string;
-      readonly subpath: string;
-    };
-    readonly appliesTo: object;
-    readonly mode: SkillMode;
-    readonly agentsPropose?: true;
-  },
+    readonly source: Pick<
+      SkillRepositorySource,
+      "owner" | "repo" | "ref" | "subpath"
+    >;
+    readonly appliesTo: AppliesToWire;
+  } & FollowedSkillsStart,
 ): Promise<SkillRepositoryFollowAnswer> {
   const answer = await callSkillStore(
     caller.auth,

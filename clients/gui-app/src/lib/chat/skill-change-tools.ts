@@ -1,13 +1,16 @@
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 
-/** Settles what waits on a skill: accepts it, declines it or merges it. */
-const SETTLING_TOOL = "traycer_reconcile_skill";
+/** Settles what waits on a skill: accepts it, declines it or merges it. The second is what older chats, and computers from before the new name, call it. */
+const SETTLING_TOOLS: ReadonlySet<string> = new Set([
+  "traycer_finish_skill_review",
+  "traycer_reconcile_skill",
+]);
 
 const SKILL_CHANGE_TOOLS: ReadonlySet<string> = new Set([
   "traycer_save_skill",
   "traycer_delete_skill",
   "traycer_restore_skill",
-  SETTLING_TOOL,
+  ...SETTLING_TOOLS,
 ]);
 
 /**
@@ -23,5 +26,5 @@ export function isSkillChangeToolName(toolName: string): boolean {
 
 /** Whether a tool call settled what waited on a skill, under any spelling. */
 export function isSkillSettlingToolName(toolName: string): boolean {
-  return traycerToolName(toolName) === SETTLING_TOOL;
+  return SETTLING_TOOLS.has(traycerToolName(toolName));
 }

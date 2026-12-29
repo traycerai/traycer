@@ -837,6 +837,37 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     expect(previewAfter).toBe(previewBefore);
   });
 
+  it("caches named hidden senders by source index and follows a same-size conversation switch", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const window = windowWith([]);
+    let labelReads = 0;
+    const source = ["ada", "grace"].map((id) =>
+      hydrated({
+        ...member(id, id, id),
+        get content() {
+          labelReads++;
+          return id;
+        },
+      }),
+    );
+    const targets = new Map(source.map(({ key }) => [key, { line: "line" }]));
+    const rail = (index: number, opened: readonly string[]) =>
+      chatTurnMinimapItems({
+        rows: [hydrated(assistantModel("line", "")), source[index]],
+        activity: { source, targets, opened },
+        window,
+        senderFirst: true,
+        cache,
+      });
+    const opened = ["ada"];
+    expect(rail(0, opened).map((turn) => turn.rowIndex)).toEqual([1, 0]);
+    expect(labelReads).toBeGreaterThan(0);
+    labelReads = 0;
+    rail(0, opened);
+    expect(labelReads).toBe(0);
+    expect(rail(1, ["grace"]).map((turn) => turn.rowIndex)).toEqual([0, 1]);
+  });
+
   it("skips scanning placed human rows on a same-window streaming token", () => {
     function countingEntry(
       base: RowSkeletonEntry,

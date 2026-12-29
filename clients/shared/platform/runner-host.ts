@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { loggableIpcError } from "./desktop-state-fault";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
@@ -18,11 +22,6 @@ import type {
 } from "../host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "../host-client/team-chat-auto-archive";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
 import type { TeamComputersResult } from "../host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "../host-client/team-computer-install";
@@ -34,6 +33,8 @@ import type {
   NotificationFeedOccurrence,
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
+import type { ConnectorLink } from "./connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -44,6 +45,8 @@ import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -223,7 +226,6 @@ export interface IDeviceDictationHost {
 export type VisibleScreenKind =
   | "sign_in"
   | "onboarding"
-  | "home"
   | "new_task"
   | "task_history"
   | "tracy"
@@ -301,6 +303,9 @@ export type VisibleScreen =
  * register it through module-level globals.
  */
 export interface IRunnerHost extends SandboxSetupBuildCalls {
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   /**
    * Durable renderer-crash sink. Desktop forwards directly to its main-process
    * file logger so a dying renderer cannot lose the boundary's component stack.
@@ -421,6 +426,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
 
+  /** Whether this sign-in may show the release's What's new tour. */
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
+
   /**
    * Mints a device credential for a connected host, so the host can keep
    * working on the user's behalf after this client disconnects. The renderer
@@ -505,6 +516,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * solvable — see `ILinkLoginDeepLinkSource`.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+
+  /** Null where the OS never opens this app at an address. */
+  readonly webhookLinks: IWebhookLinkSource | null;
 
   /**
    * Verifies a step-up OTP and retains the short-TTL bearer credential inside
@@ -618,10 +632,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   /** One sandbox by id, a destroyed one included. Never throws. */
   getSandbox(
@@ -770,8 +788,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * is by scheme only: it never matches an application name or bundle path, so a
    * renamed or relocated install is still detected as long as it still registers
    * its scheme. Used to hide "Open in <editor>" options that would fail to
-   * launch. Shells with no native scheme registry (mobile, web, tests) resolve
-   * an empty list; callers treat that as "offer nothing native".
+   * launch. A phone answers only for `tg`, the one scheme its app declares.
+   * Shells with no native scheme registry (web, tests) resolve an empty list;
+   * callers treat that as "offer nothing native".
    */
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -842,6 +861,18 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * including an empty set on sign-out. Never include verifiers or receipts.
    */
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+
+  /**
+   * Links from the OS that open a connector in Settings. The shell keeps the
+   * last one until somebody subscribes, so subscribe once Settings can open.
+   */
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable;
+
+  /**
+   * The places in the app that the website opened. One that arrived while
+   * nobody listened, as at launch, is handed over on subscribe.
+   */
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
 
   /**
    * OAuth 2.0 Device Authorization Grant (RFC 8628) controller, owned by the
@@ -1250,18 +1281,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `null` on desktop and in the browser, which have none to give.
    */
   readonly haptics: IHapticsHost | null;
-
-  /** Follows no redirect. Never throws. */
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 /**
@@ -1520,8 +1539,12 @@ export interface ISystemBackHost {
  * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
  */
 export interface IStatusBarTapHost {
-  /** Fires once per tap on the status bar; carries nothing. */
-  onTap(handler: () => void): Disposable;
+  /**
+   * Fires once per tap on the status bar, with how far across the page it was
+   * in CSS pixels, or `null` where the OS does not say. The page never gets the
+   * touch itself.
+   */
+  onTap(handler: (x: number | null) => void): Disposable;
 }
 
 export interface IHapticsHost {
@@ -2063,6 +2086,19 @@ export interface ILinkLoginDeepLinkSource {
   onLinkLoginCode(
     handler: (delivery: LinkLoginDeepLinkDelivery) => void,
   ): Disposable;
+}
+
+/** The environment an opened address of Webhook names, or null. */
+export interface OpenedWebhookLink {
+  readonly environmentId: string | null;
+}
+
+/**
+ * Openings of the address that shows Settings at Webhook. The shell keeps one
+ * that arrives before `handler` does, and hands each over once.
+ */
+export interface IWebhookLinkSource {
+  onOpened(handler: (link: OpenedWebhookLink) => void): Disposable;
 }
 
 /**
@@ -3048,7 +3084,8 @@ export interface HostControllerStatus {
    * The last ensure (a converge: launch, background or one a person asked
    * for) that ended `failed`, with the CLI's message and error code, or
    * `null`. Desktop main owns its lifetime: set by every failed ensure and
-   * cleared by the next one that ends `ok`, or once the host is reachable, so
+   * cleared by the next success or reachable host (a Windows handoff
+   * refusal needs a reachable host new enough for this app), so
    * a surface can show why the host is not up without keeping a copy of its
    * own that outlives the failure.
    */
@@ -3076,10 +3113,26 @@ export interface HostControllerStatus {
   readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
 
+/** The local host's /activity report. Terminal counts have no session IDs. */
+export interface OlderHostActivity {
+  readonly workingAgents: readonly {
+    readonly epicId: string;
+    readonly agentId: string;
+  }[];
+  readonly activeTerminalAgents: number;
+  readonly busyTerminals: number;
+  readonly pendingCreates: number;
+}
+
 /** See `HostControllerStatus.olderHostUpdate`. */
 export type OlderHostUpdateState =
   /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
-  | { readonly kind: "host-busy"; readonly message: string }
+  | {
+      readonly kind: "host-busy";
+      readonly message: string;
+      /** Display only. The update gate makes its own decision. */
+      readonly activity?: OlderHostActivity | "idle" | null;
+    }
   /** Whether there is a newer host could not be found out. */
   | { readonly kind: "check-failed" }
   /** The release list has no newer host for this computer. */
@@ -3120,6 +3173,11 @@ export interface HostEnsureFailure {
 // of the consumed apply/pin.
 export type BusyContinuation = "retry-with-force" | "activate";
 
+export const WINDOWS_HOST_REOPEN_REQUIRED = {
+  code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+  message: "Traycer needs to reopen to update the host on this computer.",
+} as const;
+
 export const HOST_LOGIN_ITEM_APPROVAL_REQUIRED = {
   code: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
   message:
@@ -3152,6 +3210,29 @@ export function runnerHostRecoveryGuidance(error: unknown): string | null {
     default:
       return null;
   }
+}
+
+/** A fresh, read-only observation on a packaged Mac. Only `stopped` permits Start. */
+export interface HostStartStatus {
+  readonly state: "stopped" | "running" | "indeterminate";
+  readonly installedVersion: string | null;
+  /** Echo this installation's identity on Start, even for a same-version reinstall. */
+  readonly installGeneration: string | null;
+  readonly reason:
+    | "requires-approval"
+    | "enabled-without-job"
+    | "registration-failed"
+    | null;
+  /** A failed primary registration followed by a confirmed disabled fallback. */
+  readonly fallbackDisabled: boolean;
+  readonly details: string | null;
+}
+
+export interface StartStoppedHostInput {
+  readonly expectedHostId: string | null;
+  readonly expectedInstallGeneration: string;
+  /** True only after the person explicitly agrees to enable background startup. */
+  readonly enableFallback: boolean;
 }
 
 // Result of an explicit restart request (`requestHostRespawn` /
@@ -3421,6 +3502,8 @@ export interface IHostManagement {
   // desktop main process (it has no live subscription in `HostController`
   // itself; see `host-controller-status-broadcast.ts`).
   readonly getHostControllerStatus: () => Promise<HostControllerStatus>;
+  /** Available on desktop. Main checks the local refusal again before quitting. */
+  readonly reopenForHostUpdate?: () => Promise<void>;
   // Idempotently converges the host to reachable (post-auth provisioning,
   // manual retry, Force restart). `force` skips the busy check.
   readonly convergeReady: (
@@ -3593,6 +3676,12 @@ export interface IHostManagement {
   readonly restartHostServiceIfHostIdle: (input: {
     readonly expectedHostId: string;
   }) => Promise<HostServiceRestartResult>;
+  /** macOS only. A null observation means Desktop does not manage this login item. */
+  readonly getHostStartStatus?: () => Promise<HostStartStatus | null>;
+  readonly startStoppedHost?: (
+    input: StartStoppedHostInput,
+  ) => Promise<HostRestartRequestResult>;
+  readonly openHostLoginItems?: () => Promise<void>;
   /**
    * The down-host recovery console's four lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties

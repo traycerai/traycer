@@ -21,21 +21,6 @@ import {
 } from "./support/layout-editor/pages.ts";
 import "./support/task-drag-probe.ts";
 
-// The first thing put into a restored chat's message box, by a drop, is kept.
-// Build runner is restored and its restore is still pending; it sits visible on
-// the left, and Release helper, on the right, has the focus. A drop on Build
-// runner's box lands while the focus is still in Release helper's: the box
-// must take the focus before the edit, or the pending draft refuses the edit
-// and the chip is gone once the restore settles. So: drop, let the restore
-// settle as writable without typing, and the chip is in the live editor and in
-// the saved draft exactly once, and still there when the page loads again.
-//
-// The fixture is the real `StableTileSurfaceHost`, `TileSurfaceSlot` and
-// `RestoredChatComposerOwner` with the real `ChatComposer` in the dock, a
-// restore the page settles on request, and the real tab strip and
-// `RootDndProvider`. The tab drag is real mouse input; the file drag is a
-// trusted drag event sent through the DevTools protocol.
-
 const BOT_ID = "task-drag-bot";
 const OTHER_BOT_ID = "task-drag-other-bot";
 const BOT_NAME = "Release helper";
@@ -107,13 +92,7 @@ async function screenshot(
   });
 }
 
-/** The restore settles as writable, with no typing in the box. */
-async function confirmRestore(page: Page): Promise<void> {
-  await page.evaluate(() => window.__taskDragProbe?.confirmRestore());
-  await nextFrames(page, 3);
-}
-
-test("Release helper's tab dropped on the unfocused, pending Build runner box is kept once the restore settles", async ({
+test("Release helper's tab dropped on the unfocused Build runner box is kept after the drop", async ({
   page,
 }, testInfo) => {
   await open(page);
@@ -136,8 +115,6 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
     RUNNER_TILE_ID,
   );
 
-  await confirmRestore(page);
-
   await expect
     .poll(() => draftOf(page, OTHER_BOT_ID))
     .toMatchObject([{ contextType: "chat", key: BOT_ID }]);
@@ -155,7 +132,7 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
   expect(await draftOf(page, BOT_ID)).toEqual([]);
   await screenshot(page, testInfo, "restored-split-tab-after-remount");
 
-  // The whole page loads again, Build runner restored and pending as before:
+  // The whole page loads again, Build runner restored as before:
   // its saved draft shows the one chip, in the one message box.
   const saved = await page.evaluate(
     (id) => window.__taskDragProbe?.storedDraft(id),
@@ -191,7 +168,7 @@ async function sendFileDrag(
   });
 }
 
-test("an image file dropped on the unfocused, pending Build runner box is kept once the restore settles", async ({
+test("an image file dropped on the unfocused Build runner box is kept after the drop", async ({
   page,
 }, testInfo) => {
   await open(page);
@@ -214,8 +191,6 @@ test("an image file dropped on the unfocused, pending Build runner box is kept o
     RUNNER_TILE_ID,
   );
   await screenshot(page, testInfo, "restored-split-file-dropped");
-
-  await confirmRestore(page);
 
   await expect
     .poll(() =>

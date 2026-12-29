@@ -14,7 +14,10 @@ import {
   defineRpcContract,
   defineVersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -1027,6 +1030,105 @@ describe("HostClient", () => {
     await after;
     expect(ping).toHaveBeenCalledTimes(2);
     client.dispose();
+  });
+
+  describe("a request queued behind another, and its handoff", () => {
+    async function queueBehindActive() {
+      const first = Promise.withResolvers<{ pong: true }>();
+      const ping = vi.fn(() => Promise.resolve({ pong: true as const }));
+      ping.mockReturnValueOnce(first.promise);
+      const messenger = new MockHostMessenger({
+        registry,
+        handlers: { "host.ping": ping },
+        requestId: () => "request",
+      });
+      const client = new HostClient({
+        registry,
+        messenger,
+        invalidator: new RecordingInvalidator(),
+        schedulingPolicy: {
+          modeFor: () => "fifo",
+          joinResponseTimeoutMs: () => null,
+        },
+        findHostById: () => mockLocalHostEntry,
+      });
+      client.setRequestContext(makeContext("user-1", "token"));
+      const requester = client.createRequester(mockLocalHostEntry);
+      const dispatch = new AbortController();
+      const guard = { authorized: true };
+      guardHostDispatch(dispatch.signal, () => guard.authorized);
+      const handedOff = vi.fn<() => void>();
+      onHostHandoff(dispatch.signal, handedOff);
+      const options = {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        signal: undefined,
+      };
+      const active = requester.requestWithOptions("host.ping", {}, options);
+      const queued = requester.requestWithOptions(
+        "host.ping",
+        {},
+        { ...options, dispatchSignal: dispatch.signal },
+      );
+      await vi.waitFor(() => expect(ping).toHaveBeenCalledTimes(1));
+      expect(handedOff).not.toHaveBeenCalled();
+      const release = () => first.resolve({ pong: true });
+      return {
+        client,
+        messenger,
+        ping,
+        guard,
+        handedOff,
+        active,
+        queued,
+        release,
+      };
+    }
+
+    it("tells the caller once when the messenger takes it", async () => {
+      const rig = await queueBehindActive();
+
+      rig.release();
+
+      await expect(rig.queued).resolves.toEqual({ pong: true });
+      await rig.active;
+      expect(rig.handedOff).toHaveBeenCalledTimes(1);
+      rig.client.dispose();
+    });
+
+    it("never tells the caller when its guard stops it in the queue", async () => {
+      const rig = await queueBehindActive();
+      const refused = expect(rig.queued).rejects.toBeInstanceOf(
+        HostRequestAbortedError,
+      );
+
+      rig.guard.authorized = false;
+      rig.release();
+
+      await refused;
+      await rig.active;
+      expect(rig.ping).toHaveBeenCalledTimes(1);
+      expect(rig.handedOff).not.toHaveBeenCalled();
+      rig.client.dispose();
+    });
+
+    it("never tells the caller when the messenger rejects it before sending", async () => {
+      const rig = await queueBehindActive();
+      const failure = new Error("nothing was sent");
+      const send = vi
+        .spyOn(rig.messenger, "request")
+        .mockRejectedValue(failure);
+      const refused = expect(rig.queued).rejects.toBe(failure);
+
+      rig.release();
+
+      await refused;
+      await rig.active;
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(rig.handedOff).not.toHaveBeenCalled();
+      rig.client.dispose();
+    });
   });
 
   describe("requestWithOptions", () => {

@@ -296,8 +296,8 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     const target = get().targetsByTileInstanceId[tileInstanceId];
     if (target === undefined) return false;
     if (silentTiles.has(tileInstanceId)) return true;
+    const ui = getUiState(get(), target);
     set((state) => {
-      const ui = getUiState(state, target);
       return {
         uiByTileInstanceId: {
           ...state.uiByTileInstanceId,
@@ -309,6 +309,10 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
         },
       };
     });
+    // Closing Find clears the chat's matches but keeps the words in the bar.
+    if (target.tileKind === "chat" && !ui.isOpen && ui.query.length > 0) {
+      get().search(tileInstanceId);
+    }
     return true;
   },
 

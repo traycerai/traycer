@@ -1,16 +1,27 @@
-import { memo, type ReactNode } from "react";
+import { memo, use, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   makeAssistantMessage,
   makeMessageAt,
 } from "@/components/chat/__tests__/chat-message-fixtures";
-import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
+import {
+  IDLE,
+  asListed,
+  drawRun,
+  outsideRow,
+  ownerRow,
+  priya,
+} from "./courier-outside-folds-support";
+import {
+  NewActivityLineContext,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import {
   ChatUnreadScope,
   CourierThreadProvider,
-  type CourierUnreadLine,
+  type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -45,7 +56,13 @@ function answered(): ChatMessage {
   return {
     ...makeMessageAt(1, "assistant", ANSWERED_AT),
     segments: [
-      { id: "reply", kind: "text", markdown: "Done.", isStreaming: false },
+      {
+        id: "reply",
+        kind: "text",
+        markdown: "Done.",
+        isStreaming: false,
+        externalReply: { sendId: "reply", status: "posted" },
+      },
     ],
   };
 }
@@ -66,7 +83,7 @@ const session = openStoreForTest({
   writeCommand: null,
 });
 
-const report = vi.fn<(line: CourierUnreadLine | null) => void>();
+const report = vi.fn<(report: CourierUnreadReport) => void>();
 
 function tree(messages: ReadonlyArray<ChatMessage>, shown: boolean): ReactNode {
   return (
@@ -103,6 +120,7 @@ beforeEach(() => {
   useCourierGroupChatStore.setState({ chatIds: {} });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   session.store.setState({
+    chatRecordListAuthoritative: true,
     chats: {
       allIds: [CHAT_ID],
       byId: {
@@ -140,6 +158,56 @@ describe("the thread marks a bubble reads", () => {
     expect([...latest().dayBefore.values()]).toEqual(["Yesterday"]);
   });
 
+  it("uses the first line with new arrivals without an index and clears it on the next visit", () => {
+    const { rows } = drawRun(
+      [
+        outsideRow(priya("seen", ASKED_AT - 4)),
+        ownerRow("question", ASKED_AT - 2),
+        outsideRow(priya("read", ASKED_AT)),
+        outsideRow(priya("fresh", ANSWERED_AT)),
+        ownerRow("next", ANSWERED_AT + 1),
+        outsideRow(priya("later", ANSWERED_AT + 2)),
+      ],
+      IDLE,
+      [],
+      asListed,
+    );
+    function Mark() {
+      return use(NewActivityLineContext);
+    }
+    const show = (visible: boolean) => (
+      <EpicSessionContext value={session}>
+        <PaneVisibilityContext value={visible}>
+          <CourierThreadProvider
+            rows={rows}
+            chatId={CHAT_ID}
+            onUnreadLineChange={report}
+          >
+            <Mark />
+          </CourierThreadProvider>
+        </PaneVisibilityContext>
+      </EpicSessionContext>
+    );
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    const view = render(show(true));
+    const marked = rows.filter(
+      (row) => row.kind === "hydrated" && row.activity?.content.kind === "head",
+    )[1];
+    expect(view.container.textContent).toBe(marked.key);
+    expect(report).toHaveBeenLastCalledWith(null);
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: EVENING } },
+      });
+    });
+    expect(view.container.textContent).toBe(marked.key);
+    view.rerender(show(false));
+    view.rerender(show(true));
+    expect(view.container.textContent).toBe("");
+  });
+
   it("redraw it when the unread mark changes over the same rows", () => {
     const view = render(tree([asked(), answered()], true));
     expect(latest().unreadFrom).toBeNull();
@@ -153,6 +221,98 @@ describe("the thread marks a bubble reads", () => {
     view.rerender(tree([asked(), answered()], true));
 
     expect(latest().unreadFrom).not.toBeNull();
+    expect(latest().unreadCount).toBe(1);
+  });
+
+  it.each([ASKED_AT, ASKED_AT + 1])(
+    "uses the opening read mark when the first list replaces cached time %i",
+    (cached) => {
+      function list(updatedAt: number, authoritative: boolean) {
+        session.store.setState({
+          chatRecordListAuthoritative: authoritative,
+          chats: {
+            allIds: [CHAT_ID],
+            byId: { [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt }) },
+          },
+        });
+      }
+      list(cached, false);
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+      });
+      const messages = [asked(), answered()];
+      const view = render(tree(messages, true));
+      expect(latest().unreadCount).toBe(0);
+      act(() => {
+        useThreadReadStore.setState({
+          byChatId: { [CHAT_ID]: { lastSeenAt: EVENING } },
+        });
+        list(ANSWERED_AT, true);
+      });
+      expect(latest().unreadCount).toBe(1);
+      const showing = report.mock.lastCall?.[0]?.showing;
+      expect(showing).toEqual({ after: ASKED_AT, openedAt: EVENING });
+      act(() => list(EVENING + 1000, true));
+      view.rerender(
+        tree(
+          [
+            ...messages,
+            { ...answered(), id: "later", createdAt: EVENING + 1000 },
+          ],
+          true,
+        ),
+      );
+      expect(report.mock.lastCall?.[0]?.showing).toBe(showing);
+      expect(latest().unreadCount).toBe(1);
+    },
+  );
+
+  it("excludes a reply sent while the first list was in flight", () => {
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    session.store.setState({
+      chatRecordListAuthoritative: false,
+      chats: {
+        allIds: [CHAT_ID],
+        byId: { [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt: ASKED_AT }) },
+      },
+    });
+    render(
+      tree(
+        [
+          asked(),
+          answered(),
+          { ...answered(), id: "later", createdAt: EVENING + 1000 },
+        ],
+        true,
+      ),
+    );
+    act(() => {
+      vi.advanceTimersByTime(2000);
+      session.store.setState({
+        chatRecordListAuthoritative: true,
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt: EVENING + 1000 }),
+          },
+        },
+      });
+    });
+    expect(latest().unreadCount).toBe(1);
+    expect(report.mock.lastCall?.[0]?.showing).toEqual({
+      after: ASKED_AT,
+      openedAt: EVENING,
+    });
+  });
+
+  it("keeps a reply already listed on opening when the computer clock is ahead", () => {
+    vi.setSystemTime(ASKED_AT - 1);
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    render(tree([asked(), answered()], true));
     expect(latest().unreadCount).toBe(1);
   });
 
@@ -179,6 +339,7 @@ describe("the thread marks a bubble reads", () => {
     useThreadReadStore.setState({
       byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
     });
+    vi.setSystemTime(ASKED_AT - 1);
     const tile = (bot: boolean) => (
       <EpicSessionContext value={session}>
         <ChatUnreadScope chatId={CHAT_ID} bot={bot}>

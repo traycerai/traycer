@@ -1,3 +1,13 @@
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  getChatSessionRegistry,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -2051,6 +2061,156 @@ describe("EpicAccessCoordinator", () => {
       });
       // The text is this person's, whatever they can open now.
       expect(goneDrafts).toEqual([]);
+    },
+  );
+
+  it.each([
+    { signal: "accessLost", taskHost: TEST_HOST_ID, allHosts: false },
+    { signal: "epicDeleted", taskHost: TEST_HOST_ID, allHosts: false },
+    { signal: "accessLost", taskHost: POOL_HOST_ID, allHosts: true },
+    { signal: "epicDeleted", taskHost: POOL_HOST_ID, allHosts: true },
+    { signal: "cloud deletion", taskHost: TEST_HOST_ID, allHosts: true },
+    { signal: "unavailable", taskHost: TEST_HOST_ID, allHosts: false },
+  ])(
+    "scopes pending shared chats on $signal at $taskHost",
+    async ({ signal, taskHost, allHosts }) => {
+      signInTestUser();
+      const epicId = "epic-1";
+      const task = openStoreForTestAtHost(
+        {
+          epicId,
+          userId: "user-1",
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        },
+        taskHost,
+      );
+      __getOpenEpicRegistryForTests().acquire(epicId, () => task);
+      seedTabs([{ tabId: "tab-1", epicId, name: "Test" }], "tab-1");
+      useEpicCanvasStore.getState().openTileInTab("tab-1", {
+        type: "chat",
+        id: "chat-1",
+        instanceId: "saved-tile",
+        hostId: "saved-host",
+        name: "Saved",
+      });
+      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      );
+      const registry = getChatSessionRegistry();
+      function pending(chatId: string, hostId: string, userId: string) {
+        const identity = {
+          epicId,
+          hostId,
+          snapshotHostId: hostId,
+          chatId,
+          userId,
+        };
+        const current = createLegacyChatSessionHarness(identity);
+        const handle = registry.acquire(
+          { ...identity, scopeKey: userId },
+          () => current.handle,
+        );
+        const callbacks = current.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        expect(handle.store.getState().snapshotLoaded).toBe(false);
+        return {
+          handle,
+          closeCount: () => current.closeCount(),
+          reply() {
+            act(() =>
+              emitLegacySnapshot(callbacks, identity, {
+                pendingFallback: undefined,
+                pendingReturn: undefined,
+              }),
+            );
+            expect(current.callbacks()).toBe(callbacks);
+          },
+        };
+      }
+      const active = pending("chat-1", TEST_HOST_ID, "user-1");
+      const warm = pending("chat-1", "host-2", "user-1");
+      registry.releaseHandle(epicId, "chat-1", "host-2", warm.handle);
+      const saved = pending("chat-1", "saved-host", "user-1");
+      const listed = pending("same-id", "listed-host", "user-1");
+      const projected = pending("same-id", "projected-host", "user-1");
+      const unrelated = pending("same-id", "separate-host", "user-1");
+      registry.releaseHandle(epicId, "same-id", "listed-host", listed.handle);
+      const other = pending("chat-2", TEST_HOST_ID, "user-2");
+      try {
+        act(() => {
+          if (signal !== "accessLost") {
+            const record = chatProjection("same-id", {
+              hostId: "projected-host",
+            });
+            task.store.setState((state) => ({
+              chatRecords: {
+                byId: { [record.id]: record },
+                allIds: [record.id],
+              },
+              chatRecordRefs: {
+                ...state.chatRecordRefs,
+                byKey: {
+                  listed: {
+                    chatId: "same-id",
+                    hostId: "listed-host",
+                    ownerUserId: "user-1",
+                    ownerEpoch: 0,
+                    title: "Listed",
+                    publicId: null,
+                    pendingMove: false,
+                    listedHarnessId: null,
+                    runSettingsSummary: null,
+                    deltaSeq: null,
+                  },
+                },
+              },
+            }));
+          }
+          if (signal === "cloud deletion")
+            task.store.setState({ durabilityStatus: "cloud" });
+          if (signal === "accessLost")
+            task.store.setState({ accessLost: true });
+          else if (signal === "epicDeleted" || signal === "cloud deletion")
+            task.store.setState({
+              epicDeleted: {
+                deletedByDisplayName: null,
+                deletedByTraycerUserId: null,
+              },
+            });
+          else
+            task.store.setState({
+              snapshotFetchError: {
+                code: "NOT_FOUND",
+                message: "room unavailable",
+                upgradeGuidance: null,
+              },
+            });
+        });
+        await waitFor(() =>
+          expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+        );
+        await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+        expect(other.closeCount()).toBe(0);
+        expect(registry.listHandles()).toContain(other.handle);
+        const definite = signal !== "unavailable";
+        expect.soft(saved.closeCount()).toBe(definite ? 1 : 0);
+        const ownsListed = allHosts || signal === "epicDeleted";
+        expect.soft(listed.closeCount()).toBe(ownsListed ? 1 : 0);
+        expect.soft(projected.closeCount()).toBe(ownsListed ? 1 : 0);
+        expect.soft(unrelated.closeCount()).toBe(allHosts ? 1 : 0);
+        expect.soft(warm.closeCount()).toBe(allHosts ? 1 : 0);
+        expect.soft(active.closeCount()).toBe(signal === "unavailable" ? 0 : 1);
+        registry.releaseHandle(epicId, "chat-1", TEST_HOST_ID, active.handle);
+        active.reply();
+        expect(active.handle.store.getState().snapshotLoaded).toBe(
+          signal === "unavailable",
+        );
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      } finally {
+        disposeAllChatSessions();
+      }
     },
   );
 

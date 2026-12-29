@@ -92,6 +92,7 @@ function HostKindIcon(props: {
 
 /** Inline `Differs on … ›` link on a row that one or more hosts override. */
 export function DiffersOnLink(props: {
+  readonly inMenu?: boolean;
   readonly hosts:
     | readonly EnvironmentOverrideHost[]
     | ReadonlyMap<string, EnvironmentOverrideHost>;
@@ -119,7 +120,7 @@ export function DiffersOnLink(props: {
   if (activeDiffingIds.length === 0) return null;
   const firstHostId = activeDiffingIds[0];
   const label = formatDiffersLabel(members, activeDiffingIds);
-  return (
+  const button = (
     <button
       type="button"
       data-testid="differs-on-link"
@@ -160,6 +161,11 @@ export function DiffersOnLink(props: {
       <ChevronRight className="size-3 shrink-0" aria-hidden />
     </button>
   );
+  return props.inMenu ? (
+    <DropdownMenuItem asChild>{button}</DropdownMenuItem>
+  ) : (
+    button
+  );
 }
 
 /** How many of the environment's hosts use a shared value, on a row hosts can override. */
@@ -195,7 +201,7 @@ export function UsedByHostsLabel(props: {
   );
 }
 
-function HostPickerMenuItem(props: {
+export function HostPickerMenuItem(props: {
   readonly host: EnvironmentOverrideHost;
   readonly osFilter: HostOs | null;
   readonly fieldSummary: string;
@@ -419,7 +425,14 @@ export function HostOverrideDropdown(props: {
     normalizedQuery.length === 0
       ? candidateHosts
       : candidateHosts.filter((host) =>
-          hostMatchesSearch(host, normalizedQuery),
+          hostMatchesSearch(
+            {
+              name: host.name,
+              shortId: host.shortId,
+              localLabel: host.isThisComputer ? host.statusLabel : null,
+            },
+            normalizedQuery,
+          ),
         );
 
   const differingHosts = candidateHosts.filter((host) =>

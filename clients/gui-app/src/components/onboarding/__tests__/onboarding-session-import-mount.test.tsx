@@ -48,12 +48,12 @@ const BINDING: StreamRuntimeBinding = {
 };
 
 /**
- * The tour renders through `RootSurface`'s standalone branch - `StandaloneShell`
- * + `OnboardingPage` - and never through `AppShell`. While the run controller
- * was mounted inside `AppShell`, the onboarding act's Import button called a
- * handle nobody had registered, so the import silently never started.
+ * The setup renders through `RootSurface`'s standalone branch - `StandaloneShell`
+ * + `WhatsNewTour` - and never through `AppShell`. With the run controller
+ * inside `AppShell`, its Import button would call a handle nobody has
+ * registered, and the import would silently never start.
  *
- * The mount now sits above the router, where no component can render it in
+ * The mount sits above the router, where no component can render it in
  * isolation, so the topology is asserted against the two files that decide it
  * and the handle is exercised at both ends.
  */
@@ -80,7 +80,7 @@ describe("SessionImportRunController mount point", () => {
     const providerClosesAt = source.indexOf("</HostStreamProvider>");
     const mountAt = source.indexOf("<SessionImportRunController />");
     // The routed tree: `AppShell` for the signed-in app, `StandaloneShell` +
-    // `OnboardingPage` for the tour. Both inherit whatever sits above it here.
+    // `WhatsNewTour` for the setup. Both inherit whatever sits above it here.
     const routedTreeAt = source.indexOf("<TraycerAppRuntimeSurface");
 
     expect(providerOpensAt).toBeGreaterThanOrEqual(0);
@@ -90,12 +90,14 @@ describe("SessionImportRunController mount point", () => {
     expect(routedTreeAt).toBeLessThan(providerClosesAt);
   });
 
-  it("is not mounted inside AppShell, which the onboarding surface never renders", () => {
+  it("is not mounted inside AppShell, which the setup never renders", () => {
     expect(sourceOf("components/layout/app-shell.tsx")).not.toContain(
       "SessionImportRunController",
     );
     const rootSurface = sourceOf("routes/root-route-components.tsx");
-    expect(rootSurface).toContain("<OnboardingPage");
+    expect(rootSurface).toContain(
+      "<WhatsNewTour setsUp={props.showOnboarding}",
+    );
     expect(rootSurface).not.toContain("SessionImportRunController");
   });
 });

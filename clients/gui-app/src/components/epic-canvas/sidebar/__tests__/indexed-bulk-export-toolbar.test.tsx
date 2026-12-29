@@ -14,13 +14,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useLayoutEffect, type ReactNode } from "react";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import userEvent from "@testing-library/user-event";
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoneSection,
@@ -37,15 +39,11 @@ import {
   type PlanFrame,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import {
-  EpicSessionContext,
-  handleHostIds,
-  handleStreamClients,
-} from "@/lib/registries/epic-session-registry";
+import { handleStreamClients } from "@/lib/registries/epic-session-registry";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -54,7 +52,6 @@ import { unstackRailPanel } from "@/lib/layout/layout-arrangement";
 import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
 const saves = vi.hoisted(() => ({
@@ -110,25 +107,15 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-test",
-  useDerivedEffectiveHostId: () => "host-test",
+  useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
 const EPIC_ID = "epic-bulk-export";
 const TAB_ID = "tab-bulk-export";
-const NONE = {
-  spec: 0,
-  ticket: 0,
-  story: 0,
-  review: 0,
-  html: 0,
-  canvas: 0,
-  file: 0,
-};
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 let rig: IndexLaneRig;
-let handle: OpenedStoreForTest | null = null;
 let stream: FakeIndexExportStreamClient;
 
 function entry(id: string, parentId: string | null): PlanFrame {
@@ -148,10 +135,17 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
+function ExportTask(props: { readonly children: ReactNode }): ReactNode {
+  const handle = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (handle !== null) handleStreamClients.set(handle, stream.stream);
+  }, [handle]);
+  return handle === null ? null : props.children;
+}
+
 function renderPanel(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
+    <ExportTask>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
         <SidebarProvider>
           <TaskRailScope epicId={EPIC_ID} tabId={TAB_ID}>
@@ -159,15 +153,14 @@ function renderPanel(): void {
           </TaskRailScope>
         </SidebarProvider>
       </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    </ExportTask>,
     { wrapper: rig.Wrapper },
   );
 }
 
 function renderDrawer(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
+    <ExportTask>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
         <EpicLeftPanelLoneSection
           epicId={EPIC_ID}
@@ -175,7 +168,7 @@ function renderDrawer(): void {
           panelId="artifacts"
         />
       </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    </ExportTask>,
     { wrapper: rig.Wrapper },
   );
 }
@@ -193,7 +186,7 @@ async function openSelection(): Promise<void> {
 
 async function openMoreActions(): Promise<void> {
   fireEvent.pointerDown(
-    screen.getByRole("button", { name: "More artifact actions" }),
+    await screen.findByRole("button", { name: "More artifact actions" }),
     { button: 0, ctrlKey: false },
   );
   await screen.findByRole("menu");
@@ -266,7 +259,6 @@ beforeEach(() => {
   toasts.messages.length = 0;
   saves.blobs.length = 0;
   saves.names.length = 0;
-  handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   usePanelHeaderMenuStore.setState(
@@ -277,24 +269,18 @@ beforeEach(() => {
     usePanelHeaderSearchStore.getInitialState(),
     true,
   );
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
   rig.lane.upsert([
     entryOf("a-1", { kind: "spec", title: "Spec one" }),
     entryOf("a-2", { kind: "spec", title: "Spec two" }),
     entryOf("a-3", { kind: "spec", title: "Spec three" }),
   ]);
   stream = createFakeIndexExportStreamClient();
-  const hostId = rig.questions.hostClient.getActiveHostId();
-  if (hostId === null) throw new Error("the fake computer has no id");
-  handleHostIds.set(handle, hostId);
-  handleStreamClients.set(handle, stream.stream);
   stream.serveBodies((body) => body.emitDoc(`Body of ${body.artifactId}`));
 });
 
 afterEach(() => {
   cleanup();
-  handle?.dispose();
-  handle = null;
   disposeIndexLaneRig();
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -327,7 +313,9 @@ describe("the Artifacts header's Export on the index lane", () => {
     });
     renderPanel();
     expect(
-      screen.getAllByRole("button", { name: /^Expand (Bots|Artifacts)$/u }),
+      await screen.findAllByRole("button", {
+        name: /^Expand (Bots|Artifacts)$/u,
+      }),
     ).toHaveLength(2);
 
     await openMoreActions();
@@ -495,6 +483,11 @@ describe("the Artifacts header's Export on the index lane", () => {
       },
     };
     renderDrawer();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("epic-sidebar-item-a-1").closest("[inert]"),
+      ).toBeNull(),
+    );
 
     await openMoreActions();
     fireEvent.click(screen.getByRole("menuitem", { name: "Search artifacts" }));
@@ -509,6 +502,60 @@ describe("the Artifacts header's Export on the index lane", () => {
         ...useLeftPanelStore.getState().panelSectionCollapsedByPanelId,
       },
     }).toEqual(before);
+  });
+
+  it("starts a bulk export while the list is held and fetches the plan once it answers", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-3", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    await openSelection();
+    await select("a-1", "a-3");
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+    const item = await screen.findByTestId(
+      "epic-sidebar-export-selected-markdown",
+    );
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(screen.getByTestId("epic-sidebar-export-selected-markdown")).toBe(
+      item,
+    );
+    expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-3",
+    ]);
+  });
+
+  it("opens bulk Export during a reconnect for two shown Markdown documents", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-3", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    await openSelection();
+    await select("a-1", "a-3");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(isDisabled(exportButton())).toBe(false);
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+    const item = await screen.findByTestId(
+      "epic-sidebar-export-selected-markdown",
+    );
+    expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-3",
+    ]);
   });
 
   it("exports two selected Markdown artifacts as one ZIP read from one plan, asking the computer nothing", async () => {
@@ -578,21 +625,8 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(rig.questions.requests("canExportSelection")).toHaveLength(0);
   });
 
-  it("keeps the export eligible after the Delete confirmation for the same selection met an entry too large to read", async () => {
-    rig.questions.answer("summarizeSubtrees", (request) =>
-      request.cursor === null
-        ? {
-            kind: "answer",
-            subtrees: [
-              { artifactId: "a-1", subtreeToken: "token-a-1", selected: 1 },
-            ],
-            notLive: [],
-            selectedByKind: { ...NONE, spec: 1 },
-            descendantsByKind: NONE,
-            nextCursor: "cursor-1",
-          }
-        : { kind: "unavailable", reason: "entryTooLarge" },
-    );
+  it("keeps the selected artifacts eligible for Export after Delete is refused", async () => {
+    rig.questions.answer("deleteArtifact", { deleted: false });
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
@@ -601,18 +635,18 @@ describe("the Artifacts header's Export on the index lane", () => {
     await openSelection();
     await select("a-1", "a-2");
 
-    fireEvent.click(
-      await screen.findByTestId("epic-sidebar-delete-selected-artifacts"),
+    const deleteButton = await screen.findByTestId(
+      "epic-sidebar-delete-selected-artifacts",
     );
-    await screen.findByRole("dialog");
-    await waitFor(() =>
-      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(2),
-    );
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
+    fireEvent.click(deleteButton);
+    await waitFor(() => {
+      expect(rig.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+        { epicId: EPIC_ID, artifactId: "a-2" },
+      ]);
+      expect(isDisabled(deleteButton)).toBe(false);
     });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     await chooseExport("markdown");
 
@@ -699,6 +733,27 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
+  it.each([
+    { held: false, standing: "connected" },
+    { held: true, standing: "reconnecting" },
+  ])(
+    "keeps the selection export closed for one Markdown artifact and one file while $standing",
+    async ({ held }) => {
+      rig.lane.upsert([entryOf("f-1", { kind: "file", title: "File one" })]);
+      await openSelection();
+      await select("a-1", "f-1");
+      if (held) act(() => rig.lane.setIndexConfirmed(false));
+
+      fireEvent.keyDown(exportButton(), { key: "Enter" });
+
+      expect(isDisabled(exportButton())).toBe(true);
+      expect(
+        screen.queryByTestId("epic-sidebar-export-selected-markdown"),
+      ).toBeNull();
+      expect(stream.opened).toEqual([]);
+    },
+  );
+
   it("offers no export when the negotiated body minor could serve the old room", async () => {
     await openSelection();
     await select("a-1", "a-2");
@@ -729,11 +784,10 @@ describe("the Artifacts header's Export on the index lane", () => {
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     stream.setSchemaVersion("artifact.subscribe", null);
     stream.setSupport("epic.index.exportSelection", "supported");
-    await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
+    await chooseExport("markdown");
     expect(stream.opened).toEqual([]);
 
     stream.setSchemaVersion("artifact.subscribe", { major: 1, minor: 6 });
-    await chooseExport("markdown");
 
     expect(await savedArchive()).toEqual({
       "Spec a-1.md": "Body of a-1",
@@ -824,17 +878,26 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(toasts.messages).toContain("Exported 1 of 2 artifacts.");
   });
 
-  it("saves nothing when the computer will not plan the export", async () => {
+  it("waits to save until the computer supplies an export plan", async () => {
     stream.servePlan([unavailablePlanFrame()]);
     await openSelection();
     await select("a-1", "a-2");
-
     await chooseExport("markdown");
 
     await waitFor(() => expect(stream.plans[0]?.closed).toBe(true));
-    await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
+    expect(toasts.messages).toHaveLength(0);
     expect(saves.blobs).toHaveLength(0);
     expect(stream.bodies).toHaveLength(0);
+
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    expect(Object.values(await savedArchive()).sort()).toEqual([
+      "Body of a-1",
+      "Body of a-2",
+    ]);
   });
 
   it("saves nothing when the stream to the computer closes while a body is read", async () => {
@@ -848,7 +911,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => stream.stream.close("test-closed"));
 
     await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
@@ -856,7 +919,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.plans[0].closed).toBe(true);
   });
 
-  it("cancels an indexed export while the index subscription is down", async () => {
+  it("closes the unfinished export attempt while the index subscription is down", async () => {
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
@@ -867,10 +930,12 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => rig.lane.sessions[0].drop());
 
-    await waitFor(() => expect(stream.bodies[0].closed).toBe(true));
+    await waitFor(() =>
+      expect(stream.bodies.every((body) => body.closed)).toBe(true),
+    );
     expect(saves.blobs).toHaveLength(0);
   });
 
@@ -878,18 +943,21 @@ describe("the Artifacts header's Export on the index lane", () => {
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
-      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+      entry("a-3", null),
+      endFrame({ entries: 3, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
     stream.serveBodies((body) => {
       if (body.artifactId === "a-1") {
         stream.setBodyNegotiatedVersion({ major: 1, minor: 1 });
         body.emitDoc("First body");
-        return;
+      } else if (body.artifactId === "a-2") {
+        body.emitDoc("Second body");
+      } else {
+        body.emitUnavailable("staleAuthorityEpoch", true);
       }
-      body.emitUnavailable("staleAuthorityEpoch", true);
     });
     await openSelection();
-    await select("a-1", "a-2");
+    await select("a-1", "a-2", "a-3");
 
     await chooseExport("markdown");
 
@@ -897,6 +965,7 @@ describe("the Artifacts header's Export on the index lane", () => {
       expect(toasts.messages).toContain("Failed to export artifacts"),
     );
     expect(stream.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       1,
     ]);
@@ -918,7 +987,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     fireEvent.keyDown(exportButton(), { key: "Enter" });
 
@@ -942,8 +1011,16 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
-  it("waits for a fresh row pin before restoring single export in an open sidebar menu", async () => {
-    stream.setSupport("epic.index.exportSelection", "unsupported");
+  it("can press single Export from an open menu while its row pin is held", async () => {
+    stream.servePlan([
+      entryFrame({
+        id: "a-1",
+        parentId: null,
+        title: "Current Spec",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     renderPanel();
     fireEvent.pointerDown(
       await screen.findByRole("button", {
@@ -953,23 +1030,19 @@ describe("the Artifacts header's Export on the index lane", () => {
     );
     const id = "epic-sidebar-export-markdown-a-1";
     const item = await screen.findByTestId(id);
-    await waitFor(() => expect(isDisabled(item)).toBe(false));
-    const pins = () => rig.lane.session.sentOfKind("pin").length;
-    const before = pins();
-
     act(() => rig.lane.setIndexConfirmed(false));
-    expect(isDisabled(item)).toBe(true);
-    rig.lane.mode = "queued";
-    act(() => rig.lane.setIndexConfirmed(true));
-
-    await waitFor(() => expect(pins()).toBe(before + 1));
-    expect(isDisabled(item)).toBe(true);
-    act(() => rig.lane.flush());
     expect(screen.getByTestId(id)).toBe(item);
     expect(isDisabled(item)).toBe(false);
+    fireEvent.click(item);
+    expect(stream.plans).toHaveLength(0);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() => expect(saves.blobs).toHaveLength(1));
+    expect(stream.bodies.map((body) => body.artifactId)).toEqual(["a-1"]);
+    expect(saves.names).toEqual(["Current Spec.md"]);
   });
 
-  it("exports one row under its pinned title with no plan on a computer that does not serve the plan", async () => {
+  it("does not export with a pinned title when the computer cannot serve an export plan", async () => {
     stream.setSupport("epic.index.exportSelection", "unsupported");
     renderPanel();
     fireEvent.pointerDown(
@@ -978,16 +1051,10 @@ describe("the Artifacts header's Export on the index lane", () => {
       }),
       { button: 0 },
     );
-
-    fireEvent.click(
-      await screen.findByTestId("epic-sidebar-export-markdown-a-1"),
-    );
-
-    await waitFor(() => expect(saves.blobs).toHaveLength(1));
-    expect(stream.plans).toHaveLength(0);
-    expect(stream.bodies.map((body) => body.request)).toMatchObject([
-      { epicId: EPIC_ID, artifactId: "a-1", identityGuard: null },
-    ]);
-    expect(saves.names[0]).toContain("Spec one");
+    const entry = await screen.findByTestId("epic-sidebar-export-markdown-a-1");
+    expect(isDisabled(entry)).toBe(true);
+    fireEvent.click(entry);
+    expect(stream.opened).toEqual([]);
+    expect(saves.blobs).toEqual([]);
   });
 });

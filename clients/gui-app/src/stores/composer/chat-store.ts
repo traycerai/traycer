@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -70,6 +71,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+  ConnectorPostStamp,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -255,8 +261,19 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
+  // A message the call posted into a service: drawn as the message, with what
+  // became of it under it.
+  readonly connectorPost?: ConnectorPostStamp;
+  readonly reading?: "must_read" | "skippable";
+  // The one quiet line the call leaves in the conversation.
+  readonly connectorLine?: ConnectorLine;
+  // The outside message this call answers, which it folds with.
+  readonly answersEvent?: AnswersEvent;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
+  // `input`, `secret` and `listening` is always there.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -460,6 +477,9 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
+  // How the change this prompt asked about ended (`chat.subscribe@1.74`).
+  // Absent until it has, for every other prompt and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 export interface PlanSegmentModel {
@@ -540,6 +560,11 @@ export type MessageSegment =
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /** Set on a message the bot posted into a service, drawn from its call. */
+      connectorPost?: ConnectorPostStamp;
+      reading?: "must_read" | "skippable";
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -720,13 +745,14 @@ export interface InterviewSegment {
   error: string | null;
   delivery: InterviewDeliveryProjection | null;
   /**
-   * True when this question was carried into a Cross Question fork without
-   * being answered (the host settles the copied block with a
-   * `forkedWithoutAnswer` marker). Rendered as inline reference — expanded,
-   * with carried-from-the-original copy — instead of a misleading
-   * "Answered 0 of N" summary.
+   * True when this question was carried into a fork without being answered
+   * (the host settles the copied block with a `forkedWithoutAnswer` marker).
+   * Rendered as inline reference — expanded, with carried-from-the-original
+   * copy — instead of a misleading "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**
@@ -842,11 +868,13 @@ export interface ChatMessageStoppedInfo {
    * boundary, not a response. A split turn's stamped row is sometimes a
    * content-less boundary marker synthesized after a trailing steer bubble -
    * its own `segments` are empty even though an earlier row in the same turn
-   * has real content. `false` drives "Stopped before responding"; `true`
+   * has real content. `false` drives a short Stop note; `true`
    * drives the full "Stopped · Nm Xs" footer even on a row with no segments
    * of its own.
    */
   readonly turnHadOutput: boolean;
+  /** A previous, interrupted part of the same answer already said something. */
+  readonly earlierReply?: true;
   /**
    * Every assistant segment in the turn, in order and BY REFERENCE. A
    * content-less boundary row's own segments can never supply copyable text,
@@ -927,11 +955,39 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
+  outsideInputs?: {
+    readonly unloadedStarter?: string;
+    readonly origins: ReadonlyMap<string, string> | undefined;
+    readonly byRow: ReadonlyMap<
+      string,
+      { outsideOnly: boolean; target?: string }
+    >;
+  };
+  joiningOutside?: boolean;
+  excludedOutside?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt"
+    | "sender"
+    | "replyable"
+    | "late"
+    | "deliveryId"
+    | "occurredAt"
+    | "fromCreator"
+    | "place"
+    | "note"
+    | "event"
+    | "ended"
+    | "webhook"
   >;
+  /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.
@@ -974,7 +1030,8 @@ export interface ChatMessage {
   /**
    * The member who wrote this user row, in a bot conversation: what the
    * row's picture is hashed from when it has none, as everywhere else the
-   * member is drawn. Absent on every other row.
+   * member is drawn. For a message from outside, a key of its writer's own
+   * (`outside:`), never a member's id. Absent on every other row.
    */
   senderUserId?: string;
   structuredContent: JsonContent | null;
@@ -1131,6 +1188,8 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /** One shared row order per split reply, including nested steers and hidden slices. */
+  splitTurnRowIds?: ReadonlyArray<string>;
   /**
    * Which record holds each of the turn's sends to the person, by tool block
    * id, on a turn folded from several records: a person's reaction names the

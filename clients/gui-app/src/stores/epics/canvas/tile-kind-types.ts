@@ -1,7 +1,9 @@
 import type {
   AgentConversationTileRef,
+  OutsideActivityTileRef,
   BlankTileRef,
   BrowserSessionTileRef,
+  BotsDepthTileRef,
   CommGraphTileRef,
   DashboardTileRef,
   DeletedArtifactsTileRef,
@@ -45,10 +47,12 @@ export interface TileKindToRefMap {
   readonly "snapshot-diff": SnapshotDiffTileRef;
   readonly "managed-command-output": ManagedCommandOutputTileRef;
   readonly "comm-graph": CommGraphTileRef;
+  readonly "bots-depth": BotsDepthTileRef;
   readonly dashboard: DashboardTileRef;
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
   readonly "agent-conversation": AgentConversationTileRef;
+  readonly "outside-activity": OutsideActivityTileRef;
   readonly "chat-opening": ChatOpeningTileRef;
   readonly "pr-detail": PrDetailTileRef;
   readonly "pr-diff": PrDiffTileRef;

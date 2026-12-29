@@ -173,6 +173,7 @@ async function main() {
     plugins: [],
     charset: "ascii",
     minifyWhitespace: false,
+    target: "node24",
   });
   fs.writeFileSync(versionFile, cliVersion);
 

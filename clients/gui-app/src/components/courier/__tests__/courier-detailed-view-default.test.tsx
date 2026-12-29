@@ -782,7 +782,7 @@ describe("the view eye", () => {
     ).toBe("Detailed view");
   });
 
-  it("offers no switch for an unchosen unfolded bot", () => {
+  it("explains the disabled switch for an unchosen unfolded bot", () => {
     expect(
       viewOf(
         "unfolded-bot-toggle",
@@ -794,7 +794,7 @@ describe("the view eye", () => {
         ],
         "toggle",
       ),
-    ).toBeNull();
+    ).toBe("Send a message to switch to Focused view");
   });
 
   it("offers the way out for an unfolded bot when the default is Detailed", () => {

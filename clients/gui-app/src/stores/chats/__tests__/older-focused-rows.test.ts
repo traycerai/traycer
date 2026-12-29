@@ -200,7 +200,7 @@ describe("readOlderFocusedRows", () => {
     expect(read()).toBe("asked");
     const page = askAt(stream, 0);
 
-    state().requestTranscriptOrdinal(2);
+    state().holdJumpTranscriptOrdinal(2);
 
     expect(stream.ranges).toHaveLength(2);
     const jump = askAt(stream, 1);

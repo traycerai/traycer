@@ -1,3 +1,13 @@
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import {
+  projectActivityTranscript,
+  withoutRowsLeftOut,
+  type CourierTranscriptInput,
+} from "@/components/courier/courier-transcript-projection";
+import { foldHoldsRowId, oldHistoryCut } from "@/lib/chat/old-history-cut";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -22,6 +32,8 @@ import { requestStampOf } from "@/components/chat/segments/request-answer-links"
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import {
+  focusedIndexLeavesOut,
+  skeletonOrdinalByRowId,
   unhydratedRowCount,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -46,17 +58,6 @@ import {
  * whose answer is discarded. {@link coldJumpOrdinal} decides where the row IS,
  * and reads the host's answer only where its own reads have nothing.
  */
-
-/**
- * How long a parked cross-tile transcript jump waits for its target row to
- * stream in before it is dropped. Generous enough to cover a cold tile pulling
- * a large transcript, short enough that a stale request cannot fire minutes
- * later and yank the reader somewhere they no longer expect.
- *
- * Also the bound on a chat find index read waiting for its row's ordinal: the
- * same wait on the same host, with the same cost of waiting forever.
- */
-export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
 
 /**
  * How long a jump that could land on a held row waits for the host to name a
@@ -209,11 +210,83 @@ export function messageJumpRowId(input: {
   return landed?.rowId ?? null;
 }
 
+/** A cold or missing message alone is no reason to change the reader's
+ * view. Only a row known to exist and omitted from Focused needs Detailed. */
+export function detailedMessageRow(
+  input: CourierTranscriptInput & {
+    readonly focused: boolean;
+    readonly target: ChatTranscriptJumpTarget;
+    readonly landing: LocatedRow | null;
+    readonly oldHistory: ChatOldHistory | null;
+    readonly transcriptWindow: TranscriptWindow | null;
+    readonly located: ChatLocateRowAnswer;
+  },
+): string | null {
+  const { target, located, messages, transcriptWindow, oldHistory } = input;
+  if (!input.focused || target.kind !== "message") return null;
+  const history = { oldHistory, messages, window: transcriptWindow };
+  const cut = oldHistoryCut(history);
+  if (cut?.kind === "whole") return null;
+  // The host may name a hidden last slice while an earlier one is loaded.
+  // Check visibility for that exact row, never for a sibling of the turn.
+  const hidden = located.status === "hidden" ? located.row : null;
+  const found = located.status === "found" ? located.row : null;
+  const rowId =
+    hidden?.rowId ?? input.landing?.rowId ?? found?.rowId ?? target.messageId;
+  if (cut?.kind === "fold" && foldHoldsRowId({ ...history, cut }, rowId))
+    return null;
+
+  return omittedMessageRow(input, rowId, hidden !== null);
+}
+
+function omittedMessageRow(
+  input: CourierTranscriptInput & {
+    readonly transcriptWindow: TranscriptWindow | null;
+  },
+  rowId: string,
+  hidden: boolean,
+): string | null {
+  const window = input.transcriptWindow;
+  const row = input.messages.find((message) => message.id === rowId);
+  if (!row) return coldDetailedRow(window, rowId, input.exchangePeers, hidden);
+  // The list reveals folded members itself. Its projection also keeps
+  // outside stops and waiting controls that the plain bot view omits.
+  if (
+    personReactionOfRow(row) !== null ||
+    (row.persistentMessageId !== null &&
+      isTransientLiveAssistantMessageId(row.persistentMessageId))
+  )
+    return null;
+  if (withoutRowsLeftOut([row], window).length === 0) return rowId;
+  return projectActivityTranscript({
+    ...input,
+    skeleton: window?.skeleton,
+    outsideView: window?.outsideView,
+  }).some((message) => message.id === rowId)
+    ? null
+    : rowId;
+}
+
+function coldDetailedRow(
+  window: TranscriptWindow | null,
+  rowId: string,
+  peers: CourierTranscriptInput["exchangePeers"],
+  hidden: boolean,
+): string | null {
+  if (window?.focused) {
+    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+    const entry = ordinal === undefined ? undefined : window.skeleton[ordinal];
+    if (entry?.outside?.kind === "arrival") return null;
+    if (entry && focusedIndexLeavesOut(entry, peers)) return rowId;
+  }
+  // Without a positive omission, let the ordinary locator and body read run.
+  return hidden ? rowId : null;
+}
+
 /**
  * The host's answer as somewhere to land, or `null` while its row is still to
- * be loaded. A row Focused hides is never loaded and is landed on as it is: the
- * list has no such row, so it leaves the viewport where it stands and keeps the
- * request for the other view.
+ * be loaded. A row Focused omits never loads there. Its id lets the Detailed
+ * list pick up the landing when the view switches.
  */
 export function locatedLanding(
   located: ChatLocateRowAnswer,
@@ -953,10 +1026,10 @@ export interface ReplyQuoteIndex {
    */
   readonly personAuthors: ReadonlyMap<string, string | null>;
   /**
-   * Who settled the request each person's answer the rows hold answers, by
+   * How the request each person's answer the rows hold answers was settled, by
    * the answer's row id; `null` while the rows do not hold the request.
    */
-  readonly answeredBy: ReadonlyMap<string, ChatRequestSettlement["by"] | null>;
+  readonly settlements: ReadonlyMap<string, ChatRequestSettlement | null>;
 }
 
 /**
@@ -974,12 +1047,17 @@ function replyQuoteRowsComplete(
 
 /**
  * Who wrote a person's row: `null` for the viewer's own, which names no
- * sender, else the sender's label, `""` where that label is only the member
- * id the chat could not put a name to.
+ * sender and came from no other service, else the sender's label, `""` where
+ * that label is only the member id the chat could not put a name to.
  */
 function personAuthorOf(message: ChatMessageModel): string | null {
+  if (message.externalMessage?.webhook !== undefined) {
+    return connectorHeaderLabel(message.externalMessage.webhook.name);
+  }
   const userId = message.senderUserId;
-  if (userId === undefined) return null;
+  if (userId === undefined && message.externalMessage === undefined) {
+    return null;
+  }
   const label = message.senderLabel?.trim() ?? "";
   return label === userId ? "" : label;
 }
@@ -1001,7 +1079,7 @@ export function buildReplyQuoteIndex(
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
   const personAuthors = new Map<string, string | null>();
   const requestOfAnswer = new Map<string, string>();
-  const settledBy = new Map<string, ChatRequestSettlement["by"]>();
+  const settled = new Map<string, ChatRequestSettlement>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -1041,7 +1119,7 @@ export function buildReplyQuoteIndex(
       visit(segment);
       const stamp = requestStampOf(segment);
       if (stamp !== null && stamp.settlement !== null) {
-        settledBy.set(stamp.requestId, stamp.settlement.by);
+        settled.set(stamp.requestId, stamp.settlement);
       }
     }
   }
@@ -1055,10 +1133,10 @@ export function buildReplyQuoteIndex(
     messageIds,
     sends,
     personAuthors,
-    answeredBy: new Map(
+    settlements: new Map(
       [...requestOfAnswer].map(([messageId, requestId]) => [
         messageId,
-        settledBy.get(requestId) ?? null,
+        settled.get(requestId) ?? null,
       ]),
     ),
   };

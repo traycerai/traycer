@@ -268,7 +268,6 @@ describe("artifactProofSchema", () => {
       "node tableCell.align",
       "mark link.rel",
       "mark link.class",
-      "mark link.title",
     ]);
   });
 

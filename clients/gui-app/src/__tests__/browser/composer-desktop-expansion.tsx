@@ -16,7 +16,7 @@ const LONG_DRAFT = Array.from(
 /**
  * The real `ComposerShell` inside a desktop chat tile (a transformed layout
  * root beside a sidebar) and the real `overflow-hidden [scrollbar-gutter:stable]`
- * lower-surfaces overlay wrapper (`restored-chat-composer.tsx`).
+ * lower-surfaces overlay wrapper (`opening-chat-composer.tsx`).
  */
 export function DesktopComposerExpansionFixture(): ReactElement {
   const [pickerStore] = useState(() => createComposerPickerStore());

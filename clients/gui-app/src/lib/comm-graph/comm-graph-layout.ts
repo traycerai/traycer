@@ -19,9 +19,10 @@
  * dagre resolves any cycle between the two sets itself (it reverses edges
  * internally for ranking), so a child messaging its own parent is fine.
  *
- * Positions are recomputed when the node or pair set changes and are never
- * persisted: an agent created, deleted, or reparented would strand a stored
- * coordinate. Only the viewport is remembered (see `CommGraphTileViewState`).
+ * Positions are recomputed when a node or a pair is new, or a node has changed
+ * its parent. One that leaves keeps its place free, so the rest stay where they
+ * are. Positions are never persisted. Only the viewport is remembered (see
+ * `CommGraphTileViewState`).
  *
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
@@ -33,6 +34,7 @@ import {
   commGraphEventNodes,
   commGraphPairId,
   type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
   type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
 
@@ -74,6 +76,7 @@ export function commGraphTopology(
   agents: ReadonlyArray<CommGraphLayoutNode>,
   standIns: ReadonlyArray<CommGraphPeerTaskStub>,
   events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphTopology {
   const nodes = [
     ...agents.map(({ createdAt, id, parentId }): CommGraphLayoutNode => ({
@@ -89,13 +92,12 @@ export function commGraphTopology(
       createdAt: Number.POSITIVE_INFINITY,
     })),
   ];
-  const agentIds = new Set(agents.map((agent) => agent.id));
   const known = new Set(nodes.map((node) => node.id));
   const pairs = new Map<string, CommGraphLayoutEdge>();
   for (const event of events) {
     const { receiverAgentId, senderAgentId } = commGraphEventNodes(
       event,
-      agentIds,
+      foreignEndOf,
     );
     if (senderAgentId === null || receiverAgentId === null) continue;
     if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
@@ -112,13 +114,14 @@ export function commGraphTopology(
   return { nodes, pairs };
 }
 
-/** Whether both lay out alike. Order is not compared: the layout sorts. */
-export function sameCommGraphTopology(
+/**
+ * Whether the layout of `held` has a place for all of `next`: every node with
+ * the parent and the date it was placed by, and every pair.
+ */
+export function commGraphLayoutCovers(
   held: CommGraphTopology,
   next: CommGraphTopology,
 ): boolean {
-  if (held.nodes.length !== next.nodes.length) return false;
-  if (held.pairs.size !== next.pairs.size) return false;
   const heldById = new Map(held.nodes.map((node) => [node.id, node]));
   return (
     next.nodes.every((node) => {

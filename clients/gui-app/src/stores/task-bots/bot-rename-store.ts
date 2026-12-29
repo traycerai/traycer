@@ -10,7 +10,10 @@ export interface BotRename {
 
 interface BotRenameStore {
   readonly renames: ReadonlyMap<string, BotRename>;
+  /** The bot's rows in a service that were given another name since, by id. */
+  readonly namedSince: ReadonlyMap<string, BotRename>;
   readonly note: (taskId: string, chatId: string, title: string) => void;
+  readonly noteRowName: (rowId: string, rename: BotRename) => void;
 }
 
 function renameKey(taskId: string, chatId: string): string {
@@ -24,16 +27,24 @@ function renameKey(taskId: string, chatId: string): string {
  */
 export const useBotRenameStore = create<BotRenameStore>()((set) => ({
   renames: new Map(),
+  namedSince: new Map(),
+  noteRowName: (rowId, rename) =>
+    set((state) => ({
+      namedSince: new Map(state.namedSince).set(rowId, rename),
+    })),
   note: (taskId, chatId, title) => {
     const key = renameKey(taskId, chatId);
     const rename: BotRename = { title, at: Date.now() };
     set((state) => ({ renames: new Map(state.renames).set(key, rename) }));
     window.setTimeout(() => {
       set((state) => {
-        if (state.renames.get(key) !== rename) return state;
+        const namedSince = new Map(
+          [...state.namedSince].filter(([, over]) => over !== rename),
+        );
+        if (state.renames.get(key) !== rename) return { namedSince };
         const renames = new Map(state.renames);
         renames.delete(key);
-        return { renames };
+        return { renames, namedSince };
       });
     }, RENAME_SETTLES_WITHIN_MS);
   },

@@ -20,7 +20,7 @@ import {
   hostNotificationsListResponseSchemaV10,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListDowngradeV24ToV10,
-  hostNotificationsListDowngradeV27ToV10,
+  hostNotificationsListDowngradeV28ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkRead,
   hostNotificationsSubscribeV10,
@@ -1190,7 +1190,7 @@ describe("host.notifications registry membership", () => {
     ).toBe(hostNotificationsListUpgradeV10ToV20);
     expect(
       hostRpcRegistry["host.notifications.list"][2].downgradePathsFromLatest[1],
-    ).toBe(hostNotificationsListDowngradeV27ToV10);
+    ).toBe(hostNotificationsListDowngradeV28ToV10);
   });
 
   it("REFUSES a local-home selector on the v1 bridge instead of widening it to whole-origin", () => {
@@ -1573,7 +1573,7 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       }),
     ).toEqual({
       title: "Collaboration",
-      body: "Alice invited you to a task",
+      body: "Alice invited you to collaborate",
     });
     expect(
       formatHostNotificationPresentation({

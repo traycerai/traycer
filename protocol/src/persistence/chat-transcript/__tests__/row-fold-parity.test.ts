@@ -3335,6 +3335,53 @@ function attemptMessage(
 }
 
 describe("h. a span of attempts after one user record", () => {
+  it("counts a repeated turn once per span, including across a nested steer", () => {
+    const store = new RowFoldStore("chat-span-steer");
+    applyStep(
+      store,
+      {
+        ...emptyChange(null),
+        upserts: [
+          steeringTurn("a", 1000, ["steer"]),
+          attemptMessage("a2", "a", 1001, false),
+          userMessage("steer", 1002, null),
+          attemptMessage("a3", "a", 1003, false),
+          attemptMessage("b1", "b", 1004, false),
+        ],
+      },
+      { mayDecline: false },
+      "only the second span has two distinct attempts",
+    );
+    applyStep(
+      store,
+      { ...emptyChange(null), removes: ["b1"] },
+      { mayDecline: false },
+      "neither span marks the remaining turn",
+    );
+  });
+
+  it("projects a long uninterrupted run of bot turns in one change and resumes it", () => {
+    const store = new RowFoldStore("chat-span-bots");
+    const upserts = Array.from({ length: 1000 }, (_, i) =>
+      attemptMessage(`a${i}`, `t${i}`, 1000 + i, false),
+    );
+    applyStep(
+      store,
+      { ...emptyChange(null), upserts },
+      { mayDecline: false },
+      "full bot history",
+    );
+    applyStep(
+      store,
+      {
+        ...emptyChange(null),
+        upserts: [attemptMessage("late", "t0", 2000, false)],
+      },
+      { mayDecline: false },
+      "another record for the first turn",
+    );
+  });
+
   it("N attempts after one user record: 40 attempts, one appended per change", () => {
     const store = new RowFoldStore("chat-span-1");
     applyStep(

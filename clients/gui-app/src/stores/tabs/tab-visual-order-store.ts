@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { tabRefKey } from "@/stores/tabs/layout";
+import { tabRefKey, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
@@ -28,24 +28,38 @@ export const useTabVisualOrderStore = create<{
 export function inVisualOrder(
   tabs: ReadonlyArray<HeaderTab>,
 ): ReadonlyArray<HeaderTab> {
-  const { keys } = useTabVisualOrderStore.getState();
-  const layout = readTabStripLayout();
+  const { rows, fixed } = visualTabRows(
+    tabs,
+    readTabStripLayout(),
+    useTabVisualOrderStore.getState().keys,
+    readAssistantTaskId(),
+  );
+  return [...rows, ...fixed];
+}
+
+/** Directional closes only count rows in the scrolling list. */
+export function visualTabRows(
+  tabs: ReadonlyArray<HeaderTab>,
+  layout: PersistedTabStripLayout,
+  keys: ReadonlyArray<string> | null,
+  assistantTaskId: string | null,
+): { rows: ReadonlyArray<HeaderTab>; fixed: ReadonlyArray<HeaderTab> } {
   const fixedOf = (kind: "settings" | "history"): HeaderTab[] =>
     fixedSystemTabItemId(layout, kind) === null
       ? []
       : tabs.filter((tab) => tab.kind === kind);
   const fixed = [
-    ...assistantTabsOf(layout.items, tabs, readAssistantTaskId()).tabs,
+    ...assistantTabsOf(layout.items, tabs, assistantTaskId).tabs,
     ...fixedOf("settings"),
     ...fixedOf("history"),
   ];
   const rest = tabs.filter((tab) => !fixed.includes(tab));
-  if (keys === null) return [...rest, ...fixed];
+  if (keys === null) return { rows: rest, fixed };
   const rank = new Map(keys.map((key, index) => [key, index]));
   const ranked = [...rest].sort(
     (a, b) =>
       (rank.get(tabRefKey(a)) ?? keys.length) -
       (rank.get(tabRefKey(b)) ?? keys.length),
   );
-  return [...ranked, ...fixed];
+  return { rows: ranked, fixed };
 }

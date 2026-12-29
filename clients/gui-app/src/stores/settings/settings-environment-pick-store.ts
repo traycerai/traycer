@@ -4,7 +4,10 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import {
   UNRESOLVED_PICK,
@@ -82,6 +85,7 @@ interface SettingsEnvironmentPickState {
   readonly pick: EnvironmentPick | null;
   readonly defaultPick: EnvironmentPick;
   readonly defaultHostId: string | null;
+  readonly defaultHostIsOwn: boolean;
   readonly acts: number;
   readonly pendingMoves: readonly PendingMove[];
   readonly confirmedMove: ConfirmedMove | null;
@@ -115,6 +119,11 @@ interface SettingsEnvironmentPickState {
   readonly setDefaultPick: (
     pick: EnvironmentPick,
     hostId: string | null,
+  ) => void;
+  readonly setWindowDefaultPick: (
+    pick: EnvironmentPick,
+    hostId: string | null,
+    isOwnComputer: boolean,
   ) => void;
 }
 
@@ -169,6 +178,7 @@ export const useSettingsEnvironmentPickStore =
     pick: null,
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
+    defaultHostIsOwn: false,
     acts: 0,
     pendingMoves: [],
     confirmedMove: null,
@@ -260,7 +270,20 @@ export const useSettingsEnvironmentPickStore =
     endFollows: () =>
       set((state) => ({ acts: state.acts + 1, confirmedMove: null })),
     setDefaultPick: (defaultPick, defaultHostId) =>
-      set({ defaultPick, defaultHostId }),
+      set((state) => ({
+        defaultPick,
+        defaultHostId,
+        defaultHostIsOwn:
+          defaultHostId !== null &&
+          (state.defaultHostId === defaultHostId ||
+            (state.defaultPick.kind === "local" &&
+              defaultPick.kind === "local" &&
+              defaultPick.hostId === defaultHostId))
+            ? state.defaultHostIsOwn
+            : false,
+      })),
+    setWindowDefaultPick: (defaultPick, defaultHostId, defaultHostIsOwn) =>
+      set({ defaultPick, defaultHostId, defaultHostIsOwn }),
   }));
 
 /** The current account's executing or unresolved pending move for `hostId`. */
@@ -327,19 +350,45 @@ export function progressTargetFromPendingMove(
   };
 }
 
+export function resolveEnvironmentDefaultHostId(
+  defaultHostIsOwn: boolean,
+  servingHostId: string | null,
+  targetHostId: string | null,
+): string | null {
+  return defaultHostIsOwn && targetHostId !== null
+    ? targetHostId
+    : servingHostId;
+}
+
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {
-  const hostId = useSettingsDefaultHostId(useEffectiveHostId());
+  const servingHostId = useSettingsDefaultHostId(useEffectiveHostId());
+  const targetHostId = useSelectionAuthorityStore(
+    (state) => state.targetHostId,
+  );
   return useSettingsEnvironmentPickStore((state) =>
-    resolveEnvironmentPick(state, hostId),
+    resolveEnvironmentPick(
+      state,
+      resolveEnvironmentDefaultHostId(
+        state.defaultHostIsOwn,
+        servingHostId,
+        targetHostId,
+      ),
+    ),
   );
 }
 
 /** The Environment selection at a dispatch edge, before the window rerenders. */
 export function readEnvironmentPickSnapshot(): EnvironmentPick {
+  const state = useSettingsEnvironmentPickStore.getState();
+  const authority = useSelectionAuthorityStore.getState();
   return resolveEnvironmentPick(
-    useSettingsEnvironmentPickStore.getState(),
-    readEffectiveHostIdSnapshot(),
+    state,
+    resolveEnvironmentDefaultHostId(
+      state.defaultHostIsOwn,
+      servingComputerHostIdOf(authority),
+      authority.targetHostId,
+    ),
   );
 }
 

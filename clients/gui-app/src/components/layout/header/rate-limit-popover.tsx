@@ -119,8 +119,7 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRouterState } from "@tanstack/react-router";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
-import { useTabsStore } from "@/stores/tabs/store";
-import { flattenStripItemRefs } from "@/stores/tabs/layout";
+import { useSettingsTabVisible } from "@/hooks/settings/use-settings-tab-visible";
 import {
   formatUnavailableReason,
   resolvePopoverProviderRateLimitState,
@@ -1151,15 +1150,7 @@ function RateLimitPopoverHostHeader(props: {
   const settingsRouteOpen = useRouterState({
     select: (state) => isSettingsPath(state.location.pathname),
   });
-  const settingsTabVisible = useTabsStore((state) => {
-    const item = state.items.find(
-      (candidate) => candidate.id === state.activeItemId,
-    );
-    return (
-      item !== undefined &&
-      flattenStripItemRefs(item).some((ref) => ref.kind === "settings")
-    );
-  });
+  const settingsTabVisible = useSettingsTabVisible();
   const settingsVisible =
     settingsOverlayOpen || settingsRouteOpen || settingsTabVisible;
   return (
@@ -1269,7 +1260,7 @@ function RateLimitHostUnavailableNotice({
         data-testid="rate-limit-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </span>
     );
   }
@@ -2777,6 +2768,8 @@ function StatusBarEyeToggle({
           onClick={() => onSetShownOnStrip(!checkedForStrip)}
           className={cn(
             "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:size-[44px]",
+            // The scrollable detail pane clips the hit area when its inset and half the eye (2rem) shrink.
+            "pointer-coarse:ms-[max(0px,22px-2rem)]",
             checkedForStrip ? "text-foreground" : "text-muted-foreground",
           )}
         >

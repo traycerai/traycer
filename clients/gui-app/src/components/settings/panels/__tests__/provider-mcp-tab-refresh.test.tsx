@@ -1222,7 +1222,6 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
           scope: GLOBAL,
           workspaceRoot: null,
           enabled: true,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );
@@ -1353,7 +1352,6 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
           scope: GLOBAL,
           workspaceRoot: null,
           enabled: true,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );

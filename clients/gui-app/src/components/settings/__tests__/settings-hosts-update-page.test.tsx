@@ -1091,6 +1091,42 @@ describe("Update N hosts on the Hosts page", () => {
       "2 updating",
     );
   });
+
+  it("writes the concrete latest release to a 1.5.4 personal computer", async () => {
+    const venue = serveHosts(
+      [
+        STUDIO,
+        {
+          ...STUDIO,
+          hostId: "legacy-computer",
+          hostName: "Legacy",
+          appVersion: "1.5.4",
+        },
+      ],
+      "2.0.1",
+    );
+    const { harness } = venue;
+    await renderSection("host");
+    const dialog = openBatchDialog();
+    expect(targetRows(dialog)).toContain("LegacyTraycer 1.5.4");
+    expect(
+      within(dialog).getByRole("heading", {
+        name: "Update 2 hosts to Traycer 2.0.1",
+      }),
+    ).toBeTruthy();
+
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    answerUpdateInstall(() =>
+      Promise.resolve({ outcome: "accepted", attemptId: null }),
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    await act(() => settled);
+
+    expect(venue.policyWrites).toContain("legacy-computer:2.0.1");
+  });
 });
 
 type InstallAnswer = ResponseOfMethod<HostRpcRegistry, "host.update.install">;

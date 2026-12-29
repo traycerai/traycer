@@ -390,7 +390,7 @@ test("keys pressed right behind a switch land in the arriving task's message box
   // The box these keys reach is the one the record holds beside its chat, as
   // it does for a restored draft.
   await expect(
-    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+    second.record.locator("[data-chat-lower-surfaces-overlay]").locator(BOX),
   ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
@@ -823,7 +823,7 @@ async function restyledInChats(): Promise<readonly [number, number]> {
 }
 
 test.describe("return to the task restored at startup", () => {
-  const dock = "[data-restored-chat-dock-pane]";
+  const dock = "[data-chat-lower-surfaces-overlay]";
   test.beforeAll(async () => {
     await show(first);
     const original = await first.box.elementHandle();
@@ -913,11 +913,13 @@ test.describe("return to the task restored at startup", () => {
     const question = first.record
       .getByText("First question", { exact: true })
       .first();
-    await question.hover();
+    // The timestamp can cover the paragraph's center.
+    await question.hover({ position: { x: 8, y: 10 } });
     await first.record
-      .getByRole("button", { name: "Edit", exact: true })
+      .getByRole("button", { name: "Message actions" })
       .first()
       .click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     const edit = first.record.locator("[data-courier-user-message-editor]");
     await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
     await show(second);
@@ -928,5 +930,40 @@ test.describe("return to the task restored at startup", () => {
     await page.keyboard.type("z");
     await expect(first.box).toHaveText("z");
     await edit.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  test("switching tasks closes an open message actions menu in both chats", async () => {
+    const question = first.record
+      .locator("[data-courier-bubble-group]")
+      .filter({ hasText: "First question" });
+    await question
+      .locator("[data-courier-bubble-box]")
+      .hover({ position: { x: 8, y: 10 } });
+    const dots = question.getByRole("button", { name: "Message actions" });
+    await dots.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await show(second);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => document.activeElement?.closest('[aria-hidden="true"]') === null,
+      ),
+    ).toBe(true);
+
+    await show(first);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
   });
 });

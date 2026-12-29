@@ -6,6 +6,7 @@
  * nothing. Only the open task's store is stood in for, by a record state with
  * the legacy arm installed.
  */
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { cleanup, renderHook, waitFor, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -64,7 +65,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector({
       epicId: projection.epicId,
       installedArm: "legacy",
-      artifactRecordMode: null,
+      artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         allIds: projection.records.map((record) => record.id),
         byId: Object.fromEntries(

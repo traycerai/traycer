@@ -36,7 +36,6 @@ export const PRESET_LABELS: Readonly<Record<LayoutPresetId, string>> = {
  * Default" (L-46) by reading the same object the preset reads.
  */
 export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
-  homeTab: { shown: "hidden" },
   tracyTab: { shown: "shown" },
   usageLimits: {
     shown: "shown",
@@ -219,7 +218,6 @@ export function effectiveLayoutValues(
 ): LayoutValues {
   const base = PRESET_VALUES[basePreset];
   return {
-    homeTab: { ...base.homeTab, ...overrides.homeTab },
     tracyTab: { ...base.tracyTab, ...overrides.tracyTab },
     usageLimits: { ...base.usageLimits, ...overrides.usageLimits },
     resourceMonitor: { ...base.resourceMonitor, ...overrides.resourceMonitor },

@@ -86,6 +86,8 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import * as historyRow from "@/components/epics/use-history-row";
+import { startSelectingTasks } from "./history-more-menu";
 import { historyItem } from "./history-item-fixture";
 
 const testState = vi.hoisted(() => ({
@@ -398,6 +400,118 @@ describe("History's page list", () => {
     ]);
   });
 
+  it("renders only added and changed rows when Show more rebuilds the page", async () => {
+    // Keep the first row pinned so the keyboard tab stop stays put.
+    testState.items = [
+      task(0, true),
+      task(1, false),
+      task(2, false),
+      task(3, false),
+      task(4, false),
+    ];
+    testState.hasNextPage = true;
+    testState.fetchNextPage.mockImplementation(() =>
+      publish(() => {
+        testState.items = [
+          task(0, true),
+          { ...task(1, false), title: "Renamed" },
+          task(2, true),
+          { ...task(3, false), ownership: "shared", permissionRole: null },
+          task(4, false),
+          task(5, false),
+        ];
+      }),
+    );
+    renderHistory();
+    const more = await screen.findByTestId("epics-list-show-more");
+
+    // Every HistoryPageRow reads its rights when it renders.
+    const reads = vi.spyOn(historyRow, "useHistoryRowRights");
+    try {
+      fireEvent.click(more);
+      expect(new Set(reads.mock.calls.map(([item]) => item.epicId))).toEqual(
+        new Set(["epic-1", "epic-2", "epic-3", "epic-5"]),
+      );
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await rowNamed("Renamed")).toBeDefined();
+    expect((await rowNamed("Task 2")).getAttribute("data-pinned")).toBe("true");
+    expect(
+      within(await rowNamed("Task 3")).getByTestId(
+        "epics-list-row-delete-disabled",
+      ),
+    ).toBeDefined();
+
+    publish(() => {
+      testState.indicators = {
+        "epic-0": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+          unreadWorthReading: true,
+        },
+      };
+    });
+    expect(screen.getByTestId("epics-list-row-done-epic-0")).toBeDefined();
+  });
+
+  it("uses the new home and delete permission when a row changes", async () => {
+    testState.items = [
+      { ...task(0, false), isLocalHome: true },
+      { ...task(1, false), ownership: "shared", permissionRole: null },
+    ];
+    renderHistory();
+    await rowNamed("Task 1");
+    publish(() => {
+      testState.items = [task(0, false), task(1, false)];
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin Task 0 to top" }));
+    expect(testState.setPinned).toHaveBeenCalledWith(
+      expect.objectContaining({ epicId: "epic-0", isLocalHome: false }),
+    );
+    await openMenuOf("Task 1");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(await screen.findByTestId("delete-tasks-dialog")).toBeDefined();
+  });
+
+  it("keeps the selection across Show more and checks the current rights on each press", async () => {
+    const restricted = historyItem({
+      ...task(1, false),
+      ownership: "shared",
+      permissionRole: null,
+    });
+    testState.items = [task(0, false), restricted];
+    testState.hasNextPage = true;
+    testState.fetchNextPage.mockImplementation(() =>
+      publish(() => {
+        testState.items = [task(0, false), task(1, false), task(2, false)];
+      }),
+    );
+    renderHistory();
+    await startSelectingTasks();
+    const box = (index: number) =>
+      screen.getByRole("checkbox", { name: "Select Task " + index });
+    fireEvent.click(box(0));
+    expect(box(1).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(screen.getByTestId("epics-list-show-more"));
+    fireEvent.click(box(1));
+    fireEvent.click(box(2));
+    for (const index of [0, 1, 2])
+      expect(box(index).getAttribute("aria-checked")).toBe("true");
+    publish(() => {
+      testState.items = [task(0, false), restricted, task(2, false)];
+    });
+    fireEvent.click(box(1));
+    expect(box(1).getAttribute("aria-checked")).toBe("false");
+    expect(box(0).getAttribute("aria-checked")).toBe("true");
+    expect(box(2).getAttribute("aria-checked")).toBe("true");
+  });
+
   describe("a row's marks", () => {
     it("keeps the same icon element while the task goes idle, working and needing you", async () => {
       renderHistory();
@@ -532,6 +646,46 @@ describe("History's page list", () => {
         expect(people.collaboratorRequests()).toBe(1);
         expect(tooltipTextNear(shared)).toContain("Shared by Grace Hopper");
         expect(shownWords(row)).toBe(before);
+      },
+    );
+
+    it.each([
+      {
+        stored: "a name that is an email address",
+        displayName: "someone@example.com",
+        email: "",
+      },
+      {
+        stored: "no name and an email address",
+        displayName: "",
+        email: "someone@example.com",
+      },
+    ])(
+      "never shows the address of a sharer with $stored",
+      async ({ displayName, email }) => {
+        people.setCollaboratorAnswer(
+          collaboratorsResponse([
+            {
+              ...collaboratorEntry("user-grace", null),
+              user: {
+                userId: "user-grace",
+                profile: { displayName, email, avatarUrl: "", handle: "" },
+              },
+            },
+          ]),
+        );
+        renderHistory();
+        const row = await rowNamed("Open from landing");
+        fireEvent.pointerEnter(within(row).getByTestId("epics-list-row-card"));
+        await waitFor(() => {
+          expect(people.collaboratorRequests()).toBe(1);
+          expect(people.queryClient.isFetching()).toBe(0);
+        });
+
+        expect(tooltipTextNear(within(row).getByText("Shared"))).toContain(
+          "Shared with you",
+        );
+        expect(document.body.innerHTML).not.toContain("someone@example.com");
       },
     );
   });

@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { mkdirSync, rmSync } from "node:fs";
 import {
   afterAll,
@@ -169,8 +170,9 @@ vi.mock("../../../logger", async (importOriginal) => {
   };
 });
 
+const HOST_PID = fixturePid(4242);
 const LIVE_METADATA = {
-  pid: 4242,
+  pid: HOST_PID,
   hostId: "host-under-test",
   version: "1.2.3",
   websocketUrl: "ws://127.0.0.1:51234/rpc",
@@ -424,7 +426,10 @@ describe("parked stop speaks only to a guarded host generation", () => {
 });
 
 it("Force targets a retained exact host whose pid.json is gone, and skips a reused PID", async () => {
-  const retained = { pid: 4242, startIdentity: "linux:fixture-boot 44" };
+  const retained = {
+    pid: HOST_PID,
+    startIdentity: "linux:fixture-boot 44",
+  };
   const verify = vi.fn(async () => undefined);
   const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
   try {
@@ -1141,7 +1146,10 @@ describe("requestCooperativeShutdown", () => {
     // slack for the final poll.
     await vi.advanceTimersByTimeAsync(40_000);
 
-    await expect(pending).resolves.toEqual({ kind: "hung", pid: 4242 });
+    await expect(pending).resolves.toEqual({
+      kind: "hung",
+      pid: HOST_PID,
+    });
   });
 });
 
@@ -1337,7 +1345,7 @@ describe("forceStopHostProcess", () => {
 
     expect(outcome).toEqual({ kind: "stopped" });
     expect(killSpy).toHaveBeenCalledTimes(1);
-    expect(killSpy).toHaveBeenCalledWith(4242, "SIGTERM");
+    expect(killSpy).toHaveBeenCalledWith(HOST_PID, "SIGTERM");
     // The purge is class-complete on the OUTCOME, not on how "stopped" was
     // reached: a graceful SIGTERM exit still leaves a race where the host's
     // own unlink and this check interleave, so the wrapper purges (best
@@ -1373,8 +1381,8 @@ describe("forceStopHostProcess", () => {
 
     await expect(pending).resolves.toEqual({ kind: "stopped" });
     expect(killSpy).toHaveBeenCalledTimes(2);
-    expect(killSpy).toHaveBeenNthCalledWith(1, 4242, "SIGTERM");
-    expect(killSpy).toHaveBeenNthCalledWith(2, 4242, "SIGKILL");
+    expect(killSpy).toHaveBeenNthCalledWith(1, HOST_PID, "SIGTERM");
+    expect(killSpy).toHaveBeenNthCalledWith(2, HOST_PID, "SIGKILL");
     // SIGKILL never lets the host's own shutdown handler unlink pid.json -
     // the CLI must finish that contract itself, or a dead pid with pid.json
     // still present reads as a crash to the desktop's health watchdog and
@@ -1420,7 +1428,10 @@ describe("forceStopHostProcess", () => {
     // Two full exit-grace waits back to back (SIGTERM's, then SIGKILL's).
     await vi.advanceTimersByTimeAsync(80_000);
 
-    await expect(pending).resolves.toEqual({ kind: "hung", pid: 4242 });
+    await expect(pending).resolves.toEqual({
+      kind: "hung",
+      pid: HOST_PID,
+    });
     expect(killSpy).toHaveBeenCalledTimes(2);
     // The pid was never confirmed gone, so the CLI must not touch pid.json -
     // that would tell the world the host stopped when it did not.
@@ -1487,12 +1498,12 @@ describe("forceStopHostProcess", () => {
       const outcome = await forceStopHostProcess("production", "stop");
 
       expect(MOCKS.getPublishedProcessIdentityVerdict).toHaveBeenCalledWith(
-        4242,
+        HOST_PID,
         "darwin:1699999999.123456",
       );
       expect(outcome).toEqual({ kind: "stopped" });
       expect(killSpy).toHaveBeenCalledTimes(1);
-      expect(killSpy).toHaveBeenCalledWith(4242, "SIGTERM");
+      expect(killSpy).toHaveBeenCalledWith(HOST_PID, "SIGTERM");
       expect(MOCKS.removeHostPidMetadata).toHaveBeenCalledWith("production");
     });
 
@@ -1539,7 +1550,10 @@ describe("forceStopHostProcess", () => {
       // retryable, but a SIGKILL delivered to a recycled pid's unrelated
       // occupant is not - so "cannot tell" must never fall through to a
       // signal.
-      expect(outcome).toEqual({ kind: "identity-unverified", pid: 4242 });
+      expect(outcome).toEqual({
+        kind: "identity-unverified",
+        pid: HOST_PID,
+      });
       expect(killSpy).not.toHaveBeenCalled();
       // "Cannot tell" must not purge either - a live, unverifiable occupant
       // may still be the real host, and removing pid.json out from under it
@@ -1577,7 +1591,7 @@ describe("forceStopHostProcess", () => {
           2,
         );
         expect(killSpy).toHaveBeenCalledTimes(1);
-        expect(killSpy).toHaveBeenCalledWith(4242, "SIGTERM");
+        expect(killSpy).toHaveBeenCalledWith(HOST_PID, "SIGTERM");
         // The purge is keyed on the FINAL outcome, not on which signal (if
         // any) actually landed: "stopped" here means the host exited on its
         // own after SIGTERM, and the wrapper purges on every "stopped"/
@@ -1601,10 +1615,10 @@ describe("forceStopHostProcess", () => {
 
         await expect(pending).resolves.toEqual({
           kind: "identity-unverified",
-          pid: 4242,
+          pid: HOST_PID,
         });
         expect(killSpy).toHaveBeenCalledTimes(1);
-        expect(killSpy).toHaveBeenCalledWith(4242, "SIGTERM");
+        expect(killSpy).toHaveBeenCalledWith(HOST_PID, "SIGTERM");
         expect(MOCKS.removeHostPidMetadata).not.toHaveBeenCalled();
       });
 
@@ -1637,13 +1651,13 @@ describe("forceStopHostProcess", () => {
         );
         expect(
           MOCKS.getPublishedProcessIdentityVerdict,
-        ).toHaveBeenNthCalledWith(1, 4242, "darwin:1699999999.123456");
+        ).toHaveBeenNthCalledWith(1, HOST_PID, "darwin:1699999999.123456");
         expect(
           MOCKS.getPublishedProcessIdentityVerdict,
-        ).toHaveBeenNthCalledWith(2, 4242, "darwin:1699999999.123456");
+        ).toHaveBeenNthCalledWith(2, HOST_PID, "darwin:1699999999.123456");
         expect(killSpy).toHaveBeenCalledTimes(2);
-        expect(killSpy).toHaveBeenNthCalledWith(1, 4242, "SIGTERM");
-        expect(killSpy).toHaveBeenNthCalledWith(2, 4242, "SIGKILL");
+        expect(killSpy).toHaveBeenNthCalledWith(1, HOST_PID, "SIGTERM");
+        expect(killSpy).toHaveBeenNthCalledWith(2, HOST_PID, "SIGKILL");
         expect(MOCKS.removeHostPidMetadata).toHaveBeenCalledWith("production");
       });
     });
@@ -1666,7 +1680,7 @@ describe("forceStopHostProcess", () => {
     it("does NOT purge when the re-read pid.json names a DIFFERENT pid (a replacement instance published mid-stop) - outcome is still stopped", async () => {
       MOCKS.readHostPidMetadata
         .mockResolvedValueOnce(LIVE_METADATA) // signalHostForForcedStop's read -> actedOn
-        .mockResolvedValueOnce({ ...LIVE_METADATA, pid: 9999 }); // wrapper's re-read: a replacement
+        .mockResolvedValueOnce({ ...LIVE_METADATA, pid: fixturePid(9999) }); // wrapper's re-read: a replacement
       MOCKS.isProcessAlive.mockReturnValueOnce(true);
       MOCKS.verifyProcessIdentityAsync.mockResolvedValue("dead");
       vi.spyOn(process, "kill").mockImplementation(() => true);
@@ -1736,7 +1750,10 @@ describe("forceStopHostProcess", () => {
 // the person confirmed. `pid.json` is staged through the evidence reader the
 // scope uses; `readHostPidMetadata` is what the signals are aimed by.
 describe("forceStopHostProcess inside a scope for one confirmed host", () => {
-  const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
+  const CONFIRMED_HOST = {
+    pid: HOST_PID,
+    startIdentity: "linux:boot-a 4242",
+  };
   const PUBLISHED_CONFIRMED = {
     kind: "read",
     metadata: {
@@ -1821,7 +1838,7 @@ describe("forceStopHostProcess inside a scope for one confirmed host", () => {
         "SIGTERM had already been sent to the confirmed host",
       ),
     });
-    expect(deliveredSignals(killSpy)).toEqual(["4242 SIGTERM"]);
+    expect(deliveredSignals(killSpy)).toEqual([`${HOST_PID} SIGTERM`]);
   });
 
   // A refusal addresses nothing: the host is reported addressed, and the
@@ -1867,7 +1884,10 @@ describe("forceStopHostProcess inside a scope for one confirmed host", () => {
     await vi.advanceTimersByTimeAsync(40_000);
 
     await expect(pending).resolves.toEqual({ kind: "stopped" });
-    expect(deliveredSignals(killSpy)).toEqual(["4242 SIGTERM", "4242 SIGKILL"]);
+    expect(deliveredSignals(killSpy)).toEqual([
+      `${HOST_PID} SIGTERM`,
+      `${HOST_PID} SIGKILL`,
+    ]);
   });
 });
 
@@ -1877,7 +1897,10 @@ describe("forceStopHostProcess inside a scope for one confirmed host", () => {
 // stand-down that answered `unreachable` instead would let a macOS restart
 // carry on to a forced recycle of the job.
 describe("requestCooperativeShutdown inside a scope for one confirmed host", () => {
-  const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
+  const CONFIRMED_HOST = {
+    pid: HOST_PID,
+    startIdentity: "linux:boot-a 4242",
+  };
 
   it("rejects, releasing the claim and never committing, when a different live host is published during the claim", async () => {
     MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);

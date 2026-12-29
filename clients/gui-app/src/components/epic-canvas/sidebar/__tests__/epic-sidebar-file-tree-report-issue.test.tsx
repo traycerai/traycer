@@ -307,6 +307,7 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicCommentRoomAvailability: () => ({ kind: "available" }),
   useAncestorIds: () => new Set<string>(),
   useChildIds: () => [],
   useEpicActiveAgentIds: () => new Set<string>(),
@@ -326,6 +327,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 function fakeEpicStoreState() {
   return {
+    commentThreads: { byArtifactId: {} },
     snapshotLoaded: true,
     artifacts: { allIds: [], byId: {} },
     // No chat records in this suite's fixture. The task-default boundary

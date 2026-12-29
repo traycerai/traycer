@@ -248,6 +248,10 @@ export interface StreamProxyParams {
  * this ticket one debugging round.
  */
 export interface StreamProxyFrame {
+  /** Private to the bridge. Main stamps the records answer with its opening. */
+  readonly artifactCycle?: number;
+  /** Only on a write that depends on that answer. Never part of the envelope. */
+  readonly placing?: { readonly cycle: number; readonly expires: number };
   readonly streamId: number;
   readonly envelope: StreamFrameEnvelope;
   readonly binaryPayload: Uint8Array | null;

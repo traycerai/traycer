@@ -17,7 +17,7 @@ import type { StripTaskRow } from "./strip-sections";
 import { useStripTaskAgents, type StripAgent } from "./strip-task-agents";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
-  chatTitleKindForTask,
+  drawnChatTitleKind,
   workerOwnerForTask,
 } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -188,7 +188,7 @@ export function useStripTaskGroup(
       const chatId = needsYouItemChatId(item);
       return epicId === null || chatId === null
         ? "chat"
-        : chatTitleKindForTask(epicId, chatId);
+        : drawnChatTitleKind(epicId, chatId);
     };
     const promptRow = (item: NeedsYouItem): StripGroupRow => ({
       agent: {

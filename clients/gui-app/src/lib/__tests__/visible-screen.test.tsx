@@ -226,9 +226,8 @@ describe("resolveVisibleScreenKind", () => {
     ).toBe("notifications");
   });
 
-  it("maps each focused tab, and home when nothing is focused", () => {
-    expect(kindOf({})).toBe("home");
-    expect(kindOf({ focused: { kind: "home", id: "home" } })).toBe("home");
+  it("maps each focused tab, and the start page when nothing is focused", () => {
+    expect(kindOf({})).toBe("new_task");
     expect(kindOf({ focused: { kind: "draft", id: "draft-1" } })).toBe(
       "new_task",
     );
@@ -494,7 +493,7 @@ describe("usePublishVisibleCanvasCounts", () => {
 
 describe("runner hosts with no crash report of their own", () => {
   it("ignores the screen", () => {
-    const screen = { kind: "home" } as const;
+    const screen = { kind: "new_task" } as const;
     expect(
       createFakeRunnerHost({}).reportVisibleScreen(screen),
     ).toBeUndefined();

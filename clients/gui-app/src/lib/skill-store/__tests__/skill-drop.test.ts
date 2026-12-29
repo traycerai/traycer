@@ -209,7 +209,7 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
     );
   });
 
-  it("refuses a name holding a colon and a space, which no skill name can hold", () => {
+  it("names one holding a colon and a space, which no skill can have", () => {
     expect(
       readSkillDrop([
         {
@@ -220,7 +220,7 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
           ),
         },
       ]),
-    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    ).toEqual({ kind: "name-refused", name: "deploy: steps" });
   });
 
   it("refuses front matter that quoting the name and description cannot fix", () => {
@@ -321,7 +321,7 @@ describe("refused drops", () => {
     ).toEqual({ kind: "not-a-skill", label: "notes.txt" });
   });
 
-  it("refuses SKILL.md with no name, an invalid name, or no description", () => {
+  it("refuses SKILL.md with no name or no description, and names one that no skill can have", () => {
     const missingName = bytes(
       "---\ndescription: Has description.\n---\nBody\n",
     );
@@ -335,7 +335,7 @@ describe("refused drops", () => {
     ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
     expect(
       readSkillDrop([{ kind: "file", name: "SKILL.md", bytes: invalidName }]),
-    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    ).toEqual({ kind: "name-refused", name: "Bad_Name" });
     expect(
       readSkillDrop([
         { kind: "file", name: "SKILL.md", bytes: missingDescription },

@@ -26,10 +26,10 @@ export interface ModalSurfaceContainment {
  *
  * `inert` is one attribute doing the work of three libraries. An inert subtree
  * is not hit-tested, holds no focus and is not exposed to assistive technology,
- * so applying it to every body child EXCEPT the surface leaves exactly one
- * reachable region - which is the whole definition of modal. Doing it by
- * enumeration rather than by inerting a single app root also covers the other
- * body-level portals (toasts, popovers), which an app-root-only rule would
+ * so applying it to every body child except the surface and the notices leaves
+ * one reachable region. Notices stay usable because the surface raises its own.
+ * Doing it by enumeration rather than by inerting a single app root also covers
+ * the other body-level portals (popovers), which an app-root-only rule would
  * leave interactive behind the surface.
  *
  * Prior inert state is recorded per node and restored, so nesting this inside
@@ -55,6 +55,7 @@ export function useModalSurfaceContainment(
     for (const child of Array.from(document.body.children)) {
       if (!(child instanceof HTMLElement)) continue;
       if (layer !== null && child.contains(layer)) continue;
+      if (child.dataset.slot === "toaster-branch") continue;
       if (child.inert) continue;
       child.inert = true;
       inerted.push(child);

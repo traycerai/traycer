@@ -73,38 +73,6 @@ export function resolveChatWriteRoute(args: {
   );
 }
 
-/** How many blocking rows a bulk refusal names before it summarises. */
-const NAMED_BLOCKED_ROWS = 3;
-
-/**
- * The refusal sentence for a MULTI-target action that contains unaddressable
- * chats, or `null` when none do.
- *
- * A destructive multi-select refuses as a whole rather than partly succeeding:
- * a user who selects five, confirms, and sees four vanish is least likely to
- * notice the one that silently remained, and a clean refusal is recoverable
- * where a silent partial is not. That only holds if the refusal is
- * ACTIONABLE - one that does not say which row to deselect is a dead end - so
- * this names the blocking rows.
- */
-export function describeBlockedChatWrites(
-  blockedTitles: readonly string[],
-): string | null {
-  if (blockedTitles.length === 0) return null;
-  const named = blockedTitles
-    .slice(0, NAMED_BLOCKED_ROWS)
-    .map((title) => `“${title}”`);
-  const remaining = blockedTitles.length - named.length;
-  const list =
-    remaining > 0
-      ? `${named.join(", ")} and ${remaining} more`
-      : named.join(", ");
-  if (blockedTitles.length === 1) {
-    return `${list} isn’t adopted by its host yet, so it can’t be deleted. Deselect it to delete the rest.`;
-  }
-  return `Some agents aren’t adopted by their host yet, so they can’t be deleted: ${list}. Deselect them to delete the rest.`;
-}
-
 const EMPTY_CHATS_BY_ID: Readonly<Record<string, ChatProjection>> =
   Object.freeze({});
 

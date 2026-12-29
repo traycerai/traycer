@@ -10,29 +10,24 @@ import {
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { unnamedPlace } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { TypedText } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
 import {
-  PROJECT_OFF_NOTE,
   mentionAccount,
-  mentionCopy,
   mentionText,
   sameScope,
-  takesMentions,
   type MentionService,
   type MentionWorkspace,
   type MentionScope,
 } from "./mention-model";
 import type { BotMentionsForm } from "./use-bot-mentions";
 
-interface ServiceProps {
+export interface MentionServiceProps {
   readonly bot: ConnectorBotKey;
   readonly form: BotMentionsForm;
   readonly service: MentionService;
   readonly profile: string;
-  readonly renamed: boolean;
   readonly locked: boolean;
 }
 
@@ -40,9 +35,9 @@ function workspaceLabel(
   provider: MentionService["provider"],
   workspace: MentionWorkspace,
 ) {
-  const { workspaceLabel: label, scopeKey, installKey } = workspace;
+  const { workspaceLabel: label, scopeKey } = workspace;
   if (label) return label;
-  return scopeKey ? unnamedPlace(provider, scopeKey) : installKey;
+  return scopeKey ? unnamedPlace(provider, scopeKey) : "1 workspace";
 }
 
 function useMentionFocus(
@@ -72,15 +67,15 @@ function useMentionFocus(
 }
 
 function MentionLine(
-  props: ServiceProps & { readonly workspace: MentionWorkspace },
+  props: MentionServiceProps & { readonly workspace: MentionWorkspace },
 ) {
-  const { service, profile, workspace, form, locked } = props;
+  const { service, workspace, form, locked } = props;
   const { names } = form;
   const edit =
     !names.lostTarget && names.editing?.workspace.id === workspace.id
       ? names.editing
       : null;
-  const name = names.display(workspace, props.renamed ? profile : null);
+  const name = names.display(workspace);
   const text = mentionText(service.provider, name);
   const field = useMentionFocus(edit !== null, locked, edit?.error ?? null);
 
@@ -124,7 +119,7 @@ function MentionLine(
 }
 
 function MentionCopy(
-  props: ServiceProps & {
+  props: MentionServiceProps & {
     readonly workspace: MentionWorkspace;
     readonly name: string;
     readonly text: string | null;
@@ -139,7 +134,7 @@ function MentionCopy(
       {failed || !text ? (
         <span className="min-w-0 text-ui-xs">Name unavailable</span>
       ) : (
-        <TypedText text={text} copy={mentionCopy(service.provider, text)} />
+        <TypedText text={text} />
       )}
       {workspace.workspaceKey && (name !== profile || failed) ? (
         <Button
@@ -167,10 +162,8 @@ function Place(props: {
   readonly label: string;
   readonly checked: boolean;
   readonly disabled: boolean;
-  readonly note?: string;
   readonly select: () => void;
 }) {
-  const noted = props.note !== undefined;
   return (
     <Button
       type="button"
@@ -178,24 +171,48 @@ function Place(props: {
       size="sm"
       aria-pressed={props.checked}
       disabled={props.disabled}
-      // The note says why the place is off, so only the name fades.
-      retainEnabledAppearance={noted}
       className="w-full justify-between"
       onClick={props.select}
     >
-      <span className={cn("truncate", noted && props.disabled && "opacity-50")}>
-        {props.label}
-      </span>
-      <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-        {props.note}
-        {props.checked ? <Check aria-hidden /> : null}
-      </span>
+      <span className="truncate">{props.label}</span>
+      {props.checked ? <Check aria-hidden /> : null}
     </Button>
   );
 }
 
-interface PlacesProps extends ServiceProps {
+interface PlacesProps extends MentionServiceProps {
   readonly where: NonNullable<MentionService["where"]>;
+}
+
+/** Everywhere, or the places that a service's bot is narrowed to. */
+export function MentionPlaces(props: PlacesProps) {
+  const { service, form, locked, where } = props;
+  const { choice, installs } = service;
+  return (
+    <>
+      <Place
+        label={where.allLabel}
+        checked={choice?.state === "everywhere"}
+        disabled={locked}
+        select={() => form.choose(service, "everywhere", [])}
+      />
+      {installs.map((install) =>
+        installs.length === 1 ? (
+          <InstallPlaces
+            key={install.installKey}
+            {...props}
+            installKey={install.installKey}
+          />
+        ) : (
+          <AccountPlaces
+            key={install.installKey}
+            {...props}
+            install={install}
+          />
+        ),
+      )}
+    </>
+  );
 }
 
 function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
@@ -209,10 +226,7 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
     enabled: true,
   });
   const scopes = choice?.scopes ?? [];
-  const options = places.options.filter(
-    ({ key }) =>
-      key !== "all" && takesMentions(service, { installKey, scopeKey: key }),
-  );
+  const options = places.options.filter(({ key }) => key !== "all");
   const toggle = (scope: MentionScope, checked: boolean) =>
     form.choose(
       service,
@@ -237,14 +251,6 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
         );
       })}
       <PlacesStatus places={places} />
-      {provider === "gitlab" && places.status !== "loading" ? (
-        <ProjectPlaces
-          {...props}
-          covered={options}
-          named={places.options}
-          toggle={toggle}
-        />
-      ) : null}
     </>
   );
 }
@@ -278,75 +284,6 @@ function PlacesStatus(props: { readonly places: BotTriggerScopeOptions }) {
   );
 }
 
-const PROJECT_NOTES = {
-  unavailable: "Hears events, can't reply",
-  plan: "Hears events, can't reply",
-  "setting-up": "Setting up",
-} as const;
-
-/** The projects no place lists: a connected one Traycer can't post to, and one
- * the bot is narrowed to that is no longer connected. */
-function ProjectPlaces(
-  props: ServiceProps & {
-    readonly installKey: string;
-    readonly covered: BotTriggerScopeOptions["options"];
-    readonly named: BotTriggerScopeOptions["options"];
-    readonly toggle: (scope: MentionScope, checked: boolean) => void;
-  },
-) {
-  const { bot, service, installKey, covered, locked, toggle } = props;
-  const { provider, choice } = service;
-  const scopes: readonly MentionScope[] = (choice?.scopes ?? []).filter(
-    (scope) => scope.installKey === installKey,
-  );
-  const connected = service.projects.filter(
-    (project) => project.installKey === installKey,
-  );
-  const listed = new Set(covered.map((option) => option.key));
-  const projects = [
-    ...connected.flatMap(({ scopeKey, state, label }) =>
-      state === "ready"
-        ? []
-        : [{ scopeKey, label, note: PROJECT_NOTES[state] }],
-    ),
-    ...scopes
-      .filter(
-        (scope) =>
-          !connected.some((project) => project.scopeKey === scope.scopeKey),
-      )
-      .map((scope) => ({
-        ...scope,
-        note: service.listsProjects ? PROJECT_OFF_NOTE : undefined,
-      })),
-  ].filter((project) => !listed.has(project.scopeKey));
-  const all = useBotTriggerScopeOptions({
-    bot,
-    provider,
-    installKey,
-    scopeKind: "project",
-    enabled: projects.some((project) => project.label === undefined),
-  });
-  return projects.map(({ scopeKey, note, ...project }) => {
-    const label =
-      project.label ??
-      [...props.named, ...all.options].find((item) => item.key === scopeKey)
-        ?.label ??
-      unnamedPlace(provider, scopeKey);
-    const scope = { installKey, scopeKey, label };
-    const checked = scopes.some((item) => item.scopeKey === scopeKey);
-    return (
-      <Place
-        key={scopeKey}
-        label={label}
-        checked={checked}
-        note={note}
-        disabled={locked || !checked}
-        select={() => toggle(scope, checked)}
-      />
-    );
-  });
-}
-
 function AccountPlaces(
   props: PlacesProps & {
     readonly install: MentionService["installs"][number];
@@ -364,7 +301,7 @@ function AccountPlaces(
         className="justify-start"
         onClick={() => setOpen(!open)}
       >
-        {install.accountDisplayName ?? install.installKey}
+        {install.accountDisplayName ?? "1 account"}
       </Button>
       {open ? (
         <InstallPlaces {...props} installKey={install.installKey} />
@@ -373,54 +310,44 @@ function AccountPlaces(
   );
 }
 
-function ScopeToken(props: {
+/** The name of one place a bot is narrowed to. */
+export function ScopeToken(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: MentionService["provider"];
   readonly where: NonNullable<MentionService["where"]>;
   readonly scope: MentionScope;
 }) {
   const { bot, scope, provider, where } = props;
-  const read = { bot, provider, installKey: scope.installKey };
-  const named = (places: BotTriggerScopeOptions) =>
-    places.options.find((item) => item.key === scope.scopeKey)?.label;
   const places = useBotTriggerScopeOptions({
-    ...read,
+    bot,
+    provider,
+    installKey: scope.installKey,
     scopeKind: where.optionsKind,
     enabled: scope.label === undefined,
   });
-  const label = scope.label ?? named(places);
-  // The places leave out a project Traycer can't post to.
-  const projects = useBotTriggerScopeOptions({
-    ...read,
-    scopeKind: "project",
-    enabled:
-      provider === "gitlab" &&
-      label === undefined &&
-      places.status !== "loading",
-  });
-  return label ?? named(projects) ?? unnamedPlace(provider, scope.scopeKey);
+  return (
+    scope.label ??
+    places.options.find((item) => item.key === scope.scopeKey)?.label ??
+    unnamedPlace(provider, scope.scopeKey)
+  );
 }
 
 /** What to type on this service, and where when it is narrowed. */
-export function MentionDetails(props: ServiceProps) {
-  const { service, form, profile } = props;
+export function MentionDetails(props: MentionServiceProps) {
+  const { service, form } = props;
   const { provider, choice, where } = service;
   const badgeClass =
     "max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground";
   const texts = new Set(
     service.workspaces.flatMap((workspace) => {
       if (form.names.failed.has(workspace.id)) return [];
-      const name = form.names.display(
-        workspace,
-        props.renamed ? profile : null,
-      );
-      return mentionText(provider, name) ?? [];
+      return mentionText(provider, form.names.display(workspace)) ?? [];
     }),
   );
   return (
     <>
       {[...texts].map((text) => (
-        <TypedText key={text} text={text} copy={mentionCopy(provider, text)} />
+        <TypedText key={text} text={text} />
       ))}
       {where === null || choice?.state !== "narrowed" ? null : (
         <>
@@ -447,15 +374,15 @@ export function MentionDetails(props: ServiceProps) {
 }
 
 export function MentionPanel(
-  props: ServiceProps & {
+  props: MentionServiceProps & {
     /** Removing outlives the bot's sandbox, which locks everything else. */
     readonly removeLocked: boolean;
     readonly anchor: HTMLElement | null;
     readonly title: ReactNode;
   },
 ) {
-  const { service, form, locked, title, anchor } = props;
-  const { provider, choice, installs, workspaces, where } = service;
+  const { service, form, title, anchor } = props;
+  const { provider, workspaces, where } = service;
   const label = connectorProviderLabel(provider);
   const phone = useBotEditorSheet();
   const close = () => form.leave(() => {});
@@ -493,29 +420,7 @@ export function MentionPanel(
             aria-label="Where"
             className="flex min-w-0 flex-col rounded-md border p-1"
           >
-            <Place
-              label={where.allLabel}
-              checked={choice?.state === "everywhere"}
-              disabled={locked}
-              select={() => form.choose(service, "everywhere", [])}
-            />
-            {installs.map((install) =>
-              installs.length === 1 ? (
-                <InstallPlaces
-                  key={install.installKey}
-                  {...props}
-                  where={where}
-                  installKey={install.installKey}
-                />
-              ) : (
-                <AccountPlaces
-                  key={install.installKey}
-                  {...props}
-                  where={where}
-                  install={install}
-                />
-              ),
-            )}
+            <MentionPlaces {...props} where={where} />
           </div>
         </div>
       )}

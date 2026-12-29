@@ -24,6 +24,9 @@ interface SentDraftBox {
   readonly taken: JsonContent | null;
   /** What another window left in the saved draft before a retry's press. */
   readonly unseen: JsonContent;
+  /** A terminal refusal returns accepted messages ahead of further typing.
+   * A non-null value also closes this box to new sends. */
+  readonly returned: JsonContent | null;
   readonly later: JsonContent;
   /** Whether the draft's saved `later` is this box's, not another window's. */
   readonly laterSaved: boolean;
@@ -45,6 +48,7 @@ export function takeSentText(
   boxes.set(draft.id, {
     ...box,
     pressed: typed,
+    returned: null,
     unseen: EMPTY_BOX,
     laterSaved: false,
     handedOver: null,
@@ -124,6 +128,18 @@ export function sentBoxText(draftId: string): JsonContent | null {
   return boxes.get(draftId)?.later ?? null;
 }
 
+export function holdReturnedMessages(
+  draftId: string,
+  content: JsonContent,
+): void {
+  const box = boxes.get(draftId);
+  if (box) boxes.set(draftId, { ...box, returned: content });
+}
+
+export function returningMessages(draftId: string): boolean {
+  return (boxes.get(draftId)?.returned ?? null) !== null;
+}
+
 export function writeLaterText(draftId: string, later: JsonContent): void {
   const box = boxes.get(draftId);
   if (box !== undefined) boxes.set(draftId, { ...box, later });
@@ -148,6 +164,7 @@ export function markHandedOver(draftId: string, text: JsonContent): void {
   const box = boxes.get(draftId) ?? {
     pressed: EMPTY_BOX,
     taken: null,
+    returned: null,
     unseen: EMPTY_BOX,
     later: text,
     laterSaved: false,
@@ -163,7 +180,13 @@ export function handedOverText(draftId: string): JsonContent | null {
 function unsentText(draftId: string): JsonContent | null {
   const box = boxes.get(draftId);
   if (box === undefined) return null;
-  return joined(joined(box.taken ?? EMPTY_BOX, box.unseen), box.later);
+  return joined(
+    joined(
+      joined(box.taken ?? EMPTY_BOX, box.unseen),
+      box.returned ?? EMPTY_BOX,
+    ),
+    box.later,
+  );
 }
 
 function joined(first: JsonContent, then: JsonContent): JsonContent {
@@ -220,12 +243,16 @@ export function laterEdit(
     textAfter(elsewhere, box.later) === null ? box.later : EMPTY_BOX;
   if (
     isEmptyLandingDraftContent(later) &&
-    isEmptyLandingDraftContent(elsewhere)
+    isEmptyLandingDraftContent(elsewhere) &&
+    box.returned === null
   )
     return null;
   const taken =
     destination === null
-      ? joined(box.taken ?? EMPTY_BOX, elsewhere)
+      ? joined(
+          joined(box.taken ?? EMPTY_BOX, elsewhere),
+          box.returned ?? EMPTY_BOX,
+        )
       : elsewhere;
   return {
     content: joined(taken, later),
@@ -242,6 +269,9 @@ export function laterEdit(
         boxes.set(pressed.id, {
           ...latest,
           taken,
+          // The saved text is now in taken. Keep the box closed until
+          // restoreSentText retires it, even if queue cleanup must wait.
+          returned: latest.returned === null ? null : EMPTY_BOX,
           unseen: EMPTY_BOX,
           later: latest.later === box.later ? later : latest.later,
         });

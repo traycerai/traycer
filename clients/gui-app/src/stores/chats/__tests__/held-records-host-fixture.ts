@@ -241,7 +241,7 @@ function steeredMessage(
   };
 }
 
-function turnRecord(input: {
+export function turnRecord(input: {
   readonly messageId: string;
   readonly turnId: string;
   readonly startedAt: number;

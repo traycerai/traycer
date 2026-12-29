@@ -1,3 +1,5 @@
+import "@/components/layout/shell/__tests__/row-menu-list-host-stubs";
+
 import "fake-indexeddb/auto";
 import {
   act,

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useBrowserSessionsPlane } from "@/hooks/home-focus/use-browser-sessions-plane";
+import { useBrowserSessionsPlane } from "@/hooks/browser/use-browser-sessions-plane";
 
 /** One other machine this task currently has open browser tabs on. */
 export interface EpicBrowsersElsewhere {
@@ -23,7 +23,7 @@ const NONE: readonly EpicBrowsersElsewhere[] = [];
  *
  * ## It reads the registry and acquires nothing
  *
- * Same seam and same reason as Home's plane: an inventory that brought its own
+ * An inventory that brought its own
  * subject into existence would open a stream per host just to answer whether
  * that host has anything. What it sees is what some other surface already
  * holds - the canvas provider's stream, and any open tile's. So the answer is

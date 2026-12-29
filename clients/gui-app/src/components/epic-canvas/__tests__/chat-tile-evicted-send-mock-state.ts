@@ -139,6 +139,8 @@ const RUNNING_SANDBOX_ENTRIES = {
   team: MOCK_TEAM_SANDBOX_ENTRY,
 };
 export const MOCK_HOST_DIRECTORY = {
+  awaitsFirstListing: () => false,
+  refresh: () => Promise.resolve(),
   list: () => {
     if (!hostDirectoryTestState.listAnswers) {
       return Promise.reject(new Error("No host list fixture is active"));
@@ -148,6 +150,7 @@ export const MOCK_HOST_DIRECTORY = {
   },
   hasConcludedDiscovery: () => true,
   hasFailedDiscovery: () => false,
+  snapshot: () => [MOCK_HOST_ENTRY, poolEntry],
   onChange: () => ({ dispose() {} }),
   knownHostIds: () => [MOCK_HOST_ENTRY.hostId, poolEntry.hostId],
   getLocalEntry: () =>

@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createStore } from "zustand/vanilla";
 import {
   editingUserActions,
   INLINE_EDIT_INITIAL_CONTENT,
@@ -28,6 +29,7 @@ import {
   keptChat,
   renderKeptChats,
   resetKeptChats,
+  type KeptChat,
 } from "./kept-chats-fixture";
 import {
   KEPT_CHATS_HOST_ID,
@@ -265,6 +267,42 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     chats.show(FIRST);
     await chatsSettled();
     expect(sorted(keptChatsHost.takeReads())).toEqual([
+      "providers.readModelRoutes /first",
+    ]);
+  });
+
+  it("asks for the skills of its own chat's agent, and only on screen", async () => {
+    keptChatsHost.offerAgentSkills();
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    await chatsSettled();
+    expect(agentSkillReads()).toEqual([
+      "agent.gui.listAgentSkills task-first first",
+    ]);
+
+    chats.show(SECOND);
+    await chatsSettled();
+    expect(agentSkillReads()).toEqual([
+      "agent.gui.listAgentSkills task-second second",
+    ]);
+  });
+
+  it("asks for what it names its model from while its computer asks for access, and for what starts an agent only once it may be opened", async () => {
+    const access: KeptChat["access"] = createStore(() => ({
+      wait: { onConfirmation: () => () => undefined },
+    }));
+    const asked = { ...FIRST, access };
+    renderKeptChats([asked], asked);
+    await chatsSettled();
+    expect(sorted(keptChatsHost.takeReads())).toEqual([
+      "agent.gui.listHarnesses",
+      "agent.gui.listModels claude",
+      "providers.list",
+    ]);
+
+    act(() => access.setState({ wait: undefined }));
+    await chatsSettled();
+    expect(sorted(keptChatsHost.takeReads())).toEqual([
+      "agent.gui.listCommands /first",
       "providers.readModelRoutes /first",
     ]);
   });
@@ -585,6 +623,13 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     ]);
   });
 });
+
+/** The agents' skills asked for since the last look. */
+function agentSkillReads(): ReadonlyArray<string> {
+  return sorted(keptChatsHost.takeReads()).filter((line) =>
+    line.startsWith("agent.gui.listAgentSkills"),
+  );
+}
 
 /** The model lists asked for since the last look. */
 function modelReads(): ReadonlyArray<string> {

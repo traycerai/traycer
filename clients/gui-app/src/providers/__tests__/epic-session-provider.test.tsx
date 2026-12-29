@@ -264,6 +264,12 @@ import {
   TEST_EPIC_TAB_NAME,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  beginChatLiveMove,
+  clearChatLiveMove,
+  readNumberedChatMove,
+  recordNumberedChatAnswer,
+} from "@/lib/chats/chat-live-move-state";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
   clearSessionCreatedEpics,
@@ -1250,6 +1256,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       act(() => {
         lanes.openLaneStreams(1);
@@ -1973,6 +1980,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
 
       await act(async () => {
@@ -4157,6 +4165,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         presentations.at(-1)?.retry();
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       expect(presentations.at(-1)?.kind).toBe("establishing");
       expect(presentations.at(-1)?.targetHostId).toBe("host-a");
@@ -4184,6 +4193,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         failed.retry();
       });
+      await act(() => lanes.waitForStateStream(2));
       expect(lanes.stateStreams).toHaveLength(3);
       expect(lanes.stateStreams[1]?.closeCount()).toBe(1);
       act(() => {
@@ -4457,6 +4467,7 @@ describe("<TestEpicSessionTab />", () => {
   // already observable.
   const PARKING_TAB_CLEANUP_IDS = [
     "epic-parking-reacquire",
+    "epic-parking-move-close",
     "epic-parking-comments",
     "epic-parking-sync-clear",
   ];
@@ -4555,6 +4566,66 @@ describe("<TestEpicSessionTab />", () => {
     // a fence this store minted, never the disposed one's.
     expect(secondHandle.store).not.toBe(firstHandle.store);
     expect(lanes.stateStreams[1]?.closeCount()).toBe(0);
+  });
+
+  it("keeps a numbered stay while parked and discards it when the strip closes the last tab", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const epicId = "epic-parking-move-close";
+    const chatId = "moved-chat";
+    const operationId = "move-press";
+    const lanes = openLaneFixture();
+    const view = render(
+      <TestEpicSessionTab epicId={epicId} tabId={epicId}>
+        <HandleProbe onHandle={() => undefined} />
+      </TestEpicSessionTab>,
+    );
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(1));
+
+    act(() => {
+      const press = beginChatLiveMove({
+        epicId,
+        chatId,
+        operationId,
+        sourceHostId: "old-host",
+        targetHostId: "new-host",
+        targetLabel: null,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      recordNumberedChatAnswer({
+        epicId,
+        chatId,
+        operationId,
+        press,
+        stay: { ownerHostId: "new-host", ownerUserId: "viewer", ownerEpoch: 4 },
+        confirmed: true,
+      });
+      clearChatLiveMove(epicId, chatId);
+      __syncEpicParkingOpenTabsForTests();
+      setEpicSurfaceVisibility(epicId, epicId, false);
+    });
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS),
+    );
+    expect(isEpicParked(epicId)).toBe(true);
+    expect(__getOpenEpicRegistryForTests().peek(epicId)).toBeNull();
+    expect(readNumberedChatMove(epicId, chatId)?.confirmed?.ownerEpoch).toBe(4);
+
+    act(() => {
+      useEpicCanvasStore.getState().closeTab(epicId);
+      __syncEpicParkingOpenTabsForTests();
+    });
+    expect(readNumberedChatMove(epicId, chatId)).toBeUndefined();
+
+    view.unmount();
+    render(
+      <TestEpicSessionTab epicId={epicId} tabId={epicId}>
+        <HandleProbe onHandle={() => undefined} />
+      </TestEpicSessionTab>,
+    );
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
+    expect(readNumberedChatMove(epicId, chatId)).toBeUndefined();
   });
 
   // The park effect's `setSession(null)` is now SYNCHRONOUS

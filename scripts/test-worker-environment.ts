@@ -37,6 +37,7 @@ const allowed = new Set([
   "VITEST_WORKER_ID", // installed runner's per-task worker identity.
   "HOST_MEASUREMENT_FULL", // nightly measurement workflow's explicit full-scale switch.
   "TRAYCER_RUN_REAL_SUPERVISOR_MACOS", // real-supervisor workflow's explicit launchd integration switch.
+  "TRAYCER_SEND_TIMING_REPRO", // opt in to the GUI send-timing reproduction.
   "TRAYCER_REQUIRE_LAYER0", // explicit internal runner's requirement for a packaged host fixture.
   "PROTOCOL_BASELINE_SURFACES_DIR", // protocol-compat's released surfaces for the released-baseline handshake suite.
   "PROTOCOL_BASELINE_EPOCHS_PATH", // protocol-compat's client epoch per released surface, for the same suite.

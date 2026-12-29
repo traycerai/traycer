@@ -9,9 +9,7 @@ import {
 } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import type { ChatMessageForkAction } from "@/components/chat/chat-message";
 import type { InterviewDeliveryRetryAction } from "@/components/chat/segments/interview-delivery-retry-action";
-import { InterviewForkActions } from "@/components/chat/segments/interview-fork-actions";
 import {
   type InterviewReviewFallbackAnswer,
   type InterviewReviewDelivery,
@@ -34,14 +32,6 @@ import { cn } from "@/lib/utils";
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { chatNoun } from "@/lib/display-title";
 
-// A note is the user's aside on an answer: quieter than the answer itself. The
-// prose body colour is a Typography variable, so the muted tone has to be set
-// through it rather than a text-colour utility the prose wrapper would win over.
-const NOTE_PROSE_CLASS = cn(
-  "italic",
-  "[--tw-prose-body:var(--color-muted-foreground)]",
-  "[--tw-prose-invert-body:var(--color-muted-foreground)]",
-);
 import {
   useChatCollapsibleTileInstanceId,
   useChatFindActiveTargetUnitId,
@@ -50,17 +40,17 @@ import {
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 
+const NOTE_PROSE_CLASS = "italic md-prose-muted-body";
+
 interface ResolvedInterviewCardProps {
   readonly blockId: string;
   readonly reviewInput: InterviewReviewInput;
-  readonly forkAction: ChatMessageForkAction | null;
   readonly interviewDeliveryRetry: InterviewDeliveryRetryAction | null;
 }
 
 /**
- * Historical interview disclosure and read-only pager. It never shares the
- * pending card's form controls: selection rows are static and only pager,
- * details, disclosure, and eligible fork actions remain interactive.
+ * Historical interview disclosure and read-only pager. Never shares the
+ * pending card's form controls: selection rows stay static.
  */
 export function ResolvedInterviewCard(props: ResolvedInterviewCardProps) {
   const model = useMemo(
@@ -80,9 +70,6 @@ export function ResolvedInterviewCard(props: ResolvedInterviewCardProps) {
   const cardRootRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(props.reviewInput.forkedWithoutAnswer);
   const [manualPageIndex, setManualPageIndex] = useState(0);
-  const forkAction = props.reviewInput.forkedWithoutAnswer
-    ? null
-    : props.forkAction;
 
   // Find is a transient override, but only a mounted/revealable field may
   // become a real local disclosure choice before the controller releases the
@@ -131,7 +118,7 @@ export function ResolvedInterviewCard(props: ResolvedInterviewCardProps) {
         onOpenChange={onOpenChange}
         className="text-ui-sm text-muted-foreground"
       >
-        <div className="flex max-w-full items-center gap-1">
+        <div className="flex max-w-full items-center">
           <CollapsibleTrigger
             data-find-include="true"
             className={cn(
@@ -155,13 +142,6 @@ export function ResolvedInterviewCard(props: ResolvedInterviewCardProps) {
               aria-hidden
             />
           </CollapsibleTrigger>
-          {forkAction === null ? null : (
-            <ReviewForkActions
-              action={forkAction}
-              blockId={props.blockId}
-              display="icons"
-            />
-          )}
         </div>
         <CollapsibleContent>
           <ResolvedInterviewContent
@@ -170,7 +150,6 @@ export function ResolvedInterviewCard(props: ResolvedInterviewCardProps) {
             pageIndex={pageIndex}
             activeFindField={activeFindField}
             onPageIndexChange={onManualPageIndexChange}
-            forkAction={forkAction}
             interviewDeliveryRetry={props.interviewDeliveryRetry}
           />
         </CollapsibleContent>
@@ -185,7 +164,6 @@ function ResolvedInterviewContent(props: {
   readonly pageIndex: number;
   readonly activeFindField: InterviewReviewSearchField | null;
   readonly onPageIndexChange: (index: number) => void;
-  readonly forkAction: ChatMessageForkAction | null;
   readonly interviewDeliveryRetry: InterviewDeliveryRetryAction | null;
 }) {
   const pageIndex = Math.min(
@@ -246,8 +224,6 @@ function ResolvedInterviewContent(props: {
           model={props.model}
           pageIndex={pageIndex}
           onPageIndexChange={props.onPageIndexChange}
-          forkAction={props.forkAction}
-          blockId={props.blockId}
         />
       )}
     </section>
@@ -293,8 +269,6 @@ function ReviewFooter(props: {
   readonly model: InterviewReviewModel;
   readonly pageIndex: number;
   readonly onPageIndexChange: (index: number) => void;
-  readonly forkAction: ChatMessageForkAction | null;
-  readonly blockId: string;
 }) {
   return (
     <footer className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/45 pt-2">
@@ -314,30 +288,7 @@ function ReviewFooter(props: {
         }
       />
       <ReviewProgress model={props.model} />
-      {props.forkAction === null ? null : (
-        <div className="ml-auto">
-          <ReviewForkActions
-            action={props.forkAction}
-            blockId={props.blockId}
-            display="labels"
-          />
-        </div>
-      )}
     </footer>
-  );
-}
-
-function ReviewForkActions(props: {
-  readonly action: ChatMessageForkAction;
-  readonly blockId: string;
-  readonly display: "icons" | "labels";
-}) {
-  return (
-    <InterviewForkActions
-      onFork={(mode) => props.action.onFork(mode, props.blockId)}
-      disabled={!props.action.enabled || props.action.pending}
-      display={props.display}
-    />
   );
 }
 

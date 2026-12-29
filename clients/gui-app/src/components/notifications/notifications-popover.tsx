@@ -878,9 +878,17 @@ export function NotificationsPopover(
   const handleOpenSkillChanges = useCallback(
     (line: SkillChangeLine) => {
       onNavigate();
-      openSkillActivity(skillsEnvironmentOf(line));
+      const environment = skillsEnvironmentOf(line);
+      const { skill } = line;
+      if (skill === null) {
+        openSkillActivity(environment);
+        return;
+      }
+      // History reads what it shows. The skill alone does not.
+      skillNews.markLineRead(line);
+      openSkill(environment, skill.skillId, skill.opens);
     },
-    [onNavigate],
+    [onNavigate, skillNews],
   );
 
   const drawChangeLine = useCallback(

@@ -84,6 +84,7 @@ describe("useNotUpdatedWords for the person's own cloud-only agent", () => {
       line: "On an older Traycer",
       notice:
         "This agent is on Ada's Mac, which runs an older Traycer. Update Traycer there to use it from here.",
+      openThere: null,
     });
   });
 
@@ -94,6 +95,7 @@ describe("useNotUpdatedWords for the person's own cloud-only agent", () => {
       line: "Not updated yet",
       notice:
         "This agent is on Ada's Mac, which is offline. Open this task there to update it.",
+      openThere: "Open this task there to update it.",
     });
   });
 
@@ -118,6 +120,7 @@ describe("useNotUpdatedWords for the person's own cloud-only agent", () => {
       expect(wordsOf(true)).toEqual({
         line: "Not updated yet",
         notice: "This agent is on Ada's Mac and hasn't been updated yet.",
+        openThere: null,
       });
     },
   );
@@ -128,6 +131,7 @@ describe("useNotUpdatedWords for the person's own cloud-only agent", () => {
     expect(wordsOf(true)?.notice).toBe(
       "This agent is on the host and hasn't been updated yet.",
     );
+    expect(wordsOf(true)?.openThere).toBeNull();
   });
 
   it("says nothing for a chat that is labelled", () => {

@@ -48,7 +48,8 @@ import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import {
   readFileAttachmentUploadStatus,
   type FileAttachmentUploadClient,
@@ -96,8 +97,9 @@ const answers = vi.hoisted(() => ({
   /** The mounted editor's handle, held by the forwarding wrapper below. */
   editorHandle: null as ComposerPromptEditorHandle | null,
   /** The pending restore's confirmation endpoint, installed by ChatComposer. */
-  confirmRestoredDraft: null as (() => void) | null,
-  restoredDraft: undefined as RestoredChatDraft | undefined,
+  confirm: null as (() => void) | null,
+  awaitsAccess: undefined as ChatAccessWait | undefined,
+  openingDraft: undefined as OpeningChatDraft | undefined,
   attachFiles: null as ((files: ReadonlyArray<File>) => void) | null,
 }));
 
@@ -201,18 +203,23 @@ vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProvidersSetProfileEnabledForClient: () => ({ mutate: () => undefined }),
   useProviderProfileEnablementPending: () => () => false,
 }));
-vi.mock("@/components/chat/composer/use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
-}));
+vi.mock("@/components/chat/composer/use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: () => ({
+      handover: IDLE_HANDOVER,
+      submitDraft: () => undefined,
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    }),
+  };
+});
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
   ProviderReauthBanner: () => null,
 }));
@@ -496,8 +503,9 @@ beforeEach(() => {
   answers.localHostId = null;
   answers.document = null;
   answers.editorHandle = null;
-  answers.confirmRestoredDraft = null;
-  answers.restoredDraft = undefined;
+  answers.confirm = null;
+  answers.openingDraft = undefined;
+  answers.awaitsAccess = undefined;
   answers.attachFiles = null;
   imageIngestToggle.useReal = false;
   resetLandingImageBudgetReservationsForTesting();
@@ -533,13 +541,14 @@ function composerElement(
   restingSandbox: RestingChatSandbox | null,
   options: {
     readonly taskId?: string;
-    readonly restoredDraft?: RestoredChatDraft;
+    readonly openingDraft?: OpeningChatDraft;
+    readonly awaitsAccess?: ChatAccessWait | undefined;
   },
 ) {
   const taskId = options.taskId ?? "chat-remote-drop";
-  const draft = Object.hasOwn(options, "restoredDraft")
-    ? options.restoredDraft
-    : answers.restoredDraft;
+  const draft = Object.hasOwn(options, "openingDraft")
+    ? options.openingDraft
+    : answers.openingDraft;
   return (
     <ChatComposer
       taskId={taskId}
@@ -576,7 +585,12 @@ function composerElement(
       topSpacing="normal"
       topSlot={null}
       restingSandbox={restingSandbox}
-      restoredDraft={draft}
+      openingDraft={draft}
+      awaitsAccess={
+        Object.hasOwn(options, "awaitsAccess")
+          ? options.awaitsAccess
+          : answers.awaitsAccess
+      }
     />
   );
 }
@@ -594,21 +608,35 @@ async function mountComposer(
   return editor;
 }
 
-async function mountPendingComposer(): Promise<{
+/** What the box waits for: its new task, or the yes of a chat on screen. */
+type PendingFor = "openingDraft" | "awaitsAccess";
+
+async function mountPendingComposer(pendingFor: PendingFor): Promise<{
   readonly editor: HTMLElement;
   readonly confirmAndResume: () => void;
   readonly close: () => void;
   readonly addOrdinarySibling: () => void;
 }> {
-  answers.restoredDraft = {
-    mayEdit: () => true,
-    onConfirmation: (confirm) => {
-      answers.confirmRestoredDraft = confirm;
-      return () => {
-        answers.confirmRestoredDraft = null;
-      };
-    },
+  const onConfirmation: ChatAccessWait["onConfirmation"] = (confirm) => {
+    answers.confirm = confirm;
+    return () => {
+      answers.confirm = null;
+    };
   };
+  if (pendingFor === "awaitsAccess") answers.awaitsAccess = { onConfirmation };
+  else
+    answers.openingDraft = {
+      unsent: {
+        start: null,
+        startSelection: null,
+        hold: () => {},
+        holdSelection: () => {},
+        placeholder: null,
+        sendOnly: false,
+      },
+      mayEdit: () => true,
+      onConfirmation,
+    };
   const view = render(
     <QueryClientProvider client={queryClient}>
       {composerElement(null, {})}
@@ -619,9 +647,10 @@ async function mountPendingComposer(): Promise<{
   return {
     editor,
     confirmAndResume: () => {
-      act(() => answers.confirmRestoredDraft?.());
+      act(() => answers.confirm?.());
       // The owner consumes the one-shot binding once the live chat is exact.
-      answers.restoredDraft = undefined;
+      answers.openingDraft = undefined;
+      answers.awaitsAccess = undefined;
       view.rerender(
         <QueryClientProvider client={queryClient}>
           {composerElement(null, {})}
@@ -636,7 +665,8 @@ async function mountPendingComposer(): Promise<{
             {composerElement(null, {})}
             {composerElement(null, {
               taskId: "sentinel-chat",
-              restoredDraft: undefined,
+              openingDraft: undefined,
+              awaitsAccess: undefined,
             })}
           </>
         </QueryClientProvider>,
@@ -757,12 +787,19 @@ async function expectUploaded(): Promise<void> {
 }
 
 describe("a file dropped or pasted into a regular chat's composer", () => {
-  it.each(["drop", "paste", "picker"] as const)(
-    "keeps a restored %s file visible without uploading before confirmation",
-    async (gesture) => {
+  it.each([
+    { pendingFor: "openingDraft", gesture: "drop" },
+    { pendingFor: "openingDraft", gesture: "paste" },
+    { pendingFor: "openingDraft", gesture: "picker" },
+    { pendingFor: "awaitsAccess", gesture: "drop" },
+    { pendingFor: "awaitsAccess", gesture: "paste" },
+    { pendingFor: "awaitsAccess", gesture: "picker" },
+  ] as const)(
+    "keeps a $gesture file visible without uploading before confirmation: $pendingFor",
+    async ({ pendingFor, gesture }) => {
       answers.localHostId = "host-elsewhere";
       const { editor, confirmAndResume, addOrdinarySibling } =
-        await mountPendingComposer();
+        await mountPendingComposer(pendingFor);
       const releasePendingPut = Promise.withResolvers<void>();
       let confirmed = false;
       let sentinelAttached = false;
@@ -782,13 +819,13 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
       else answers.attachFiles?.([pdfFile("report.pdf")]);
 
       // Hashing and inserting the pending chip are local. No attachment bytes
-      // leave the window until this exact restored chat is confirmed.
+      // leave the window until this task is adopted.
       await waitFor(() =>
         expect(
           screen.getByLabelText("Attached file report.pdf"),
         ).not.toBeNull(),
       );
-      expect(answers.confirmRestoredDraft).toEqual(expect.any(Function));
+      expect(answers.confirm).toEqual(expect.any(Function));
 
       try {
         addOrdinarySibling();
@@ -822,7 +859,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
   it("keeps typing responsive during a large pending file and uploads the same editor after confirmation", async () => {
     answers.localHostId = "host-elsewhere";
     const { editor, confirmAndResume, addOrdinarySibling } =
-      await mountPendingComposer();
+      await mountPendingComposer("openingDraft");
     const releasePendingPut = Promise.withResolvers<void>();
     let confirmed = false;
     let sentinelAttached = false;
@@ -881,9 +918,9 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     }
   });
 
-  it("drops pending file bytes without uploading when the restored tab closes", async () => {
+  it("drops pending file bytes without uploading when task creation is abandoned", async () => {
     answers.localHostId = "host-elsewhere";
-    const { editor, close } = await mountPendingComposer();
+    const { editor, close } = await mountPendingComposer("openingDraft");
     dropReport(editor);
     await screen.findByLabelText("Attached file report.pdf");
     expect(host.requestWithOptions).not.toHaveBeenCalled();
@@ -893,9 +930,26 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     expect(host.requestWithOptions).not.toHaveBeenCalled();
   });
 
+  it("ends the upload of a file whose chat is refused before it is sent", async () => {
+    answers.localHostId = "host-elsewhere";
+    const { editor, close } = await mountPendingComposer("awaitsAccess");
+    dropReport(editor);
+    await screen.findByLabelText("Attached file report.pdf");
+    const id = nodesOfType(answers.document, "fileAttachment")[0]?.attrs?.id;
+    if (typeof id !== "string") throw new Error("expected the file's node");
+
+    close();
+
+    await waitFor(() =>
+      expect(readFileAttachmentUploadStatus(id)).toBe("cancelled"),
+    );
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+  });
+
   it("does not persist a pasted image before confirmation, and routes it once after", async () => {
     imageIngestToggle.useReal = true;
-    const { editor, confirmAndResume } = await mountPendingComposer();
+    const { editor, confirmAndResume } =
+      await mountPendingComposer("openingDraft");
     pasteRichImage(editor, {
       id: "clipboard-image",
       fileName: "clipboard.png",
@@ -931,9 +985,10 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     expect(typeof confirmedImage.attrs?.hash).toBe("string");
   });
 
-  it("keeps a binary image paste in memory until the restored chat is confirmed", async () => {
+  it("keeps a binary image paste in memory until the task is adopted", async () => {
     imageIngestToggle.useReal = true;
-    const { editor, confirmAndResume } = await mountPendingComposer();
+    const { editor, confirmAndResume } =
+      await mountPendingComposer("openingDraft");
     const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const imageFile = new File([imageBytes], "binary-paste.png", {
       type: "image/png",
@@ -965,7 +1020,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
 
   it("keeps a pasted image only in the editor's memory when the tab closes before confirmation", async () => {
     imageIngestToggle.useReal = true;
-    const { editor, close } = await mountPendingComposer();
+    const { editor, close } = await mountPendingComposer("openingDraft");
     pasteRichImage(editor, {
       id: "closing-clipboard-image",
       fileName: "closing.png",

@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
@@ -40,6 +46,23 @@ vi.mock("@/hooks/environment/team/use-team-viewing-host", async (original) => ({
   }),
 }));
 
+const machine = vi.hoisted(() => ({
+  id: null as string | null,
+  listeners: new Set<() => void>(),
+}));
+vi.mock("@/lib/host", async (original) => ({
+  ...(await original<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({
+    directory: {
+      getLocalHostId: () => machine.id,
+      onChange: (notify: () => void) => {
+        machine.listeners.add(notify);
+        return { dispose: () => machine.listeners.delete(notify) };
+      },
+    },
+  }),
+}));
+
 const STUDIO = { hostId: "host-a", hostLabel: "Studio" };
 const LAPTOP = { hostId: "host-b", hostLabel: "Laptop" };
 
@@ -64,6 +87,7 @@ function renderPicker(): void {
 }
 
 beforeEach(() => {
+  machine.id = null;
   scope.hosts = [];
   scope.viewing = null;
   scope.selectable = new Set();
@@ -191,4 +215,27 @@ describe("<TeamViewingHostPicker />", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByText("Pick a host")).toBeNull();
   });
+});
+
+it("marks the local computer when the directory resolves with the picker open", async () => {
+  scope.hosts = [STUDIO, LAPTOP].map((host) => ({
+    ...host,
+    hostPlatform: "darwin-arm64",
+  }));
+  scope.viewing = STUDIO;
+  scope.selectable = new Set(["host-a", "host-b"]);
+  render(
+    <TeamViewingHostPicker
+      open
+      onOpenChange={vi.fn()}
+      configurationName="Acme"
+    />,
+  );
+  await screen.findByText("Laptop");
+  expect(screen.queryByText("This computer")).toBeNull();
+  act(() => {
+    machine.id = "host-b";
+    for (const notify of machine.listeners) notify();
+  });
+  expect(screen.getByText("This computer")).toBeTruthy();
 });

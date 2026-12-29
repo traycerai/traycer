@@ -2,7 +2,7 @@ import { expect, test, type Locator } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Every provider list of plugins, skills and connectors, with text far wider
+// Every provider list of plugins and connectors, with text far wider
 // than a row in each place a person or a tool picks the words
 // (`provider-rows-overflow.html`). A row must shorten or wrap it: a label that
 // can do neither carries the row's switch and buttons out of the card and
@@ -11,10 +11,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 /** Each list, and how many rows it shows. */
 const LISTS = {
   "host-plugins": 3,
-  "host-skills": 5,
   "host-connectors": 3,
   "provider-plugins": 3,
-  "provider-skills": 2,
   "provider-connectors": 3,
 } as const;
 

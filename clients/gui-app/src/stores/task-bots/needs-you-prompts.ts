@@ -8,6 +8,7 @@ import type {
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  FILED_ONLY_REASONS,
   needsYouItemChatId,
   needsYouItemEpicId,
   needsYouItemWorkerBot,
@@ -16,6 +17,10 @@ import {
   type NeedsYouItem,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
+import {
+  useBotServiceNeedsStore,
+  type BotServiceNeed,
+} from "@/stores/task-bots/bot-service-needs-store";
 
 /** A prompt waiting on the person in a task; `chatId` is `null` for a request that names no chat. */
 export interface NeedsYouPrompt {
@@ -222,7 +227,8 @@ export function useLiveChatReasons(
 /**
  * Whether a filed request's chat has a live session in this window, which
  * answers for that chat itself: the one rule for whether a filed request
- * still waits. A secret request rides no session, so its row stands.
+ * still waits. The reasons no session rides ({@link FILED_ONLY_REASONS})
+ * keep their row.
  */
 function answeredLive(
   item: NeedsYouItem,
@@ -233,7 +239,7 @@ function answeredLive(
   return (
     epicId !== null &&
     chatId !== null &&
-    item.reason !== "secret" &&
+    !FILED_ONLY_REASONS.has(item.reason) &&
     answers.has(answerKey(epicId, chatId))
   );
 }
@@ -282,7 +288,11 @@ function settledLive(
 ): boolean {
   const epicId = needsYouItemEpicId(item);
   const chatId = needsYouItemChatId(item);
-  if (epicId === null || chatId === null || item.reason === "secret") {
+  if (
+    epicId === null ||
+    chatId === null ||
+    FILED_ONLY_REASONS.has(item.reason)
+  ) {
     return false;
   }
   const answer = answers.get(answerKey(epicId, chatId));
@@ -336,13 +346,33 @@ function needsYouPromptsOf(
 
 const promptsOf = weakMapMemoize(needsYouPromptsOf);
 
+const NO_NEEDS: ReadonlyArray<BotServiceNeed> = [];
+
+const allNeeds = weakMapMemoize(
+  (
+    byTask: ReadonlyMap<string, ReadonlyArray<BotServiceNeed>>,
+  ): ReadonlyArray<BotServiceNeed> =>
+    byTask.size === 0 ? NO_NEEDS : [...byTask.values()].flat(),
+);
+
+const withNeeds = weakMapMemoize(
+  (
+    prompts: ReadonlyArray<NeedsYouPrompt>,
+    needs: ReadonlyArray<BotServiceNeed>,
+  ): ReadonlyArray<NeedsYouPrompt> => [
+    ...prompts,
+    ...needs.map((need) => ({ ...need, workerBotId: null })),
+  ],
+);
+
 /**
  * Every prompt waiting on the person in a task: the notifications' unresolved
  * prompts, except that a chat with a live session in this window answers for
  * itself. Its session's pending prompts stand in for its rows, so a prompt
  * shows while the notification stream is down, and one answered in another
- * window clears without waiting for it. A secret request rides no session
- * and always comes from its row. Pass the task id when only that task is shown.
+ * window clears without waiting for it. What no session rides always comes
+ * from its row, and a bot that a chat service keeps out comes from the server.
+ * Pass the task id when only that task is shown.
  */
 export function useNeedsYouPrompts(
   epicId: string | null,
@@ -353,5 +383,9 @@ export function useNeedsYouPrompts(
     () => liveAnswersFor(epicId),
     () => NO_ANSWERS,
   );
-  return promptsOf(items, answers);
+  const needs = useBotServiceNeedsStore(({ byTask }) =>
+    epicId === null ? allNeeds(byTask) : (byTask.get(epicId) ?? NO_NEEDS),
+  );
+  const prompts = promptsOf(items, answers);
+  return needs.length === 0 ? prompts : withNeeds(prompts, needs);
 }

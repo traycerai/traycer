@@ -98,6 +98,7 @@ import {
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
   revokeAllSessionsViaHttp,
+  claimWhatsNewViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
@@ -105,6 +106,8 @@ import {
   type MintHostCredentialFetchResult,
   type RetainedStepUpVerifyFetchResult,
   type RevokeAllSessionsFetchResult,
+  type WhatsNewClaimFetchResult,
+  type WhatsNewRelease,
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
@@ -149,6 +152,7 @@ import type {
   IFileSaveHost,
   ILinkCodeScanner,
   ILinkLoginDeepLinkSource,
+  IWebhookLinkSource,
   INotificationHost,
   IDeviceDictationHost,
   IPushPermissionHost,
@@ -200,6 +204,8 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -239,13 +245,6 @@ import {
   type NotificationEntryStatesFetchResult,
 } from "@traycer-clients/shared/host-client/notification-entry-states";
 import {
-  fetchTeamChatAutoArchiveViaHttp,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveReadResult,
-  type TeamChatAutoArchiveSetRequest,
-  type TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
-import {
   voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
@@ -278,6 +277,8 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
+import type { MobileAppLinks } from "./app-links";
+import type { MobileConnectorLinks } from "./connector-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
@@ -444,7 +445,10 @@ export interface MobileRunnerHostOptions {
    * started by the entry point to buffer arrivals before the host exists.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorAppLinks: MobileAppLinks | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -511,6 +515,9 @@ export interface MobileRunnerHostOptions {
 }
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
+
+/** The one scheme this app declares that it asks the OS about. */
+const TELEGRAM_SCHEME = "tg";
 
 interface RetainedStepUpCredential {
   readonly accessToken: string;
@@ -580,7 +587,10 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkCodeScanner: ILinkCodeScanner | null;
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
+  private readonly connectorAppLinks: MobileAppLinks | null;
+  private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
@@ -667,7 +677,10 @@ export class MobileRunnerHost implements IRunnerHost {
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
+    this.webhookLinks = options.webhookLinks;
     this.connectorReturns = options.connectorReturns;
+    this.connectorAppLinks = options.connectorAppLinks;
+    this.connectorLinks = options.connectorLinks;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
@@ -1209,6 +1222,13 @@ export class MobileRunnerHost implements IRunnerHost {
     return result;
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return claimWhatsNewViaHttp(this.authnBaseUrl, bearerToken, release);
+  }
+
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -1507,7 +1527,10 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
@@ -1525,19 +1548,26 @@ export class MobileRunnerHost implements IRunnerHost {
           this.serverBaseUrl,
           await this.iapProxyToken(),
           principal,
+          timezone,
         )
-      : readBrowserSandboxCostsForAccount(this.serverBaseUrl, principal);
+      : readBrowserSandboxCostsForAccount(
+          this.serverBaseUrl,
+          principal,
+          timezone,
+        );
   }
 
   async getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
       sandboxId,
+      timezone,
     );
   }
 
@@ -1860,8 +1890,11 @@ export class MobileRunnerHost implements IRunnerHost {
   async getRegisteredUrlSchemes(
     schemes: readonly string[],
   ): Promise<readonly string[]> {
-    void schemes;
-    return [];
+    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
+    const { value } = await AppLauncher.canOpenUrl({
+      url: `${TELEGRAM_SCHEME}://resolve`,
+    });
+    return value ? [TELEGRAM_SCHEME] : [];
   }
 
   async requestMicrophoneAccess(): Promise<MicrophoneAccessStatus> {
@@ -1886,6 +1919,14 @@ export class MobileRunnerHost implements IRunnerHost {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable {
     return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
+  }
+
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
+    return this.connectorLinks?.onConnectorLink(handler) ?? disposable();
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return this.connectorAppLinks?.onConnectorAppLink(handler) ?? disposable();
   }
 
   onAuthCallback(handler: () => void): Disposable {
@@ -1971,35 +2012,6 @@ export class MobileRunnerHost implements IRunnerHost {
   async forceRestartUnresponsiveHost(): Promise<HostRestartRequestResult> {
     // The phone runs no local host, so it never offers this restart.
     return this.requestHostRespawn();
-  }
-
-  // The same native request, for the same reason.
-  async getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return fetchTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      teamId,
-    );
-  }
-
-  async setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return putTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      teamId,
-      request,
-    );
   }
 }
 

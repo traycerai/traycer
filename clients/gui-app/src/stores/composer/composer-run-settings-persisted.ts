@@ -73,9 +73,10 @@ export interface ComposerRunSettingsStore {
   landingRunSettingsByDraftId: Readonly<
     Record<string, LandingDraftRunSelection>
   >;
+  releaseLandingDraftProfile: (draftKey: string) => void;
   setLandingDraftRunSelection: (
     draftId: string,
-    selection: LandingDraftRunSelection,
+    selection: LandingDraftRunSelection & { readonly onlyIfMissing?: true },
   ) => void;
   // WRITE - `hostId === null` (no resolved target host) drops the write:
   // settings that cannot be attributed to a host must not leak across hosts.

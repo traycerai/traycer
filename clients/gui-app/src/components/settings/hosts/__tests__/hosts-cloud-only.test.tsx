@@ -195,6 +195,7 @@ describe("Cloud-only shell and a team viewer", () => {
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={() => undefined}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={onOpenRemoveOffline}
       />,
     );

@@ -342,7 +342,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
 
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
-    ).toMatch(/^PersonalCloud/);
+    ).toMatch(/^PersonalIndividual/);
     expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
       PERSONAL_PICK,
     );
@@ -405,7 +405,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
     );
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
-    ).toMatch(/^PersonalCloud/);
+    ).toMatch(/^PersonalIndividual/);
   });
 
   it("keeps the window's own computer as the default while its running move has planes left on it", () => {
@@ -510,7 +510,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
       answer("old", running, V11);
       view.rerender(pickerElement("mac"));
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toMatch(/^PersonalCloud/);
+      expect(trigger.textContent).toMatch(/^PersonalIndividual/);
       if (macAnswersFirst) {
         expect(store.getState().defaultPick).toEqual(macLocal);
         return;
@@ -520,7 +520,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
       view.rerender(pickerElement("mac"));
       expect(store.getState().defaultPick).toEqual(macLocal);
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toMatch(/^PersonalCloud/);
+      expect(trigger.textContent).toMatch(/^PersonalIndividual/);
     },
   );
 
@@ -560,7 +560,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
         PERSONAL_PICK,
       );
     });
-    expect(trigger.textContent).toMatch(/^PersonalCloud/);
+    expect(trigger.textContent).toMatch(/^PersonalIndividual/);
   });
 
   it("gives this window's own computer its Local row while the account's host list leaves it out, and no other unlisted computer", () => {
@@ -1229,7 +1229,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement("old"));
 
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
-    expect(trigger.textContent).toBe("PersonalCloud");
+    expect(trigger.textContent).toBe("PersonalIndividual");
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 

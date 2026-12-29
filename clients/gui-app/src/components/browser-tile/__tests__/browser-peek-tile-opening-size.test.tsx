@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -7,12 +14,7 @@ import {
   FakeStreamClient,
   PEEK_NODE,
   peekSessions,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  runnerOpenExternalLinkModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
   ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
@@ -652,6 +654,28 @@ describe("BrowserPeekTile opening on the phone's size", () => {
       show(held, { visible: false, focused: false });
       expect(retry()).toBeNull();
     });
+  });
+
+  it("keeps a same-size epoch gated while awaiting its own size without starting touch or sending a picture", () => {
+    const { stream } = openOnTheOldLayout();
+    const button = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    const send = vi.spyOn(stream, "sendClientFrame");
+
+    emitLayout(stream, 2, FIRST_LAYOUT);
+    fireEvent.pointerDown(button, touchEventInit(1));
+    fireEvent.pointerUp(button, touchEventInit(0));
+
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "pointer" && frame.type === "touchStart",
+      ),
+    ).toEqual([]);
+    expect(
+      send.mock.calls.filter(([, binaryPayload]) => binaryPayload !== null),
+    ).toEqual([]);
+    expect(loaderUp()).toBe(true);
   });
 
   it("keeps the loader over the old layout's picture until the layout applied for this viewer is up, then never again", () => {

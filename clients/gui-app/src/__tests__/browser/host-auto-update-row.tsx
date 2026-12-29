@@ -113,6 +113,7 @@ function UpdatesBody(): ReactNode {
 function bodies(): HostOverviewTabBodies {
   return {
     overview: <div />,
+    running: <div />,
     updates: <UpdatesBody />,
     providers: <div />,
     variables: <div />,
@@ -166,7 +167,6 @@ export function Fixture(): ReactNode {
               busyBreakdown={null}
               actions={null}
               healthAction={null}
-              lifecycleLine={null}
             >
               <HostOverviewTabs
                 tab="updates"

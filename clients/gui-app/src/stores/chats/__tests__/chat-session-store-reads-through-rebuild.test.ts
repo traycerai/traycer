@@ -1,3 +1,6 @@
+import { rememberDrawnScreen, screenFor } from "../drawn-screen";
+import { transcriptListRows } from "../transcript-list-rows";
+import { model, span, windowOf } from "./transcript-list-rows-fixtures";
 import { describe, expect, it } from "vitest";
 import type {
   ChatLoadRangeRequest,
@@ -18,6 +21,7 @@ import {
   answerOldTurnAsks,
   createViewportHarnessOn,
   hostHeldAnswer,
+  hostAnswer,
   hostSkeleton,
   hostSnapshot,
   hostTranscript,
@@ -182,7 +186,36 @@ describe("a range read in flight while the index is rebuilt", () => {
     });
   });
 
-  it("seats a held answer when an index change completes the index", () => {
+  it.each([HELD_LINE, null])(
+    "seats only after this stream covers the turn and its neighbour on line %s",
+    (line) => {
+      withHarness(line, (harness) => {
+        const host = hostTranscript("none", OVER_ONE_FRAME);
+        const read = openAtSavedRow(harness, host);
+        reindexTo(harness, host, 2);
+        harness.deliverSnapshot(hostSnapshot(host, 2));
+        harness.deliverRange(
+          line === null
+            ? hostAnswer(host, read, read.epoch)
+            : hostHeldAnswer(host, read),
+        );
+        const edge = OLD_TURN_ROWS.toOrdinal;
+        harness.deliverSkeleton(
+          hostSkeleton(host, 2, { fromOrdinal: 0, toOrdinal: edge }),
+        );
+        expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+        harness.deliverSkeleton(
+          hostSkeleton(host, 2, { fromOrdinal: edge, toOrdinal: edge + 1 }),
+        );
+        expect(
+          harness.handle.store.getState().transcriptWindow.skeletonComplete,
+        ).toBe(false);
+        expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+      });
+    },
+  );
+
+  it("seats the held answer before a later append completes the index", () => {
     withHarness(HELD_LINE, (harness) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const read = openAtSavedRow(harness, host);
@@ -193,7 +226,7 @@ describe("a range read in flight while the index is rebuilt", () => {
         hostSkeleton(host, 2, { fromOrdinal: 0, toOrdinal: last }),
       );
       harness.deliverRange(hostHeldAnswer(host, read));
-      expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
       harness.deliverIndexChanged(
         indexChanged({
           epoch: 2,
@@ -299,7 +332,75 @@ function rebuiltWindow(
   return harness.handle.store.getState().transcriptWindow;
 }
 
+it("retires a deleted part before a second reset even without an intervening render", () => {
+  withHarness(HELD_LINE, (harness) => {
+    const before = hostTranscript("none", OVER_ONE_FRAME);
+    const after = hostTranscript("steer-run", OVER_ONE_FRAME);
+    const opened = rebuiltWindow(harness, before);
+    const owner = opened.screenScope;
+    if (!owner) throw new Error("Expected a window with a presentation scope");
+    const ids = before.rows.map((row) => row.rowId);
+    const next = new Set(after.rows.map((row) => row.rowId));
+    const lost = ids.filter((id) => !next.has(id));
+    expect(lost.length).toBeGreaterThan(0);
+    const identity = {
+      tileInstanceId: "two-resets",
+      epicId: "epic-viewport",
+      chatId: "chat-viewport",
+    };
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: ids.length,
+        skeleton: opened.skeleton,
+        spans: [span(0, ids)],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      rendered: ids.map(model),
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows,
+      first: 10,
+      last: 18,
+      epoch: 1,
+      atEnd: false,
+    });
+    expect(screenFor(owner, identity)?.ids).toContain(lost.at(-1));
+    reindexTo(harness, after, 2);
+    rebuildAt(harness, after, 2, 12);
+    reindexTo(harness, after, 3);
+    const held = screenFor(owner, identity);
+    expect(held?.ids).toContain(ids[10]);
+    expect(held?.ids).not.toContain(lost.at(-1));
+    expect(harness.handle.store.getState().transcriptWindow.screenScope).toBe(
+      owner,
+    );
+  });
+});
+
 describe("provenRangePart", () => {
+  it("does not prove a slice from the previous stream beyond a hole", () => {
+    withHarness(null, (harness) => {
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const window = rebuiltWindow(harness, host);
+      const answer = wholeAnswer(host);
+      const hole = {
+        ...window,
+        skeletonComplete: false,
+        skeletonStreamCoveredThrough: SAVED_ROW + 1,
+      };
+      const proof = provenRangePart(hole, answer, null);
+      expect(proof.part?.rowIds).not.toContain(host.rows[SAVED_ROW].rowId);
+      expect(proof.part?.rowIds).toEqual(
+        answer.rowIds.slice(0, OLD_TURN_ROWS.fromOrdinal),
+      );
+    });
+  });
+
   it("takes the longest run around a turn the index rewrote", () => {
     withHarness(null, (harness) => {
       const window = rebuiltWindow(

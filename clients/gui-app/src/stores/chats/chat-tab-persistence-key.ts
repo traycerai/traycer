@@ -35,9 +35,18 @@ export function chatViewPersistenceIdentity(
   if (!courierSkin) return chat;
   return {
     ...chat,
-    tileInstanceId: COURIER_KEY_PREFIX + chat.tileInstanceId,
+    tileInstanceId: courierTabKey(chat.tileInstanceId),
     chatId: COURIER_KEY_PREFIX + chat.chatId,
   };
+}
+
+export function courierTabKey(tileInstanceId: string): string {
+  return COURIER_KEY_PREFIX + tileInstanceId;
+}
+
+/** Both per-view keys become unreachable when their tile permanently closes. */
+export function chatViewTabKeys(tileInstanceIds: readonly string[]): string[] {
+  return tileInstanceIds.flatMap((id) => [id, courierTabKey(id)]);
 }
 
 export function chatTabPersistenceTabKey(

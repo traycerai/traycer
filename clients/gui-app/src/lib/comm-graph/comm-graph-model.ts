@@ -11,10 +11,14 @@
  * only has to pass a prefix (`events.filter(e => e.timestamp <= t)`) to get the
  * graph as of `t`; nothing here reads "now".
  */
+import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
-import type {
-  CommGraphEvent,
-  CommGraphEventEnds,
+import {
+  commGraphAgentAt,
+  compareCommGraphSortKeys,
+  type CommGraphEnd,
+  type CommGraphEvent,
+  type CommGraphEventEnds,
 } from "@/lib/comm-graph/comm-graph-events";
 
 export type CommGraphAgentKind = "chat";
@@ -59,13 +63,32 @@ export interface CommGraphAgentNode {
   /**
    * WHEN the record was archived, or `null` while live.
    *
-   * Carried alongside the boolean rather than replacing it: the graph asks
-   * "is this archived?" and the office asks "was it archived AS OF the
-   * cursor?", and a timeline that can be scrubbed back before the archival
-   * cannot answer the second from the first.
+   * Carried alongside the boolean rather than replacing it: the graph and the
+   * office ask "was it archived AS OF the position?", and a timeline that can be
+   * scrubbed back before the archival cannot answer that from the boolean.
    */
   readonly archivedAt: number | null;
   readonly createdAt: number;
+  /**
+   * What only its card says of it, for an agent the app holds no record of.
+   * Absent on any other: the record says it. An agent with one has no link to
+   * its chat.
+   */
+  readonly card?: CommGraphAgentCard;
+}
+
+export interface CommGraphAgentCard {
+  /** `null` when the card does not say. */
+  readonly kind: ChatKind | null;
+}
+
+/** What an agent's card says it is; `null` for one with a record, not a card. */
+export type CommGraphCardKind = ChatKind | "unstated" | null;
+
+export function commGraphCardKind(
+  agent: Pick<CommGraphAgentNode, "card">,
+): CommGraphCardKind {
+  return agent.card === undefined ? null : (agent.card.kind ?? "unstated");
 }
 
 /**
@@ -99,6 +122,9 @@ export interface CommGraphAggregatedEdge {
   readonly events: ReadonlyArray<CommGraphEvent>;
 }
 
+/** A pair and its rows, without what only its drawn edge says. */
+export type CommGraphPairRows = Omit<CommGraphAggregatedEdge, "hasOpenThread">;
+
 /**
  * Two ids as one key. The first one's length says where it ends, so no two
  * pairs share a key whatever characters their ids hold.
@@ -122,6 +148,22 @@ export function commGraphPairId(
     : tupleKey(agentTwoId, agentOneId);
 }
 
+/** The endpoints of an open panel whose pair is outside the held rows. */
+export function emptyCommGraphPair(id: string): CommGraphPairRows | null {
+  const separator = id.indexOf(":");
+  const length = Number(id.slice(0, separator));
+  if (separator < 1 || !Number.isSafeInteger(length) || length < 1) return null;
+  const start = separator + 1;
+  const end = start + length;
+  if (id[end] !== ":" || end + 1 >= id.length) return null;
+  return {
+    id,
+    agentAId: id.slice(start, end),
+    agentBId: id.slice(end + 1),
+    events: [],
+  };
+}
+
 /**
  * The far end of a cross-task message, drawn as a stand-in node.
  *
@@ -141,8 +183,10 @@ export interface CommGraphPeerTaskStub {
   readonly peerEpicId: string;
 }
 
-/** What tells this task's agents apart; a map keyed by their ids serves too. */
-type CommGraphAgentIds = Pick<ReadonlySet<string>, "has">;
+/** Which end of a row is in its other task; `null` with none, or none known. */
+export type CommGraphForeignEndOf = (
+  event: CommGraphEvent,
+) => CommGraphEnd | null;
 
 /**
  * The graph node of one of this task's agents. Its prefix and a stand-in's
@@ -153,58 +197,71 @@ export function commGraphAgentNodeId(agentId: string): string {
 }
 
 /**
- * Which end of a cross-task row lives in the other task, and its stand-in.
+ * The foreign end of a row that does not say it, by who this task's agents are.
  *
  * A cross-task row has exactly one foreign end BY CONSTRUCTION - it sits in
- * one task's feed, and `peerEpicId` names where the other end lives - so that
- * is the shape this reads, rather than "every endpoint the agent list does not
- * contain". The distinction is the whole correctness of the function: absence
- * from `agentIds` is not evidence of foreignness. A local agent that has since
- * been deleted is missing from it, and so is one the record feed has not caught
- * up on while the event feed already carries its messages. Treating every
- * missing id as foreign drew a LOCAL agent as living in the other task,
- * labelled with that task's title and wired to a button that opens it.
- *
- * So: exactly one end missing means that end is the foreign one; both ends
- * missing means this row cannot say which is which, and it gets no stand-in at
- * all (the exchange is skipped as an edge to nowhere - the honest outcome for a
- * row we cannot place). Both ends present is a row that draws locally.
+ * one task's feed, and `peerEpicId` names where the other end lives - so one
+ * known end settles the other. Absence from `agentIds` alone settles nothing:
+ * a local agent that was deleted is missing from it, and so is one the app has
+ * no record of yet. With both ends missing the row cannot say which is which.
  */
-function foreignEnd(
-  event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
-): {
-  readonly side: keyof CommGraphEventEnds;
-  readonly agentId: string;
-  readonly stub: CommGraphPeerTaskStub;
-} | null {
-  const { peerEpicId, receiverAgentId, senderAgentId } = event;
-  if (peerEpicId === null) return null;
-  // A row missing an endpoint entirely cannot establish which side is foreign
-  // either. No cross-task row has one: `peerEpicId` is only ever set on an
-  // a2a_message.
-  if (senderAgentId === null || receiverAgentId === null) return null;
-  const senderIsLocal = agentIds.has(senderAgentId);
-  if (senderIsLocal === agentIds.has(receiverAgentId)) return null;
-  const foreignAgentId = senderIsLocal ? receiverAgentId : senderAgentId;
-  return {
-    side: senderIsLocal ? "receiverAgentId" : "senderAgentId",
-    agentId: foreignAgentId,
-    stub: {
-      nodeId: `peer:${tupleKey(peerEpicId, foreignAgentId)}`,
-      peerEpicId,
-    },
+export function commGraphForeignEndAmong(
+  agentIds: Pick<ReadonlySet<string>, "has">,
+): CommGraphForeignEndOf {
+  return ({ peerEpicId, receiverAgentId, senderAgentId }) => {
+    if (peerEpicId === null) return null;
+    if (senderAgentId === null || receiverAgentId === null) return null;
+    const senderIsLocal = agentIds.has(senderAgentId);
+    if (senderIsLocal === agentIds.has(receiverAgentId)) return null;
+    return senderIsLocal ? "receiver" : "sender";
   };
 }
 
 /**
+ * This task's agents that take part in a row: `null` at an end without one, and
+ * at the end in the row's other task. An agent there can have the id of an
+ * agent here, so the row's own ids do not say who of this task takes part.
+ */
+export function commGraphLocalEnds(
+  event: CommGraphEvent,
+  foreignEndOf: CommGraphForeignEndOf,
+): CommGraphEventEnds {
+  const { receiverAgentId, senderAgentId } = event;
+  const foreignEnd = foreignEndOf(event);
+  return {
+    senderAgentId: foreignEnd === "sender" ? null : senderAgentId,
+    receiverAgentId: foreignEnd === "receiver" ? null : receiverAgentId,
+  };
+}
+
+/** The agent at a row's foreign end, or `null` without one. */
+export function commGraphEventForeignAgent(
+  event: CommGraphEvent,
+  foreignEnd: CommGraphEnd | null,
+): { readonly agentId: string; readonly peerEpicId: string } | null {
+  const { peerEpicId } = event;
+  if (peerEpicId === null || foreignEnd === null) return null;
+  const agentId = commGraphAgentAt(event, foreignEnd);
+  return agentId === null ? null : { agentId, peerEpicId };
+}
+
+function peerTaskStub(
+  event: CommGraphEvent,
+  foreignEnd: CommGraphEnd | null,
+): CommGraphPeerTaskStub | null {
+  const foreign = commGraphEventForeignAgent(event, foreignEnd);
+  if (foreign === null) return null;
+  const { agentId, peerEpicId } = foreign;
+  return { nodeId: `peer:${tupleKey(peerEpicId, agentId)}`, peerEpicId };
+}
+
+/**
  * The graph nodes a row runs between: its own agents', or for a cross-task row
- * its local agent's and the other one's stand-in. `agentIds` holds this task's
- * agents.
+ * its local agent's and the other one's stand-in.
  */
 export function commGraphEventNodes(
   event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphEventEnds {
   const { receiverAgentId, senderAgentId } = event;
   const nodes = {
@@ -213,69 +270,33 @@ export function commGraphEventNodes(
     receiverAgentId:
       receiverAgentId === null ? null : commGraphAgentNodeId(receiverAgentId),
   };
-  const foreign = foreignEnd(event, agentIds);
-  return foreign === null
-    ? nodes
-    : { ...nodes, [foreign.side]: foreign.stub.nodeId };
-}
-
-/** The end of a row that lives in another task, or `null` without one. */
-export function commGraphEventForeignAgent(
-  event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
-): { readonly agentId: string; readonly peerEpicId: string } | null {
-  const foreign = foreignEnd(event, agentIds);
-  if (foreign === null) return null;
-  return { agentId: foreign.agentId, peerEpicId: foreign.stub.peerEpicId };
+  const foreignEnd = foreignEndOf(event);
+  const stub = peerTaskStub(event, foreignEnd);
+  if (stub === null) return nodes;
+  return foreignEnd === "sender"
+    ? { ...nodes, senderAgentId: stub.nodeId }
+    : { ...nodes, receiverAgentId: stub.nodeId };
 }
 
 /**
  * Thread key: `responseId` scoped to its HOST.
  *
  * Response ids are host-local, so two hosts can hand out the same one for
- * unrelated threads. Scoping the key here is also what makes the row-id
- * ordering below sound: ids are monotonic PER HOST and meaningless across
- * hosts, so they may only ever be compared inside one of these buckets.
+ * unrelated threads.
  */
 function threadKey(hostId: string, responseId: string): string {
   return `${hostId} ${responseId}`;
 }
 
 /**
- * Thread key to the latest reply seen on it.
- *
- * Host-local rows use their monotonic row id as causal order. Cloud rows use
- * their canonical `(ingestVersion, eventId)` cursor instead: a restored host
- * can reuse an origin row id, while cloud ingestion remains append-only. The
- * wall clock is never causal order: a request, its reply and a re-opening
- * request routinely land in the same millisecond, and clocks can step backward.
- *
- * The merged array's DISPLAY sort is a separate concern and stays
- * `(timestamp, hostId, id)`: it orders unrelated events across hosts, where ids
- * genuinely are not comparable.
+ * Thread key to the latest reply on it, in the order the rows are shown: a
+ * waiting mark is part of what a person sees at a position, so a reply that
+ * reached the cloud before its request still answers it.
  *
  * A `responseId` is reused across a directed pair, so a thread can be answered,
  * reopened, and answered again; tracking the LATEST reply rather than mere
  * existence is what keeps a re-opened thread showing as open.
  */
-function compareThreadCausalOrder(
-  left: CommGraphEvent,
-  right: CommGraphEvent,
-): number {
-  if (
-    left.ingestVersion !== undefined &&
-    left.eventId !== undefined &&
-    right.ingestVersion !== undefined &&
-    right.eventId !== undefined
-  ) {
-    if (left.ingestVersion !== right.ingestVersion) {
-      return left.ingestVersion - right.ingestVersion;
-    }
-    return left.eventId.localeCompare(right.eventId);
-  }
-  return left.id - right.id;
-}
-
 function latestReplyByThread(
   events: ReadonlyArray<CommGraphEvent>,
 ): ReadonlyMap<string, CommGraphEvent> {
@@ -284,7 +305,7 @@ function latestReplyByThread(
     if (event.inReplyTo === null) continue;
     const key = threadKey(event.hostId, event.inReplyTo);
     const current = latest.get(key);
-    if (current === undefined || compareThreadCausalOrder(current, event) < 0) {
+    if (current === undefined || compareCommGraphSortKeys(current, event) < 0) {
       latest.set(key, event);
     }
   }
@@ -300,7 +321,7 @@ function isOpenRequest(
   if (event.responseId === null) return false;
   const reply = latestReply.get(threadKey(event.hostId, event.responseId));
   if (reply === undefined) return true;
-  return compareThreadCausalOrder(reply, event) < 0;
+  return compareCommGraphSortKeys(reply, event) < 0;
 }
 
 /**
@@ -330,8 +351,11 @@ interface MutablePairEntry {
 export function aggregateCommGraphEdges(
   events: ReadonlyArray<CommGraphEvent>,
   agentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
-  return aggregateEdges(events, agentIds, (event) => event);
+  return aggregateEdges(events, agentIds, (event) =>
+    commGraphLocalEnds(event, foreignEndOf),
+  );
 }
 
 /**
@@ -342,20 +366,84 @@ export function aggregateCommGraphNodeEdges(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
   nodeIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
+  return aggregateEdges(
+    events,
+    nodeIds,
+    nodeEndsOf(epicAgentIds, foreignEndOf),
+  );
+}
+
+/** Reads the graph nodes a row runs between, `null` for an unknown agent. */
+function nodeEndsOf(
+  epicAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
+): (event: CommGraphEvent) => CommGraphEventEnds {
   // Made once per agent, not per row: a play step folds every row again.
   const nodeIdByAgentId = new Map<string | null, string>();
   for (const agentId of epicAgentIds) {
     nodeIdByAgentId.set(agentId, commGraphAgentNodeId(agentId));
   }
-  return aggregateEdges(events, nodeIds, (event) =>
+  return (event) =>
     event.peerEpicId === null
       ? {
           senderAgentId: nodeIdByAgentId.get(event.senderAgentId) ?? null,
           receiverAgentId: nodeIdByAgentId.get(event.receiverAgentId) ?? null,
         }
-      : commGraphEventNodes(event, epicAgentIds),
-  );
+      : commGraphEventNodes(event, foreignEndOf);
+}
+
+/**
+ * The pair of this task's agents that `pairId` names, with every row of
+ * `events` between them, or `null` when there is none.
+ */
+export function commGraphPairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  epicAgentIds: ReadonlySet<string>,
+  pairId: string,
+  foreignEndOf: CommGraphForeignEndOf,
+): CommGraphPairRows | null {
+  const known = (id: string | null) =>
+    id !== null && epicAgentIds.has(id) ? id : null;
+  return pairRows(events, pairId, (event) => {
+    const ends = commGraphLocalEnds(event, foreignEndOf);
+    return {
+      senderAgentId: known(ends.senderAgentId),
+      receiverAgentId: known(ends.receiverAgentId),
+    };
+  });
+}
+
+/** `commGraphPairRows` for a pair of the graph's nodes, stand-ins included. */
+export function commGraphNodePairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  epicAgentIds: ReadonlySet<string>,
+  pairId: string,
+  foreignEndOf: CommGraphForeignEndOf,
+): CommGraphPairRows | null {
+  return pairRows(events, pairId, nodeEndsOf(epicAgentIds, foreignEndOf));
+}
+
+function pairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  pairId: string,
+  endsOf: (event: CommGraphEvent) => CommGraphEventEnds,
+): CommGraphPairRows | null {
+  let ends: Pick<CommGraphPairRows, "agentAId" | "agentBId"> | null = null;
+  const rows: CommGraphEvent[] = [];
+  for (const event of events) {
+    const { receiverAgentId: receiver, senderAgentId: sender } = endsOf(event);
+    if (sender === null || receiver === null) continue;
+    if (commGraphPairId(sender, receiver) !== pairId) continue;
+    ends ??=
+      sender < receiver
+        ? { agentAId: sender, agentBId: receiver }
+        : { agentAId: receiver, agentBId: sender };
+    rows.push(event);
+  }
+  if (ends === null) return null;
+  return { id: pairId, ...ends, events: rows };
 }
 
 /**
@@ -404,19 +492,25 @@ function aggregateEdges(
 }
 
 /**
- * The stand-in of every foreign endpoint in `events`, in the order of their
- * ids: which message came first changes as rows come and go, and must not
- * reorder the same stand-ins.
+ * The stand-in of every foreign endpoint in `events` that one of this task's
+ * agents talks to: without that agent it would stand there with no line. In the
+ * order of their ids: which message came first changes as rows come and go, and
+ * must not reorder the same stand-ins.
  */
 export function commGraphPeerTaskStubs(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphPeerTaskStub> {
   const byNodeId = new Map<string, CommGraphPeerTaskStub>();
   for (const event of events) {
-    const foreign = foreignEnd(event, epicAgentIds);
-    if (foreign === null) continue;
-    byNodeId.set(foreign.stub.nodeId, foreign.stub);
+    const foreignEnd = foreignEndOf(event);
+    const stub = peerTaskStub(event, foreignEnd);
+    if (stub === null) continue;
+    const localAgentId =
+      foreignEnd === "sender" ? event.receiverAgentId : event.senderAgentId;
+    if (localAgentId === null || !epicAgentIds.has(localAgentId)) continue;
+    byNodeId.set(stub.nodeId, stub);
   }
   return Array.from(byNodeId.values()).sort((left, right) =>
     left.nodeId < right.nodeId ? -1 : 1,

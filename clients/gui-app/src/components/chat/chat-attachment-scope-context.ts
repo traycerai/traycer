@@ -66,6 +66,10 @@ export interface ChatAttachmentReadClient {
  * byte source they already used.
  */
 export interface ChatAttachmentScopeValue {
+  readonly transcriptJump?: {
+    readonly tileInstanceId: string;
+    readonly publicId: string | null;
+  };
   readonly epicId: string;
   readonly chatId: string;
   /**

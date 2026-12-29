@@ -18,7 +18,7 @@ const RETIRED_TAB_KINDS: ReadonlySet<string> = new Set(["bot", "tracy"]);
 
 /**
  * `layout` moved off an active item that held nothing but retired refs: onto
- * the item of the most recent task in its activation history, else Home
+ * the item of the most recent task in its activation history, else no selection
  * (`null`). `raw` is the payload `layout` was parsed from, the only place the
  * dropped refs can still be seen. Any other layout is returned unchanged.
  */

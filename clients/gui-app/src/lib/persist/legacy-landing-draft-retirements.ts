@@ -1,9 +1,11 @@
+import { sentLandingSchema } from "@traycer-clients/shared/landing-send-operations";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "./keys";
 
 export const landingDraftRetirementPrefix = `${persistKey(STORE_KEYS.landingDraftRetirement)}:`;
 
 const retirementSchema = z.object({
+  sentLanding: sentLandingSchema.optional(),
   hostId: z.string().nullable(),
   pendingDelete: z.boolean(),
   ownerResolved: z.boolean(),

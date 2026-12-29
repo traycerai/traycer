@@ -116,21 +116,18 @@ afterEach(() => {
 });
 
 describe("the Getting started task card", () => {
-  it.each(["settings", "home"] as const)(
-    "starts a new task the way every New task control does, on %s",
-    (surface) => {
-      render(<GettingStartedCards entries={[TASK_ENTRY]} surface={surface} />);
+  it("starts a new task the way every New task control does", () => {
+    render(<GettingStartedCards entries={[TASK_ENTRY]} />);
 
-      fireEvent.click(screen.getByTestId("getting-started-card-task"));
+    fireEvent.click(screen.getByTestId("getting-started-card-task"));
 
-      expect(spies.startNewTask).toHaveBeenCalledTimes(1);
-      expect(spies.startNewTask).toHaveBeenCalledWith({
-        replace: false,
-      });
-      // It does not route to a plain draft of its own.
-      expect(spies.navigate).not.toHaveBeenCalled();
-    },
-  );
+    expect(spies.startNewTask).toHaveBeenCalledTimes(1);
+    expect(spies.startNewTask).toHaveBeenCalledWith({
+      replace: false,
+    });
+    // It does not route to a plain draft of its own.
+    expect(spies.navigate).not.toHaveBeenCalled();
+  });
 });
 
 describe("the Getting started move card while a move is running", () => {
@@ -179,7 +176,7 @@ describe("the Getting started move card while a move is running", () => {
       },
     });
 
-    render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
+    render(<GettingStartedCards entries={[MOVE_ENTRY]} />);
     fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useMoveProgressDialogStore.getState().target).toEqual(
@@ -221,7 +218,7 @@ describe("the Getting started move card while a move is running", () => {
       },
     });
 
-    render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="home" />);
+    render(<GettingStartedCards entries={[MOVE_ENTRY]} />);
     fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useMoveProgressDialogStore.getState().target).toEqual({
@@ -246,7 +243,7 @@ describe("the Getting started move card while a move is running", () => {
     };
     spies.thisComputersMove = "moving";
 
-    render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
+    render(<GettingStartedCards entries={[MOVE_ENTRY]} />);
     fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(spies.openHostPage).toHaveBeenCalledTimes(1);
@@ -289,7 +286,7 @@ describe("the Getting started move card while a move is running", () => {
       },
     });
 
-    render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
+    render(<GettingStartedCards entries={[MOVE_ENTRY]} />);
     fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useOnePlanMoveStore.getState().request).toMatchObject({

@@ -486,7 +486,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     renderWithProviders(<EnvironmentsPage />);
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 1 host · 1 can update",
+      "Individual · 1 host · 1 can update",
     );
     expect(screen.getByText("MacBook Pro")).toBeTruthy();
     expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
@@ -519,7 +519,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<EnvironmentsPage />);
     expect(
       screen.getByTestId("environments-preview-host-00000000-0101").textContent,
-    ).toContain("Studio0101This Mac");
+    ).toContain("Studio0101This computer");
     expect(
       screen.getByTestId("environments-preview-host-00000000-0202").textContent,
     ).toContain("Studio0202");
@@ -535,6 +535,37 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal,
     ).toEqual({ hostId: ids[0], name: "Studio" });
+  });
+
+  it("uses the host platform in the return link, Personal preview and search", () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    const local = hostScopeOptionFixture({
+      hostId: "host-mac",
+      name: "Studio",
+      platform: "win32-x64",
+      isLocalMachine: true,
+    });
+    harnessState.hostScope = hostScopeFixture({ hosts: [local] });
+    renderWithProviders(<SidebarAndPage />);
+    expect(screen.getByTestId("environment-return-this-mac").textContent).toBe(
+      "Personal · This computer",
+    );
+    expect(
+      screen.getByTestId("environments-page-subtitle").textContent,
+    ).toContain("This computer (Studio) is in Personal");
+    fireEvent.click(screen.getByTestId("environments-row-personal"));
+    expect(
+      screen.getByTestId("environments-preview-host-host-mac").textContent,
+    ).toContain("This computer");
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "This computer" },
+    });
+    expect(
+      screen.getByTestId("environments-row-personal").textContent,
+    ).toContain("This computer");
+    expect(
+      screen.getByTestId("environments-search-host-host-mac").textContent,
+    ).toContain("This computer");
   });
 
   it("keeps a listed computer whose status read failed under Personal", async () => {
@@ -666,7 +697,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const view = renderWithProviders(<SidebarAndPage />);
     const trigger = screen.getByTestId("environment-picker-trigger");
     expect(trigger.textContent).toContain("Personal");
-    expect(trigger.textContent).toContain("Cloud");
+    expect(trigger.textContent).toContain("Individual");
     expect(trigger.textContent).not.toContain("2 hosts");
     expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
 
@@ -1031,12 +1062,33 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("option", { name: "Acme Eng" });
     expect(current.getAttribute("data-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("option", { name: "Personal" }));
+    fireEvent.click(
+      screen.getByRole("option", { name: /^Personal\s*Individual$/ }),
+    );
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
     expect(onSelect.mock.calls).toEqual([["providers"]]);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("finds Personal by the kind line it shows", async () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect: vi.fn() }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const input = await screen.findByPlaceholderText("Find an environment");
+    fireEvent.change(input, { target: { value: "individual" } });
+    expect(
+      await screen.findByRole("option", { name: /^Personal\s*Individual$/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Acme Eng" })).toBeNull();
   });
 
   it("finds a specific same-named Local computer and keeps the current Providers page", async () => {
@@ -1372,7 +1424,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       false,
     );
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
 
@@ -1383,7 +1435,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     page.rerender(<SidebarAndPage />);
     expect(detail.queryByText("Loading hosts…")).toBeNull();
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     const preview = detail.getByTestId("environments-hosts-preview");
     expect(
@@ -1404,7 +1456,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
     expect(subtitle.textContent).toContain("is in Personal");
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 8 hosts",
+      "Individual · 8 hosts",
     );
     expect(screen.getByTestId("environments-all-hosts").textContent).toBe(
       "Open Personal's 8 hosts",

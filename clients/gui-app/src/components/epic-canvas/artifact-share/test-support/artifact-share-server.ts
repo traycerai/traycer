@@ -14,7 +14,7 @@ type ShareRequestKind = "read" | "update";
 
 type ShareEdit = Pick<
   UpdateArtifactShareRequest,
-  "publicLink" | "addInvites" | "removeInvites"
+  "publicLink" | "commentingEnabled" | "addInvites" | "removeInvites"
 >;
 
 type NothingToShare = Extract<
@@ -88,6 +88,7 @@ export function createArtifactShareServer(
     share = {
       ...share,
       publicUrl: linkAfter(edit.publicLink),
+      commentingEnabled: edit.commentingEnabled ?? share.commentingEnabled,
       invites: [...invites.values()],
     };
   }
@@ -145,6 +146,7 @@ export function createArtifactShareServer(
     changeElsewhere: (edit) =>
       apply({
         publicLink: null,
+        commentingEnabled: null,
         addInvites: [],
         removeInvites: [],
         ...edit,

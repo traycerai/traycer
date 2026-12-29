@@ -62,6 +62,7 @@ import {
   matchesDeleteConfirmation,
   type ConfirmedStructuralWrite,
   type DependentAdoptionProof,
+  type DeleteAdoptionWitness,
   type EpicWriteAdoptionBaseline,
   type EpicWriteAdoptionRawState,
   type StructuralWriteIntent,
@@ -124,6 +125,13 @@ export interface EpicRecordsReplica {
     command: CommandRecord<EpicWriteCommandIntent>,
     baseline: EpicWriteAdoptionBaseline,
   ): boolean;
+  captureDeleteSendWitness(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null;
+  validateDeleteConfirmation(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+    baseline: DeleteAdoptionWitness,
+  ): boolean;
   stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
   applyEarlyMeta(meta: EarlyMetaEpic): void;
@@ -173,6 +181,12 @@ export interface EpicRecordsReplica {
   applyUnlistedChatRows(change: UnlistedChatRows): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
+  /**
+   * Which {@link EpicControlProjection.statusCycle} the list answer whose rows
+   * were just applied was asked under. One the table held a row back from is
+   * noted as `null`.
+   */
+  noteChatRecordListCycle(statusCycle: number): void;
   /**
    * Withdraw the record list's authority for a NEW viewer.
    *
@@ -266,6 +280,8 @@ export function createEpicRecordsReplica(
    * replaces them whole. Never proof of what the host holds now.
    */
   let shownSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
+  /** Whether the table took every row of the last list answer. */
+  let lastListWasTakenWhole = true;
 
   let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
@@ -634,14 +650,18 @@ export function createEpicRecordsReplica(
     // A gesture may depend on an earlier optimistic move or delete. The
     // displayed metadata can veto that capture; its values cannot prove it.
     const displayed = sink.read();
-    const displayedBaseline = captureAdoptionBaseline(
-      {
-        taskId: raw.taskId,
-        title: displayed.epic.title,
-        artifacts: displayed.artifacts,
-      },
-      intent,
-    );
+    let projected = {
+      taskId: raw.taskId,
+      title: displayed.epic.title,
+      artifacts: displayed.artifacts,
+    };
+    // For adoption, a queued delete can change a later command's scope even
+    // while its rows are still visible.
+    for (const entry of overlay.overlay().values()) {
+      if (entry.kind === "delete" && !entry.landed)
+        projected = applyStructuralAdoptionOverlay(projected, entry);
+    }
+    const displayedBaseline = captureAdoptionBaseline(projected, intent);
     return displayedBaseline !== null &&
       matchesAdoptionBaseline(baseline, displayedBaseline)
       ? baseline
@@ -660,6 +680,55 @@ export function createEpicRecordsReplica(
     const raw = readAdoptionRawState();
     if (raw === null) return false;
     const current = captureAdoptionBaseline(raw, intent);
+    return current !== null && matchesAdoptionBaseline(baseline, current);
+  }
+
+  function deleteWitnessAfterAcknowledgedMoves(
+    raw: EpicWriteAdoptionRawState,
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null {
+    const current = captureAdoptionBaseline(
+      {
+        ...raw,
+        artifacts: applyPendingOverlayToArtifacts(
+          raw.artifacts,
+          overlay.acknowledgedReparents(),
+        ),
+      },
+      intent,
+    );
+    return current?.kind === "delete-artifact" ? current : null;
+  }
+
+  function captureDeleteSendWitness(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+  ): DeleteAdoptionWitness | null {
+    const raw = readAdoptionRawState();
+    return raw === null
+      ? null
+      : deleteWitnessAfterAcknowledgedMoves(raw, intent);
+  }
+
+  function validateDeleteConfirmation(
+    intent: Extract<EpicWriteCommandIntent, { kind: "delete-artifact" }>,
+    baseline: DeleteAdoptionWitness,
+  ): boolean {
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const fromRecords = captureAdoptionBaseline(raw, intent);
+    if (fromRecords?.kind !== "delete-artifact") return false;
+    const disclosed = new Set(
+      baseline.descendants.map(({ artifact }) => artifact.id),
+    );
+    // An acknowledged move can explain an extra child in the confirmed view.
+    // Only Records can prove that a child has left the cascade.
+    if (
+      fromRecords.descendants.some(
+        ({ artifact }) => !disclosed.has(artifact.id),
+      )
+    )
+      return false;
+    const current = deleteWitnessAfterAcknowledgedMoves(raw, intent);
     return current !== null && matchesAdoptionBaseline(baseline, current);
   }
 
@@ -703,16 +772,16 @@ export function createEpicRecordsReplica(
         ? [entry]
         : [];
     });
-    return captureDependentAdoptionProof(
-      raw,
-      {
-        taskId: raw.taskId,
-        title: displayed.epic.title,
-        artifacts: displayed.artifacts,
-      },
-      intent,
-      earlier,
-    );
+    let projected = {
+      taskId: raw.taskId,
+      title: displayed.epic.title,
+      artifacts: displayed.artifacts,
+    };
+    for (const entry of earlier) {
+      if (entry.kind === "delete")
+        projected = applyStructuralAdoptionOverlay(projected, entry);
+    }
+    return captureDependentAdoptionProof(raw, projected, intent, earlier);
   }
 
   function creditConfirmedPredecessors(
@@ -838,7 +907,11 @@ export function createEpicRecordsReplica(
             parentId: intent.parentId,
             baseline: proof.witness.parentId,
           }
-        : { ...stamp, kind: "delete", baseline: true },
+        : {
+            ...stamp,
+            kind: "delete",
+            baseline: true,
+          },
     );
     return true;
   }
@@ -1084,6 +1157,8 @@ export function createEpicRecordsReplica(
     captureWriteAdoptionBaseline,
     captureDependentWriteAdoption,
     validateWriteAdoption,
+    captureDeleteSendWitness,
+    validateDeleteConfirmation,
     validateEarlierWriteOverlays,
     stampDependentWriteAdoption,
 
@@ -1156,11 +1231,14 @@ export function createEpicRecordsReplica(
 
     applyChatRecords(records, issuedAtSeq): void {
       if (isDisposed()) return;
+      const incompleteBefore = chatTable.snapshotIncompleteSeq();
       publishRecordApply(
         chatTable,
         () => chatTable.applyRecords(records, issuedAtSeq),
         chatRecordPatch,
       );
+      lastListWasTakenWhole =
+        chatTable.snapshotIncompleteSeq() === incompleteBefore;
     },
 
     applyChatRecordTouches(patches): void {
@@ -1215,6 +1293,13 @@ export function createEpicRecordsReplica(
     markChatRecordListAuthoritative(): void {
       if (isDisposed() || sink.read().chatRecordListAuthoritative) return;
       publish({ chatRecordListAuthoritative: true });
+    },
+
+    noteChatRecordListCycle(statusCycle): void {
+      if (isDisposed()) return;
+      const cycle = lastListWasTakenWhole ? statusCycle : null;
+      if (sink.read().chatRecordListCycle === cycle) return;
+      publish({ chatRecordListCycle: cycle });
     },
 
     beginPendingChatCreation(pending): void {

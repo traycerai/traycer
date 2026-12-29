@@ -148,6 +148,8 @@ describe("connector mention choices", () => {
     const labelled = { ...connected, label: "acme/one", state: "ready" };
     const listing = {
       mentions: [],
+      canEdit: false,
+      failed: ["jira", "future"],
       chatMentions: [chat, { provider: "matrix", rooms: 2 }],
       gitlabConnected: [
         connected,
@@ -159,9 +161,17 @@ describe("connector mention choices", () => {
 
     expect(connectorMentionsResponseSchema.parse(listing)).toStrictEqual({
       mentions: [],
+      canEdit: false,
+      failed: ["jira"],
       chatMentions: [chat],
       gitlabConnected: [connected, labelled],
     });
+    expect(
+      connectorMentionsResponseSchema.safeParse({
+        ...listing,
+        failed: ["discord"],
+      }).success,
+    ).toBe(false);
     expect(
       connectorMentionsResponseSchema.safeParse({
         mentions: [],
@@ -183,6 +193,13 @@ describe("connector mention choices", () => {
     expect(
       connectorMentionsResponseSchema.parse({ mentions: [] }),
     ).toStrictEqual({ mentions: [] });
+  });
+
+  it("keeps that a bot was removed when no account lists a choice", () => {
+    const listing = { mentions: [], removed: true };
+    expect(connectorMentionsResponseSchema.parse(listing)).toStrictEqual(
+      listing,
+    );
   });
 
   it.each(["discord", "teams"])(

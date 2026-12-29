@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 /**
  * A teammate's bots and threads in the task panel: listed after the person's
  * own, marked as theirs in the side list's words, read-only, and opened the
@@ -585,6 +586,25 @@ describe("a teammate's bot in the Bots list", () => {
       expect(screen.getByText("Bots").parentElement?.textContent).toContain(
         "2",
       );
+    });
+
+    it("shows Moving in place of Team computer on both rows", () => {
+      opened.ownerAnswers = true;
+      renderTab("bots", [
+        TEAM_BOT,
+        cloudRowForOwner("team-thread", "env_team", {
+          chatKind: "thread",
+          threadOf: "team-bot",
+        }),
+      ]);
+      act(() => useTaskPanelStore.getState().setThreadFilter(TAB, "all"));
+      for (const kind of ["bot", "thread"]) {
+        const row = screen.getByTestId(`task-panel-teammate-${kind}-row`);
+        expect(row.textContent).toContain("Team computer");
+        moveRow(EPIC_ID, `team-${kind}`);
+        expect.soft(row.textContent).toContain("Moving");
+        expect.soft(row.textContent).not.toContain("Team computer");
+      }
     });
 
     it("locks it, and names no other person, while that computer is out of reach", () => {
@@ -1308,7 +1328,7 @@ describe("external thread titles and links", () => {
     expect(opened.openLinks).toEqual([
       {
         url: "https://slack.com/archives/C123/p456",
-        kind: "app",
+        kind: "service",
         event: null,
       },
     ]);

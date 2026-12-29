@@ -13,3 +13,14 @@ export function connectorBotKeyOf(
     ? null
     : { taskId, botOwnerKey: chat.userId, botChatId: chat.id };
 }
+
+export function sameConnectorBot(
+  left: ConnectorBotKey,
+  right: ConnectorBotKey,
+): boolean {
+  return (
+    left.taskId === right.taskId &&
+    left.botOwnerKey === right.botOwnerKey &&
+    left.botChatId === right.botChatId
+  );
+}

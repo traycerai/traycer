@@ -6,6 +6,12 @@ import type {
   ArtifactManifest,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
+import {
+  useHtmlArtifactVersion,
+  type HtmlArtifactVersionState,
+  type LiveHtmlBundle,
+} from "@/hooks/epic/use-epic-html-artifact-version";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 
@@ -115,4 +121,37 @@ export function useCaptureReadSpan(
       return result;
     };
   }, [scope.client, scope.epicId, stampedManifest, onCaptureMissing]);
+}
+
+/**
+ * The history around the version a card asks for (`pinned`, `null` for
+ * Latest), and the version it then shows: `selected` is `null` where that is
+ * the artifact's current one. The page and its controls both read this answer.
+ */
+export function useCardVersion(props: {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly html: boolean;
+  readonly live: LiveHtmlBundle | null;
+  readonly pinned: HtmlArtifactVersionSelection | null;
+  /** Reads the capture and, where it is Latest, the page as it is served now. */
+  readonly readSpan: ArtifactReadSpan;
+  readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
+}): {
+  readonly version: HtmlArtifactVersionState;
+  readonly selected: HtmlArtifactVersionSelection | null;
+} {
+  const phone = useIsMobileViewport();
+  // A phone's card has no picker, so it asks for no history.
+  const version = useHtmlArtifactVersion({
+    ...props,
+    readers: { captured: props.readSpan, live: props.readSpan },
+    html: props.html && !phone,
+  });
+  // The history can name a listed save with a capture's files. The card keeps
+  // the capture itself, which is what Open in panel hands to the tile.
+  return {
+    version,
+    selected: version.selectedVersion === null ? null : props.pinned,
+  };
 }

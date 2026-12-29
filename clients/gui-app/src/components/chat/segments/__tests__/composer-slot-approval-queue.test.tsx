@@ -492,6 +492,21 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
     });
     expect(within(row).queryByTestId("approval-input-toggle")).toBeNull();
   });
+
+  it("heads a bot post with its question, shows what it sends below, and keeps Full input", () => {
+    const row = renderOne({
+      toolName: "mcp__traycer_a2a__traycer_post",
+      input: { service: "slack", place: "C1", text: "Deployed." },
+      description: "Post in #run-4?\n\nDeployed.",
+    });
+
+    expect(within(row).getByText("Post in #run-4?")).toBeTruthy();
+    expect(within(row).queryByText(/traycer_post/)).toBeNull();
+    expect(within(row).getByText("Deployed.")).toBeTruthy();
+    expect(
+      within(row).getByRole("button", { name: "Full input" }),
+    ).toBeTruthy();
+  });
 });
 
 describe("<ComposerSlotApprovalQueue /> tier line", () => {

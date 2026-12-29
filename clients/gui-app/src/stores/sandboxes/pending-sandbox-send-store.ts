@@ -108,6 +108,8 @@ export type PendingSandboxSendRequest =
       readonly parentId: string | null;
       readonly title: string;
       readonly forkSource: CreateChatForkSourceV11;
+      /** Read the current draft only after a whole-chat clone succeeds. */
+      readonly carriesComposerDraft?: boolean;
       readonly tabId: string;
     };
 

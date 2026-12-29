@@ -21,6 +21,7 @@ import {
 } from "./cloud-schemas";
 import {
   draftsDeleteCheckedRequestSchema,
+  draftsDeleteCheckedRequestSchemaV11,
   draftsDeleteCheckedResponseSchema,
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
@@ -50,8 +51,10 @@ import {
   draftsSubscribeServerFrameSchemaV10,
   draftsSubscribeServerFrameSchemaV11,
   draftsUpsertRequestSchema,
+  draftsUpsertRequestSchemaV21,
   draftsUpsertResponseSchema,
   draftsUpsertResponseSchemaV10,
+  draftsUpsertResponseSchemaV21,
 } from "./schemas";
 
 /**
@@ -116,7 +119,7 @@ export const draftsMutateWholeV10 = defineRpcContract({
   responseSchema: wholeDraftMutationResultSchema,
 });
 
-// The LIVE line: the echo carries the live document.
+// The 2.0 echo carries the live document.
 export const draftsUpsertV20 = defineRpcContract({
   method: "drafts.upsert",
   schemaVersion: { major: 2, minor: 0 } as const,
@@ -159,11 +162,77 @@ export const draftsUpsertDowngradeV20ToV10 = defineDowngradePath<
   },
 });
 
+export const draftsUpsertV21 = defineRpcContract({
+  method: "drafts.upsert",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: draftsUpsertRequestSchemaV21,
+  responseSchema: draftsUpsertResponseSchemaV21,
+});
+
+export const draftsUpsertUpgradeV20ToV21 = defineUpgradePath<
+  typeof draftsUpsertV20,
+  typeof draftsUpsertV21
+>({
+  from: draftsUpsertV20.schemaVersion,
+  to: draftsUpsertV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const draftsUpsertDowngradeV21ToV10 = defineDowngradePath<
+  typeof draftsUpsertV21,
+  typeof draftsUpsertV10
+>({
+  from: draftsUpsertV21.schemaVersion,
+  to: draftsUpsertV10.schemaVersion,
+  // Never silently turn a checked write into an unconditional one.
+  downgradeRequest: (request) =>
+    request.storeId === undefined && request.expectedRevision === undefined
+      ? { ok: true, value: request }
+      : {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message: "Checking a draft revision requires a newer host.",
+          },
+        },
+  downgradeResponse: (response) => {
+    // The old non-strict echo would strip "outcome" from a conflict.
+    if ("outcome" in response) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "A draft refusal requires a newer client.",
+        },
+      };
+    }
+    return draftsUpsertDowngradeV20ToV10.downgradeResponse(response);
+  },
+});
+
 export const draftsDeleteCheckedV10 = defineRpcContract({
   method: "drafts.deleteChecked",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: draftsDeleteCheckedRequestSchema,
   responseSchema: draftsDeleteCheckedResponseSchema,
+});
+
+export const draftsDeleteCheckedV11 = defineRpcContract({
+  method: "drafts.deleteChecked",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: draftsDeleteCheckedRequestSchemaV11,
+  responseSchema: draftsDeleteCheckedResponseSchema,
+});
+
+export const draftsDeleteCheckedUpgradeV10ToV11 = defineUpgradePath<
+  typeof draftsDeleteCheckedV10,
+  typeof draftsDeleteCheckedV11
+>({
+  from: draftsDeleteCheckedV10.schemaVersion,
+  to: draftsDeleteCheckedV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const draftsDeleteV10 = defineRpcContract({

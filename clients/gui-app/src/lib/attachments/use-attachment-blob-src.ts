@@ -1,3 +1,4 @@
+import { withSentPictures } from "./sent-chat-pictures";
 import {
   use,
   useCallback,
@@ -475,7 +476,8 @@ export function useChatAttachmentBlobSrc(
   mediaType: string,
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
-  const fetcher = useChatImageFetcher(true);
+  const source = useChatImageFetcher(true);
+  const fetcher = useMemo(() => withSentPictures(source), [source]);
   const scope = useChatAttachmentScope();
   const blob = useImageBlobUrlState(hash, mediaType, fetcher);
   const message = hash === null ? null : chatImageWaitsFor(scope, blob.status);

@@ -18,9 +18,17 @@ import {
   CommandPaletteShell,
   type PaletteRootListProps,
 } from "@/components/command-palette/command-palette-shell";
-import { OpenerRootView } from "@/components/command-palette/palette-cmdk";
+import { OpenerRowsProvider } from "@/components/command-palette/opener-rows";
+import {
+  OpenerRootSearchView,
+  OpenerRootView,
+} from "@/components/command-palette/palette-cmdk";
+import { Command, CommandList } from "@/components/ui/command";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { openSource } from "@/lib/commands/sources/open.source";
+import {
+  OPENER_ROOT_GROUPS,
+  openSource,
+} from "@/lib/commands/sources/open.source";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 import type {
   WorktreeBindingSelectorRowV12,
@@ -407,16 +415,14 @@ const EMPTY_PROJECTION: ActiveEpicProjectionFixture = {
 const FAKE_PROJECTION: ActiveEpicProjectionFixture = {
   ...EMPTY_PROJECTION,
   chats: {
-    allIds: ["c1", "c2", "c3", "c:colon"],
+    allIds: ["c1", "c2", "c:colon"],
     byId: {
       // Lives on a different host than the active one ("default-host") -
       // should carry a host badge.
       c1: chat("c1", "Chat One", "chat-host", null),
-      // Lives on the active host - no badge.
+      // A worker: listed on neither page.
       c2: chat("c2", "Chat Two", "default-host", "c1"),
-      // Lives on a directory-listed host whose label is blank - the badge
-      // must fall back to the raw hostId, not render an empty chip.
-      c3: chat("c3", "Chat Three", "blank-label-host", "c1"),
+      // Lives on the active host - no badge.
       "c:colon": chat("c:colon", "Colon Chat", "default-host", null),
     },
   },
@@ -626,6 +632,7 @@ function cloudChat(args: {
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicProjection: () => activeEpicProjectionMock.current,
+  useActiveEpicArtifactsAwaitIndex: () => false,
   useActiveEpicHandle: () => null,
   // The host serving the active epic's projection - what the opener stamps
   // into tiles and reads the epic's own records from (PR #1243). The
@@ -763,6 +770,7 @@ vi.mock("@/lib/host", () => ({
       getLocalHostId: () => null,
       findById: (hostId: string) => directoryRowsMock.current[hostId] ?? null,
       hasConcludedDiscovery: () => true,
+      awaitsFirstListing: () => false,
       hasFailedDiscovery: () => false,
     },
   }),
@@ -884,7 +892,6 @@ vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
   }),
 }));
 import {
-  useAgentsOpenerItems,
   useBotsOpenerItems,
   useThreadsOpenerItems,
 } from "@/lib/commands/sources/open/agents-subpage";
@@ -1396,10 +1403,11 @@ describe("Bots opener sub-page", () => {
     expect(chatMeta(items, "open:chats:c:colon").activity).toBe("background");
   });
 
-  it("labels a teammate's bot by collaborator name, never a raw id", () => {
+  it("labels a teammate's bot by collaborator name, never a raw id or an email address", () => {
     collaboratorsMock.current = [
       { userId: "collab-named", displayName: "Casey Rivers" },
       { userId: "collab-unnamed", displayName: "collab-unnamed" },
+      { userId: "collab-address", displayName: "someone@example.com" },
     ];
     activeEpicProjectionMock.current = projectionOf(
       [
@@ -1424,6 +1432,11 @@ describe("Bots opener sub-page", () => {
           userId: "env_team",
           ownedByViewer: false,
         }),
+        localChat("address", {
+          createdAt: 6,
+          userId: "collab-address",
+          ownedByViewer: false,
+        }),
       ],
       EMPTY_PROJECTION.artifacts,
     );
@@ -1435,8 +1448,11 @@ describe("Bots opener sub-page", () => {
     expect(chatMeta(items, "open:chats:machine").ownerLabel).toBe(
       "Team computer",
     );
+    expect(chatMeta(items, "open:chats:address").ownerLabel).toBe("Teammate");
     for (const item of items) {
-      expect(item.keywords.join(" ")).not.toMatch(/collab-|env_team/);
+      expect(item.keywords.join(" ")).not.toMatch(
+        /collab-|env_team|someone@example\.com/,
+      );
     }
   });
 
@@ -1541,6 +1557,18 @@ describe("Bots opener sub-page", () => {
         label: "Loading bots…",
         statusNotice: "loading",
       });
+    });
+
+    it("says it is loading until the chat record list answers", () => {
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: false,
+        chatRecordListFailed: false,
+      };
+      expect(notice(renderItems(useBotsOpenerItems)).statusNotice).toBe(
+        "loading",
+      );
     });
 
     it("says it is loading while the enabled cloud list is pending", () => {
@@ -1923,7 +1951,7 @@ describe("Threads opener sub-page", () => {
     ]);
   });
 
-  it("badges a thread started on another host", () => {
+  it("badges a thread started on another host, and one on a blank-label host as the host", () => {
     activeEpicProjectionMock.current = projectionOf(
       [
         localChat("host-bot", {}),
@@ -1932,11 +1960,19 @@ describe("Threads opener sub-page", () => {
           threadOf: "host-bot",
           hostId: "chat-host",
         }),
+        localChat("unnamed-host-thread", {
+          chatKind: "thread",
+          threadOf: "host-bot",
+          hostId: "blank-label-host",
+        }),
       ],
       EMPTY_PROJECTION.artifacts,
     );
     const items = renderItems(useThreadsOpenerItems);
     expect(itemOf(items, "open:chats:far-thread").hostBadge).toBe("Other Mac");
+    expect(itemOf(items, "open:chats:unnamed-host-thread").hostBadge).toBe(
+      "the host",
+    );
   });
 
   describe("with no threads", () => {
@@ -1977,111 +2013,26 @@ describe("Threads opener sub-page", () => {
   });
 });
 
-describe("Workers opener sub-page", () => {
-  function workerFixture(): ActiveEpicProjectionFixture {
-    return projectionOf(
-      [
-        localChat("bot", { title: "Host bot", createdAt: 1 }),
-        localChat("thread", {
-          title: "Side thread",
-          chatKind: "thread",
-          threadOf: "bot",
-          createdAt: 2,
-        }),
-        localChat("w1", { title: "Worker one", parentId: "bot", createdAt: 3 }),
-        localChat("w2", { title: "Worker two", parentId: "w1", createdAt: 4 }),
-        localChat("w3", {
-          title: "Worker three",
-          parentId: "w2",
-          createdAt: 5,
-          archivedAt: 6,
-        }),
-        localChat("w4", {
-          title: "Worker four",
-          parentId: "thread",
-          createdAt: 7,
-        }),
-        localChat("w5", { title: "Worker five", parentId: "s1", createdAt: 8 }),
-        localChat("w6", { title: "Worker six", parentId: "w3", createdAt: 9 }),
-      ],
-      FAKE_PROJECTION.artifacts,
-    );
-  }
-
-  it("offers no creation row, and lists workers beneath hidden parents at the root", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    expect(idsOf(items)).toEqual(["open:chats:c2", "open:chats:c3"]);
-    expect(items.every((item) => /^open:chats:/.test(item.id))).toBe(true);
-    expect(itemOf(items, "open:chats:c2").agentTreeRow).toMatchObject({
-      depth: 0,
-      ancestorIds: [],
-      hasChildren: false,
-      activity: "idle",
-    });
-  });
-
-  it("promotes workers past hidden bots, threads, artifacts and other-section parents", () => {
-    activeEpicProjectionMock.current = workerFixture();
-    const items = renderItems(useAgentsOpenerItems);
-    // Active section first, then the archived one; a worker whose parent sits
-    // in the other section climbs to its nearest retained ancestor.
-    expect(idsOf(items)).toEqual([
-      "open:chats:w1",
-      "open:chats:w2",
-      "open:chats:w6",
-      "open:chats:w4",
-      "open:chats:w5",
-      "open:chats:w3",
-    ]);
-    const treeOf = (id: string) =>
-      itemOf(items, `open:chats:${id}`).agentTreeRow;
-    expect(treeOf("w1")).toMatchObject({
-      depth: 0,
-      ancestorIds: [],
-      hasChildren: true,
-    });
-    expect(treeOf("w2")).toMatchObject({
-      depth: 1,
-      ancestorIds: ["w1"],
-      hasChildren: true,
-    });
-    expect(treeOf("w6")).toMatchObject({
-      depth: 2,
-      ancestorIds: ["w1", "w2"],
-      hasChildren: false,
-    });
-    expect(treeOf("w4")).toMatchObject({ depth: 0, ancestorIds: [] });
-    expect(treeOf("w5")).toMatchObject({ depth: 0, ancestorIds: [] });
-    expect(treeOf("w3")).toMatchObject({
-      depth: 0,
-      ancestorIds: [],
-      hasChildren: false,
-    });
-    expect(chatMeta(items, "open:chats:w3").archived).toBe(true);
-    expect(chatMeta(items, "open:chats:w1").archived).toBe(false);
-  });
-
-  it("names a settled worker, and an untitled one Untitled worker", () => {
+describe("Bots and Threads opener rows by kind and source", () => {
+  it("lists a worker, an artifact's chat and a chat of no stated kind on neither page", () => {
     activeEpicProjectionMock.current = projectionOf(
       [
         localChat("host-bot", { title: "Host bot" }),
-        localChat("w-blank", { title: "", parentId: "host-bot" }),
-        localChat("w-named", { title: "Named", parentId: "host-bot" }),
+        localChat("host-thread", { chatKind: "thread", threadOf: "host-bot" }),
+        localChat("worker", { parentId: "host-bot" }),
+        localChat("artifact-chat", { parentId: "s1", parentKind: "artifact" }),
       ],
-      EMPTY_PROJECTION.artifacts,
-    );
-    const items = renderItems(useAgentsOpenerItems);
-    expect(itemOf(items, "open:chats:w-blank").label).toBe("Untitled worker");
-    expect(chatMeta(items, "open:chats:w-blank").kind).toBe("worker");
-    expect(itemOf(items, "open:chats:w-named").label).toBe("Named");
-  });
-
-  it("lists a teammate's unlabelled chat whose parent kind nothing states as a plain chat in Workers, and in no Bots or Threads list", () => {
-    activeEpicProjectionMock.current = projectionOf(
-      [localChat("host-bot", { title: "Host bot" })],
-      EMPTY_PROJECTION.artifacts,
+      FAKE_PROJECTION.artifacts,
     );
     cloudChatsMock.current = [
+      cloudChat({
+        chatId: "their-worker",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Their worker",
+        publishedAt: 1,
+        chatKind: "agent",
+      }),
       cloudChat({
         chatId: "legacy-under-unknown",
         ownerUserId: "collaborator-1",
@@ -2091,95 +2042,53 @@ describe("Workers opener sub-page", () => {
         parentChatId: "parent-not-held",
       }),
     ];
-    const rowId = "open:chats:cloud:collaborator-1:legacy-under-unknown";
-
-    const workers = renderItems(useAgentsOpenerItems);
-
-    expect(chatMeta(workers, rowId)).toMatchObject({ kind: "legacy-chat" });
-    expect(itemOf(workers, rowId).label).toBe("Their older chat");
-    expect(idsOf(renderItems(useBotsOpenerItems))).not.toContain(rowId);
-    expect(idsOf(renderItems(useThreadsOpenerItems))).not.toContain(rowId);
+    expect(idsOf(renderItems(useBotsOpenerItems))).toEqual([
+      "open:chats:new",
+      "open:chats:host-bot",
+    ]);
+    expect(idsOf(renderItems(useThreadsOpenerItems))).toEqual([
+      "open:chats:host-thread",
+    ]);
   });
 
-  it("keeps an artifact's chat in Workers as an untitled legacy chat, without renaming its tile", () => {
+  it("finds a bot by title in the opener's root search, and no row for a worker's title", () => {
     activeEpicProjectionMock.current = projectionOf(
       [
-        localChat("artifact-chat", {
-          title: "",
-          parentId: "s1",
-          parentKind: "artifact",
-        }),
+        localChat("host-bot", { title: "Maple" }),
+        localChat("worker", { title: "Quillfeather", parentId: "host-bot" }),
       ],
-      FAKE_PROJECTION.artifacts,
+      EMPTY_PROJECTION.artifacts,
     );
-    const items = renderItems(useAgentsOpenerItems);
-    const row = itemOf(items, "open:chats:artifact-chat");
-    expect(row.label).toBe("Untitled chat");
-    expect(row.openerChatRow?.kind).toBe("legacy-chat");
-    expect(row.keywords).toContain("chat");
-    runById(items, "open:chats:artifact-chat");
-    expect(lastTileOpen().ref.name).not.toBe("Untitled chat");
-    expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
-  });
+    const items = openSource
+      .getItems(CTX)
+      .filter((item) => OPENER_ROOT_GROUPS[0].itemIds.includes(item.id));
+    const searchRoot = (query: string) =>
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          Command,
+          { shouldFilter: false },
+          createElement(
+            CommandList,
+            null,
+            createElement(
+              OpenerRowsProvider,
+              { value: { rankQuery: query, rowsChanged: () => undefined } },
+              createElement(OpenerRootSearchView, {
+                items,
+                ctx: CTX,
+                onSelect: () => undefined,
+              }),
+            ),
+          ),
+        ),
+      );
+    const { rerender } = render(searchRoot("Maple"));
+    expect(screen.getByRole("option", { name: "Bots → Maple" })).not.toBeNull();
 
-  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
-    cloudChatsMock.current = [
-      cloudChat({
-        chatId: "unlabelled",
-        ownerUserId: "collaborator-1",
-        ownerHostId: "default-host",
-        parentChatId: "s1",
-        title: null,
-        publishedAt: 1,
-      }),
-      cloudChat({
-        chatId: "stated",
-        ownerUserId: "collaborator-1",
-        ownerHostId: "default-host",
-        title: null,
-        publishedAt: 2,
-        chatKind: "agent",
-      }),
-    ];
-    const items = renderItems(useAgentsOpenerItems);
-    const legacy = itemOf(items, "open:chats:cloud:collaborator-1:unlabelled");
-    expect(legacy.label).toBe("Untitled chat");
-    expect(legacy.openerChatRow).toMatchObject({
-      kind: "legacy-chat",
-      appearance: null,
-      ownerLabel: "Teammate",
-    });
-    const stated = itemOf(items, "open:chats:cloud:collaborator-1:stated");
-    expect(stated.label).toBe("Untitled worker");
-    expect(stated.openerChatRow?.kind).toBe("worker");
-  });
-
-  it("names untitled chats of the task by their kind on each page", () => {
-    activeEpicProjectionMock.current = {
-      ...EMPTY_PROJECTION,
-      snapshotLoaded: true,
-      chats: {
-        allIds: ["u-bot", "u-thread", "u-agent", "titled"],
-        byId: {
-          "u-bot": chat("u-bot", "", "default-host", null),
-          "u-thread": {
-            ...chat("u-thread", "", "default-host", null),
-            chatKind: "thread",
-          },
-          "u-agent": chat("u-agent", "", "default-host", "u-bot"),
-          titled: chat("titled", "Kickoff", "default-host", null),
-        },
-      },
-    };
-    const labelIn = (
-      hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
-      id: string,
-    ) =>
-      renderItems(hook).find((item) => item.id === `open:chats:${id}`)?.label;
-    expect(labelIn(useBotsOpenerItems, "u-bot")).toBe("New bot");
-    expect(labelIn(useBotsOpenerItems, "titled")).toBe("Kickoff");
-    expect(labelIn(useThreadsOpenerItems, "u-thread")).toBe("New thread");
-    expect(labelIn(useAgentsOpenerItems, "u-agent")).toBe("Untitled worker");
+    rerender(searchRoot("Quillfeather"));
+    expect(screen.queryAllByRole("option")).toEqual([]);
   });
 
   it("names an untitled cloud-only chat by the kind its owner states", () => {
@@ -2200,14 +2109,6 @@ describe("Workers opener sub-page", () => {
         publishedAt: 9,
         chatKind: "thread",
       }),
-      cloudChat({
-        chatId: "remote-unstated",
-        ownerUserId: "user-test",
-        ownerHostId: "default-host",
-        parentChatId: "s1",
-        title: null,
-        publishedAt: 8,
-      }),
     ];
     const id = (chatId: string) => `open:chats:cloud:user-test:${chatId}`;
     expect(
@@ -2216,27 +2117,9 @@ describe("Workers opener sub-page", () => {
     expect(
       itemOf(renderItems(useThreadsOpenerItems), id("remote-thread")).label,
     ).toBe("New thread");
-    expect(
-      itemOf(renderItems(useAgentsOpenerItems), id("remote-unstated")).label,
-    ).toBe("Untitled chat");
   });
 
-  it("marks a working worker with its activity tier on the row and its tree", () => {
-    activityMock.current = {
-      working: new Set(["c2", "c3"]),
-      turn: new Set(["c2"]),
-    };
-    const items = renderItems(useAgentsOpenerItems);
-    expect(chatMeta(items, "open:chats:c2").activity).toBe("turn");
-    expect(itemOf(items, "open:chats:c2").agentTreeRow?.activity).toBe("turn");
-    expect(chatMeta(items, "open:chats:c3").activity).toBe("background");
-  });
-
-  // The sidebar shows a chat the cloud lists before this device's record
-  // table holds it; the opener lists the same rows, after the tree, so a chat
-  // started on another machine is not in one surface and missing from the
-  // other for a record poll.
-  it("lists the cloud's chats that fold into no local chat after the tree, newest first, and opens a reachable owner's chat live", () => {
+  it("lists the cloud's chats that fold into no local chat, and opens a reachable owner's chat live", () => {
     directoryRowsMock.current = {
       "chat-host": {
         hostId: "chat-host",
@@ -2249,11 +2132,11 @@ describe("Workers opener sub-page", () => {
     };
     cloudChatsMock.current = [
       cloudChat({
-        chatId: "older-remote",
+        chatId: "remote",
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
-        title: null,
-        chatKind: "agent",
+        title: "Remote bot",
+        chatKind: "bot",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2264,51 +2147,20 @@ describe("Workers opener sub-page", () => {
         title: "Chat One",
         publishedAt: 50,
       }),
-      cloudChat({
-        chatId: "tied-b",
-        ownerUserId: "collaborator-2",
-        ownerHostId: "default-host",
-        title: "Tied b",
-        chatKind: "agent",
-        publishedAt: 20,
-      }),
-      cloudChat({
-        chatId: "newer-remote",
-        ownerUserId: "collaborator-1",
-        ownerHostId: "default-host",
-        title: "Remote chat",
-        chatKind: "agent",
-        publishedAt: 20,
-      }),
     ];
-    const items = renderItems(useAgentsOpenerItems);
-    const older = "open:chats:cloud:user-test:older-remote";
-    expect(idsOf(items)).toEqual([
-      "open:chats:c2",
-      "open:chats:c3",
-      "open:chats:cloud:collaborator-1:newer-remote",
-      "open:chats:cloud:collaborator-2:tied-b",
-      older,
+    const items = renderItems(useBotsOpenerItems);
+    const remote = "open:chats:cloud:user-test:remote";
+    expect(idsOf(items)).toContain(remote);
+    expect(idsOf(items).filter((id) => id.endsWith(":c1"))).toEqual([
+      "open:chats:c1",
     ]);
-    expect(
-      idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
-    ).toEqual(["open:chats:c1"]);
-    const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled worker");
-    expect(olderItem.hostBadge).toBe("Other Mac");
-    expect(olderItem.agentTreeRow).toMatchObject({
-      nodeId: "cloud:user-test:older-remote",
-      depth: 0,
-      hasChildren: false,
-      activity: "idle",
-    });
-    expect(chatMeta(items, older).activity).toBe("idle");
+    expect(itemOf(items, remote).hostBadge).toBe("Other Mac");
 
-    runById(items, older);
+    runById(items, remote);
     const opened = lastTileOpen();
     expect(opened.groupId).toBe("group-1");
     expect(opened.ref).toMatchObject({
-      id: "older-remote",
+      id: "remote",
       type: "chat",
       hostId: "chat-host",
     });
@@ -2352,13 +2204,13 @@ describe("Workers opener sub-page", () => {
           creatorUserId: "user-test",
           ownerHostId: owner.hostId,
           title: "Creator chat",
-          chatKind: "agent",
+          chatKind: "bot",
           publishedAt: 10,
         }),
         headSha256: "head-creator",
       },
     ];
-    const items = renderItems(useAgentsOpenerItems);
+    const items = renderItems(useBotsOpenerItems);
 
     runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
 
@@ -2394,13 +2246,13 @@ describe("Workers opener sub-page", () => {
             ownerUserId: "user-test",
             ownerHostId: owner.hostId,
             title: "Woken chat",
-            chatKind: "agent",
+            chatKind: "bot",
             publishedAt: 10,
           }),
           headSha256: "a".repeat(64),
         },
       ];
-      const items = renderItems(useAgentsOpenerItems);
+      const items = renderItems(useBotsOpenerItems);
 
       runById(items, "open:chats:cloud:user-test:woken-chat");
 
@@ -2424,11 +2276,11 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
-        chatKind: "agent",
+        chatKind: "bot",
         publishedAt: 5,
       }),
     ];
-    const items = renderItems(useAgentsOpenerItems);
+    const items = renderItems(useBotsOpenerItems);
     runById(items, "open:chats:cloud:collaborator-1:offline-remote");
     expect(lastTileOpen().ref).toMatchObject({
       id: "published-chat:epic-1:collaborator-1:offline-remote",
@@ -2438,78 +2290,6 @@ describe("Workers opener sub-page", () => {
       chatId: "offline-remote",
       ownerUserId: "collaborator-1",
       ownerHostId: "gone-host",
-    });
-  });
-
-  it("does not badge a worker on the active host, and badges one on a blank-label host as the host", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    expect(itemOf(items, "open:chats:c2").hostBadge).toBeUndefined();
-    expect(itemOf(items, "open:chats:c3").hostBadge).toBe("the host");
-  });
-
-  it("does not badge any worker while the active host id is still unresolved", () => {
-    activeHostIdMock.current = null;
-    const items = renderItems(useAgentsOpenerItems);
-    expect(itemOf(items, "open:chats:c2").hostBadge).toBeUndefined();
-    expect(itemOf(items, "open:chats:c3").hostBadge).toBeUndefined();
-  });
-
-  describe("with no workers", () => {
-    it("says there are none, is loading, or could not load", () => {
-      activeEpicProjectionMock.current = {
-        ...projectionOf([], EMPTY_PROJECTION.artifacts),
-        chatRecordListAuthoritative: true,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "No workers yet.", statusNotice: "empty", disabled: true },
-      ]);
-      activeEpicProjectionMock.current = {
-        ...EMPTY_PROJECTION,
-        snapshotLoaded: false,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "Loading workers…", statusNotice: "loading" },
-      ]);
-      activeEpicProjectionMock.current = {
-        ...EMPTY_PROJECTION,
-        snapshotLoaded: true,
-        chatRecordListFailed: true,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "Couldn’t load workers.", statusNotice: "error" },
-      ]);
-    });
-
-    it("waits for the chat record list before saying there are no workers", () => {
-      activeEpicProjectionMock.current = {
-        ...EMPTY_PROJECTION,
-        snapshotLoaded: true,
-        chatRecordListAuthoritative: false,
-        chatRecordListFailed: false,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "Loading workers…", statusNotice: "loading" },
-      ]);
-
-      activeEpicProjectionMock.current = {
-        ...EMPTY_PROJECTION,
-        snapshotLoaded: true,
-        chatRecordListAuthoritative: true,
-        chatRecordListFailed: false,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "No workers yet.", statusNotice: "empty", disabled: true },
-      ]);
-
-      activeEpicProjectionMock.current = {
-        ...EMPTY_PROJECTION,
-        snapshotLoaded: true,
-        chatRecordListAuthoritative: false,
-        chatRecordListFailed: true,
-      };
-      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
-        { label: "Couldn’t load workers.", statusNotice: "error" },
-      ]);
     });
   });
 });

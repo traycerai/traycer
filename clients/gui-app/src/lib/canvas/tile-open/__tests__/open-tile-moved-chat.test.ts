@@ -74,7 +74,7 @@ function openOnNewHost(): ReadonlyArray<string> {
   );
 }
 
-function listNamesNewHost(): void {
+function listNamesNewHost(publicId: string | undefined): void {
   queryClient.setQueryData(
     cloudChatListQueryKey({
       hostId: "host-old",
@@ -83,13 +83,16 @@ function listNamesNewHost(): void {
     }),
     {
       chats: [
-        cloudRowOwnedBy({
-          taskId: EPIC_ID,
-          chatId: CHAT_ID,
-          ownerUserId: VIEWER_ID,
-          isOwnedByViewer: true,
-          ownerHostId: "host-new",
-        }),
+        {
+          ...cloudRowOwnedBy({
+            taskId: EPIC_ID,
+            chatId: CHAT_ID,
+            ownerUserId: VIEWER_ID,
+            isOwnedByViewer: true,
+            ownerHostId: "host-new",
+          }),
+          ...(publicId === undefined ? {} : { publicId }),
+        },
       ],
     },
   );
@@ -97,13 +100,47 @@ function listNamesNewHost(): void {
 
 describe("openTileWithNavigation onto a moved bot", () => {
   it("leaves one tab, on the new host, when the cloud list says the bot moved there", () => {
-    listNamesNewHost();
+    listNamesNewHost(undefined);
 
     expect(openOnNewHost()).toEqual(["host-new"]);
   });
 
+  it("opens the move of an earlier id-less tab as a single identified tab on the destination", () => {
+    const publicId = "claimed-bot";
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    const source = {
+      ...chatOn("host-old", "instance-old"),
+      ownerUserId: VIEWER_ID,
+    };
+    store.openTileInTab(tabId, source);
+    listNamesNewHost(publicId);
+
+    openTileWithNavigation(
+      tileIntent(
+        {
+          ...chatOn("host-new", "instance-new"),
+          ownerUserId: VIEWER_ID,
+          publicId,
+        },
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
+      (_epicId, _tabId, prepare) => prepare(),
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const tiles = Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+      (tile) => tile?.type === "chat",
+    );
+    expect(tiles).toMatchObject([{ hostId: "host-new", publicId }]);
+    expect(tiles.at(0)?.instanceId).not.toBe("instance-new");
+  });
+
   it("ends the new host's stale refusal from an earlier move, with no old tab left to replace", () => {
-    listNamesNewHost();
+    listNamesNewHost(undefined);
     const destination = {
       epicId: EPIC_ID,
       chatId: CHAT_ID,

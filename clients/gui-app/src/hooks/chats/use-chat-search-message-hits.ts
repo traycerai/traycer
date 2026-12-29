@@ -103,6 +103,9 @@ export function useChatSearchMessageHits(
 /** Conversation hits, and whether the host cannot search messages. */
 export interface ChatSearchMessageHitsIn {
   readonly status: ChatSearchMessageHitsStatus;
+  /** The normalized query and identity of the request currently being asked. */
+  readonly requestQuery: string;
+  readonly requestKey: string;
   /**
    * The host does not serve `chat.search`: its handshake left it out, or it
    * refused the request. `status` reads `absent` either way.
@@ -188,5 +191,13 @@ export function useChatSearchMessageHitsIn(
     status,
   ]);
   const unsupported = methodUnsupported || status.kind === "unsupported";
-  return useMemo(() => ({ status: hits, unsupported }), [hits, unsupported]);
+  return useMemo(
+    () => ({
+      status: hits,
+      unsupported,
+      requestQuery: debouncedQuery,
+      requestKey,
+    }),
+    [debouncedQuery, hits, requestKey, unsupported],
+  );
 }

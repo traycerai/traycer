@@ -15,6 +15,7 @@ import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_ATTRIBUTE,
   chatTurnMinimapItems,
   createChatTurnMinimapItemsCache,
+  type MinimapActivity,
   type ChatTurnMinimapItem,
   resolveChatTurnMinimapCurrentIndex,
   resolveChatTurnMinimapHeightStyle,
@@ -71,6 +72,7 @@ export interface ChatTurnMinimapProps {
    *  line this includes placeholder rows. The list holds a slice of these
    *  starting at `listStartRef`. */
   readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly activity?: MinimapActivity;
   /**
    * Where the list's rows start in `rows`. A turn outside the list's slice has
    * no position in it, and a turn inside it is asked for by its list index.
@@ -144,6 +146,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     listRef,
     listStartRef,
     rows,
+    activity,
     onRailDrawsChange,
     onSelect,
     senderFirst,
@@ -174,8 +177,9 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
         window: transcriptWindow,
         senderFirst,
         cache: itemsCache,
+        activity,
       }),
-    [itemsCache, rows, transcriptWindow, senderFirst],
+    [itemsCache, rows, transcriptWindow, senderFirst, activity],
   );
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const readingWidthMaxPx = useReadingWidthMaxPx();

@@ -5,25 +5,30 @@ import type {
   EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { PagedSidebarTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import type { ArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import type {
   ArtifactIndexSelectionAction,
   ArtifactIndexSelectionState,
-  OnlySelectedArtifact,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 
-interface LaneSelection {
+export interface LaneSelection {
   readonly selection: EpicIndexSelection;
   readonly selectedCount: number;
-  readonly onlySelected: OnlySelectedArtifact | null;
   readonly cancelSelection: () => void;
   readonly readSelectionRevision: () => number;
+  /** Drops deleted roots and everything selected under them, on the same terms. */
+  readonly dropDeletedRoots: (
+    roots: ReadonlySet<string>,
+    revision: number,
+  ) => void;
 }
 
 export interface SidebarIndexTree {
   readonly session: ArtifactIndexSession;
   readonly sort: EpicIndexSort;
   readonly tree: ArtifactIndexTree;
+  readonly paged: PagedSidebarTree | null;
   readonly state: ArtifactIndexSelectionState;
   readonly allSelected: boolean;
   readonly dispatch: (action: ArtifactIndexSelectionAction) => void;
@@ -52,3 +57,12 @@ export function useArtifactIndexSelection(): LaneSelection | null {
 export function useSidebarArtifactIndexTree(): SidebarIndexTree | null {
   return useContext(SidebarIndexTreeContext);
 }
+
+/** A total can precede the first visible page. Keep measuring the covered list. */
+export const FirstArtifactPageContext = createContext<
+  | ((
+      session: ArtifactIndexSession,
+      status: "presented" | "unavailable",
+    ) => void)
+  | null
+>(null);

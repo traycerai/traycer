@@ -1,14 +1,29 @@
-import { use, useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
-import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
+import type { ShownSide } from "@/components/migration-lesson/before-now-view";
+import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
+import {
+  MigrationProgress,
+  MigrationWaitContent,
+} from "@/components/migration-lesson/migration-wait-content";
+import {
+  useMigrationLessonWindow,
+  type MigrationWaitWindow,
+  type WaitList,
+} from "@/components/migration-lesson/use-migration-lesson-window";
+import {
+  MIGRATION_STEPS,
+  progressOf,
+  STEP_LABELS,
+} from "@/components/migration-lesson/wait-progress";
+import { WindowPlaces } from "@/components/migration-lesson/window-places";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
@@ -17,19 +32,25 @@ import {
   useEpicMigrationState,
   useEpicRetryMigration,
 } from "@/lib/epic-selectors";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
-import { LANDING_ROUTE } from "@/lib/routes";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
-import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
-import { useInertEpicShell } from "./use-inert-epic-shell";
+import { WAITING_FOR_REMOVAL } from "../migration-wait-copy";
+import { TaskWindowFrame } from "./task-window-frame";
 
 const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
 const TITLE_NOT_ALLOWED = "This task needs an update";
-const BODY_RUNNING = "This usually takes under a minute.";
+const WAIT_DESCRIPTION =
+  "Chats an agent started inside another chat become workers. All others become bots.";
+const BODY_RUNNING =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 // It does not promise to go on by itself: a task kept only on a computer is
 // uploaded while it is open.
 const BODY_RUNNING_LONG =
@@ -51,167 +72,275 @@ const FINAL_FAILURE_MESSAGES = {
   TOO_LARGE:
     "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
 };
-const BODY_ERROR = "Something interrupted the migration. Your data is safe.";
+const REASON_NOT_KNOWN = "Something interrupted the migration.";
+const REASSURANCE = "Your data is safe.";
+const BODY_ERROR = `${REASON_NOT_KNOWN} ${REASSURANCE}`;
+// Nobody asked the other computer whether it still has the content.
+const REASSURANCE_ON_OTHER_COMPUTER: string | null = null;
 const BODY_NOT_ALLOWED =
   "This task must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
 
-type StepKey = EpicMigrationPhase;
 type StepState = "done" | "active" | "pending";
 
-interface StepDefinition {
-  readonly key: StepKey;
-  readonly label: string;
-}
-
-const STEP_ORDER: ReadonlyArray<StepDefinition> = [
-  { key: "prepare", label: "Prepare" },
-  { key: "upload", label: "Upload data" },
-  { key: "finalize", label: "Finalize" },
-];
-
-/**
- * Per-epic migration progress modal. Mounted inside an `EpicSessionProvider`
- * so it reads the per-tab open-epic store directly - multi-tab concurrency
- * is satisfied by the provider scoping, no global registry needed.
- *
- * Lifecycle is driven by `epic.subscribe@1.0` migration frames:
- *
- *   - `migration.status === "idle"`      → render nothing.
- *   - `migration.status === "running"`   → in-pane blocking modal, step
- *     indicator + determinate bar on the active Upload step.
- *   - `migration.status === "error"`     → same in-pane shell, error copy +
- *     Retry / Close buttons. No Retry for a task that is too large.
- *   - `migration.status === "not-allowed"` → same shell, viewer copy + a single
- *     Close-tab button (no Retry: this caller can never perform the migration).
- */
 export interface EpicMigrationModalProps {
   readonly tabId: string;
+  /** The server's list of the task's chats, as the task on the screen has it. */
+  readonly cloudChats: CloudChatListAnswer;
 }
 
+/**
+ * Everything the migration shows over a task, in one window: the wait, and the
+ * lesson once the task is ready. Mounted inside an `EpicSessionProvider` so it
+ * reads the per-tab open-epic store directly - multi-tab concurrency is
+ * satisfied by the provider scoping, no global registry needed.
+ */
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
-  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
-  // Migration frames open and close this, never a trigger, and a Radix dialog
-  // gives focus back only to its trigger.
-  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(surfaceRef, undefined);
+  const { tabId, cloudChats } = props;
   const migration = useEpicMigrationState();
+  const big = useMigrationLessonWindow(tabId, migration, cloudChats);
+  const wait = big?.shows === "wait" ? big : null;
+  const isPhone = useIsMobileViewport();
+  // Held here, so that it stays from the wait to the lesson.
+  const [side, setSide] = useState<BeforeNowSide>("now");
+  const shown: ShownSide = { side, onSideChange: setSide };
+  const line = useWaitLine(
+    big === null ? migration.status === "running" : wait !== null,
+    wait?.connectionIsLost ?? migration.waitingForConnection === true,
+    migration.waitingFor,
+  );
+  // Keep the wait and lesson live, but give the update card the screen and
+  // the keyboard. Escape must not dismiss a lesson behind the card.
+  if (useLocalUpdateCardDrawn()) return null;
+  if (big === null) {
+    return (
+      <TaskWindowFrame
+        tabId={tabId}
+        open={migration.status !== "idle"}
+        view={null}
+        onEscape={null}
+        aria-describedby={undefined}
+        className="w-[min(90vw,28rem)] gap-4 bg-background p-6 text-foreground"
+      >
+        <SmallMigration tabId={tabId} migration={migration} line={line} />
+      </TaskWindowFrame>
+    );
+  }
+  const isLesson = big.shows === "lesson";
+  return (
+    <TaskWindowFrame
+      tabId={tabId}
+      open
+      view={big.shows}
+      onEscape={isLesson ? big.dismiss : null}
+      data-layout="banded"
+      data-fills-screen={isPhone || undefined}
+      data-mobile-shell-touch-scope={isPhone ? "" : undefined}
+      className={cn(
+        "group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground",
+        isPhone &&
+          "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
+      )}
+    >
+      <WindowPlaces side={side} view={(isLesson ? big.visit : big.list).view}>
+        {isLesson ? (
+          <MigrationLessonContent shown={shown} lesson={big} />
+        ) : (
+          <BigMigration
+            shown={shown}
+            tabId={tabId}
+            migration={migration}
+            line={line}
+            wait={wait}
+            list={big.list}
+          />
+        )}
+      </WindowPlaces>
+    </TaskWindowFrame>
+  );
+}
+
+interface MigrationProps {
+  readonly tabId: string;
+  readonly migration: EpicMigrationSlice;
+  /** What stands under a wait. */
+  readonly line: string;
+}
+
+/**
+ * The small wait. Its lifecycle is driven by `epic.subscribe@1.0` migration
+ * frames:
+ *
+ *   - `migration.status === "running"`   → step indicator + determinate bar on
+ *     the active Upload step.
+ *   - `migration.status === "error"`     → error copy + Retry / Close buttons.
+ *     No Retry for a task that is too large.
+ *   - `migration.status === "not-allowed"` → viewer copy + a single Close-tab
+ *     button (no Retry: this caller can never perform the migration).
+ */
+function SmallMigration(props: MigrationProps): ReactNode {
+  const { migration } = props;
+  const close = useCloseTask(props.tabId);
+  const retry = useRetryMigration();
+  if (migration.status === "running") {
+    return (
+      <RunningBody migration={migration} line={props.line} onClose={close} />
+    );
+  }
+  if (migration.status === "not-allowed") {
+    return <NotAllowedBody onClose={close} />;
+  }
+  const failure = failureOf(migration.failureCode);
+  return (
+    <ErrorBody
+      message={failure.message}
+      onRetry={failure.isFinal ? null : retry}
+      onClose={close}
+    />
+  );
+}
+
+/** The wait that becomes the lesson, or its failure where `wait` is `null`. */
+function BigMigration(
+  props: MigrationProps & {
+    readonly shown: ShownSide;
+    readonly wait: MigrationWaitWindow | null;
+    readonly list: WaitList;
+  },
+): ReactNode {
+  const { migration, wait, list } = props;
+  const isPhone = useIsMobileViewport();
+  const hostId = useEpicSessionHostId();
+  const close = useCloseTask(props.tabId);
+  const retry = useRetryMigration();
+  const closeButton = (
+    <Button type="button" variant="ghost" onClick={close}>
+      Close
+    </Button>
+  );
+  if (wait !== null) {
+    return (
+      <MigrationWaitContent
+        shown={props.shown}
+        title={TITLE_RUNNING}
+        description={WAIT_DESCRIPTION}
+        list={list}
+        nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
+        spoken={null}
+        line={props.line}
+      >
+        {closeButton}
+        <MigrationProgress name={TITLE_RUNNING} progress={wait.progress} />
+      </MigrationWaitContent>
+    );
+  }
+  const failure = failureOf(migration.failureCode);
+  return (
+    <MigrationWaitContent
+      shown={props.shown}
+      title={TITLE_ERROR}
+      description={failure.reason}
+      list={list}
+      nowSlot={null}
+      spoken={`${TITLE_ERROR}. ${failure.reason}`}
+      line={failure.reassurance}
+    >
+      {closeButton}
+      <ReportFailure message={failure.message} />
+      {failure.isFinal ? null : (
+        <Button
+          type="button"
+          onClick={retry}
+          className={isPhone ? "grow" : undefined}
+        >
+          Retry
+        </Button>
+      )}
+    </MigrationWaitContent>
+  );
+}
+
+/** What is said of a failure, in one text and in the two parts of it. */
+function failureOf(failureCode: string | undefined): {
+  readonly message: string;
+  readonly reason: string;
+  readonly reassurance: string | null;
+  /** Trying again can't help. */
+  readonly isFinal: boolean;
+} {
+  const code = failureCode ?? "";
+  const final = ownValue(FINAL_FAILURE_MESSAGES, code);
+  const known = final ?? ownValue(FAILURE_MESSAGES, code);
+  return {
+    message: known ?? BODY_ERROR,
+    reason: known ?? REASON_NOT_KNOWN,
+    reassurance:
+      code === "CONTENT_ON_OTHER_COMPUTER"
+        ? REASSURANCE_ON_OTHER_COMPUTER
+        : REASSURANCE,
+    isFinal: final !== undefined,
+  };
+}
+
+function useCloseTask(tabId: string): () => void {
+  const { requestCloseTab } = useCloseTabFlow();
+  return () => {
+    // The strip picks a neighbor before closing. Only after the tab is gone
+    // can the landing route tell that it needs to open a start page.
+    const tab = getHeaderTabs().find(
+      (item) => item.kind === "epic" && item.id === tabId,
+    );
+    if (tab !== undefined) requestCloseTab(tab);
+  };
+}
+
+function useRetryMigration(): () => void {
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
   const session = use(EpicSessionPresentationContext);
-  const navigate = useNavigate();
-  const modalRootRef = useRef<HTMLDivElement | null>(null);
-  const blocking = migration.status !== "idle";
-  useInertEpicShell(modalRootRef, blocking);
-  // The containment above is LOCAL - it inerts this epic's shell and nothing
-  // else, which is what keeps the rest of the app usable behind a per-tab
-  // migration. Document-level recognizers cannot see it, so this says out loud
-  // what the `inert` attribute only says to one subtree: a surface the user is
-  // required to address is up, and a gesture aimed past it is not theirs to
-  // answer. Mounting the primitive with `modal={false}` is what makes this
-  // necessary - the barrier every ordinary dialog raises is never raised here.
-  useBlockingLayerClaim(blocking);
-
-  if (migration.status === "idle") {
-    return null;
-  }
-
-  const isRunning = migration.status === "running";
-
-  const handleClose = (): void => {
-    // Navigate FIRST, then hide the tab from the strip. If we closed the tab
-    // before navigating, this route component and scoped modal could
-    // be torn down mid-paint while TanStack-Router still pointed at the
-    // `/epics/$epicId/$tabId` route. Navigating first lets the route change
-    // commit before the tab leaves the visible header order.
-    void navigate({ ...LANDING_ROUTE, replace: true });
-    useEpicCanvasStore.getState().closeTab(props.tabId);
+  return () => {
+    // A failed session has ended its connections: only a new one can go on.
+    if (session?.kind === "failed") {
+      session.retry();
+      return;
+    }
+    if (sessionHostId !== null) redialHostForRetry(sessionHostId);
+    retryMigration();
   };
-
-  let body: ReactNode;
-  if (migration.status === "running") {
-    body = <RunningBody migration={migration} onClose={handleClose} />;
-  } else if (migration.status === "not-allowed") {
-    body = <NotAllowedBody onClose={handleClose} />;
-  } else {
-    const handleRetry = (): void => {
-      // A failed session has ended its connections: only a new one can go on.
-      if (session?.kind === "failed") {
-        session.retry();
-        return;
-      }
-      if (sessionHostId !== null) redialHostForRetry(sessionHostId);
-      retryMigration();
-    };
-    const failureCode = migration.failureCode ?? "";
-    const finalMessage = ownValue(FINAL_FAILURE_MESSAGES, failureCode);
-    body = (
-      <ErrorBody
-        message={
-          finalMessage ?? ownValue(FAILURE_MESSAGES, failureCode) ?? BODY_ERROR
-        }
-        onRetry={finalMessage === undefined ? handleRetry : null}
-        onClose={handleClose}
-      />
-    );
-  }
-
-  return (
-    <DialogPrimitive.Root open modal={false}>
-      <div
-        ref={modalRootRef}
-        data-testid="epic-migration-layer"
-        className="absolute inset-0 isolate z-40"
-      >
-        <div
-          data-slot="dialog-overlay"
-          data-testid="epic-migration-overlay"
-          // Inside the epic surface, below the title band: the window's
-          // overlay inset (`window-chrome.css`) would leave its top uncovered.
-          // The joined tab is this surface's own, so it takes the dim too.
-          data-overlay-scope="surface"
-          // Open while mounted: its fade-in plays, as the tab's dim does.
-          data-state="open"
-          className="absolute inset-0 bg-black/40 transition-opacity duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0"
-        >
-          <BackdropDimSource strength="40" />
-        </div>
-        <DialogPrimitive.Content
-          ref={focusReturnRef}
-          data-slot="dialog-content"
-          data-testid="epic-migration-modal"
-          aria-describedby={undefined}
-          onEscapeKeyDown={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onPointerDownOutside={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onInteractOutside={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onCloseAutoFocus={returnFocusOnClose}
-          className="absolute top-1/2 left-1/2 z-10 flex w-[min(90vw,28rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
-        >
-          {body}
-        </DialogPrimitive.Content>
-      </div>
-    </DialogPrimitive.Root>
-  );
 }
 
 interface RunningBodyProps {
   readonly migration: EpicMigrationSlice;
+  readonly line: string;
   readonly onClose: () => void;
 }
 
-function RunningBody(props: RunningBodyProps): ReactNode {
-  const activePhase = props.migration.phase;
+/**
+ * What stands under a wait, in the small and the big window alike. Only work
+ * ages the estimate: time spent waiting for something starts it again.
+ */
+function useWaitLine(
+  waits: boolean,
+  connectionIsLost: boolean,
+  waitingFor: EpicMigrationSlice["waitingFor"],
+): string {
   const [takesLong, setTakesLong] = useState(false);
+  const works = waits && !connectionIsLost && waitingFor !== "removal";
   useEffect(() => {
+    if (!works) return;
     const timer = window.setTimeout(() => setTakesLong(true), RUNNING_LONG_MS);
-    return () => window.clearTimeout(timer);
-  }, []);
-  const runningLine = takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
+    return () => {
+      window.clearTimeout(timer);
+      setTakesLong(false);
+    };
+  }, [works]);
+  if (connectionIsLost) return WAITING_FOR_CONNECTION;
+  if (waitingFor === "removal") return WAITING_FOR_REMOVAL;
+  return takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
+}
+
+function RunningBody(props: RunningBodyProps): ReactNode {
+  const { migration } = props;
+  const progress = progressOf(migration);
   return (
     <>
       <DialogPrimitive.Title
@@ -220,19 +349,15 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       >
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
-      <p className="text-sm text-muted-foreground">
-        {props.migration.waitingForConnection
-          ? WAITING_FOR_CONNECTION
-          : runningLine}
-      </p>
+      <p className="text-sm text-muted-foreground">{props.line}</p>
+      {/* muted-fill-ok: weak tint delimited by its own border-border/60 */}
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
-        {STEP_ORDER.map((step) => (
+        {MIGRATION_STEPS.map((step) => (
           <StepRow
-            key={step.key}
-            step={step}
-            state={resolveStepState(step.key, activePhase)}
-            chunksDone={props.migration.chunksDone}
-            chunksTotal={props.migration.chunksTotal}
+            key={step}
+            label={STEP_LABELS[step]}
+            state={resolveStepState(step, progress.step)}
+            percent={step === progress.step ? progress.percent : null}
           />
         ))}
       </ol>
@@ -277,16 +402,7 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
         <Button type="button" variant="ghost" onClick={props.onClose}>
           Close
         </Button>
-        <ReportIssueAction
-          context={createReportIssueContext({
-            title: TITLE_ERROR,
-            message: props.message,
-            code: null,
-            source: "Task migration",
-          })}
-          presentation="text"
-          className={undefined}
-        />
+        <ReportFailure message={props.message} />
         {props.onRetry !== null && (
           <Button
             type="button"
@@ -298,6 +414,21 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
         )}
       </div>
     </>
+  );
+}
+
+function ReportFailure(props: { readonly message: string }): ReactNode {
+  return (
+    <ReportIssueAction
+      context={createReportIssueContext({
+        title: TITLE_ERROR,
+        message: props.message,
+        code: null,
+        source: "Task migration",
+      })}
+      presentation="text"
+      className={undefined}
+    />
   );
 }
 
@@ -329,18 +460,13 @@ function NotAllowedBody(props: NotAllowedBodyProps): ReactNode {
 }
 
 interface StepRowProps {
-  readonly step: StepDefinition;
+  readonly label: string;
   readonly state: StepState;
-  readonly chunksDone: number;
-  readonly chunksTotal: number;
+  readonly percent: number | null;
 }
 
 function StepRow(props: StepRowProps): ReactNode {
-  const { step, state, chunksDone, chunksTotal } = props;
-  const percent =
-    state === "active" && step.key === "upload" && chunksTotal > 0
-      ? Math.min(100, Math.round((chunksDone / chunksTotal) * 100))
-      : null;
+  const { label, state, percent } = props;
   return (
     <li className="flex flex-col gap-1.5">
       <div className="flex items-center gap-3">
@@ -351,7 +477,7 @@ function StepRow(props: StepRowProps): ReactNode {
             state === "pending" ? "text-muted-foreground" : "text-foreground",
           )}
         >
-          {step.label}
+          {label}
         </span>
         {percent !== null && (
           <span className="ml-auto font-mono text-xs text-muted-foreground">
@@ -412,14 +538,11 @@ function StepIcon(props: StepIconProps): ReactNode {
 }
 
 function resolveStepState(
-  step: StepKey,
-  active: EpicMigrationPhase | null,
+  step: EpicMigrationPhase,
+  active: EpicMigrationPhase,
 ): StepState {
-  if (active === null) {
-    return step === "prepare" ? "active" : "pending";
-  }
-  const stepIndex = STEP_ORDER.findIndex((s) => s.key === step);
-  const activeIndex = STEP_ORDER.findIndex((s) => s.key === active);
+  const stepIndex = MIGRATION_STEPS.indexOf(step);
+  const activeIndex = MIGRATION_STEPS.indexOf(active);
   if (stepIndex < activeIndex) return "done";
   if (stepIndex === activeIndex) return "active";
   return "pending";

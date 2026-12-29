@@ -80,63 +80,25 @@ describe("InterviewSegment", () => {
     return null;
   }
 
-  it("shows both fork modes on resolved Q&A without opening the answers", () => {
-    const onFork = vi.fn();
+  it("keeps carried settled history open with its question visible", () => {
     render(
       <InterviewTestProviders>
         <InterviewSegment
-          blockId="interview-1"
+          blockId="interview-carried-settled"
           status="completed"
           questions={[
             {
               questionId: "q1",
-              question: "Which path?",
-              header: null,
-              options: [],
+              question: "Which target should we deploy?",
+              header: "Deploy",
+              options: [
+                { label: "Staging", description: null, preview: null },
+                { label: "Canary", description: null, preview: null },
+              ],
               multiSelect: false,
               allowsCustomAnswer: null,
             },
           ]}
-          answers={[
-            {
-              questionId: "q1",
-              question: "Which path?",
-              values: ["Option A"],
-              notes: null,
-              selection: null,
-            },
-          ]}
-          draftAnswers={[]}
-          outcome="answered"
-          settlement={null}
-          error={null}
-          delivery={null}
-          forkedWithoutAnswer={false}
-          interviewDeliveryRetry={null}
-          forkAction={{ enabled: true, pending: false, onFork }}
-        />
-      </InterviewTestProviders>,
-    );
-
-    expect(screen.queryByText("Which path?")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
-
-    expect(onFork.mock.calls).toEqual([
-      ["cross-question", "interview-1"],
-      ["ab-worktree", "interview-1"],
-    ]);
-    expect(screen.queryByText("Which path?")).toBeNull();
-  });
-
-  it("hides fork modes on a carried unanswered reference", () => {
-    render(
-      <InterviewTestProviders>
-        <InterviewSegment
-          blockId="interview-carried"
-          status="completed"
-          questions={[]}
           answers={[]}
           draftAnswers={[]}
           outcome={null}
@@ -145,77 +107,12 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer
           interviewDeliveryRetry={null}
-          forkAction={{
-            enabled: true,
-            pending: false,
-            onFork: vi.fn(),
-          }}
         />
       </InterviewTestProviders>,
     );
 
-    expect(screen.queryByRole("button", { name: "Cross Question" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "A/B Fork" })).toBeNull();
-  });
-
-  it("keeps carried settled history open and suppresses fork modes", () => {
-    render(
-      <InterviewTestProviders>
-        <InterviewSegment
-          blockId="interview-carried-settled"
-          status="completed"
-          questions={[]}
-          answers={[]}
-          draftAnswers={[]}
-          outcome="answered"
-          settlement={null}
-          error={null}
-          delivery={null}
-          forkedWithoutAnswer
-          interviewDeliveryRetry={null}
-          forkAction={{ enabled: true, pending: false, onFork: vi.fn() }}
-        />
-      </InterviewTestProviders>,
-    );
-
-    expect(screen.getAllByText("Answered 0 questions")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Cross Question" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "A/B Fork" })).toBeNull();
-  });
-
-  it("shows both fork modes after the question is skipped", () => {
-    const onFork = vi.fn();
-    render(
-      <InterviewTestProviders>
-        <InterviewSegment
-          blockId="interview-skipped"
-          status="errored"
-          questions={[
-            {
-              questionId: "q1",
-              question: "Which path?",
-              header: null,
-              options: [],
-              multiSelect: false,
-              allowsCustomAnswer: null,
-            },
-          ]}
-          answers={[]}
-          draftAnswers={[]}
-          outcome="skipped"
-          settlement={null}
-          error="Skipped by user"
-          delivery={null}
-          forkedWithoutAnswer={false}
-          interviewDeliveryRetry={null}
-          forkAction={{ enabled: true, pending: false, onFork }}
-        />
-      </InterviewTestProviders>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
-
-    expect(onFork).toHaveBeenCalledWith("ab-worktree", "interview-skipped");
+    expect(screen.getByText("Which target should we deploy?")).toBeTruthy();
+    expect(screen.getByText("Not answered here")).toBeTruthy();
   });
 
   it("expands into a read-only pager with headers and static options", () => {
@@ -281,7 +178,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>,
     );
@@ -293,6 +189,9 @@ describe("InterviewSegment", () => {
     fireEvent.click(disclosure);
 
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.queryByRole("button", { name: /Cross Question|A\/B Fork/ }),
+    ).toBeNull();
     expect(screen.getByText("Scope")).toBeTruthy();
     expect(screen.getByText("Which scope?")).toBeTruthy();
     expect(screen.getByText("Selected answer")).toBeTruthy();
@@ -358,7 +257,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>,
     );
@@ -369,6 +267,9 @@ describe("InterviewSegment", () => {
     fireEvent.click(disclosure);
 
     expect(screen.getByText("Draft — not sent to agent")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Cross Question|A\/B Fork/ }),
+    ).toBeNull();
     expect(screen.queryByText("Selected answer")).toBeNull();
     expect(screen.queryByRole("button", { name: "Beta" })).toBeNull();
   });
@@ -396,7 +297,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>,
     );
@@ -459,7 +359,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -517,7 +416,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -579,7 +477,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -631,7 +528,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -706,7 +602,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -770,7 +665,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -817,7 +711,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>,
     );
@@ -882,7 +775,6 @@ describe("InterviewSegment", () => {
           delivery={null}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>
     );
@@ -949,7 +841,6 @@ describe("InterviewSegment", () => {
             delivery={null}
             forkedWithoutAnswer={false}
             interviewDeliveryRetry={null}
-            forkAction={null}
           />
         </div>
       </InterviewTestProviders>
@@ -1020,7 +911,6 @@ describe("InterviewSegment", () => {
           }}
           forkedWithoutAnswer={false}
           interviewDeliveryRetry={null}
-          forkAction={null}
         />
       </InterviewTestProviders>,
     );
@@ -1071,7 +961,6 @@ describe("InterviewSegment", () => {
             generation: 3,
           }}
           forkedWithoutAnswer={false}
-          forkAction={null}
           interviewDeliveryRetry={{
             isPending,
             onRetry,
@@ -1155,7 +1044,6 @@ describe("InterviewSegment", () => {
             delivery={null}
             forkedWithoutAnswer={false}
             interviewDeliveryRetry={null}
-            forkAction={null}
           />
         </InterviewTestProviders>,
       );

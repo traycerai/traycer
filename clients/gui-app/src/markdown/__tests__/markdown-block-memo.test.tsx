@@ -2,6 +2,11 @@ import { render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
+import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
+import {
+  MarkdownLinkContext,
+  type MarkdownLinkPolicy,
+} from "@/markdown/links/markdown-link-context";
 
 // Count renders of a product-level component instead of mocking
 // `react-markdown`. Tailmark loads react-markdown from its package graph;
@@ -97,5 +102,36 @@ describe("MarkdownBlock memo bail during streaming", () => {
     ).length;
     expect(summaryRenders).toBeGreaterThanOrEqual(1);
     expect(summaryRenders).toBeLessThanOrEqual(5);
+  });
+
+  it("does not re-render a settled heading with an artifact when later paragraphs stream or finish", () => {
+    const path =
+      "/Users/tgill/.traycer/epics/4f14b1e2-9c3a-4b7d-8e21-7a2c5d6f9b10/artifacts/plan-1234";
+    const policy: MarkdownLinkPolicy = {
+      openFileLink: () => true,
+      supersedePendingFileLink: () => undefined,
+    };
+    const renderBody = (markdown: string, isStreaming: boolean) => (
+      <MarkdownLinkContext.Provider value={policy}>
+        <AgentReferenceMarkdown
+          isStreaming={isStreaming}
+          markdown={markdown}
+          proseSize="normal"
+          quotable={false}
+          components={countingComponents}
+        />
+      </MarkdownLinkContext.Provider>
+    );
+    const settled = `## Settled\n\nFirst block ${path}\n\n`;
+    const { rerender } = render(renderBody(`${settled}Second paragraph`, true));
+    headingRenders = [];
+    rerender(
+      renderBody(`${settled}Second paragraph ${path.slice(0, -4)}`, true),
+    );
+    rerender(renderBody(`${settled}Second paragraph with more prose`, true));
+    rerender(renderBody(`${settled}Second paragraph with more prose`, false));
+    expect(
+      headingRenders.filter((text) => text.includes("Settled")),
+    ).toHaveLength(0);
   });
 });

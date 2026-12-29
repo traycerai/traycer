@@ -1,3 +1,4 @@
+import { checkedLandingHost } from "./checked-landing-host";
 /**
  * The session for a team's computer, whose drafts are the person's cloud rows.
  *
@@ -325,6 +326,7 @@ describe("a cloud session's listing", () => {
 
   it("adopts and saves what was typed while a computer of unknown owner could not be listed", async () => {
     registerDraftComputers(new Map([[COMPUTER, null]]));
+    const storeId = checkedLandingHost(COMPUTER);
     let offline = true;
     const upserts: DraftWrite[] = [];
     const session = acquireDraftMirrorSession({
@@ -344,6 +346,7 @@ describe("a cloud session's listing", () => {
                 tombstones: [],
                 snapshotSeq: 0,
                 scopeId: null,
+                storeId,
               });
         },
       }) as never,
@@ -441,7 +444,7 @@ describe("a cloud session's saves", () => {
     COMPOSER.type(COMPUTER, "mine");
     await session.flush([draftId]);
     expect(COMPOSER.held()).toMatchObject({
-      text: "mine",
+      text: "from another device mine",
       hostRevision: 7,
       unsaved: true,
     });
@@ -451,7 +454,7 @@ describe("a cloud session's saves", () => {
       0, 1, 7,
     ]);
     expect(COMPOSER.held()).toMatchObject({
-      text: "mine",
+      text: "from another device mine",
       hostRevision: 8,
       unsaved: false,
     });
@@ -527,7 +530,11 @@ describe("a cloud session's saves", () => {
           supersedes: draft.supersedes,
           revision: draft.revision,
         })),
-      ).toEqual([{ supersedesRevision: 1, supersedes: spent, revision: 0 }]);
+      ).toEqual([
+        rig === COMPOSER
+          ? { supersedesRevision: null, supersedes: null, revision: 0 }
+          : { supersedesRevision: 1, supersedes: spent, revision: 0 },
+      ]);
     },
   );
 

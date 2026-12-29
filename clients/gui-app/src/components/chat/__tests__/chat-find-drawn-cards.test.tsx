@@ -13,15 +13,18 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
   buildChatFindRows,
+  chatFindA2ASendBodyUnitId,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
   type ChatFindUnit,
+  chatFindConnectorLineUnitId,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -36,7 +39,11 @@ import {
   questionLabelFindUnitId,
   questionTitleFindUnitId,
 } from "@/components/chat/segments/question-find-units";
+import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -50,6 +57,7 @@ import {
   inputRequest,
   OWNER_ACCESS,
   openRequestSession,
+  permissionRequest,
   questionInput,
   REQUEST_IDS,
   seatRequests,
@@ -91,6 +99,9 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
 // no computer is connected here, so it asks nothing.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
 }));
 // An open secret card asks where the secret will be saved.
 vi.mock("@/hooks/environment/team/use-requested-secret", () => ({
@@ -274,6 +285,16 @@ interface CardCase {
   readonly left: ReadonlyArray<string>;
 }
 
+const HEAR_ALERTS: ChatRequestListening = {
+  provider: "discord",
+  place: { id: "1", name: "#alerts", kind: "public" },
+  thread: null,
+  threadTitle: null,
+  level: "everything",
+  posts: null,
+  receiver: null,
+};
+
 const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
   ...[null, ALLOWED].flatMap((settled): ReadonlyArray<CardCase> => {
     const state = settled === null ? "open" : "settled";
@@ -327,8 +348,40 @@ const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
         expected: { [details]: "src/app.ts\ndocs/notes.md" },
         left: ["/home/me/project", "Allowed once"],
       },
+      {
+        name: `${state}: a bot post with its question and text`,
+        segment: (stamp) =>
+          approval(stamp, {
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: "Post in #run-4?\n\nDeployed.",
+            inputSummary: null,
+            command: null,
+          }),
+        settled,
+        expected: {
+          [asked]: "Post in #run-4?",
+          [details]: "Deployed.",
+        },
+        left: ["Use traycer_post?", "Allowed once"],
+      },
     ];
   }),
+  {
+    name: "more to hear in a place",
+    segment: (stamp) =>
+      approval(
+        { ...stamp, listening: HEAR_ALERTS },
+        {
+          toolName: "mcp__traycer_a2a__traycer_watch",
+          description: "#alerts: Everything",
+          inputSummary: "discord",
+          command: null,
+        },
+      ),
+    settled: ALLOWED,
+    expected: { [asked]: "#alerts: Everything" },
+    left: ["Use traycer_watch?"],
+  },
   {
     name: "denied with a note",
     segment: (stamp) =>
@@ -382,6 +435,29 @@ describe("a permission card's counted words and its drawn ones", () => {
       expectUnits(units, expected, left);
     },
   );
+
+  it("asks to hear more on its own card at the approval block", () => {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("request-1", {})]);
+    const open = {
+      ...stampOf("request-1", null, null),
+      listening: HEAR_ALERTS,
+    };
+    drawAssistant(
+      assistant([
+        approval(open, {
+          toolName: "mcp__traycer_a2a__traycer_watch",
+          description: "#alerts: Everything",
+          inputSummary: "discord",
+          command: null,
+        }),
+      ]),
+      false,
+    );
+
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeDefined();
+    expect(screen.queryByText("Use traycer_watch?")).toBeNull();
+  });
 
   it("is opened by a match once settled", () => {
     seatRequests(session, OWNER_ACCESS, []);
@@ -475,10 +551,21 @@ describe("a proposal card's counted words and its drawn ones", () => {
       dismissed,
     },
   });
+  const repositoryConnector = (
+    state: "asked" | "added",
+    dismissed: boolean,
+  ): Partial<ToolSegment> => ({
+    connectorProposal: {
+      catalogueId: "github",
+      reason: "to read billing",
+      dismissed,
+      repository: { state, owner: "acme", name: "billing" },
+    },
+  });
   const unitId = proposalFindUnitId("tool-1");
 
   const triggerWords = (scope: string) =>
-    `Sentry\n${scope}\nSentry issue created\nLevel · error, fatal`;
+    `Sentry\n${scope}\nSentry issue created\nLevel: error, fatal`;
 
   it.each([
     [
@@ -495,8 +582,26 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ],
     ["a connector", connector(false), false, "Slack"],
     ["a connector", connector(false), true, "Slack"],
+    [
+      "an open repository connector",
+      repositoryConnector("asked", false),
+      false,
+      "Add billing to acme",
+    ],
+    [
+      "an added repository connector",
+      repositoryConnector("added", false),
+      true,
+      "Add billing to acme",
+    ],
     ["a dismissed trigger", trigger(true), true, triggerWords("Acme web")],
     ["a dismissed connector", connector(true), true, "Slack"],
+    [
+      "a dismissed repository connector",
+      repositoryConnector("asked", true),
+      true,
+      "Add billing to acme",
+    ],
   ])("agree on %s (bot conversation: %o)", (_name, fields, isBot, counted) => {
     const message = assistant([tool(fields)]);
     drawAssistant(message, isBot);
@@ -505,10 +610,54 @@ describe("a proposal card's counted words and its drawn ones", () => {
 
     expectUnits(units, { [unitId]: counted }, [
       "Add trigger",
+      "Added",
       "Dismissed",
       "Connect",
     ]);
   });
+
+  it.each([
+    {
+      dismissed: false,
+      isBot: false,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: false,
+      isBot: true,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: true,
+      isBot: true,
+      counted: "Sentry\nAcme web · Sentry issue created\nError, Fatal",
+    },
+  ])(
+    "agree on a trigger to resume (dismissed: $dismissed, bot conversation: $isBot)",
+    ({ dismissed, isBot, counted }) => {
+      const message = assistant([
+        tool({
+          triggerProposal: {
+            ...rule,
+            filters: { levels: ["error", "fatal"] },
+            heldBecause: "paused",
+            scopeLabel: "Acme web",
+            installSnapshot: { state: "disconnected" },
+            dismissed,
+          },
+        }),
+      ]);
+      drawAssistant(message, isBot);
+      const units = unitsOf([message], isBot);
+      openForMatches(units);
+
+      expectUnits(units, { [unitId]: counted }, [
+        "Resume trigger",
+        "Dismissed",
+        "Level",
+      ]);
+    },
+  );
 
   // Only its provider knows what such a card calls the event.
   it.each([false, true])(
@@ -521,7 +670,7 @@ describe("a proposal card's counted words and its drawn ones", () => {
 
       expectUnits(
         units,
-        { [unitId]: "Sentry\nAcme web\nLevel · error, fatal" },
+        { [unitId]: "Sentry\nAcme web\nLevel: error, fatal" },
         ["Sentry issue created"],
       );
     },
@@ -531,16 +680,148 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ["trigger", trigger(true)],
     ["waiting trigger", deferredTrigger(true)],
     ["connector", connector(true)],
+    ["repository connector", repositoryConnector("asked", true)],
   ])(
-    "counts no dismissed %s in the full transcript, which draws none",
+    "counts the dismissed %s summary drawn in the Detailed view",
     (_name, fields) => {
       const message = assistant([tool(fields)]);
       drawAssistant(message, false);
+      const units = unitsOf([message], false);
+      openForMatches(units);
 
-      expect(unitsOf([message], false)).toEqual([]);
-      expect(queryMountedChatFindUnit(document.body, unitId)).toBeNull();
+      expect(units).toHaveLength(1);
+      expect(queryMountedChatFindUnit(document.body, unitId)).not.toBeNull();
     },
   );
+});
+
+describe("a trigger line's counted words and its drawn ones", () => {
+  it.each(
+    [false, true].flatMap((isBot) => [
+      {
+        isBot,
+        onReply: false,
+        line: {
+          kind: "watching" as const,
+          provider: "sentry",
+          bindingId: "binding-1",
+          line: "Watching new issues in Sentry",
+        },
+        counted: "Watching new issues in Sentry",
+      },
+      {
+        isBot,
+        onReply: false,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: { chatId: "worker-1", name: "Sentry triage" },
+        },
+        counted: "Sentry › Sentry triage",
+      },
+      {
+        isBot,
+        onReply: false,
+        line: {
+          kind: "receiver" as const,
+          provider: "pagerduty",
+          receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+          gets: "all" as const,
+        },
+        counted: "PagerDuty triage",
+      },
+      {
+        isBot,
+        onReply: true,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: null,
+        },
+        counted: "Sentry › Incident triage",
+      },
+    ]),
+  )("agree on “$counted” (bot conversation: $isBot)", (input) => {
+    // A line stands under its reply; a hand-back line rides on the reply itself.
+    const message = assistant(
+      input.onReply
+        ? [{ ...personSend("reply", "Done", 1), connectorLine: input.line }]
+        : [
+            personSend("reply", "Done", 1),
+            tool({
+              toolName: "traycer_propose_trigger",
+              connectorLine: input.line,
+            }),
+          ],
+    );
+    const shown = input.isBot
+      ? projectCourierTranscript({
+          messages: [message],
+          judgingApprovalIds: new Set(),
+          exchangePeers: new Map(),
+        })
+      : [message];
+    // With a bot to open, the line is the button a bot's conversation draws.
+    draw(
+      <DetailedBotContext.Provider
+        value={{
+          chatId: REQUEST_IDS.chatId,
+          botChatId: REQUEST_IDS.chatId,
+          botName: "Incident triage",
+        }}
+      >
+        <TriggerProposalContext.Provider
+          value={{
+            bot: {
+              taskId: REQUEST_IDS.epicId,
+              botOwnerKey: "owner-1",
+              botChatId: REQUEST_IDS.chatId,
+            },
+            hostId: "host-a",
+            canEdit: true,
+            publishedCopy: false,
+            connecting: false,
+            connect: () => undefined,
+            confirmation: () => null,
+          }}
+        >
+          {assistantBody(shown[0])}
+        </TriggerProposalContext.Provider>
+      </DetailedBotContext.Provider>,
+      input.isBot,
+    );
+    const replyUnitId = input.isBot
+      ? chatFindSegmentUnitId("reply")
+      : chatFindA2ASendBodyUnitId("reply");
+    const replyLineSegmentId = input.isBot ? "reply:line" : "reply";
+    const lineUnitId = chatFindConnectorLineUnitId(
+      input.onReply ? replyLineSegmentId : "tool-1",
+    );
+    const units = buildChatFindRows(shown, TILE_INSTANCE_ID, new Set(), {
+      ...PLAIN_FIND_RENDERING,
+      isBotConversationRow: () => input.isBot,
+      shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
+      courierNames: {
+        ...PLAIN_FIND_RENDERING.courierNames,
+        botName: "Incident triage",
+      },
+    }).flatMap((row) => row.units);
+    openForMatches(units);
+
+    expectUnits(
+      units,
+      { [replyUnitId]: "Done", [lineUnitId]: input.counted },
+      [],
+    );
+    if (!input.isBot && !input.onReply) {
+      expect(
+        queryMountedChatFindUnit(
+          document.body,
+          chatFindSegmentUnitId("tool-1"),
+        ),
+      ).toBeNull();
+    }
+  });
 });
 
 describe("a decided approval's counted words and its drawn ones", () => {
@@ -632,7 +913,21 @@ describe("an answer bubble's counted words and its drawn ones", () => {
     secret: { name: "STRIPE_KEY", reason: "to read invoices" },
   };
 
+  const heard: ChatRequestStamp = { ...permission, listening: HEAR_ALERTS };
+
   it.each([
+    {
+      name: "a denied request to hear more",
+      stamp: heard,
+      segment: approval(heard, {
+        toolName: "mcp__traycer_a2a__traycer_watch",
+        description: "#alerts: Everything",
+        inputSummary: "discord",
+        command: null,
+      }),
+      text: "#alerts: Everything\nafter lunch",
+      left: ["Denied"],
+    },
     {
       name: "a denied permission with a note",
       stamp: permission,

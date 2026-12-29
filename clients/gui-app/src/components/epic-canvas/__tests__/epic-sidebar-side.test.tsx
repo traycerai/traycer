@@ -60,14 +60,20 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicShown: () => true,
   useEpicSnapshotLoaded: () => true,
   useEpicSnapshotFetchError: () => null,
+}));
+
+vi.mock("@/components/chat-role-change/task-chats-window", () => ({
+  TaskChatsWindowMount: () => null,
 }));
 
 // EpicSurface's own dependencies, stubbed the same minimal way
 // `epic-surface.test.tsx` does: this suite is about which side the column
 // renders on, not about session bootstrap or browser-session plumbing.
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: () => false,
   useMatch: () => undefined,
 }));
 

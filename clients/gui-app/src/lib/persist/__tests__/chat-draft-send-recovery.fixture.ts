@@ -7,8 +7,17 @@ import {
 } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
-import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import { base, type Renderer } from "./mirrored-draft-delivery-test-support";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  address,
+  base,
+  target,
+  type Renderer,
+} from "./mirrored-draft-delivery-test-support";
 
 interface RecoveryMain {
   preferences: DesktopStateTestMain | null;
@@ -43,7 +52,27 @@ export function confirmTaskMessage(
   });
 }
 
-export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
+export function sendFromWindow(renderer: Renderer) {
+  const boxContent =
+    renderer.composer.readComposerDraftSnapshot(address).content;
+  const dispatched = renderer.session.handle.store.getState().sendMessage({
+    content: sendable(boxContent),
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content: boxContent,
+      browserAnnotations: [],
+      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (dispatched === null) throw new Error("expected a chat send");
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  confirmTaskMessage(renderer, dispatched.messageId);
+}
+
+export async function openSignedInDraftMain(harness: RecoveryMain) {
   window.localStorage.clear();
   const session = new DesktopStateTestAuthSession();
   const main = await DesktopStateTestMain.createWithSession(session);
@@ -56,6 +85,11 @@ export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
   );
   harness.retirements = ledger;
   main.setSignedIn("account-a", "a@example.test");
+  return { main, ledger, session };
+}
+
+export async function openChatWithMainAuth(harness: AuthRecoveryMain) {
+  const { main, ledger, session } = await openSignedInDraftMain(harness);
   const renderer = await harness.openRenderer(main, ledger, "w1");
   return { main, ledger, renderer, session };
 }

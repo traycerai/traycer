@@ -10,7 +10,11 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { queryClient } from "@/lib/query-client";
-import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  harnessRow,
+  providerRow,
+  opencodeProviderRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { claudeState, model, profile } from "./profile-rate-limit-fixtures";
 
 /**
@@ -49,8 +53,18 @@ function ambientProfile(authenticated: boolean): ProviderProfile {
   return { ...account, usageUpdatedAt };
 }
 
+const METHODS = {
+  "providers.list": { major: 10, minor: 24 },
+  "providers.readModelRoutes": { major: 1, minor: 0 },
+};
+
 let reads: ListRead[] = [];
 let signedIn = true;
+let installingPi = false;
+let lineOne: string | null = null;
+let piVersion: string | null = null;
+let holdProviders: Promise<void> | null = null;
+let holdModels: Promise<void> | null = null;
 let usageUpdatedAt: number | null = null;
 let missingFolders: ReadonlyArray<string> = [];
 let requestCounter = 0;
@@ -59,6 +73,35 @@ function read(method: string, names: string | null): void {
   reads.push({ method, names });
 }
 
+function engineRows() {
+  if (!lineOne) return [];
+  const engine = opencodeProviderRow(
+    { status: "installed", version: "2.0.0" },
+    {},
+  );
+  const version = lineOne;
+  return [
+    {
+      ...engine,
+      managedLines: engine.managedLines?.map((item) =>
+        item.line === 1
+          ? {
+              ...item,
+              managedInstallState: { status: "installed" as const, version },
+            }
+          : item,
+      ),
+    },
+  ];
+}
+
+function piRows() {
+  if (installingPi)
+    return [providerRow("pi", { status: "downloading", percent: null })];
+  return piVersion
+    ? [providerRow("pi", { status: "installed", version: piVersion })]
+    : [];
+}
 const messenger = new MockHostMessenger<HostRpcRegistry>({
   registry: hostRpcRegistry,
   requestId: () => `kept-chats-${String(++requestCounter)}`,
@@ -66,22 +109,47 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
     "agent.gui.listHarnesses": () => {
       read("agent.gui.listHarnesses", null);
       return {
-        harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
+        harnesses: [
+          harnessRow("claude", {}),
+          harnessRow("codex", {}),
+          ...(lineOne ? [harnessRow("opencode", {})] : []),
+          ...(installingPi || piVersion
+            ? [harnessRow("pi", { available: !installingPi })]
+            : []),
+        ],
       };
     },
-    "agent.gui.listModels": ({ harnessId }) => {
+    "agent.gui.listModels": async ({ harnessId, opencodeLine }) => {
       read("agent.gui.listModels", harnessId);
-      return { harnessId, models: [model("default", "Default")] };
+      if (harnessId === "opencode") {
+        read("line", String(opencodeLine));
+        if (opencodeLine === 1 && holdModels) await holdModels;
+      }
+      if (harnessId === "pi" && holdModels) await holdModels;
+      return {
+        harnessId,
+        models: [{ ...model("default", "Default"), harnessId }],
+      };
     },
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {
       read("agent.gui.listCommands", workingDirectories[0] ?? null);
       return { harnessId, commands: [] };
     },
-    "providers.list": () => {
+    "agent.gui.listAgentSkills": ({ epicId, chat }) => {
+      read(
+        "agent.gui.listAgentSkills",
+        chat.kind === "existing" ? `${epicId} ${chat.chatId}` : null,
+      );
+      return { skills: [] };
+    },
+    "providers.list": async () => {
       read("providers.list", null);
+      if (holdProviders) await holdProviders;
       const state = claudeState([ambientProfile(signedIn)]);
       return {
         providers: [
+          ...piRows(),
+          ...engineRows(),
           signedIn
             ? state
             : { ...state, auth: { ...state.auth, status: "unauthenticated" } },
@@ -107,25 +175,55 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
 });
 
 const invalidator = createHostQueryInvalidator(queryClient);
-const spine = new HostClient<HostRpcRegistry>({
-  registry: hostRpcRegistry,
-  // The app's own, or the model and command lists are refused their time limit.
-  schedulingPolicy: hostRpcSchedulingPolicy,
-  invalidator,
-  findHostById: (hostId) => (hostId === ENTRY.hostId ? ENTRY : null),
-  messenger,
-});
-spine.setRequestContext(
-  createRendererContextFixture({ bearerToken: "kept-chats" }),
-);
+function freshSpine() {
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    // The app's own, or the model and command lists are refused their time limit.
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator,
+    findHostById: (hostId) => (hostId === ENTRY.hostId ? ENTRY : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRendererContextFixture({ bearerToken: "kept-chats" }),
+  );
 
+  return spine;
+}
+let spine = freshSpine();
 export const keptChatsHost = {
+  lineOne: (version: string) => {
+    lineOne = version;
+  },
+  installedPi: (version: string) => {
+    installingPi = false;
+    piVersion = version;
+  },
+  holdLists: (
+    providers: Promise<void> | null,
+    models: Promise<void> | null,
+  ) => {
+    holdProviders = providers;
+    holdModels = models;
+  },
+  recover: () =>
+    spine.notifyHostAvailabilityRecovered(ENTRY.hostId, "reconnect"),
+  installPi: () => {
+    installingPi = true;
+  },
   client: spine.createRequester(ENTRY),
   /** What a chat asked for since the last call, in order. */
   takeReads: (): ReadonlyArray<ListRead> => {
     const taken = reads;
     reads = [];
     return taken;
+  },
+  /** The computer also has the read of a chat's own skills, until `reset`. */
+  offerAgentSkills: (): void => {
+    recordNegotiatedHostManifest(ENTRY.hostId, {
+      ...METHODS,
+      "agent.gui.listAgentSkills": { major: 1, minor: 0 },
+    });
   },
   /** What `providers.list` says from now on. */
   setSignedIn: (next: boolean): void => {
@@ -150,14 +248,19 @@ export const keptChatsHost = {
     });
   },
   reset: (): void => {
+    // A reconnect sweep is coalesced for ten seconds per HostClient.
+    spine = freshSpine();
+    keptChatsHost.client = spine.createRequester(ENTRY);
     reads = [];
     missingFolders = [];
     signedIn = true;
+    installingPi = false;
+    lineOne = null;
+    piVersion = null;
+    holdProviders = null;
+    holdModels = null;
     usageUpdatedAt = null;
     queryClient.clear();
-    recordNegotiatedHostManifest(ENTRY.hostId, {
-      "providers.list": { major: 1, minor: 0 },
-      "providers.readModelRoutes": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(ENTRY.hostId, METHODS);
   },
 };

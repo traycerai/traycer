@@ -56,9 +56,9 @@ function withArrangement(
 // or an order moved.
 const LIT_CASES: ReadonlyArray<LitCase> = [
   {
-    name: "topBar: a value change on a region (Home tab)",
+    name: "topBar: a value change on a region (Tracy)",
     surface: "topBar",
-    snapshot: withOverrides({ homeTab: { shown: "shown" } }),
+    snapshot: withOverrides({ tracyTab: { shown: "hidden" } }),
   },
   {
     name: "topBar: the Position field (tab strip placement)",

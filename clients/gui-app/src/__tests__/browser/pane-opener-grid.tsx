@@ -12,7 +12,7 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
@@ -51,10 +51,9 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * The production `PaneOpener` (under the production `TabStrip` when
  * `chrome=split`) inside the task canvas's own ground scope, so the theme
- * tokens resolve as they do in a task. The task holds bots, threads and
- * workers, local and from the cloud list, each in the states the opener draws:
- * a working bot, a teammate's bot, threads of an archived bot and of no bot,
- * a nested worker, a worker no kind was stated for.
+ * tokens resolve as they do in a task. The task holds bots and threads, local
+ * and from the cloud list, each in the states the opener draws: a working bot,
+ * a teammate's bot, threads of an archived bot and of no bot.
  *
  * Query: `theme=dark|light`, `chrome=split|phone|lone` (`phone` marks the
  * wrapper as the phone shell's touch scope, with no tab strip), and
@@ -131,7 +130,6 @@ const HOST_ID = "fixture-host";
 const OTHER_HOST_ID = "other-host";
 const VIEWER_ID = "viewer-1";
 const TEAMMATE_ID = "teammate-1";
-const ARTIFACT_ID = "artifact-spec";
 const NOW = Date.now();
 const LONG_HOST_LABEL = "Very Long Engineering Workstation Name Production";
 
@@ -230,33 +228,13 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     threadOf: "bot-release",
     archivedAt: NOW - 2_000,
   }),
-  // A chat opened on an artifact: neither bot, thread nor worker.
-  chat("chat-on-spec", "Spec discussion", 26_000, { parentId: ARTIFACT_ID }),
-  // Workers: idle, mid-turn with a nested one in the background, archived.
-  chat("worker-idle", "Idle worker", 30_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-  }),
-  chat("worker-running", "Running worker", 29_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-  }),
-  chat("worker-background", "Background worker", 28_000, {
-    chatKind: "agent",
-    parentId: "worker-running",
-  }),
-  chat("worker-done", "Finished worker", 27_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-    archivedAt: NOW - 3_000,
-  }),
 ];
 
 function cloudRow(
   chatId: string,
   title: string,
-  extra: Partial<CloudChatSummaryV13>,
-): CloudChatSummaryV13 {
+  extra: Partial<CloudChatSummaryV17>,
+): CloudChatSummaryV17 {
   return {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: TEAMMATE_ID },
     ownerHostId: "teammate-host",
@@ -272,22 +250,18 @@ function cloudRow(
     publishedAt: NOW - 90_000,
     throughRecordSeq: null,
     isOwnedByViewer: false,
+    publicId: null,
     ...extra,
   };
 }
 
 /** What the task's cloud list adds: a teammate's chats and the viewer's own from elsewhere. */
-const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
+const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV17> = [
   cloudRow("cloud-roadmap", "Roadmap helper", { chatKind: "bot" }),
   cloudRow("cloud-question", "Which quarter first?", {
     chatKind: "thread",
     threadOf: "cloud-roadmap",
   }),
-  cloudRow("cloud-teammate-worker", "Teammate worker", {
-    chatKind: "agent",
-    parentChatId: "cloud-roadmap",
-  }),
-  cloudRow("cloud-old-notes", "Old notes", { parentChatId: ARTIFACT_ID }),
   cloudRow("cloud-laptop-bot", "Laptop bot", {
     chatKind: "bot",
     isOwnedByViewer: true,
@@ -381,31 +355,11 @@ SESSION.store.setState({
       }
     : {}),
 });
-SESSION.store.setState({
-  artifacts: {
-    allIds: [ARTIFACT_ID],
-    byId: {
-      [ARTIFACT_ID]: {
-        id: ARTIFACT_ID,
-        kind: "spec",
-        title: "Release plan",
-        layout: "file",
-        folderName: ARTIFACT_ID,
-        parentId: null,
-        artifactRoomId: `${ARTIFACT_ID}-room`,
-        createdAt: NOW - 200_000,
-        updatedAt: NOW - 200_000,
-        status: null,
-        createdManually: false,
-      },
-    },
-  },
-});
 __setAgentActivityStateForTests(
   {
     [EPIC_ID]: {
-      working: ["bot-docs", "worker-running", "worker-background"],
-      turn: ["bot-docs", "worker-running"],
+      working: ["bot-docs"],
+      turn: ["bot-docs"],
     },
   },
   "local",

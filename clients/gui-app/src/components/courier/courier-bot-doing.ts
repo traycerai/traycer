@@ -1,4 +1,5 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
+import { RETRY_IN_PROGRESS_ERROR_CODE } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -6,6 +7,7 @@ import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import type {
   ChatMessage,
   MessageSegment,
+  ProviderNoticeSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
 
@@ -141,7 +143,7 @@ const STEP_OF_KIND: Readonly<
   interview: null,
   artifact_operation: null,
   todo: null,
-  error: null,
+  error: "retrying",
   autonomous_resume: null,
   "forked-chat-link": null,
   "auto-judge-unattended-denial": null,
@@ -158,12 +160,27 @@ function segmentDoing(
   if (!inFlight(segment)) return null;
   if (segment.kind === "tool") return toolCallDoing(segment, receiverKind);
   if (segment.kind === "provider_notice") {
-    return segment.presentation === "retry" ? "retrying" : null;
+    return isRetryNotice(segment) ? "retrying" : null;
   }
   return STEP_OF_KIND[segment.kind];
 }
 
+// OpenCode and Claude update a single notice by block id. Its presentation
+// stays an ordinary notice in the detailed view.
+function isRetryNotice(segment: ProviderNoticeSegment): boolean {
+  return (
+    segment.presentation === "retry" ||
+    (segment.noticeKind === "harness_message" &&
+      (segment.id.startsWith("opencode-retry:") ||
+        segment.id.startsWith("claude-api-retry:")))
+  );
+}
+
 function inFlight(segment: MessageSegment): boolean {
+  // Pi and OMP update the error code on the same block when a retry settles.
+  if (segment.kind === "error") {
+    return segment.code === RETRY_IN_PROGRESS_ERROR_CODE;
+  }
   if (segment.kind === "file_change_group") {
     return segment.files.some((file) => file.isStreaming);
   }

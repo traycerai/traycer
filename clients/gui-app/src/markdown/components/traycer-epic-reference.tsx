@@ -1,4 +1,3 @@
-import { Layers } from "lucide-react";
 import { makeTraycerReference } from "./make-traycer-reference";
 
 /**
@@ -7,7 +6,7 @@ import { makeTraycerReference } from "./make-traycer-reference";
  * and focuses it without opening any tile.
  */
 export const TraycerEpicReference = makeTraycerReference({
-  icon: <Layers className="size-3.5" aria-hidden />,
+  icon: null,
   idAttr: null,
   refKind: "epic",
   requiresNode: false,

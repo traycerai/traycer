@@ -1,4 +1,5 @@
 import {
+  CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
@@ -7,10 +8,16 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -21,10 +28,14 @@ export {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -1980,7 +1991,28 @@ export function rowSkeletonEntriesForLine(
   entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
 ): readonly RowSkeletonEntry[] {
-  const withoutFocused = rowSkeletonEntriesWithoutFocused(entries, negotiated);
+  const projected: readonly RowSkeletonEntry[] =
+    chatSubscribeSupportsOutsideActivity(negotiated) ||
+    !entries.some((entry) => "outside" in entry)
+      ? entries
+      : entries.map(({ outside: _outside, ...entry }) => entry);
+  const entriesForPeer =
+    supportsWorkerAnswer(negotiated) ||
+    !projected.some(
+      (entry) =>
+        entry.outside?.kind === "arrival" && entry.outside.workerAnswer,
+    )
+      ? projected
+      : projected.map((entry) => {
+          if (entry.outside?.kind !== "arrival" || !entry.outside.workerAnswer)
+            return entry;
+          const { workerAnswer: _answer, ...outside } = entry.outside;
+          return { ...entry, outside };
+        });
+  const withoutFocused = rowSkeletonEntriesWithoutFocused(
+    entriesForPeer,
+    negotiated,
+  );
   if (chatSubscribeSupportsPersonReaction(negotiated)) return withoutFocused;
   if (
     !withoutFocused.some(
@@ -2042,6 +2074,16 @@ export function chatSubscribeSupportsFocusedIndex(
     negotiated !== null &&
     negotiated.major === 1 &&
     negotiated.minor >= CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR
+  );
+}
+
+export function chatSubscribeSupportsIndexSuffix(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR
   );
 }
 
@@ -2230,10 +2272,27 @@ function omitChatClientFrameSettingsField(
   }
 }
 
+export function chatSubscribeSupportsSendCheck(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SEND_CHECK_MINOR
+  );
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "checkSend" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `checkSend requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
   if (
     frame.kind === "resolveWaitingTriggers" ||
     frame.kind === "dismissWaitingTrigger"
@@ -2528,6 +2587,17 @@ function projectHeldRecordsFrame(
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   if (
+    frame.kind === "range" &&
+    isRecord(frame.range) &&
+    "heldTurn" in frame.range &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_HELD_TURN_MINOR)
+  ) {
+    // The producer must select a complete native answer before projecting to an older line.
+    const { heldTurn: _heldTurn, ...range } = frame.range;
+    frame = { ...frame, range };
+  }
+  if (
     chatSubscribeSupportsHeldRecords(negotiated) ||
     frame.kind !== "range" ||
     !isRecord(frame.range) ||
@@ -2539,12 +2609,16 @@ function projectHeldRecordsFrame(
 }
 
 /**
- * Tool call stamps and the first minor that carries each. A peer below it
- * receives rows and `tool_call.completed` events without the stamp.
+ * Block stamps and the first minor that carries each. A peer below it receives
+ * rows and block events without the stamp.
  */
-const TOOL_CALL_STAMP_MINORS = [
+const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
+  ["reading", CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR],
+  ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["connectorLine", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["answersEvent", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
 ] as const;
 
 function withoutKeys(
@@ -2561,12 +2635,20 @@ function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  const stampsTheLineLacks: string[] = TOOL_CALL_STAMP_MINORS.filter(
+  const stampsTheLineLacks: string[] = BLOCK_STAMP_MINORS.filter(
     ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
   ).map(([stamp]) => stamp);
   if (stampsTheLineLacks.length === 0) return frame;
   if (frame.kind === "blockDelta") {
     if (!isRecord(frame.event)) return frame;
+    if (
+      frame.event.type === "connector_line.stamped" &&
+      stampsTheLineLacks.includes("connectorLine")
+    ) {
+      throw new Error(
+        `connector_line.stamped requires chat.subscribe@1.${CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR} or newer`,
+      );
+    }
     const event = withoutKeys(frame.event, stampsTheLineLacks);
     return event === frame.event ? frame : { ...frame, event };
   }
@@ -2587,11 +2669,161 @@ function projectToolCallStampsFrame(
   });
 }
 
+export function chatSubscribeSupportsOutsideActivity(
+  version: SchemaVersion | null,
+): boolean {
+  return (
+    version?.major === 1 &&
+    version.minor >= CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR
+  );
+}
+
+function withoutOutside(value: unknown): unknown {
+  if (!isRecord(value) || !("outside" in value)) return value;
+  const { outside: _outside, ...entry } = value;
+  return entry;
+}
+
+export function supportsWorkerAnswer(version: SchemaVersion | null): boolean {
+  return (
+    version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR
+  );
+}
+
+function withoutWorkerAnswer(entry: unknown): unknown {
+  if (
+    !isRecord(entry) ||
+    !isRecord(entry.outside) ||
+    !("workerAnswer" in entry.outside)
+  )
+    return entry;
+  return { ...entry, outside: withoutKeys(entry.outside, ["workerAnswer"]) };
+}
+
+function projectIndexEntries(
+  value: unknown,
+  project: (entry: unknown) => unknown,
+): unknown {
+  if (!isRecord(value)) return value;
+  let projected = value;
+  for (const key of ["entries", "updated"]) {
+    const items: unknown = value[key];
+    if (!Array.isArray(items)) continue;
+    const updates = key === "updated" || value.type === "updated";
+    const entries = items.map((item: unknown) => {
+      if (!updates || !isRecord(item)) return project(item);
+      const entry = project(item.entry);
+      return entry === item.entry ? item : { ...item, entry };
+    });
+    if (entries.some((entry, index) => entry !== items[index]))
+      projected = { ...projected, [key]: entries };
+  }
+  return projected;
+}
+
+function projectOutsideIndex(
+  frame: ProjectedChatSubscribeServerFrame,
+  project: (entry: unknown) => unknown,
+): ProjectedChatSubscribeServerFrame {
+  if (frame.kind === "skeletonChunk") {
+    const chunk = projectIndexEntries(frame.chunk, project);
+    return chunk === frame.chunk ? frame : { ...frame, chunk };
+  }
+  if (frame.kind === "indexChanged" && Array.isArray(frame.changes)) {
+    const original: unknown[] = frame.changes;
+    const changes = original.map((change) =>
+      projectIndexEntries(change, project),
+    );
+    return changes.every((item, index) => item === original[index])
+      ? frame
+      : { ...frame, changes };
+  }
+  if (frame.kind === "snapshot" && isRecord(frame.snapshot)) {
+    if (project === withoutWorkerAnswer) {
+      const { indexSuffix, compactIndexSuffix } = frame.snapshot;
+      const suffix = projectIndexEntries(indexSuffix, project);
+      let compact = compactIndexSuffix;
+      if (
+        isRecord(compactIndexSuffix) &&
+        Array.isArray(compactIndexSuffix.rows)
+      ) {
+        const original: unknown[] = compactIndexSuffix.rows;
+        const rows = original.map(project);
+        if (
+          "answers" in compactIndexSuffix ||
+          rows.some((row, i) => row !== original[i])
+        )
+          compact = { ...withoutKeys(compactIndexSuffix, ["answers"]), rows };
+      }
+      if (suffix === indexSuffix && compact === compactIndexSuffix)
+        return frame;
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          ...(suffix !== indexSuffix && { indexSuffix: suffix }),
+          ...(compact !== compactIndexSuffix && {
+            compactIndexSuffix: compact,
+          }),
+        },
+      };
+    }
+    const { openingRows, compactIndexSuffix, ...withoutRows } = frame.snapshot;
+    const suffix = withoutRows.indexSuffix;
+    // A long 1.76 primer is optional. Earlier readers get the same rows
+    // from the index stream and cannot decode more than 256 here.
+    if (
+      isRecord(suffix) &&
+      Array.isArray(suffix.entries) &&
+      suffix.entries.length > 256
+    ) {
+      const { indexSuffix: _indexSuffix, ...snapshot } = withoutRows;
+      return { ...frame, snapshot };
+    }
+    const indexSuffix = projectIndexEntries(suffix, project);
+    if (indexSuffix !== suffix)
+      return { ...frame, snapshot: { ...withoutRows, indexSuffix } };
+    if (openingRows !== undefined || compactIndexSuffix !== undefined)
+      return { ...frame, snapshot: withoutRows };
+  }
+  return frame;
+}
+
 /** Below 1.72 a snapshot never says it is numbered in a Focused index. */
 function projectFocusedIndexFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "indexSuffix" in frame.snapshot &&
+    !chatSubscribeSupportsIndexSuffix(negotiated)
+  ) {
+    const { indexSuffix: _indexSuffix, ...snapshot } = frame.snapshot;
+    frame = { ...frame, snapshot };
+  }
+  if (!chatSubscribeSupportsOutsideActivity(negotiated))
+    frame = projectOutsideIndex(frame, withoutOutside);
+  else if (!supportsWorkerAnswer(negotiated))
+    frame = projectOutsideIndex(frame, withoutWorkerAnswer);
+  if (!supportsWorkerAnswer(negotiated)) {
+    const project = (row: unknown) => {
+      if (
+        !isRecord(row) ||
+        row.role !== "user" ||
+        !isRecord(row.message) ||
+        row.message.kind !== "external" ||
+        !("workerAnswer" in row.message)
+      )
+        return row;
+      return { ...row, message: withoutKeys(row.message, ["workerAnswer"]) };
+    };
+    if (frame.kind === "messageAccepted") {
+      const message = project(frame.message);
+      if (message !== frame.message) frame = { ...frame, message };
+    } else frame = projectTranscriptRows(frame, project);
+  }
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
     frame.kind === "snapshot" &&
@@ -2664,6 +2896,51 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "sendStatus" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `sendStatus requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "turn.completed" &&
+    "providerUsage" in frame.event &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR)
+  ) {
+    frame = { ...frame, event: withoutKeys(frame.event, ["providerUsage"]) };
+  }
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR
+  ) {
+    if (
+      frame.kind === "snapshot" &&
+      isRecord(frame.snapshot) &&
+      isRecord(frame.snapshot.derived) &&
+      "latestProviderUsage" in frame.snapshot.derived
+    )
+      frame = {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          derived: withoutKeys(frame.snapshot.derived, ["latestProviderUsage"]),
+        },
+      };
+    else if (
+      (frame.kind === "openingTranscript" || frame.kind === "indexChanged") &&
+      isRecord(frame.derived) &&
+      "latestProviderUsage" in frame.derived
+    )
+      frame = {
+        ...frame,
+        derived: withoutKeys(frame.derived, ["latestProviderUsage"]),
+      };
+  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(
@@ -2751,7 +3028,7 @@ function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-/** Applies a message-row projection to a range's and a snapshot's transcript. */
+/** Applies a message-row projection to a range's, an opening's and a snapshot's transcript. */
 function projectTranscriptRows(
   frame: ProjectedChatSubscribeServerFrame,
   projectRow: (row: unknown) => unknown,
@@ -2768,12 +3045,25 @@ function projectTranscriptRows(
     const range = projectContainer(frame.range);
     return range === frame.range ? frame : { ...frame, range };
   }
+  if (frame.kind === "openingTranscript") {
+    const tail = projectContainer(frame.tail);
+    return tail === frame.tail ? frame : { ...frame, tail };
+  }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const original = frame.snapshot;
   const chat = projectContainer(original.chat);
   const tail = projectContainer(original.tail);
-  if (chat === original.chat && tail === original.tail) return frame;
-  const snapshot = { ...original };
+  const windows: unknown[] | null = Array.isArray(original.openingRows)
+    ? original.openingRows
+    : null;
+  const opened = windows?.map(projectContainer);
+  const changed = windows && opened?.some((item, i) => item !== windows[i]);
+  if (chat === original.chat && tail === original.tail && !changed)
+    return frame;
+  const snapshot: Record<string, unknown> = {
+    ...original,
+    ...(changed && { openingRows: opened }),
+  };
   if (chat !== original.chat) snapshot.chat = chat;
   if (tail !== original.tail) snapshot.tail = tail;
   return { ...frame, snapshot };
@@ -2858,12 +3148,13 @@ function projectHostCardFrame(
   const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
   const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
   const hideDeferred = minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR;
-  if (!hideDeferred) return frame;
+  if (minor >= CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR) return frame;
   if (
-    frame.kind === "waitingTriggerStatus" ||
-    (frame.kind === "blockDelta" &&
-      isRecord(frame.event) &&
-      frame.event.deferredTriggerProposal !== undefined)
+    hideDeferred &&
+    (frame.kind === "waitingTriggerStatus" ||
+      (frame.kind === "blockDelta" &&
+        isRecord(frame.event) &&
+        frame.event.deferredTriggerProposal !== undefined))
   ) {
     requireDeferredTriggers(
       frame.kind === "blockDelta"
@@ -2875,6 +3166,10 @@ function projectHostCardFrame(
   // The host drops the completion before projection. Keep an unknown key
   // off the wire even if one gets here.
   if (frame.kind === "blockDelta" && isRecord(frame.event)) {
+    if ("webhook" in frame.event) {
+      const { webhook: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
     if (hideSkill && "skillChange" in frame.event) {
       const { skillChange: _stamp, ...event } = frame.event;
       return { ...frame, event };
@@ -2895,9 +3190,10 @@ function projectHostCardFrame(
     const blocks = original.filter(
       (block) =>
         !isRecord(block) ||
-        ((!hideSkill || block.skillChange === undefined) &&
+        (block.webhook === undefined &&
+          (!hideSkill || block.skillChange === undefined) &&
           (!hideTrigger || block.triggerProposal === undefined) &&
-          block.deferredTriggerProposal === undefined),
+          (!hideDeferred || block.deferredTriggerProposal === undefined)),
     );
     return blocks.length === original.length ? row : { ...row, blocks };
   });

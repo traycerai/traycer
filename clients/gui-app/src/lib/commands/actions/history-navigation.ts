@@ -16,6 +16,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
@@ -117,12 +118,10 @@ export interface EligibleHistoryTarget {
  * entry list (the plain backend, whose landing is unknowable before it moves).
  *
  * Read-only twin of the step itself, exported for the surface that must know
- * the landing BEFORE navigating: the swipe transition puts the destination
- * screen under the finger for the whole drag, and a destination assumed to be
- * "one entry over" shows the wrong screen whenever the step would actually
- * skip ineligible entries. Answering from the same scan `navigateHistory`
- * performs is what keeps the animated screen and the landed screen the same
- * screen.
+ * the landing BEFORE navigating, such as the desktop's trackpad swipe, which
+ * draws an indicator only when there is somewhere to go. A landing assumed to
+ * be "one entry over" is wrong whenever the step would skip ineligible entries,
+ * so this answers from the same scan `navigateHistory` performs.
  */
 export function resolveEligibleHistoryTarget(
   router: HistoryNavRouter,
@@ -131,11 +130,19 @@ export function resolveEligibleHistoryTarget(
   const controller = getHistoryController(router.history);
   if (controller === null) return null;
   const index = controller.getIndex();
+  const state = useEpicCanvasStore.getState();
   const offset = findEligibleOffset(
     controller.getEntries(),
     index,
     direction,
-    (href) => isHistoryEntryEligible(href, useEpicCanvasStore.getState()),
+    (href) => {
+      if (!isHistoryEntryEligible(href, state)) return false;
+      const closed = closedTileAt(href);
+      return (
+        closed === null ||
+        !artifactAnswerWithheld(closed.preserved, closed.epicId)
+      );
+    },
   );
   if (offset === null) return null;
   const target = index + offset;
@@ -208,22 +215,9 @@ function takeStep(
   // reacts. A prediction alongside it would be a second answer to one
   // question, and a prediction cannot tell a clamped or refused step from a
   // real one.
-  reopenClosedTilePreview(step.href);
+  if (!prepareClosedTilePreview(step.href)) return;
   router.history.go(step.offset);
   trackHistoryNavigationUsed(direction === -1 ? "back" : "forward");
-}
-
-/**
- * Whether a step waits before it lands: it would reopen a closed chat tab, and
- * a read by id is about to say whether the chat is gone. A surface that shows
- * the landing ahead of the step asks this too.
- */
-export function historyStepWaits(
-  router: HistoryNavRouter,
-  direction: -1 | 1,
-): boolean {
-  const step = resolveStep(router, direction);
-  return step !== null && landingAwaitsChat(step.href) !== null;
 }
 
 /** A chat a read by id is about to answer for. */
@@ -286,6 +280,26 @@ function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
 }
 
 /**
+ * Whether the task's index or whole list has no current answer for a saved
+ * artifact. Keep the tab for a later restore. A row in a held list can still
+ * open.
+ */
+function artifactAnswerWithheld(
+  preserved: ClosedTilePayload,
+  epicId: string,
+): boolean {
+  if (preserved.pendingCreate || !isEpicArtifactKind(preserved.node.type))
+    return false;
+  const state = getOpenEpicRegistry().peek(epicId)?.store.getState();
+  return (
+    state !== undefined &&
+    state.snapshotLoaded &&
+    getEpicSessionController().readArtifactIndexSession(epicId) === null &&
+    wholeListArtifactAnswer(state, preserved.node.id) === "unanswered"
+  );
+}
+
+/**
  * Whether a preserved closed-tile payload still names a record worth
  * restoring. Lifted out of {@link reopenClosedTilePreview}, whose guard
  * sequence was over this repo's complexity ceiling; the checks and their order
@@ -338,20 +352,22 @@ function preservedTileIsLive(
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const indexSession =
     getEpicSessionController().readArtifactIndexSession(epicId);
+  const isArtifact = isEpicArtifactKind(preserved.node.type);
   let hasLiveRecord: (id: string) => boolean = () => true;
-  if (indexSession !== null && isEpicArtifactKind(preserved.node.type)) {
-    // Where the task is read through the index lane, an artifact's pin says
-    // whether it is gone. Only a deletion refuses the restore: refusing drops
-    // the preserved tile for good, while restoring one whose artifact no
-    // longer exists shows it saying so.
+  if (indexSession !== null && isArtifact) {
+    // A deletion from the present confirmation is the only pin answer that
+    // discards the preserved tile.
     hasLiveRecord = (id) =>
+      !indexSession.pinAnswerConfirmed(id) ||
       readArtifactPin(indexSession, id, "row").state !== "deleted";
-  } else if (
-    epicHandle !== null &&
-    epicHandle.store.getState().snapshotLoaded
-  ) {
-    hasLiveRecord = (id) =>
-      Object.hasOwn(epicHandle.store.getState().tree.nodeById, id);
+  } else if (epicHandle !== null) {
+    const projection = epicHandle.store.getState();
+    if (isArtifact) {
+      hasLiveRecord = (id) =>
+        wholeListArtifactAnswer(projection, id) !== "deleted";
+    } else if (projection.snapshotLoaded) {
+      hasLiveRecord = (id) => Object.hasOwn(projection.tree.nodeById, id);
+    }
   }
   // The host whose projection supplies `hasLiveRecord`: the Epic SESSION's
   // stamped host, falling back to the app-wide effective host only when no
@@ -431,35 +447,10 @@ function cloudKnownPredicate(cloudList: {
  * gone. This is the "closed sub-tab of an open Task" case from the behavior
  * spec.
  *
- * Before restoring, two checks can prove the payload permanently unusable
- * and drop it (`discardClosedTilePayload`), treating it as a cache miss -
- * navigation still proceeds, just without the reopen, and the existing
- * stale-route restore takes over exactly as it did before this feature
- * existed:
- *
- * 1. `state.selfDeletedArtifactIds` (global, content-id-keyed) - a
- *    successful LOCAL delete tombstones its id here regardless of whether
- *    the tile's epic session is currently live, so it's checked first and
- *    unconditionally.
- * 2. `isTileRefRecordLive` - the SAME predicate `useEpicRouteSynchronization`'s
- *    cleanup effect uses to close a tile whose backing record was deleted
- *    while it was OPEN. A record can just as well be deleted while the tile
- *    is CLOSED (no open tile for that effect to catch), so this is validated
- *    again here, at restore time, regardless of how or when the payload was
- *    captured. Presence is checked via the live open-Epic session's
- *    projected tree (`getOpenEpicRegistry().peek(epicId)` - `peek`, not
- *    `get`: this is a passive check, not a genuine session open, so it must
- *    not bump the session's MRU recency). Neither "no session live" NOR "a
- *    session exists but its snapshot hasn't loaded yet" (freshly
- *    (re)acquired handle, `tree` still empty) can prove the record is gone,
- *    or a payload captured while its record was still pending projection can
- *    prove the record is gone (the cache keeps that pending marker until the
- *    create flow explicitly clears it). Matching this codebase's conservative
- *    destroy-only-what-a-store-proves-dead liveness rule (`liveness.ts`) -
- *    both are treated as live rather than blocking the restore. A REMOTE
- *    deletion with no live session and no local tombstone is unknowable here
- *    - accepted: the stale restore that can follow is loop-safe (route sync
- *    closes it and canonicalizes once its session loads).
+ * Artifact previews use the same deletion evidence as the route sweep.
+ * Without a live task session the preview can reopen, and the sweep closes
+ * it if a subsequent read confirms deletion. An unanswered artifact on an
+ * open task may instead be skipped by {@link artifactAnswerWithheld}.
  */
 function resolveRestoredTileNode(
   epicId: string,
@@ -471,6 +462,7 @@ function resolveRestoredTileNode(
     queryClient,
     epicId,
     chatId: preserved.node.id,
+    publicId: preserved.node.publicId,
     staleHostId: preserved.node.hostId,
     ownerUserId: preserved.node.ownerUserId,
   });
@@ -489,7 +481,11 @@ function resolveRestoredTileNode(
   useEpicCanvasStore
     .getState()
     .discardClosedTilePayload(tabId, preserved.node.instanceId);
-  return buildRelocatedChatNode(preserved.node, movedHostId, undefined);
+  return buildRelocatedChatNode({
+    epicId,
+    tile: preserved.node,
+    ownerHostId: movedHostId,
+  });
 }
 
 /**
@@ -504,13 +500,12 @@ function showRestoredTile(
 ): void {
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
-  const openTab =
-    node === closedNode || canvas === undefined
-      ? null
-      : findPaneTabForRef(canvas, node);
-  if (openTab !== null) {
-    state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
-    return;
+  if (node !== closedNode && canvas !== undefined) {
+    const openTab = findPaneTabForRef(canvas, node);
+    if (openTab !== null) {
+      state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
+      return;
+    }
   }
   state.restoreClosedTilePreview(tabId, preferredPaneId, node);
 }
@@ -552,17 +547,21 @@ function closedTileAt(href: string): ClosedTile | null {
   return { epicId, tabId, paneId, preserved };
 }
 
-function reopenClosedTilePreview(href: string): void {
+/** Whether the route can be visited without discarding an unanswered saved tab. */
+function prepareClosedTilePreview(href: string): boolean {
   const closed = closedTileAt(href);
   if (closed === null) {
-    return;
+    return true;
   }
   const { epicId, tabId, paneId, preserved } = closed;
   const state = useEpicCanvasStore.getState();
   const { instanceId } = preserved.node;
-  if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
+  if (
+    preserved.node.type === "chat" &&
+    state.selfDeletedArtifactIds.has(preserved.node.id)
+  ) {
     state.discardClosedTilePayload(tabId, instanceId);
-    return;
+    return true;
   }
   if (
     rejectClosedPlainTerminalRestore({
@@ -571,8 +570,9 @@ function reopenClosedTilePreview(href: string): void {
       node: preserved.node,
     })
   ) {
-    return;
+    return true;
   }
+  if (artifactAnswerWithheld(preserved, epicId)) return false;
   if (
     !preservedTileRecordIsLive(
       preserved,
@@ -581,7 +581,7 @@ function reopenClosedTilePreview(href: string): void {
     )
   ) {
     state.discardClosedTilePayload(tabId, instanceId);
-    return;
+    return true;
   }
   const canvas = state.canvasByTabId[tabId];
   const preferredPaneId =
@@ -594,6 +594,7 @@ function reopenClosedTilePreview(href: string): void {
     preserved.node,
     resolveRestoredTileNode(epicId, tabId, preserved),
   );
+  return true;
 }
 
 type HistoryNavigationDirection = "back" | "forward";

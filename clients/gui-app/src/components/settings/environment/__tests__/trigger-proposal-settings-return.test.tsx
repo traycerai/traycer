@@ -12,13 +12,16 @@ import {
 } from "./team-configuration-test-support";
 import {
   CONNECTOR_SERVICES_PATH,
+  GITHUB_SELECTION_VERSION,
   githubAccount,
+  githubConnectedResult,
   githubRow,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
 } from "./environment-connectors-support";
 import {
   connectedOAuthAuthnServer,
+  sentryServiceRow,
   serverDeclaration,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
@@ -28,8 +31,12 @@ import {
   wireEnvelope,
   wireJson,
 } from "./connector-return-runtime-test-support";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
+import { ThemeProvider } from "@/providers/theme-provider";
 
 const EVENTS_INSTALL_KEY = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const REPLACEMENT_INSTALL_KEY = "cccccccc-dddd-4eee-8fff-111111111111";
@@ -275,12 +282,6 @@ describe("Settings return evidence for a trigger proposal", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    const press = await screen.findByRole("button", {
-      name: "Continue in browser",
-    });
-    await waitFor(() => expect(press).toHaveProperty("disabled", false));
-
-    await userEvent.click(press);
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     const attemptId = wire.prepares()[0]?.attemptId;
     if (typeof attemptId !== "string") throw new Error("no attempt prepared");
@@ -294,6 +295,10 @@ describe("Settings return evidence for a trigger proposal", () => {
         harness.queryClient
           .getQueriesData({
             queryKey: ["environment", "connector-services"],
+            // Teams' own read, and what Slack's row adds, lie under the same key.
+            predicate: ({ queryKey }) =>
+              !queryKey.includes("teams-connection") &&
+              queryKey.at(-1) !== "slack",
           })
           .map(([, data]) => data),
       ).toMatchObject([{ value: { connectors: [trip.toolsOnly] } }]),
@@ -345,6 +350,82 @@ describe("Settings return evidence for a trigger proposal", () => {
     expect(onReturn).not.toHaveBeenCalled();
   });
 
+  it("connects a known GitHub user from the account list and reports that account", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    const account = githubAccount(1, {});
+    let connected = false;
+    const base = "/api/v3/environments/env-a/connector-installs/github";
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      const row = githubRow(connected ? [account] : [], false);
+      const signIn = {
+        status: "known",
+        login: "octo-user",
+        version: GITHUB_SELECTION_VERSION,
+        severalUsers: false,
+      };
+      return wireJson(200, {
+        connectors: [{ ...row, github: { ...row.github, signIn } }],
+      });
+    });
+    harness.cloudResponses.set(`GET ${base}/accounts`, () =>
+      wireJson(200, {
+        login: "octo-user",
+        version: GITHUB_SELECTION_VERSION,
+        accounts: [
+          {
+            installationId: "111",
+            accountLogin: "octo-1",
+            accountType: "Organization",
+            repositorySelection: "all",
+            repositoryCount: null,
+            state: "available",
+            linkId: null,
+            manageUrl: null,
+            alsoIn: [],
+          },
+        ],
+      }),
+    );
+    harness.cloudResponses.set(`POST ${base}/accounts/connect`, () => {
+      connected = true;
+      return wireJson(200, githubConnectedResult(account));
+    });
+    const { runtime, wire } = await mountConnectorReturns(harness, {});
+    const onConnected =
+      vi.fn<
+        (eventsInstallKey: string | null, github: GithubChoice | null) => void
+      >();
+    render(
+      <ThemeProvider>
+        <ConnectorSettingsVisit
+          intent={visitIntent("github")}
+          onConnected={onConnected}
+          onReturn={vi.fn()}
+        />
+      </ThemeProvider>,
+      { wrapper: harness.Wrapper },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect octo-1" }),
+    );
+
+    await waitFor(() =>
+      expect(onConnected).toHaveBeenCalledExactlyOnceWith(account.installKey, {
+        kind: "connected",
+        linkId: account.linkId,
+        ownershipGeneration: account.ownershipGeneration,
+        revision: account.revision,
+        installKey: account.installKey,
+      }),
+    );
+    expect(runtime.opened).toEqual([]);
+    expect(wire.prepares()).toEqual([]);
+  });
+
   it("keeps the legacy non-chat completion callback", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
@@ -361,6 +442,7 @@ describe("Settings return evidence for a trigger proposal", () => {
         visit={{
           environmentId: "env-a",
           catalogueId: "sentry",
+          claimStart: () => false,
           onReturn,
         }}
       />,
@@ -379,6 +461,46 @@ describe("Settings return evidence for a trigger proposal", () => {
     await screen.findByRole("button", { name: "Cancel" });
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(onReturn).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("starts a new sign-in for a service whose access ended, and does not finish on its own", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      wireJson(200, {
+        connectors: [
+          sentryServiceRow({
+            status: "disconnected",
+            statusReason: CONNECTOR_ACCESS_ENDED,
+            approval: null,
+            tools: null,
+          }),
+        ],
+      }),
+    );
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    render(
+      <ConnectorSettingsVisit
+        intent={visitIntent("sentry")}
+        onReturn={onReturn}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const press = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await waitFor(() => expect(press).toHaveProperty("disabled", false));
+    expect(onReturn).not.toHaveBeenCalled();
+
+    await userEvent.click(press);
+
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+    expect(wire.prepares()).toHaveLength(1);
+    expect(onReturn).not.toHaveBeenCalled();
   });
 
   it("reports A then replacement B across a second Refresh while the service read is pending", async () => {

@@ -1,0 +1,135 @@
+import "./chat-tile-evicted-send-stubs";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  act,
+  screen,
+  waitFor,
+  within,
+  fireEvent,
+} from "@testing-library/react";
+import { expect, it } from "vitest";
+import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  otherWindow,
+  expectTypedOrder,
+  rowFor,
+  installDeliveryFixture,
+} from "./chat-tile-reconnect-delivery-support";
+import {
+  ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
+  FIRST_TEXT,
+  SECOND_TEXT,
+  TEAM_CREATOR_CHAT_SOURCE,
+  answerHydrate,
+  hydrates,
+  clickSend,
+  mountOnItsHost,
+  openStream,
+  putInComposer,
+  sendFramesOf,
+  streams,
+  textInContent,
+} from "./chat-tile-evicted-send-support";
+import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
+
+installDeliveryFixture();
+it.each([
+  "reconnected",
+  "fresh tile",
+  "refused retry",
+  "evicted retry",
+] as const)(
+  "holds Enter behind an earlier unresolved message (%s)",
+  async (mode) => {
+    if (mode === "fresh tile") {
+      const sibling = otherWindow("offline", null);
+      sibling.open();
+      sibling.other.handle.dispose();
+      await useUnsentMessageStore.persist.rehydrate();
+    }
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    if (mode !== "fresh tile") {
+      putInComposer(FIRST_TEXT);
+      clickSend();
+      await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      openStream(
+        stream,
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+    }
+    await screen.findByText("Couldn't check whether this was sent.");
+    const later = () =>
+      sendFramesOf(stream).filter(
+        (frame) => textInContent(frame.content) === SECOND_TEXT,
+      );
+    const refuseRetry = async (code: "CHAT_EVICTED_UNREACHABLE" | null) => {
+      fireEvent.click(
+        within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Send again" }),
+      );
+      await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
+      act(() =>
+        stream.callbacks.onActionAck({
+          ...CHAT_ADDRESS,
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          clientActionId: sendFramesOf(stream)[1].clientActionId,
+          action: "send",
+          status: "rejected",
+          reason: "The chat refused this message.",
+          code,
+          backgroundStopTaskIds: [],
+          token: null,
+        }),
+      );
+      await settleLegendList();
+    };
+    if (mode === "evicted retry") await refuseRetry("CHAT_EVICTED_UNREACHABLE");
+    putInComposer(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    if (mode === "evicted retry") {
+      await waitFor(() => expect(hydrates).toHaveLength(1));
+      await answerHydrate(0);
+    }
+    await settleLegendList();
+    expect(later()).toEqual([]);
+    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+    expectTypedOrder();
+    if (mode === "refused retry") {
+      await refuseRetry(null);
+      expect(later()).toEqual([]);
+      expectTypedOrder();
+    }
+    const current = rowFor(FIRST_TEXT);
+    fireEvent.click(
+      within(current).getByRole("button", {
+        name:
+          mode === "refused retry" || mode === "evicted retry"
+            ? "Delete unsent message"
+            : "Remove",
+      }),
+    );
+    await waitFor(() => expect(later()).toHaveLength(1));
+  },
+);
+
+it("keeps consecutive healthy sends live without waiting for the first receipt", async () => {
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  for (const text of [FIRST_TEXT, SECOND_TEXT]) {
+    putInComposer(text);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await settleLegendList();
+  }
+  expect(
+    sendFramesOf(streams[0]).map((frame) => textInContent(frame.content)),
+  ).toEqual([FIRST_TEXT, SECOND_TEXT]);
+});

@@ -1,3 +1,4 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import {
   findStripItemForRef,
   type PersistedTabStripLayout,
@@ -253,6 +254,11 @@ export function commitFillableSlotDestination(input: {
     input.activateFocusedRef(resolution.ref);
     return resolution;
   }
+  if (
+    resolution.kind === "create-draft" &&
+    deferDraftUntilBound(() => commitFillableSlotDestination(input))
+  )
+    return resolution;
   const focused = splitIsFocused(input.splitId, input.side);
   const ref = commitFillResolution(input, resolution);
   if (ref !== null && focused) input.activateFocusedRef(ref);

@@ -42,7 +42,16 @@ import {
 
 const HOST_ID = "host-1";
 const OPEN_EPIC_ID = "epic-open";
-const EPIC_HANDLE = { store: { getState: vi.fn(), subscribe: vi.fn() } };
+const EPIC_HANDLE = {
+  store: {
+    getState: () => ({
+      writeSessionEnded: false,
+      accessLost: false,
+      epicDeleted: null,
+    }),
+    subscribe: vi.fn(),
+  },
+};
 
 const mocks = vi.hoisted(() => ({
   /** A client that can be asked about files; most cases only record requests. */

@@ -21,6 +21,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -45,7 +48,10 @@ import {
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
+import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -229,7 +235,7 @@ function nearestReactTrigger(
   from: HTMLElement,
   blockId: string,
 ): HTMLElement | null {
-  const selector = `[${REACT_TRIGGER_ATTRIBUTE}="${CSS.escape(blockId)}"]`;
+  const selector = `[${REACT_TRIGGER_ATTRIBUTE}="${CSS.escape(blockId)}"], [data-courier-action-dots]`;
   for (
     let scope = from.parentElement;
     scope !== null;
@@ -274,9 +280,10 @@ function returnFocusInPlace(trigger: HTMLElement): void {
 
 /**
  * React, in a bot's bubble's actions after Reply: off a touch screen a row of
- * the six reactions over the button ({@link CourierReactionRow}), on one a menu
- * of them ({@link CourierReactionMenu}). Sized and named like the line's other
- * buttons.
+ * the six reactions over the button ({@link CourierReactionRow}), or behind the
+ * three dots a submenu of them ({@link CourierReactionSubmenu}); on a touch
+ * screen a menu of them ({@link CourierReactionMenu}). Sized and named like the
+ * line's other buttons.
  */
 export function CourierReactionPicker(props: {
   /** The bot's send the bubble draws, which names this button for focus. */
@@ -285,6 +292,11 @@ export function CourierReactionPicker(props: {
   readonly onPick: (emoji: CourierReactionEmoji | null) => void;
 }): ReactNode {
   const { size } = useCourierActionLine();
+  if (useCourierDotsMenu() !== null) {
+    return (
+      <CourierReactionSubmenu current={props.current} onPick={props.onPick} />
+    );
+  }
   return size === "icon-sm-touch" ? (
     <CourierReactionMenu
       blockId={props.blockId}
@@ -622,51 +634,105 @@ function CourierReactionMenu(props: {
           returnFocusTo(trigger);
         }}
       >
-        <DropdownMenuRadioGroup value={current ?? ""}>
-          {COURIER_REACTION_EMOJI.map((emoji) => (
-            <DropdownMenuRadioItem
-              key={emoji}
-              value={emoji}
-              data-testid="courier-reaction-choice"
-              onSelect={() => {
-                choose(emoji === current ? null : emoji);
-              }}
-            >
-              <span aria-hidden>{emoji}</span>
-              <span className="whitespace-nowrap">
-                {capitalized(courierReactionName(emoji))}
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {current === null ? null : (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              data-testid="courier-reaction-remove"
-              onSelect={() => {
-                choose(null);
-              }}
-            >
-              Remove reaction
-            </DropdownMenuItem>
-          </>
-        )}
+        <CourierReactionRows current={current} onChoose={choose} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/**
+ * React behind a bubble's three dots: a submenu of the reactions. While
+ * reacting is off its row stays, and a press says why, as the button does.
+ */
+function CourierReactionSubmenu(props: {
+  readonly current: CourierReactionEmoji | null;
+  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const offReason = useChatSendOffReason();
+  // One opening sends at most once, as in `CourierReactionMenu`.
+  const picked = useRef(false);
+  const { rowRef, submenuRef, boundary } = useDotsSubmenu();
+  if (offReason !== null) {
+    return (
+      <DropdownMenuItem
+        aria-disabled
+        onSelect={() => {
+          toast(offReason);
+        }}
+      >
+        <SmilePlus className="size-3.5" aria-hidden />
+        React
+      </DropdownMenuItem>
+    );
+  }
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger ref={rowRef}>
+        <SmilePlus className="size-3.5" aria-hidden />
+        React
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent
+        ref={submenuRef}
+        collisionBoundary={boundary}
+        aria-label="Reactions"
+      >
+        <CourierReactionRows
+          current={props.current}
+          onChoose={(emoji) => {
+            if (picked.current) return;
+            picked.current = true;
+            props.onPick(emoji);
+          }}
+        />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
 }
 
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let at = element.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return at;
-  }
-  return null;
+/** The six reactions as named rows of a menu, and taking the current one back. */
+function CourierReactionRows(props: {
+  readonly current: CourierReactionEmoji | null;
+  readonly onChoose: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const { current, onChoose } = props;
+  return (
+    <>
+      <DropdownMenuRadioGroup value={current ?? ""}>
+        {COURIER_REACTION_EMOJI.map((emoji) => (
+          <DropdownMenuRadioItem
+            key={emoji}
+            value={emoji}
+            data-testid="courier-reaction-choice"
+            onSelect={() => {
+              onChoose(emoji === current ? null : emoji);
+            }}
+          >
+            <span aria-hidden>{emoji}</span>
+            <span className="whitespace-nowrap">
+              {capitalized(courierReactionName(emoji))}
+            </span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+      {current === null ? null : (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-testid="courier-reaction-remove"
+            onSelect={() => {
+              onChoose(null);
+            }}
+          >
+            Remove reaction
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**

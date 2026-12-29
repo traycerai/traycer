@@ -1,5 +1,18 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
+import { shallow } from "zustand/shallow";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { renameBaselineOf } from "@/hooks/epic/use-opened-artifact";
+import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type CSSProperties,
+} from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -21,7 +34,10 @@ import {
 } from "@/stores/epics/artifact-index/pinned-artifact";
 import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
-import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import type { ArtifactIndexTreeRow } from "@/stores/epics/artifact-index/artifact-index-tree";
 import {
@@ -38,6 +54,7 @@ import {
   PendingCreateRow,
 } from "./epic-sidebar-artifact-tree";
 import {
+  FirstArtifactPageContext,
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
@@ -47,6 +64,7 @@ import {
   revealOffsetStatus,
   useArtifactIndexReveal,
 } from "./use-artifact-index-reveal";
+import { usePagedSidebarScrollAnchor } from "./use-paged-sidebar-scroll-anchor";
 import { revealSidebarNode } from "./epic-sidebar-tree-shared";
 import { useScrollAreaWindow } from "@/components/epic-canvas/use-scroll-area-window";
 
@@ -98,7 +116,7 @@ function IndexViewportRow(props: {
   const { index, row, offset, pinMount } = props;
   const rowHeight = useArtifactRowHeight();
   const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
-    session: index.session,
+    session: index.paged === null ? index.session : null,
     layout: index.tree.layout,
     rowKey: row.key,
     pinMount,
@@ -127,16 +145,109 @@ function IndexTreeViewport(props: {
   const { session, sort, tree, expand } = index;
   const rowHeight = useArtifactRowHeight();
   const list = useRef<HTMLDivElement>(null);
-  const window = useScrollAreaWindow(list, tree.count, AREA_SELECTOR);
+  const usesPages = index.paged !== null;
+  const window = useScrollAreaWindow(
+    list,
+    tree.count,
+    AREA_SELECTOR,
+    usesPages ? tree.setWindow : null,
+  );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
-  const { reveal, restart } = useArtifactIndexReveal(
-    session,
+  const report = use(FirstArtifactPageContext);
+  useLayoutEffect(() => {
+    if (report === null || window.start === window.end) return;
+    // An expanded child can exhaust its own watch retry while the root
+    // stays covered. Only levels needed for this page can release the chat.
+    let missing = false;
+    for (let i = window.start; i < window.end; i++) {
+      const row = tree.rowAt(i);
+      if (row === null) {
+        missing = true;
+        continue;
+      }
+      if (row.kind !== "loading") continue;
+      missing = true;
+      if (usesPages) continue;
+      const coverage = indexLevelOf(
+        session.store.getState(),
+        row.level,
+      )?.coverage;
+      if (coverage?.state === "uncovered" && !coverage.acquiring) {
+        report(session, "unavailable");
+        return;
+      }
+    }
+    if (!missing) report(session, "presented");
+  }, [report, session, tree, usesPages, window]);
+  const { reveal: streamReveal, restart } = useArtifactIndexReveal(
+    index.paged === null ? session : null,
     sort,
     tabId,
     expand,
   );
 
   const searchOpen = usePanelHeaderSearchOpen(tabId, "artifacts");
+  const pagedReveal = index.paged?.reveal ?? null;
+  const reveal = pagedReveal ?? streamReveal;
+  const unreachable = index.paged?.unreachable ?? null;
+  const cancelRevealOnScroll = index.paged?.cancelRevealOnScroll;
+  const hasList = tree.count > 0;
+  useLayoutEffect(() => {
+    const area = list.current?.closest(AREA_SELECTOR);
+    if (
+      area === null ||
+      area === undefined ||
+      cancelRevealOnScroll === undefined
+    )
+      return;
+    const scrollKey = (event: Event) => {
+      if (!(event instanceof KeyboardEvent) || event.defaultPrevented) return;
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          event.target.matches("input, textarea"))
+      )
+        return;
+      if (
+        [
+          "ArrowDown",
+          "ArrowUp",
+          "PageDown",
+          "PageUp",
+          "Home",
+          "End",
+          " ",
+        ].includes(event.key)
+      )
+        cancelRevealOnScroll();
+    };
+    const scrollbarPress = (event: Event) => {
+      if (!(area instanceof HTMLElement) || !(event instanceof PointerEvent))
+        return;
+      const { left } = area.getBoundingClientRect();
+      if (event.target === area && event.clientX - left >= area.clientWidth)
+        cancelRevealOnScroll();
+    };
+    area.addEventListener("wheel", cancelRevealOnScroll, { passive: true });
+    area.addEventListener("touchmove", cancelRevealOnScroll, { passive: true });
+    area.addEventListener("pointerdown", scrollbarPress);
+    area.addEventListener("keydown", scrollKey);
+    return () => {
+      area.removeEventListener("wheel", cancelRevealOnScroll);
+      area.removeEventListener("touchmove", cancelRevealOnScroll);
+      area.removeEventListener("pointerdown", scrollbarPress);
+      area.removeEventListener("keydown", scrollKey);
+    };
+  }, [cancelRevealOnScroll, hasList]);
+  useEffect(() => {
+    if (unreachable !== null) completeArtifactIndexReveal(tabId, unreachable);
+  }, [tabId, unreachable]);
+  usePagedSidebarScrollAnchor(
+    list,
+    tree,
+    index.paged !== null && reveal === null,
+    AREA_SELECTOR,
+  );
   const revealIndex =
     reveal === null ? null : tree.indexOf(reveal.level, reveal.offset);
   useLayoutEffect(() => {
@@ -145,7 +256,10 @@ function IndexTreeViewport(props: {
       usePanelHeaderSearchStore.getState().closeSearch(tabId, "artifacts");
       return;
     }
-    const status = revealOffsetStatus(reveal);
+    const status =
+      pagedReveal?.ready === true
+        ? "ready"
+        : streamReveal !== null && revealOffsetStatus(streamReveal);
     if (status === "moved") restart();
     if (status !== "ready") return;
     const region = list.current;
@@ -162,7 +276,17 @@ function IndexTreeViewport(props: {
       measure.top -
       area.getBoundingClientRect().top +
       (revealIndex * measure.height) / tree.count;
-  }, [restart, reveal, revealIndex, searchOpen, tabId, tree, window]);
+  }, [
+    pagedReveal,
+    restart,
+    reveal,
+    revealIndex,
+    searchOpen,
+    streamReveal,
+    tabId,
+    tree,
+    window,
+  ]);
 
   if (tree.rootTotal !== null && tree.count === 0) return <EmptyArtifacts />;
   if (tree.rootTotal === null && tree.count === 0) {
@@ -185,7 +309,10 @@ function IndexTreeViewport(props: {
     <div role="tree" aria-label="Task artifacts tree">
       <div
         ref={list}
-        className="relative"
+        className={cn(
+          "relative",
+          index.paged !== null && "[overflow-anchor:none]",
+        )}
         style={{ height: `${tree.count * rowHeight.rem}rem` }}
       >
         {rows}
@@ -201,7 +328,7 @@ interface IndexedRowProps {
 }
 
 function IndexedRow(props: IndexedRowProps) {
-  const { index, row, tabId } = props;
+  const { index, row } = props;
   const level = index.tree.layout.levels.get(row.level);
   if (level === undefined) return null;
   if (row.kind === "loading") {
@@ -219,10 +346,28 @@ function IndexedRow(props: IndexedRowProps) {
     );
   if (row.kind === "artifact")
     return <IndexedArtifactRow {...props} row={row} />;
-  const toggle = (): void => {
-    if (row.expanded) index.collapse(row.position);
-    else if (row.current) index.expand(row.position);
-  };
+  return <IndexedFolderRow {...props} row={row} size={level.level.size} />;
+}
+
+function samePosition(a: EpicIndexPosition, b: EpicIndexPosition): boolean {
+  return epicIndexSelectionPositionKey(a) === epicIndexSelectionPositionKey(b);
+}
+
+function IndexedFolderRow(
+  props: IndexedRowProps & {
+    readonly row: Extract<ArtifactIndexTreeRow, { kind: "folder" }>;
+    readonly size: number;
+  },
+) {
+  const { index, row, tabId, size } = props;
+  const { collapse, expand } = index;
+  const { expanded } = row;
+  const canExpand = row.current || index.paged !== null;
+  const position = useStableValue(row.position, samePosition);
+  const toggle = useCallback(() => {
+    if (expanded) collapse(position);
+    else if (canExpand) expand(position);
+  }, [canExpand, collapse, expand, expanded, position]);
   return (
     <ArtifactFolderRow
       epicId={index.session.epicId}
@@ -232,7 +377,7 @@ function IndexedRow(props: IndexedRowProps) {
       name={row.row.name}
       depth={row.depth}
       posInSet={row.offset + 1}
-      setSize={level.level.size}
+      setSize={size}
       gapAbove={false}
       expanded={row.expanded}
       count={row.row.childCount}
@@ -292,28 +437,64 @@ function IndexedArtifactRow(
   // the artifact's row in the projection.
   const renameAvailable = useEpicStore(
     (state) =>
-      state.artifactRecordMode?.pair === "state2Index1" ||
+      taskArtifactModeUsesIndex(state.artifactRecordMode) ||
       Object.hasOwn(state.artifacts.byId, id),
   );
   const pinned = useEpicStore(
     (state) => state.indexWrites.pinnedRows.get(id) ?? null,
   );
   const level = index.tree.layout.levels.get(row.level);
-  const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
-  const canEdit = edit && row.current;
-  const canMutate = canEdit && !disconnected;
+  const position = useMemo<EpicIndexPosition>(
+    () => ({ kind: "artifact", artifactId: id }),
+    [id],
+  );
+  const confirmation = useEpicIndexConfirmation(
+    index.paged === null ? index.session : null,
+  );
+  const canMutate =
+    edit &&
+    (row.current || index.paged !== null) &&
+    !disconnected &&
+    (index.paged === null
+      ? confirmation !== null
+      : index.paged.status !== "detached");
   const childPending = index.childCreates.get(id) ?? null;
-  if (level === undefined) return null;
-  const selectionChain = rowSelectionChain(index, id, row.level, pinned);
+  const { collapse, dispatch, expand } = index;
+  const { expanded } = row;
+  const canExpand = row.current || index.paged !== null;
+  const selectionChain = useStableValue(
+    rowSelectionChain(index, id, row.level, pinned),
+    shallow,
+  );
   const positionKey = selectionChain?.at(-1);
-  const toggleSelection = (): void => {
+  const toggleSelection = useCallback(() => {
     if (canMutate && selectionChain !== null)
-      index.dispatch({ type: "toggle", id, chain: selectionChain });
-  };
-  const toggleExpanded = (): void => {
-    if (row.expanded) index.collapse(position);
-    else if (row.current) index.expand(position);
-  };
+      dispatch({ type: "toggle", id, chain: selectionChain });
+  }, [canMutate, dispatch, id, selectionChain]);
+  const toggleExpanded = useCallback(() => {
+    if (expanded) collapse(position);
+    else if (canExpand) expand(position);
+  }, [canExpand, collapse, expand, expanded, position]);
+  const ensureExpanded = useCallback(
+    () => expand(position),
+    [expand, position],
+  );
+  const { title, kind, createdAt } = artifact;
+  const status = indexArtifactStatus(artifact);
+  const fileLayout = artifact.layout === "file";
+  const fileViewer = indexArtifactFileViewer(artifact, null);
+  const facts = useMemo(
+    () => ({
+      title,
+      kind,
+      renameBaseline: renameBaselineOf({ title, kind, createdAt }),
+      status,
+      fileLayout,
+      fileViewer,
+    }),
+    [title, kind, createdAt, status, fileLayout, fileViewer],
+  );
+  if (level === undefined) return null;
   return (
     <ArtifactSidebarRow
       epicId={index.session.epicId}
@@ -328,7 +509,7 @@ function IndexedArtifactRow(
       }
       expanded={row.expanded}
       pendingChildName={childPending}
-      canEdit={canEdit}
+      canEdit={edit}
       canMutate={canMutate}
       renameAvailable={renameAvailable}
       isDisconnected={disconnected}
@@ -339,16 +520,10 @@ function IndexedArtifactRow(
       }
       onToggleSelection={toggleSelection}
       onToggleExpanded={toggleExpanded}
-      onEnsureExpanded={() => index.expand(position)}
+      onEnsureExpanded={ensureExpanded}
       onPendingChildChange={index.onPendingChildChange}
       onChildCreated={index.onChildCreated}
-      facts={{
-        title: artifact.title,
-        kind: artifact.kind,
-        status: indexArtifactStatus(artifact),
-        fileLayout: artifact.layout === "file",
-        fileViewer: indexArtifactFileViewer(artifact, null),
-      }}
+      facts={facts}
     />
   );
 }

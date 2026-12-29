@@ -358,6 +358,7 @@ export function providerComputer(
   return {
     hostId,
     name,
+    platform: null,
     offline: false,
     list,
     query,

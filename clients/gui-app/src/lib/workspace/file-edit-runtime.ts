@@ -346,7 +346,10 @@ export class FileEditRuntime {
     this.queueRecoveryDelete();
   }
 
-  refreshCleanDisk(disk: FileEditDiskSnapshot): boolean {
+  refreshCleanDisk(
+    disk: FileEditDiskSnapshot,
+    refreshOwner: ((surfaceId: string, previous: string) => boolean) | null,
+  ): boolean {
     const current = this.store.getState();
     if (
       current.status !== "clean" ||
@@ -360,6 +363,14 @@ export class FileEditRuntime {
       current.draftContent === disk.content
     ) {
       return true;
+    }
+    // Diffs retains a private document across renders. A newer revision must
+    // never authorize a write from an editor still displaying the old one.
+    if (
+      current.ownerSurfaceId !== null &&
+      !refreshOwner?.(current.ownerSurfaceId, current.draftContent)
+    ) {
+      return false;
     }
     const contentRevision = current.contentRevision + 1;
     this.store.setState({

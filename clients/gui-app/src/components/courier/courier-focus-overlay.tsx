@@ -16,6 +16,7 @@ import {
   CourierActionLineContext,
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import { readNativeKeyboardInsetPx } from "@/lib/native-keyboard";
@@ -642,8 +643,8 @@ function onScreen(bubble: HTMLElement): boolean {
   // A page that cannot tell (an older engine) is taken at its word.
   if (typeof bubble.checkVisibility !== "function") return true;
   return bubble.checkVisibility({
-    visibilityProperty: true,
-    opacityProperty: true,
+    checkVisibilityCSS: true,
+    checkOpacity: true,
   });
 }
 
@@ -774,14 +775,6 @@ function bubbleRadius(bubble: HTMLElement): number {
     at = at.firstElementChild;
   }
   return 0;
-}
-
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let at = element.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return at;
-  }
-  return null;
 }
 
 function prefersReducedMotion(): boolean {

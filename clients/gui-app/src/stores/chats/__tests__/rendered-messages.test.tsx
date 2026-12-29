@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
+import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { renderHook } from "@testing-library/react";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { buildChatFindRows } from "@/components/chat/chat-find-projection";
+import { useChatAnnouncements } from "@/stores/chats/chat-announcements";
+import { act, renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -26,6 +30,7 @@ import type {
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { collectAssistantReplyText } from "@/lib/chat/collect-assistant-reply-text";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -859,6 +864,184 @@ describe("useRenderedMessages", () => {
     ]);
     expect(notice.parentId).toBeNull();
   });
+
+  function renderBotStep(
+    harnessId: AgentSender["harnessId"],
+    block: ContentBlock,
+  ) {
+    const turnId = "turn1";
+    const assistant = {
+      ...assistantMessage(turnId, 1000),
+      sender: { ...ASSISTANT_SENDER, harnessId },
+      blocks: [block],
+    };
+    const driver = renderRenderedMessages({
+      messages: [assistant],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, harnessId, turnId },
+      runStatus: "running",
+    });
+    return {
+      step: () => courierBotDoing(driver.result.current, turnId, () => "agent"),
+      detail: () => driver.result.current[0].segments[0],
+      replace: (next: ContentBlock) =>
+        driver.patch({ messages: [{ ...assistant, blocks: [next] }] }),
+      endTurn: () =>
+        driver.patch({
+          activeTurn: null,
+          runStatus: "idle",
+          events: [
+            {
+              eventId: `event:turn.completed:${turnId}`,
+              type: "turn.completed",
+              timestamp: 1002,
+              clientActionId: null,
+              actor: null,
+              message: "Turn completed.",
+              turnId,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: null,
+            },
+          ],
+        }),
+    };
+  }
+
+  it.each([
+    {
+      harnessId: "opencode",
+      blockId: "opencode-retry:sess-1",
+      retryTitle: "The model is retrying",
+      retryMessage:
+        "The model did not accept the request, so it is being sent again (attempt 1). The reply starts once it goes through.",
+      finishedTitle: "The retry has ended",
+      finishedMessage: "The request went through, or the turn ended.",
+    },
+    {
+      harnessId: "claude",
+      blockId: "claude-api-retry:turn1",
+      retryTitle: "Claude Code is retrying the API request",
+      retryMessage: "Attempt 1 of 3 after HTTP 529; retrying in 500 ms.",
+      finishedTitle: "Claude Code API retry finished",
+      finishedMessage: "The request resumed or the turn ended.",
+    },
+  ] as const)(
+    "shows a streaming $harnessId retry in the bot window and stops when it completes",
+    ({
+      harnessId,
+      blockId,
+      retryTitle,
+      retryMessage,
+      finishedTitle,
+      finishedMessage,
+    }) => {
+      const block = {
+        type: "text" as const,
+        blockId,
+        status: "streaming" as const,
+        timestamp: 1000,
+        parentBlockId: null,
+        text: `${retryTitle}\n\n${retryMessage}`,
+        providerNotice: {
+          harnessId,
+          noticeKind: "harness_message" as const,
+          tone: "warning" as const,
+          title: retryTitle,
+          message: retryMessage,
+          details: [],
+          metadata: null,
+        },
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "streaming",
+        tone: "warning",
+        title: retryTitle,
+        message: retryMessage,
+        details: [],
+      });
+      expect(bot.detail()).not.toHaveProperty("presentation");
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        status: "completed",
+        timestamp: 1001,
+        text: `${finishedTitle}\n\n${finishedMessage}`,
+        providerNotice: {
+          ...block.providerNotice,
+          tone: "info",
+          title: finishedTitle,
+          message: finishedMessage,
+        },
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "completed",
+        title: finishedTitle,
+        message: finishedMessage,
+      });
+      expect(bot.step()).toBe("working");
+    },
+  );
+
+  it.each([
+    {
+      harnessId: "pi",
+      retryMessage:
+        "Provider overloaded — Pi is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+    {
+      harnessId: "omp",
+      retryMessage:
+        "Provider error — omp is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+  ] as const)(
+    "shows $harnessId retry progress in the bot window and keeps the detailed error",
+    ({ harnessId, retryMessage }) => {
+      const block = {
+        type: "error" as const,
+        blockId: "retry:turn1:1",
+        status: "errored" as const,
+        timestamp: 1000,
+        message: retryMessage,
+        recoverable: true,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+        failure: null,
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        message: retryMessage,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        timestamp: 1001,
+        message: "Provider recovered after 1 attempt.",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("working");
+
+      const endedBot = renderBotStep(harnessId, block);
+      endedBot.endTurn();
+      expect(endedBot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(endedBot.step()).toBe("working");
+    },
+  );
 
   it.each([true, false])(
     "projects a live Codex retry as an informational harness provider notice when activeTurn is present: %s",
@@ -5618,6 +5801,369 @@ describe("useRenderedMessages head/tail partition", () => {
     const segments = row?.segments ?? [];
     expect(segments).toHaveLength(1);
     expect(segments[0]?.kind).toBe("error");
+  });
+});
+
+describe("Session ended after a later turn", () => {
+  const stopped = "Stopped when Traycer closed.";
+  const waiting =
+    "Stopped when Traycer closed. It continues when Traycer opens again.";
+
+  function cutTurn(
+    turnId: string,
+    code: string,
+    message: string,
+  ): Extract<Message, { role: "assistant" }> {
+    return {
+      ...assistantMessage(turnId, 2000),
+      blocks: [
+        {
+          type: "error",
+          blockId: turnId + "-ending",
+          timestamp: 2000,
+          status: "completed",
+          message,
+          code,
+          recoverable: true,
+          failure: null,
+        },
+      ],
+    };
+  }
+
+  const start: ChatEvent = {
+    eventId: "start",
+    type: "turn.started",
+    turnId: "another",
+    timestamp: 1000,
+    actor: null,
+    clientActionId: null,
+    message: null,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: null,
+  };
+  const moved = "This answer stopped when the chat moved to another computer.";
+
+  const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
+  const cutStart = { ...start, turnId: "cut", messageId: "original" };
+  const history = [userMessage("original"), cut];
+  const continuing = {
+    ...RUNNING_ACTIVE_TURN,
+    userMessageId: "original",
+    startedAt: 3000,
+    updatedAt: 3000,
+  };
+  it("hides just the interrupted reply badge with the live move ending", () => {
+    const tools = ["mcp__traycer_a2a__traycer_reply", "Read"].map((name) =>
+      savedToolCall(name, name, 1900, {
+        detail: "",
+        stamps: { status: "interrupted" },
+      }),
+    );
+    const row = { ...cut, blocks: [...tools, ...cut.blocks] };
+    const hook = renderRenderedMessages({
+      messages: [row],
+      events: [cutStart],
+    });
+    const badges = () =>
+      hook.result.current.flatMap((item) =>
+        item.segments.flatMap((segment) =>
+          segment.kind === "tool" ? [segment.endState] : [],
+        ),
+      );
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ runStatus: "running" });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: continuing });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: { ...continuing, userMessageId: "another" } });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ activeTurn: null, runStatus: "idle" });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    const interrupted: ChatEvent = {
+      ...cutStart,
+      type: "turn.interrupted",
+      eventId: "move",
+      timestamp: 2000,
+      messageId: null,
+      metadata: { moved: true },
+    };
+    hook.patch({
+      messages: [{ ...cut, blocks: tools }],
+      events: [
+        cutStart,
+        interrupted,
+        { ...cutStart, eventId: "resume", turnId: "resume", timestamp: 3000 },
+      ],
+    });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({
+      events: [
+        cutStart,
+        {
+          ...interrupted,
+          type: "turn.stopped",
+          metadata: null,
+          messageId: "original",
+        },
+      ],
+    });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+  });
+
+  it.each(["original", "different"])(
+    "only hides the cut while the %s request runs",
+    (userMessageId) => {
+      const messages =
+        userMessageId === "original"
+          ? history
+          : [...history, userMessageAt(userMessageId, 2500)];
+      const hook = renderRenderedMessages({ messages, events: [cutStart] });
+      const warning = () =>
+        hook.result.current
+          .flatMap((row) => row.segments)
+          .some(
+            (segment) => segment.kind === "error" && segment.message === moved,
+          );
+      expect(warning()).toBe(true);
+      hook.patch({
+        runStatus: "running",
+        activeTurn: { ...continuing, userMessageId },
+      });
+      expect(warning()).toBe(userMessageId !== "original");
+      const next = {
+        ...start,
+        eventId: "next",
+        turnId: continuing.turnId,
+        messageId: userMessageId,
+        timestamp: 3000,
+      };
+      hook.patch({
+        runStatus: "idle",
+        activeTurn: null,
+        events: [
+          cutStart,
+          next,
+          { ...next, type: "turn.completed", eventId: "done", timestamp: 4000 },
+        ],
+      });
+      expect(warning()).toBe(true);
+      hook.patch({
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage(next.turnId, 4000),
+            blocks: [plainTextBlock("answer", 4000, "Done")],
+          },
+        ],
+      });
+      expect(warning()).toBe(true);
+    },
+  );
+
+  it("keeps a moved ending without the original request id even with a later index boundary", () => {
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [{ ...cutStart, messageId: null }],
+      latestForkable: "offscreen",
+      skeleton: [{ rowId: "assistant:cut" }, { rowId: "assistant:later" }],
+    });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+    hook.patch({ runStatus: "running", activeTurn: continuing });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+  });
+
+  it("hides a moved ending from the first Working row and restores it if stopped before start", () => {
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [cutStart],
+    });
+    const found = () =>
+      buildChatFindRows(
+        hook.result.current,
+        "tile",
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
+        .flatMap((row) => row.units.map((unit) => unit.text))
+        .join(" ");
+    expect(found()).toContain("Session ended");
+    hook.patch({ runStatus: "running" });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    expect(found()).toBe("");
+    hook.patch({ activeTurn: continuing });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    hook.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      messages: [cut, assistantMessage(continuing.turnId, 3000)],
+      events: [
+        cutStart,
+        {
+          ...start,
+          eventId: "stop",
+          type: "turn.stopped",
+          timestamp: 3000,
+          turnId: RUNNING_ACTIVE_TURN.turnId,
+          message: "Stop requested by owner.",
+          severity: "warning",
+        },
+      ],
+    });
+    expect(found()).toContain("Session ended");
+  });
+
+  it("keeps words before the move without a divider and leaves other endings alone", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...cut,
+          blocks: [
+            plainTextBlock("draft", 1900, "Partial answer"),
+            ...cut.blocks,
+          ],
+        },
+      ],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
+    });
+    expect(result.current[0]?.segments).toMatchObject([
+      { kind: "text", markdown: "Partial answer" },
+    ]);
+  });
+
+  it("keeps real failures and near matches during activation", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("failed", "CHAT_MOVE_INTERRUPTED", moved),
+        cutTurn("other", "HOST_SHUTDOWN", moved + " More."),
+      ],
+      runStatus: "running",
+    });
+    expect(result.current.flatMap((row) => row.segments)).toMatchObject([
+      { kind: "error", code: "CHAT_MOVE_INTERRUPTED" },
+      { kind: "error", message: moved + " More." },
+    ]);
+  });
+
+  it("does not announce a blank cut turn during the live continuation", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const hook = renderRenderedMessages({});
+    const listener = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: hook.result.current } },
+    );
+    hook.patch({
+      messages: [cut],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
+    });
+    listener.rerender({ messages: hook.result.current });
+    act(() => {
+      vi.runAllTicks();
+    });
+    expect(listener.result.current).toBeNull();
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+  });
+
+  it.each(["HOST_SHUTDOWN", "TURN_ENDING_UNRECORDED"])(
+    "keeps %s until the next turn starts, including before its first token",
+    (code) => {
+      const cut = cutTurn("cut", code, waiting);
+      const messages = [cut, userMessageAt("next", 3000)];
+      const hook = renderRenderedMessages({ messages });
+      const ending = () => hook.result.current[0]?.segments[0];
+      expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({ runStatus: "running" });
+      expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({
+        runStatus: "idle",
+        activeTurn: {
+          ...RUNNING_ACTIVE_TURN,
+          turnId: "next-turn",
+          startedAt: 3100,
+          updatedAt: 3100,
+        },
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({
+        activeTurn: null,
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage("next-turn", 3100),
+            blocks: [plainTextBlock("answer", 3200, "All done.")],
+          },
+        ],
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({ messages: [cut] });
+      expect(ending()).toMatchObject({ message: waiting });
+    },
+  );
+
+  it("recognizes a later turn outside the loaded window and ignores slices of the cut turn", () => {
+    const skeleton = [
+      { rowId: "assistant:cut:part:0" },
+      { rowId: "assistant:cut:part:1" },
+      { rowId: "user-next" },
+    ];
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      skeleton,
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({
+      skeleton: [...skeleton, undefined, { rowId: "assistant:later" }],
+    });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("uses a later turn.started even without an answer record", () => {
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      events: [start],
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({ events: [{ ...start, timestamp: 3000 }] });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("shortens only the earlier promise in a reopened chat", () => {
+    const manual = "Stopped when Traycer closed. Send a message to continue.";
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("first", "HOST_SHUTDOWN", waiting),
+        cutTurn("other", "CLAUDE_RUNTIME_DISPOSED", waiting),
+        cutTurn("manual", "HOST_SHUTDOWN", manual),
+        cutTurn("latest", "TURN_ENDING_UNRECORDED", waiting),
+      ],
+    });
+    expect(result.current.map((row) => row.segments[0])).toMatchObject([
+      { message: stopped },
+      { message: waiting },
+      { message: manual },
+      { message: waiting },
+    ]);
   });
 });
 

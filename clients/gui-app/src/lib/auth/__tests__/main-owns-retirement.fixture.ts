@@ -1045,18 +1045,27 @@ export async function bootPair(
     readonly name: string;
   } | null,
   profile: DesktopAuthSessionSnapshot["profile"],
-  options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
+  options: {
+    realWatcher: boolean;
+    gateOpen?: boolean;
+    serviceFs?: DesktopStateFs;
+  },
 ): Promise<Pair> {
   if ((token === null) !== (identity === null)) {
     throw new Error("a boot credential needs both its token and identity");
   }
   const host = makeHost();
   const file = await bindFile(host, options.realWatcher);
+  file.gate.open = false;
   if (token !== null && identity !== null) {
+    const bootObserved = options.realWatcher
+      ? nextCredentialChange(file.store)
+      : null;
     await host.tokenStore.signIn(
       { token, refreshToken: `${token}-refresh` },
       identity,
     );
+    await bootObserved;
   }
   const session = new DesktopAuthSession();
   if (token !== null) session.set(signedInSnapshot(token, profile));
@@ -1088,6 +1097,7 @@ export async function bootPair(
     expect(windowFace(first).userId).toBe(profile?.userId ?? null);
     expect(windowFace(second).userId).toBe(profile?.userId ?? null);
   });
+  file.gate.open = options.gateOpen ?? true;
   return pair;
 }
 
@@ -2261,8 +2271,8 @@ export async function lateBValidationCannotReplaceC(): Promise<LateValidationOut
 export async function rotateFirstBValidationCannotReplaceC(): Promise<LateValidationOutcome> {
   const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
     realWatcher: true,
+    gateOpen: false,
   });
-  pair.file.gate.open = false;
   restoreFetch();
 
   let heldBValidations = 0;
@@ -2327,32 +2337,34 @@ export async function rotateFirstBValidationCannotReplaceC(): Promise<LateValida
 export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapshot> {
   const pair = await bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
     realWatcher: true,
+    gateOpen: false,
   });
-  pair.file.gate.open = false;
   const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
   let bValidations = 0;
+  const secondValidationStarted = Promise.withResolvers<void>();
   const retryValidation = Promise.withResolvers<AuthIdentityValidationResult>();
   pair.host.validateAuthTokenIdentity = async (token) => {
     if (token !== "account-b-token") return validate(token);
     bValidations += 1;
     if (bValidations === 1) return { kind: "network-error" };
-    if (bValidations === 2) return retryValidation.promise;
+    if (bValidations === 2) {
+      secondValidationStarted.resolve();
+      return retryValidation.promise;
+    }
     return validate(token);
   };
 
+  await pair.file.store.signIn(
+    { token: "account-b-token", refreshToken: "account-b-refresh" },
+    ACCOUNT_B,
+  );
   // The retry is the application's own timer: the case advances a fake clock
   // past its delay instead of waiting on the wall clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    await pair.file.store.signIn(
-      { token: "account-b-token", refreshToken: "account-b-refresh" },
-      ACCOUNT_B,
-    );
     const signOut = pair.first.service.signOut();
-    await vi.waitFor(() => {
-      expect(bValidations).toBe(1);
-    });
     await expect(signOut).resolves.toBe(false);
+    expect(bValidations).toBe(1);
     expect(windowFace(pair.first)).toEqual({
       status: "signed-in",
       userId: "user-1",
@@ -2365,10 +2377,10 @@ export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapsho
 
     // The stored pair is retried after the session recovery delay.
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
-      expect(bValidations).toBe(2);
-    });
+    await secondValidationStarted.promise;
+    expect(bValidations).toBe(2);
     const baseUser = createAuthenticatedUserFixture(undefined);
+    vi.useRealTimers();
     retryValidation.resolve({
       kind: "valid",
       user: {
@@ -2392,6 +2404,7 @@ export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapsho
 
     return await snapshotOf(pair);
   } finally {
+    retryValidation.resolve({ kind: "network-error" });
     vi.useRealTimers();
   }
 }

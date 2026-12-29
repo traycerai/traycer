@@ -5,13 +5,7 @@
  * host-notifications pipeline are what production wires.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,7 +20,11 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
-import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setPhoneLayoutOnly,
+} from "@/lib/mobile-app";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -51,7 +49,6 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
@@ -158,7 +155,6 @@ function resetSharedState(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
   __resetHostNotificationsStoreForTests();
@@ -216,14 +212,11 @@ describe("the phone shell's top row", () => {
   afterEach(() => {
     cleanup();
     useAuthStore.getState().setSignedOut();
-    useMobileHeaderStore.getState().setNotificationSlot(null);
-    useMobileHeaderStore.getState().setRailNotificationSlot(null);
     useMobileNavStore.setState({ open: false });
     resetSharedState();
   });
 
-  it("starts with the toggle and the bell, with no History button, over Home and New Task", async () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+  it("starts with the toggle and the bell, with no History button, over New Task", async () => {
     openEpicTabs(["Alpha", "Beta"]);
     renderStrip("expanded");
     const strip = await screen.findByTestId("side-tab-strip");
@@ -231,7 +224,6 @@ describe("the phone shell's top row", () => {
     const order = [
       "side-tab-strip-collapse",
       "notifications-bell",
-      "tab-home",
       "side-strip-new-task",
       "sidebar-task-history",
     ];
@@ -242,57 +234,40 @@ describe("the phone shell's top row", () => {
     expect(screen.queryByTestId("history-button")).toBeNull();
   });
 
-  it("draws the hidden sidebar's one bell in the header until the sidebar slides over it", async () => {
-    const slot = document.createElement("div");
-    document.body.append(slot);
-    useMobileHeaderStore.getState().setNotificationSlot(slot);
-    try {
-      renderStrip("hidden");
-      const strip = await screen.findByTestId("side-tab-strip");
-      expect(slot.contains(screen.getByTestId("notifications-bell"))).toBe(
-        true,
-      );
+  it("keeps the hidden sidebar's bell in it, and a tap opens the sheet's center", async () => {
+    renderStrip("hidden");
+    const strip = await screen.findByTestId("side-tab-strip");
 
-      act(() => {
-        useMobileNavStore.getState().setOpen(true);
-      });
-      expect(strip.contains(screen.getByTestId("notifications-bell"))).toBe(
-        true,
-      );
-    } finally {
-      slot.remove();
-    }
+    const bell = screen.getByTestId("mobile-notifications-button");
+    expect(strip.contains(bell)).toBe(true);
+    expect(bell.closest("[data-sidebar-pick]")).not.toBeNull();
+    fireEvent.click(bell);
+    expect(useNotificationsPopoverStore.getState().open).toBe(true);
   });
 
-  it("draws the one bell on the Duo's rail, sidebar open, hidden or slid over", async () => {
-    const rail = document.createElement("div");
-    document.body.append(rail);
-    useMobileHeaderStore.getState().setRailNotificationSlot(rail);
-    try {
-      renderStrip("expanded");
-      const strip = await screen.findByTestId("side-tab-strip");
-      expect(rail.contains(screen.getByTestId("notifications-bell"))).toBe(
-        true,
-      );
-      expect(strip.querySelector(".lucide-bell")).toBeNull();
-
-      act(() => {
-        useMobileNavStore.getState().setOpen(true);
+  it.each(["expanded", "hidden"] as const)(
+    "draws no bell in the %s sidebar on the Duo, whose rail holds it",
+    async (form) => {
+      const root = document.documentElement;
+      setMobileAppPlatform("ios");
+      root.style.setProperty("--safe-area-inset-right", "84px");
+      Object.defineProperty(root, "clientHeight", {
+        configurable: true,
+        value: 669,
       });
-      expect(rail.contains(screen.getByTestId("notifications-bell"))).toBe(
-        true,
-      );
-
-      act(() => {
-        useMobileHeaderStore.getState().setRailNotificationSlot(null);
-      });
-      expect(strip.contains(screen.getByTestId("notifications-bell"))).toBe(
-        true,
-      );
-    } finally {
-      rail.remove();
-    }
-  });
+      window.dispatchEvent(new Event("resize"));
+      try {
+        renderStrip(form);
+        const strip = await screen.findByTestId("side-tab-strip");
+        expect(strip.querySelector(".lucide-bell")).toBeNull();
+      } finally {
+        setMobileAppPlatform(null);
+        root.style.removeProperty("--safe-area-inset-right");
+        Reflect.deleteProperty(root, "clientHeight");
+        window.dispatchEvent(new Event("resize"));
+      }
+    },
+  );
 
   it("puts a sidebar slid over the content away with the toggle", async () => {
     useMobileNavStore.setState({ open: true });

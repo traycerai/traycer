@@ -1,11 +1,12 @@
 import {
-  Fragment,
   use,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
@@ -17,36 +18,70 @@ import {
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
 import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
-import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditPathSummary,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
+  ChatBlockNavigationAnchor,
+  NavigationHighlightStoreContext,
+  useNavigationHighlightStore,
+} from "@/components/chat/chat-navigation-highlight";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
   CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
-import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
-import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import {
+  currentPlace,
+  leaveRequests,
+  OpenRequestsShownContext,
+  placeIndex,
+  placeWords,
+  standingChild,
+  steppedIndex,
+  useOpenRequestPlace,
+  useRequestsSheetOpen,
+} from "@/components/chat/open-requests-shown";
+import {
+  focusCurrentCard,
+  useLandOnRequest,
+} from "@/components/chat/use-request-place";
+import {
+  listeningAsk,
+  type PermissionSubject,
+} from "@/components/chat/segments/request-card-text";
+import { ChildApprovalCard } from "@/components/chat/segments/child-approval-card";
+import {
+  RequestPermissionCard,
+  type ChildAgentLink,
+} from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
+  entryBlockId,
   KIND_NOUN,
   kindsText,
   openRequestsHeadline,
+  openRequestsLabel,
   requestsSegmentId,
+  type ChildRequestEntry,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import {
-  useRequestJump,
   useScopedChatSession,
+  type ChildChatApproval,
   type ChildChatRequest,
   type ChildRequestChat,
 } from "@/components/chat/use-open-chat-requests";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { Button } from "@/components/ui/button";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import {
   Drawer,
   DrawerContent,
@@ -59,6 +94,7 @@ import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -71,6 +107,10 @@ import {
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 type InputChatRequest = Extract<ChatRequest, { kind: "input" }>;
+type PermissionApproval = Extract<
+  ChatRequest,
+  { kind: "permission" }
+>["payload"]["approval"];
 
 interface OpenRequestReplyAction {
   readonly chatId: string;
@@ -116,32 +156,73 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
-      if (approval.kind === "fileEdit") {
-        return fileEditPathSummary(
-          approval.card.operation,
-          approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
+      if (listening !== undefined)
+        return (
+          askedPost(approval.card.toolName, approval.card.description)
+            ?.question ?? listeningAsk(listening)
         );
-      }
-      const { toolName, description, input } = approval.card;
-      const shown = approvalDisplay(toolName, description, input).description;
-      return shown.length > 0 ? shown : toolName;
+      return approvalTitle(approval, workspaceRoots);
     }
     case "secret":
       return request.payload.name;
   }
 }
 
+function approvalTitle(
+  approval: PermissionApproval,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  if (approval.kind === "fileEdit") {
+    return fileEditPathSummary(
+      approval.card.operation,
+      approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
+    );
+  }
+  const { toolName, description, input } = approval.card;
+  const shown =
+    askedPost(toolName, description)?.question ??
+    approvalDisplay(toolName, description, input).description;
+  return shown.length > 0 ? shown : toolName;
+}
+
+function entryTitle(
+  entry: OpenRequestEntry,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  return entry.request === null
+    ? approvalTitle(entry.child, workspaceRoots)
+    : requestTitle(entry.request, workspaceRoots);
+}
+
 /**
- * Says the count to a screen reader as requests open and settle. It is
- * mounted while the chip is not, so the first request is announced too.
+ * Says the count to a screen reader as requests open and settle, and the
+ * request stepped to as the person steps. It is mounted while the chip is
+ * not, so the first request is announced too.
  */
 export function OpenRequestsAnnouncer(props: {
-  readonly count: number;
+  readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
+  const { entries } = props;
+  const place = currentPlace(useOpenRequestPlace());
+  const store = useScopedChatSession();
+  const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
+  let words = "";
+  if (place !== null) {
+    const { kind, childName } = place.entry;
+    const whose = childName === null ? "" : ` for ${childName}`;
+    const title = entryTitle(
+      place.entry,
+      mentionRootsFromWorktreeBinding(worktreeBinding),
+    );
+    words = `${place.at + 1} of ${place.among.length}. ${KIND_NOUN[kind].label}${whose}: ${title}`;
+  } else if (entries.length > 0) {
+    words = openRequestsHeadline(entries.length);
+  }
   return (
     <span role="status" className="sr-only">
-      {props.count === 0 ? "" : openRequestsHeadline(props.count)}
+      {words}
     </span>
   );
 }
@@ -154,15 +235,102 @@ export function NeedsYouDot(): ReactNode {
 }
 
 /**
+ * Previous and next beside the "needs you" chip: each press takes the person
+ * to one more open request, with no list over the conversation, passing over
+ * the child's card that already stands at rest. With one request open there is
+ * nothing to step between, so one button goes to it, and none where its card
+ * stands already. The arrows keep focus, so the next press is the next
+ * request; the button after them, there for the keyboard and a screen reader,
+ * goes on to the current one's card. Escape on any of them ends the stepping.
+ */
+export function OpenRequestsStepper(props: {
+  readonly entries: ReadonlyArray<OpenRequestEntry>;
+}): ReactNode {
+  const { entries } = props;
+  const phone = useIsMobileViewport();
+  const slot = use(OpenRequestsShownContext);
+  const place = useOpenRequestPlace();
+  const current = currentPlace(place);
+  const land = useLandOnRequest();
+  // Counts one just answered: the arrows stay while its answer is shown.
+  const several = Math.max(entries.length, current?.among.length ?? 0) > 1;
+  if (!several && !phone && entries[0].child !== null) return null;
+  const step = (delta: 1 | -1): void => {
+    let at = steppedIndex(entries, place, delta);
+    const atRest =
+      place === null && slot !== null
+        ? standingChild(slot.store.getState(), phone)
+        : null;
+    if (several && entries[at].id === atRest?.id) {
+      at = (at + delta + entries.length) % entries.length;
+    }
+    // On a phone the keyboard would cover what the step lands on.
+    const focused = document.activeElement;
+    if (
+      phone &&
+      focused instanceof HTMLElement &&
+      isEditableEventTarget(focused)
+    )
+      focused.blur();
+    land(entries, at);
+  };
+  const leaveOnEscape = (event: KeyboardEvent): void => {
+    // An open list and a canvas drag take the key first.
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (current === null) return;
+    if (useEpicDndStore.getState().activeSource !== null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    leaveRequests(slot);
+  };
+  const button = (label: string, delta: 1 | -1): ReactNode => (
+    <Button
+      type="button"
+      size={phone ? "icon-line-touch" : "icon-xs"}
+      variant="muted"
+      aria-label={label}
+      onClick={() => step(delta)}
+      onKeyDown={leaveOnEscape}
+    >
+      {delta === -1 ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+    </Button>
+  );
+  return (
+    <span
+      data-requests-stepper=""
+      className={cn("flex items-center", !phone && "pe-0.5")}
+    >
+      {button(several ? "Previous request" : "Go to request", -1)}
+      {several ? button("Next request", 1) : null}
+      {current === null ? null : (
+        <span className="sr-only focus-within:not-sr-only">
+          <Button
+            type="button"
+            size="xs"
+            variant="muted"
+            onClick={(event) => {
+              const pane =
+                event.currentTarget.closest<HTMLElement>("[data-chat-pane]");
+              if (pane !== null && slot !== null) focusCurrentCard(slot, pane);
+            }}
+            onKeyDown={leaveOnEscape}
+          >
+            Go to card
+          </Button>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
  * The open requests, as the list the "needs you" chip opens: one row per
- * request, its kind, the child it is for and its title. Our own request's row
- * lands on its card in the transcript; a child's row opens its card in place,
- * which is why the child cards' own stack gives way while this list is open.
- * Previous and next in its header step through them, by request, so a request
- * settling never moves the one stepped to. On a phone landing on our own card
- * closes the list so the card shows. Escape closes it and leaves focus on the
- * chip, unless something inside it (a denial's note) answered Escape first.
- * Capped at the height every chip's list keeps, and scrolls inside that.
+ * request, its kind, the child it is for and its title, the current one
+ * marked. It is where to see them all and pick one: picking closes the list
+ * and lands on that request, as the arrows beside the chip do. Escape closes
+ * it. Either way focus is back on the chip; a row picked from the keyboard
+ * hands focus on to the card. Capped at the height every chip's list keeps,
+ * and scrolls inside that.
  */
 export function OpenRequestsList(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
@@ -175,39 +343,25 @@ export function OpenRequestsList(props: {
   // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
-  const jumpToBlock = useRequestJump();
   const replyAction = useOpenRequestReply();
+  const slot = use(OpenRequestsShownContext);
+  const land = useLandOnRequest();
+  const current = placeIndex(entries, currentPlace(useOpenRequestPlace()));
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
-  const [currentId, setCurrentId] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  // The row landed on (and the card it opens) is brought into the list's
-  // view, so Previous and Next never land on a row below its scroll.
+  // Opened while stepping, it opens at the current row.
   useEffect(() => {
-    const list = listRef.current;
-    if (list === null || currentId === null) return;
-    const row = list.querySelector<HTMLElement>(
-      `[data-request-row="${CSS.escape(currentId)}"]`,
-    );
-    if (row !== null) revealInList(list, row);
-  }, [currentId, expandedId]);
+    revealCurrentRow(listRef.current);
+  }, []);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
-  const current = entries.findIndex((entry) => entry.request.id === currentId);
-  const land = (entry: OpenRequestEntry): void => {
-    setCurrentId(entry.request.id);
-    if (entry.child === null) {
-      if (phone) onClose();
-      jumpToBlock(entry.request.blockId);
-      return;
-    }
-    setExpandedId(entry.request.id);
-  };
-  const step = (delta: 1 | -1): void => {
-    // Unstepped, Next lands on the first request and Previous on the last.
-    const unstepped = delta === 1 ? -1 : 0;
-    const from = current === -1 ? unstepped : current;
-    land(entries[(from + delta + entries.length) % entries.length]);
+  const focusChip = (list: HTMLElement): void => {
+    const segment =
+      list.ownerDocument.getElementById(requestsSegmentId(listId)) ??
+      list
+        .closest('[data-testid="chat-lower-dock"]')
+        ?.querySelector("[data-dock-phone-chip]");
+    segment?.querySelector("button")?.focus();
   };
   return (
     <div
@@ -228,46 +382,19 @@ export function OpenRequestsList(props: {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         if (useEpicDndStore.getState().activeSource !== null) return;
         event.preventDefault();
-        const list = event.currentTarget;
         onClose();
-        const segment =
-          list.ownerDocument.getElementById(requestsSegmentId(listId)) ??
-          list
-            .closest('[data-testid="chat-lower-dock"]')
-            ?.querySelector("[data-dock-phone-chip]");
-        segment?.querySelector("button")?.focus();
+        focusChip(event.currentTarget);
       }}
     >
       {phone ? null : (
-        <div className="flex items-center gap-2 ps-2">
-          <span className="min-w-0 flex-1 truncate text-ui-xs font-medium text-muted-foreground">
-            Open requests
-          </span>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Previous request"
-            onClick={() => step(-1)}
-          >
-            <ChevronUp aria-hidden />
-          </Button>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Next request"
-            onClick={() => step(1)}
-          >
-            <ChevronDown aria-hidden />
-          </Button>
-        </div>
+        <span className="shrink-0 truncate px-2 py-0.5 text-ui-xs font-medium text-muted-foreground">
+          Open requests
+        </span>
       )}
       <OpenRequestRows
         entries={entries}
         workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
         current={current === -1 ? null : current}
-        expandedId={expandedId}
         onReply={
           replyAction === null
             ? null
@@ -277,12 +404,14 @@ export function OpenRequestsList(props: {
                 focusIntroComposer(replyAction.chatId);
               }
         }
-        onSelect={(entry) => {
-          if (entry.child !== null && expandedId === entry.request.id) {
-            setExpandedId(null);
-            return;
-          }
-          land(entry);
+        onSelect={(entry, byKeyboard) => {
+          const list = listRef.current;
+          if (list === null) return;
+          const pane = list.closest<HTMLElement>("[data-chat-pane]");
+          focusChip(list);
+          land(entries, entries.indexOf(entry));
+          if (byKeyboard && pane !== null && slot !== null)
+            focusCurrentCard(slot, pane);
         }}
       />
     </div>
@@ -290,11 +419,13 @@ export function OpenRequestsList(props: {
 }
 
 /**
- * Scrolls `list` so `row` stands at its top when any of the row is outside
- * the list's view; nothing when it is all in view. The list only: the page
- * and the panes around it never move.
+ * Scrolls `list` so the current request's row stands at its top when any of it
+ * is outside the list's view; nothing when it is all in view. The list only:
+ * the page and the panes around it never move.
  */
-function revealInList(list: HTMLElement, row: HTMLElement): void {
+function revealCurrentRow(list: HTMLElement | null): void {
+  const row = list?.querySelector<HTMLElement>('[aria-current="true"]');
+  if (!list || !row) return;
   const box = list.getBoundingClientRect();
   const edge = row.getBoundingClientRect();
   if (edge.top >= box.top && edge.bottom <= box.bottom) return;
@@ -303,111 +434,134 @@ function revealInList(list: HTMLElement, row: HTMLElement): void {
 
 /**
  * The rows of the open requests, in the list and in the phone's sheet: each
- * its kind, the child it is for and its title. A child's row whose card is
- * expanded draws that card under it.
+ * its kind, the child it is for and its title.
  */
 function OpenRequestRows(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
   readonly workspaceRoots: ReadonlyArray<string>;
-  /** The row last stepped to, or `null`. */
+  /** The current request's row, or `null`. */
   readonly current: number | null;
-  /** The child request whose card is open under its row, or `null`. */
-  readonly expandedId: string | null;
   readonly onReply: ((request: InputChatRequest) => void) | null;
-  readonly onSelect: (entry: OpenRequestEntry) => void;
+  readonly onSelect: (entry: OpenRequestEntry, byKeyboard: boolean) => void;
 }): ReactNode {
   const phone = useIsMobileViewport();
   return props.entries.map((entry, at) => {
-    const title = requestTitle(entry.request, props.workspaceRoots);
+    const title = entryTitle(entry, props.workspaceRoots);
     const onReply = props.onReply;
     const inputRequest =
       onReply !== null && entry.child === null && entry.request.kind === "input"
         ? entry.request
         : null;
     return (
-      <Fragment key={entry.request.id}>
-        <div className="flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            data-request-row={entry.request.id}
-            aria-current={props.current === at ? "true" : undefined}
-            aria-expanded={
-              entry.child === null
-                ? undefined
-                : props.expandedId === entry.request.id
-            }
-            onClick={() => {
-              props.onSelect(entry);
-            }}
-            className={cn(
-              "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
-              props.current === at && "bg-foreground/8",
-            )}
-          >
-            <span className="text-ui-xs font-semibold text-muted-foreground">
-              {KIND_NOUN[entry.request.kind].label}
-              {entry.childName === null ? null : ` · ${entry.childName}`}
-            </span>
-            <span className="text-ui-sm font-medium break-words text-foreground">
-              {title}
-            </span>
-          </button>
-          {inputRequest === null || onReply === null ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size={phone ? "icon-sm-touch" : "icon-xs"}
-              aria-label={`Reply to ${title}`}
-              onClick={() => {
-                onReply(inputRequest);
-              }}
-            >
-              <Reply className={phone ? "size-4" : "size-3.5"} aria-hidden />
-            </Button>
+      <div key={entry.id} className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          data-request-row={entry.id}
+          aria-current={props.current === at ? "true" : undefined}
+          onClick={(event) => {
+            // A click the keyboard made carries no press count.
+            props.onSelect(entry, event.detail === 0);
+          }}
+          className={cn(
+            "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
+            props.current === at && "bg-foreground/8",
           )}
-        </div>
-        {entry.child !== null && props.expandedId === entry.request.id ? (
-          <div className="min-w-0 px-1 pb-1">
-            <ChildRequestCard entry={entry.child} />
-          </div>
-        ) : null}
-      </Fragment>
+        >
+          <span className="text-ui-xs font-semibold text-muted-foreground">
+            {KIND_NOUN[entry.kind].label}
+            {entry.childName === null ? null : ` · ${entry.childName}`}
+          </span>
+          <span className="text-ui-sm font-medium break-words text-foreground">
+            {title}
+          </span>
+        </button>
+        {inputRequest === null || onReply === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size={phone ? "icon-sm-touch" : "icon-xs"}
+            aria-label={`Reply to ${title}`}
+            onClick={() => {
+              onReply(inputRequest);
+            }}
+          >
+            <Reply className={phone ? "size-4" : "size-3.5"} aria-hidden />
+          </Button>
+        )}
+      </div>
     );
   });
 }
 
 /**
- * The child agents' open permissions, each drawn by the card its own chat
- * draws, stacked above the dock's line so they are answered from here. A
- * phone draws none, nor does a desktop while the requests' list is open:
- * their rows in the list open them there.
+ * What a child agent asks permission for, above the message box, drawn by the
+ * card its own chat draws and answered there: one card at a time, the current
+ * request's when it is a child's. It has a place of its own because it has none in this
+ * chat's transcript. A landing on it flashes as one in the transcript does,
+ * and it is marked for as long as it is the current one.
  */
-export function ChildRequestStack(props: {
-  readonly entries: ReadonlyArray<OpenRequestEntry>;
+export function ChildRequestSlot(props: {
+  readonly entry: ChildRequestEntry;
 }): ReactNode {
-  const children = props.entries.flatMap((entry) =>
-    entry.child === null ? [] : [entry.child],
+  const phone = useIsMobileViewport();
+  const { id, child } = props.entry;
+  const blockId = entryBlockId(props.entry);
+  const slot = use(OpenRequestsShownContext);
+  useLayoutEffect(() => {
+    if (slot !== null) slot.store.setState({ stoodEntryId: id });
+  }, [slot, id]);
+  const place = currentPlace(useOpenRequestPlace());
+  const landing = place !== null && place.entry.id === id ? place.landing : 0;
+  const [faded, setFaded] = useState(0);
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setFaded(landing),
+      CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [landing]);
+  const flash = useNavigationHighlightStore(
+    landing === 0 || landing === faded ? null : child.chat.id,
+    blockId,
+    landing,
   );
   return (
+    // The strip under the card covers the conversation in the gap above the
+    // dock's line.
     <div
-      data-testid="child-request-stack"
-      className="flex max-h-[min(28dvh,30cqh)] flex-col gap-2 overflow-y-auto overscroll-contain pb-2"
+      data-testid="child-request-slot"
+      className="relative after:absolute after:inset-x-0 after:top-full after:-mt-px after:h-4.75 after:bg-canvas after:content-['']"
     >
-      {children.map((entry) => (
-        <ChildRequestCard key={entry.request.id} entry={entry} />
-      ))}
+      <div
+        key={id}
+        className={cn(
+          "overflow-y-auto overscroll-contain pb-2",
+          // A phone's card stacks its buttons, and is there because the
+          // person asked for it.
+          phone ? "max-h-[min(50dvh,50cqh)]" : "max-h-[min(28dvh,30cqh)]",
+        )}
+      >
+        <NavigationHighlightStoreContext value={flash}>
+          <ChatBlockNavigationAnchor blockId={blockId} className="rounded-4xl">
+            <ChildRequestCard entry={child} />
+          </ChatBlockNavigationAnchor>
+        </NavigationHighlightStoreContext>
+      </div>
     </div>
   );
 }
 
 /**
- * A child agent's open permission, drawn by the card its own chat draws,
- * under the child's chat scope: its session, its host, its owner.
+ * What a child agent asks permission for, drawn by the card its own chat
+ * draws, under the child's chat scope: its session, its host, its owner.
  */
 function ChildRequestCard(props: {
-  readonly entry: ChildChatRequest;
+  readonly entry: ChildChatRequest | ChildChatApproval;
 }): ReactNode {
-  const { request, chat } = props.entry;
+  const { entry } = props;
+  const { chat } = entry;
   const scope = useChatAttachmentScope();
   const epicId = scope?.epicId ?? "";
   const { openTile } = useEpicTileNavigation();
@@ -429,61 +583,70 @@ function ChildRequestCard(props: {
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
-  const approval = request.payload.approval;
-  let subject: PermissionSubject;
+  const forChild: ChildAgentLink = {
+    name: chat.name,
+    onOpen: (event) => {
+      openTile(
+        {
+          node: buildOpenRef(),
+          target: { epicId },
+          gesture: "explicit",
+          modifiers: modifiersFromMouseEvent(event),
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        "user",
+      );
+    },
+  };
+  return (
+    <ChatAttachmentScopeContext.Provider value={childScope}>
+      {"request" in entry ? (
+        <RequestPermissionCard
+          subject={permissionSubjectOf(entry.request)}
+          stamp={{
+            requestId: entry.request.id,
+            input: null,
+            secret: null,
+            settlement: null,
+          }}
+          forChild={forChild}
+        />
+      ) : (
+        <ChildApprovalCard entry={entry} forChild={forChild} />
+      )}
+    </ChatAttachmentScopeContext.Provider>
+  );
+}
+
+function permissionSubjectOf(
+  request: ChildChatRequest["request"],
+): PermissionSubject {
+  const { approval, listening } = request.payload;
+  if (listening !== undefined) return { kind: "listening", listening };
   if (approval.kind === "fileEdit") {
-    subject = {
+    return {
       kind: "fileEdit",
       paths: approval.card.paths,
       operation: approval.card.operation,
     };
-  } else {
-    const { toolName } = approval.card;
-    subject = {
-      kind: "tool",
-      segment: {
-        id: request.blockId,
-        kind: "approval",
-        toolName,
-        ...approvalDisplay(
-          toolName,
-          approval.card.description,
-          approval.card.input,
-        ),
-        decision: null,
-      },
-    };
   }
-  return (
-    <ChatAttachmentScopeContext.Provider value={childScope}>
-      <RequestPermissionCard
-        subject={subject}
-        stamp={{
-          requestId: request.id,
-          input: null,
-          secret: null,
-          settlement: null,
-        }}
-        forChild={{
-          name: chat.name,
-          onOpen: (event) => {
-            openTile(
-              {
-                node: buildOpenRef(),
-                target: { epicId },
-                gesture: "explicit",
-                modifiers: modifiersFromMouseEvent(event),
-                placement: null,
-                dedupe: true,
-                source: "direct_ui",
-              },
-              "user",
-            );
-          },
-        }}
-      />
-    </ChatAttachmentScopeContext.Provider>
-  );
+  const { toolName } = approval.card;
+  return {
+    kind: "tool",
+    segment: {
+      id: request.blockId,
+      kind: "approval",
+      toolName,
+      ...approvalDisplay(
+        toolName,
+        approval.card.description,
+        approval.card.input,
+      ),
+      decision: null,
+    },
+  };
 }
 
 /**
@@ -542,26 +705,28 @@ export function OpenRequestsSheetChip(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const { entries } = props;
-  const [open, setOpen] = useState(false);
+  const open = useRequestsSheetOpen();
   const slot = use(OpenRequestsShownContext);
-  const openNow = useRef(false);
-  useEffect(() => {
-    openNow.current = open;
-  }, [open]);
+  const setOpen = (next: boolean): void => {
+    if (slot !== null) slot.store.setState({ sheetOpen: next });
+  };
   useEffect(() => {
     if (slot === null) return undefined;
     const chatKey = chatDockKey(slot.epicId, slot.chatId);
     return () => {
-      if (openNow.current) {
-        useChatDockOpenStore.getState().setRequestsList(chatKey, true);
-      }
+      if (!slot.store.getState().sheetOpen) return;
+      slot.store.setState({ sheetOpen: false });
+      useChatDockOpenStore.getState().setRequestsList(chatKey, true);
     };
   }, [slot]);
-  // A child's row opens its card in the sheet: it has no transcript block.
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const focusComposerOnClose = useRef(false);
+  const markRef = useRef<HTMLSpanElement | null>(null);
+  // What takes focus once the sheet has closed, in place of the chip.
+  const focusOnClose = useRef<"composer" | "card" | null>(null);
   const replyAction = useOpenRequestReply();
-  const jumpToBlock = useRequestJump();
+  const land = useLandOnRequest();
+  const place = useOpenRequestPlace();
+  const stepped = placeWords(place);
+  const current = placeIndex(entries, currentPlace(place));
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   // The drawer portals to <body>; re-assert the theme there, as every sheet
@@ -570,64 +735,77 @@ export function OpenRequestsSheetChip(props: {
   const kinds = kindsText(entries);
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
-      <ChatDockCompactChip
-        caption={null}
-        variant="pill"
-        tone="attention"
-        icon={<NeedsYouDot />}
-        text={`${entries.length}`}
-        working={false}
-        lineDeltas={null}
-        awake={false}
-        label={`${openRequestsHeadline(entries.length)}: ${kinds}`}
-        tooltipLines={{ name: "Needs you", detail: kinds }}
-        pulseToken={null}
-        expanded={open}
-        controls={null}
-        more={0}
-        testId="open-requests-chip"
-        onClick={() => {
-          setOpen(true);
-        }}
-      />
+      <span ref={markRef} className="contents">
+        <TooltipsOnVisibleFocusContext value>
+          <ChatDockCompactChip
+            caption={null}
+            variant="pill"
+            tone="attention"
+            icon={<NeedsYouDot />}
+            text={
+              stepped === null
+                ? `${entries.length}`
+                : stepped.replace(" of ", "/")
+            }
+            working={false}
+            lineDeltas={null}
+            awake={false}
+            label={openRequestsLabel(entries, stepped)}
+            tooltipLines={{ name: "Needs you", detail: kinds }}
+            pulseToken={null}
+            expanded={open}
+            controls={null}
+            more={0}
+            testId="open-requests-chip"
+            onClick={() => {
+              setOpen(true);
+            }}
+          />
+        </TooltipsOnVisibleFocusContext>
+      </span>
       <DrawerContent
         data-testid="open-requests-sheet"
         data-theme={themePreset}
         className={cn(resolvedTheme === "dark" && "dark")}
         onCloseAutoFocus={(event) => {
-          if (!focusComposerOnClose.current || replyAction === null) return;
-          focusComposerOnClose.current = false;
-          event.preventDefault();
-          focusIntroComposer(replyAction.chatId);
+          const target = focusOnClose.current;
+          focusOnClose.current = null;
+          if (target === "composer" && replyAction !== null) {
+            event.preventDefault();
+            focusIntroComposer(replyAction.chatId);
+          }
+          const pane =
+            markRef.current?.closest<HTMLElement>("[data-chat-pane]") ?? null;
+          if (target === "card" && slot !== null && pane !== null) {
+            event.preventDefault();
+            focusCurrentCard(slot, pane);
+          }
         }}
       >
         <DrawerHeader>
           <DrawerTitle>Open requests</DrawerTitle>
         </DrawerHeader>
-        <div className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter">
+        <div
+          // Opened while stepping, it opens at the current row.
+          ref={revealCurrentRow}
+          className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter"
+        >
           <OpenRequestRows
             entries={entries}
             workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
-            current={null}
-            expandedId={expandedId}
+            current={current === -1 ? null : current}
             onReply={
               replyAction === null
                 ? null
                 : (request) => {
                     replyAction.reply(request);
-                    focusComposerOnClose.current = true;
+                    focusOnClose.current = "composer";
                     setOpen(false);
                   }
             }
-            onSelect={(entry) => {
-              if (entry.child !== null) {
-                setExpandedId(
-                  expandedId === entry.request.id ? null : entry.request.id,
-                );
-                return;
-              }
-              setOpen(false);
-              jumpToBlock(entry.request.blockId);
+            onSelect={(entry, byKeyboard) => {
+              if (byKeyboard) focusOnClose.current = "card";
+              land(entries, entries.indexOf(entry));
             }}
           />
         </div>

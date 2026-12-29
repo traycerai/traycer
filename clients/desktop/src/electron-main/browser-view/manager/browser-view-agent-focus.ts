@@ -255,11 +255,9 @@ interface WindowFocus {
    */
   handedBack: Promise<void>;
   /**
-   * The same, for the last hand-back to the app page. Chromium sets page focus
-   * on a page's input channel, which is not ordered with the one `end` takes,
-   * and answers an injected press only after the page handled it: a bracket
-   * closes after this, so no page focus change can reach the page after its
-   * `end`. A hand-back to a tile changes no page focus of the app page's.
+   * The app hand-back press has been answered. Chromium sets page focus on
+   * the page's input channel, which is not ordered with the one `end` takes.
+   * The frame focus change can still be on its way to Blink (see waitForAppFocus).
    */
   appHandedBack: Promise<void>;
   /**
@@ -665,7 +663,7 @@ export class BrowserViewAgentFocus {
         try {
           const blocked = beforeMove();
           if (blocked !== null) throw new Error(blocked);
-          result = await this.begin(window, entry, bracketId);
+          result = await this.begin(window, entry, bracketId, kind);
         } catch (error) {
           release();
           throw error;
@@ -676,8 +674,14 @@ export class BrowserViewAgentFocus {
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
         // Close a late bracket too, even if this input was abandoned.
+        const page = window.pageEnded.signal;
         const closed = moved.promise
           .then(() => window.appHandedBack)
+          .then(() => {
+            if (handBackScheduled && window.owner === "app") {
+              return this.waitForAppFocus(window, page, refusal);
+            }
+          })
           .then(() => {
             if (opened) tab.inFlight -= 1;
             this.signal(window, { kind: "end", bracketId });
@@ -1461,10 +1465,36 @@ export class BrowserViewAgentFocus {
     decided();
   }
 
+  /**
+   * Electron can answer the buttonless press before Blink sees the move into
+   * the guest. Closing the bracket then makes that blur look like the person's.
+   * Ask the app renderer for a reply after the press, without executing page
+   * code. In Electron 45 the reply followed the focus change in our tests.
+   * Chromium does not guarantee that order across channels.
+   */
+  private async waitForAppFocus(
+    window: WindowFocus,
+    page: AbortSignal,
+    budget: object,
+  ): Promise<void> {
+    if (
+      !this.isActive(window) ||
+      this.appNavigating.has(window.windowId) ||
+      this.guards.get(window.windowId) !== "running"
+    )
+      return;
+    const client = this.debuggerFor(window, "app");
+    if (client === null) return;
+    await waitForInputBudget(budget, page, () =>
+      client.sendCommand("Page.getFrameTree", {}, undefined),
+    ).catch(noop);
+  }
+
   private begin(
     window: WindowFocus,
     entry: BrowserViewEntry,
     bracketId: string,
+    kind: InputKind,
   ): Promise<BeginOutcome> {
     const { promise, resolve } = Promise.withResolvers<BeginOutcome>();
     const finish = (outcome: BeginOutcome): void => {
@@ -1487,6 +1517,7 @@ export class BrowserViewAgentFocus {
       bracketId,
       registrationId: entry.identity.registrationId,
       agentRegistrationIds: this.agentRegistrationIds(window),
+      ...(kind === "field" ? { holdsGuestFocus: true } : {}),
     });
     const guard = this.guards.get(window.windowId);
     if (guard === undefined)

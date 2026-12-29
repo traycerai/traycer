@@ -12,7 +12,7 @@ import {
   type TeamViewingHost,
 } from "@/hooks/environment/team/use-team-viewing-host";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
-import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useConfigurationSource } from "./configuration-source";
 import { TeamReadFailed } from "./team-read-failed";
 
@@ -95,7 +95,7 @@ function TeamViewingChoices(props: {
     rows,
   );
   const hosts = new Map(rows.map((host) => [host.hostId, host]));
-  const localId = readLocalHostIdSnapshot();
+  const localId = useReactiveLocalHostId();
   const choices = Array.from(hosts.values(), (host): HostChoice => {
     const ready = scope.canSelectHost(host.hostId);
     const local = host.hostId === localId;

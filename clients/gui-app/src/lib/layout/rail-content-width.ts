@@ -1,3 +1,6 @@
+/** The folded task column follows the window's root text size. */
+export const FOLDED_TASK_RAIL_WIDTH_REM = 3;
+
 /** The rail's unclamped icon span plus padding, independent of its container width. */
 export function railContentWidthPx(rail: HTMLElement): number {
   const style = getComputedStyle(rail);

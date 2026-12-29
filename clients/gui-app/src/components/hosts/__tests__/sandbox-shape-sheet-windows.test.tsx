@@ -191,7 +191,6 @@ describe("<SandboxShapeSheet />", () => {
           context={{
             audience: "private",
             reachHost: null,
-            unmovedComputer: null,
           }}
           onUseShape={() => undefined}
         />,
@@ -354,7 +353,6 @@ describe("<SandboxShapeSheet />", () => {
           context={{
             audience: "private",
             reachHost: null,
-            unmovedComputer: null,
           }}
           onUseShape={() => undefined}
         />,

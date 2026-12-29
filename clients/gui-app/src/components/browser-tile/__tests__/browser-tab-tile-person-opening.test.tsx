@@ -1,4 +1,10 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "./browser-peek-tile-module-mocks";
 import { cleanup, act } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -10,11 +16,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   CURRENT_SCREENCAST_LINE,
-  hostDirectoryEntryModule,
-  runnerOpenExternalLinkModule,
   ScreencastLineStreamClient,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
 } from "./browser-peek-tile-stream-fixture";
 import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type {

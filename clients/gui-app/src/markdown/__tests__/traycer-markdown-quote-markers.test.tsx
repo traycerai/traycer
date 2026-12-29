@@ -52,7 +52,7 @@ describe("<TraycerMarkdown /> streaming tail markers", () => {
       .getByText("Tail paragraph.")
       .closest<HTMLElement>(STREAMING_TAIL_SELECTOR);
     expect(tailWrapper).not.toBeNull();
-    expect(tailWrapper?.style.display).toBe("contents");
+    expect(tailWrapper?.classList.contains("contents")).toBe(true);
   });
 
   it("removes every streaming-tail marker after streaming completes", () => {

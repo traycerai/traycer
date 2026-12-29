@@ -1,7 +1,7 @@
 /**
  * A lane write through the whole seam: the store's overlay, the real runtime
- * worker's queue and outcomes, and the store's dispatch hook in front of the
- * host. The host is the test: it is handed each request and answers it.
+ * worker's queue and outcomes, and the store's checks in front of the host.
+ * The host is the test: it receives each request and answers it.
  *
  * Out of reach here: the worker's 30 s bound (its timers are real and the
  * worker publishes behind them), which `lane-write-outcomes.test.ts` runs on a
@@ -117,7 +117,7 @@ async function expectNextWriteSentOnce(
 }
 
 describe("a retried attempt main refuses", () => {
-  it("settles abandoned with no second request, and a late attempt-1 mark and target-equal answer confirm nothing", async () => {
+  it("stays pending with its outcome unknown and sends no second request, and a late attempt-1 mark and target-equal answer confirm nothing", async () => {
     const seam = await open();
     const move = await enqueue(seam, MOVE_A_UNDER_P);
     await sentCount(seam, 1);
@@ -128,7 +128,13 @@ describe("a retried attempt main refuses", () => {
     seam.records.settle();
 
     seam.handle.store.getState().retryWriteCommand(move);
-    await reached(seam, move, { state: "abandoned" });
+    await vi.waitFor(() => {
+      expect(seam.commandOf(move)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+        attempts: 2,
+      });
+    });
 
     expect(seam.requests).toHaveLength(1);
     expect(seam.refused).toEqual([{ commandId: move, attempt: 2 }]);
@@ -137,28 +143,32 @@ describe("a retried attempt main refuses", () => {
     seam.records.lane.upsert([entryOf("a", { title: "base", parentId: "p" })]);
     seam.records.settle();
     await seam.worker.settle();
-    expect(seam.commandOf(move)).toMatchObject({ state: "abandoned" });
-    await expectNextWriteSentOnce(seam, 1);
+    expect(seam.commandOf(move)).toMatchObject({
+      state: "pending",
+      delivery: "unknown-outcome",
+    });
+    expect(seam.requests).toHaveLength(1);
   });
 });
 
-describe("an answer the pin showed before dispatch, and one that came after", () => {
+describe("an answer the pin showed before an attempt was taken, and one that came after", () => {
   it("is not an echo when a cycle change resends the cached answer before a lost reply", async () => {
     const seam = await open();
-    const blocker = await enqueue(seam, renameOf("b", "blocker"));
+    const first = await enqueue(seam, renameOf("a", "new"));
     await sentCount(seam, 1);
-    const queued = await enqueue(seam, renameOf("a", "new"));
-    // A peer has already written the target when the write goes out, and the
-    // worker has not heard it: main hears it before the dispatch.
-    seam.holdEvidence();
     seam.records.lane.upsert([entryOf("a", { title: "new" })]);
     seam.records.settle();
+    await seam.worker.settle();
     seam.requests[0]?.answer(COMMITTED_AT_SEAM);
-    await reached(seam, blocker, { state: "committed" });
+    await reached(seam, first, { state: "committed" });
+    await enqueue(seam, renameOf("a", "mid"));
     await sentCount(seam, 2);
-    await lostReply(seam, 1);
+    // The pin still shows the target as the transport takes this write.
+    const queued = await enqueue(seam, renameOf("a", "new"));
+    seam.requests[1]?.answer(COMMITTED_AT_SEAM);
+    await sentCount(seam, 3);
+    await lostReply(seam, 2);
 
-    seam.releaseEvidence();
     await seam.redeclare();
     await seam.worker.settle();
 
@@ -168,7 +178,7 @@ describe("an answer the pin showed before dispatch, and one that came after", ()
     });
   });
 
-  it("commits to the attempted host when the pin shows the target after dispatch, before the reply is lost", async () => {
+  it("commits to the attempted host when the pin shows the target once the transport took the attempt, before the reply is lost", async () => {
     const seam = await open();
     const sent = await enqueue(seam, renameOf("a", "new"));
     await sentCount(seam, 1);
@@ -215,7 +225,7 @@ describe("a move queued behind another write whose destination path changes befo
         await reached(seam, move, { state: "abandoned" });
 
         expect(seam.requests).toHaveLength(1);
-        expect(seam.refused).toHaveLength(workerHeardIt ? 0 : 1);
+        expect(seam.refused).toEqual([{ commandId: move, attempt: 1 }]);
         await expectNextWriteSentOnce(seam, 1);
         seam.dispose();
         opened.splice(opened.indexOf(seam), 1);

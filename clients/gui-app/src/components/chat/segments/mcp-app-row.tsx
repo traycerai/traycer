@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "./request-look";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   useCallback,
@@ -1021,14 +1022,14 @@ function AppApprovalCard(props: {
       role="group"
       aria-label={`Approve ${request.tool} for the ${server} app`}
       data-testid="mcp-app-approval"
-      className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui-sm"
+      className="@container flex min-w-0 flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui-sm"
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <ShieldAlert
           className="size-3.5 shrink-0 text-warning-foreground"
           aria-hidden
         />
-        <span className="shrink-0 select-none whitespace-nowrap font-medium uppercase text-overline text-warning-foreground">
+        <span className="select-none font-medium uppercase text-overline text-warning-foreground">
           Approval needed
         </span>
         <TooltipWrapper
@@ -1076,17 +1077,23 @@ function AppApprovalCard(props: {
           {argumentsText(request.args)}
         </pre>
       </div>
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           type="button"
           size="sm"
+          className={REQUEST_TARGET}
           variant="outline"
           onClick={() => onDecide(false)}
         >
           <X className="size-3.5" aria-hidden />
           Deny
         </Button>
-        <Button type="button" size="sm" onClick={() => onDecide(true)}>
+        <Button
+          type="button"
+          size="sm"
+          className={REQUEST_TARGET}
+          onClick={() => onDecide(true)}
+        >
           <Check className="size-3.5" aria-hidden />
           Approve
         </Button>

@@ -19,8 +19,8 @@ import {
 export interface SeededArtifact {
   readonly id: string;
   readonly title: string;
-  /** `file` entries carry the object a captured file has; the rest are specs. */
-  readonly kind: "spec" | "ticket" | "file";
+  /** `file` entries carry the object a captured file has. */
+  readonly kind: "spec" | "ticket" | "file" | "canvas" | "html";
   readonly parentId: string | null;
   /** Set on file artifacts: the path under the artifacts folder. */
   readonly relativePath: string | null;
@@ -36,6 +36,7 @@ const seededSessions = new WeakMap<
 function artifactRecord(
   artifact: SeededArtifact,
   revision: number,
+  mediaType: string,
 ): EpicArtifactRecord {
   const base = {
     ...artifact,
@@ -52,9 +53,15 @@ function artifactRecord(
       object: {
         sha256: "a".repeat(64),
         byteLength: 12,
-        mediaType: "text/plain",
+        mediaType,
         status: "published",
       },
+    });
+  }
+  if (artifact.kind === "canvas" || artifact.kind === "html") {
+    return epicArtifactRecordSchema.parse({
+      ...base,
+      head: { files: {}, capturedAt: 1 },
     });
   }
   return epicArtifactRecordSchema.parse(
@@ -117,7 +124,9 @@ export function openSeededArtifactStore(
   lanes.serve(
     laneTask({
       title: "Artifact tree",
-      artifactRecords: artifacts.map((artifact) => artifactRecord(artifact, 0)),
+      artifactRecords: artifacts.map((artifact) =>
+        artifactRecord(artifact, 0, "text/plain"),
+      ),
     }),
   );
   seededSessions.set(handle, { lanes, revision: 0 });
@@ -133,6 +142,21 @@ export function stampSeededArtifact(
   addSeededArtifacts(handle, [{ ...artifact, updatedAt }]);
 }
 
+/** A file whose object says it is `mediaType`, whatever its name says. */
+export function addSeededFileOfType(
+  handle: OpenedStoreForTest,
+  file: SeededArtifact,
+  mediaType: string,
+): void {
+  const session = seededSessions.get(handle);
+  if (session === undefined) throw new Error("expected a seeded session");
+  session.revision += 1;
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [artifactRecord(file, session.revision, mediaType)],
+  });
+}
+
 /** Publish created or updated rows through the records lane. */
 export function addSeededArtifacts(
   handle: OpenedStoreForTest,
@@ -144,7 +168,7 @@ export function addSeededArtifacts(
   session.lanes.deliverStateDelta({
     ...NO_LANE_STATE_CHANGES,
     artifactUpserts: added.map((artifact) =>
-      artifactRecord(artifact, session.revision),
+      artifactRecord(artifact, session.revision, "text/plain"),
     ),
   });
 }

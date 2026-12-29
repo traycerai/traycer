@@ -33,7 +33,7 @@ export function skill(
   });
 }
 
-/** Skills on the environment, Everywhere, a task and bots, newest first as listed here. */
+/** Skills on the environment, everyone, a task and bots, newest first as listed here. */
 export function world(): ListedSkill[] {
   return [
     skill("gamma", [WHOLE_ENVIRONMENT], 5),
@@ -64,8 +64,9 @@ export function table(): HTMLElement {
 export function rowNames(): string[] {
   return within(table())
     .getAllByRole("button")
-    .flatMap((button) =>
-      WORLD_NAMES.filter((name) => button.textContent.startsWith(name)),
+    .filter((button) => button.dataset.slot === "row-opener")
+    .flatMap(({ textContent }) =>
+      WORLD_NAMES.filter((name) => textContent.startsWith(name)),
     );
 }
 
@@ -94,19 +95,23 @@ export function sortOf(name: string): string | null {
   return head.getAttribute("aria-sort");
 }
 
-/** The columns with a filter; a bot's table has "Inherited from" for "Who gets it". */
-type FilteredColumn = "Who gets it" | "Inherited from" | "Source";
-
-export function funnel(column: FilteredColumn): HTMLElement {
-  return screen.getByRole("button", { name: `Filter ${column}` });
+/** "Filter", which says how many ticks are on. */
+export function filterButton(): HTMLElement {
+  return screen.getByRole("button", { name: /^Filter(?:, \d+ on)?$/ });
 }
 
-export async function openFilter(
-  user: UserEvent,
-  column: FilteredColumn,
-): Promise<HTMLElement> {
-  await user.click(funnel(column));
-  return screen.findByRole("dialog", { name: `Filter ${column}` });
+export async function openFilter(user: UserEvent): Promise<HTMLElement> {
+  await user.click(filterButton());
+  return screen.findByRole("dialog", { name: "Filter" });
+}
+
+/** The ticks as they stand under the search, a chip each. */
+export function chips(): string[] {
+  const list = screen.queryByRole("list", { name: "Filters on" });
+  if (list === null) return [];
+  return within(list)
+    .getAllByRole("listitem")
+    .map((chip) => chip.textContent);
 }
 
 export function startingWith(label: string): RegExp {
@@ -124,10 +129,41 @@ export function ticked(filter: HTMLElement, label: string): string | null {
 
 export async function groupBy(
   user: UserEvent,
-  choice: "None" | "Who gets it" | "Inherited from" | "Source",
+  choice:
+    | "None"
+    | "Who gets it"
+    | "Inherited from"
+    | "Source"
+    | "Mode"
+    | "On or off",
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: /^Group by/ }));
   await user.click(await screen.findByRole("menuitemradio", { name: choice }));
+}
+
+const SORT_BY = "Sort by";
+
+function sortByButton(): HTMLElement {
+  return screen.getByRole("button", { name: new RegExp(`^${SORT_BY}`) });
+}
+
+/** What "Sort by" says the table is sorted by. */
+export function sortedBy(): string {
+  return sortByButton().textContent.replace(SORT_BY, "");
+}
+
+export async function sortBy(user: UserEvent, choice: string): Promise<void> {
+  await user.click(sortByButton());
+  await user.click(await screen.findByRole("menuitemradio", { name: choice }));
+}
+
+/** What "Sort by" offers, in its order; its menu is closed again. */
+export async function sortsOffered(user: UserEvent): Promise<string[]> {
+  await user.click(sortByButton());
+  const offered = await screen.findAllByRole("menuitemradio");
+  const words = offered.map((item) => item.textContent);
+  await user.keyboard("{Escape}");
+  return words;
 }
 
 /** A heading over rows, by what it starts with. */

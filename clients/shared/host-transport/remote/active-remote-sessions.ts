@@ -152,6 +152,8 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  /** A lazy binding alone is not a connection attempt. */
+  beganDial: boolean;
   readonly dialDemand: RemoteDialDemand;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
@@ -398,6 +400,26 @@ function suiteMatchesIdentity(entry: CacheEntry): boolean {
   return suite !== null && suite === entry.admittedSuite;
 }
 
+// Both the last background release and a keep-warm expiry end an
+// unused session. Remove it before closing so onClosed can reacquire
+// the same key. The carrier checks for outstanding RPCs and streams.
+function closeAfterLastReader(key: string, entry: CacheEntry): void {
+  entriesByKey.delete(key);
+  entry.disposeReadinessWiring();
+  if (
+    entry.identity.openAuth === "session-grant-or-sign-in" &&
+    !entry.keyRetired &&
+    !entry.superseded &&
+    !entry.session.isClosed() &&
+    entry.session.isHostAttached() &&
+    suiteMatchesIdentity(entry) &&
+    entry.session.closeAfterLastReader
+  ) {
+    entry.session.closeAfterLastReader();
+  } else entry.session.close();
+  notifyReadinessChanged();
+}
+
 export class UnusableRemoteIdentityError extends Error {}
 
 export function acquireRemoteSession<
@@ -411,6 +433,7 @@ export function acquireRemoteSession<
     identityCurrent: () => boolean,
     dialDemand: RemoteDialInterest,
     mayFinishLocalWork: () => boolean,
+    noteDial: () => void,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> & {
   readonly isIdentityCurrent: () => boolean;
@@ -495,8 +518,15 @@ export function acquireRemoteSession<
         !entry.proactiveWakeEligible &&
         !entry.keyRetired &&
         (!entry.superseded || entry.localGenerationOnly),
+      () => {
+        if (!entry || entry.superseded || entry.keyRetired) return;
+        entry.beganDial = true;
+        // Re-admission after waiting for a permit need not change refCount.
+        notifyReadinessChanged();
+      },
     );
     const created: CacheEntry = {
+      beganDial: false,
       dialDemand,
       session,
       identity,
@@ -656,10 +686,7 @@ export function acquireRemoteSession<
       // occupying the key for the window for no possible adopter - the next
       // acquire evicts closed entries anyway, so drop it now. (`close()` on
       // an already-closed session is an idempotent no-op.)
-      entriesByKey.delete(key);
-      entry.disposeReadinessWiring();
-      entry.session.close();
-      notifyReadinessChanged();
+      closeAfterLastReader(key, entry);
       return;
     }
     // Keep-warm: defer the real teardown by the linger window. The entry
@@ -679,10 +706,7 @@ export function acquireRemoteSession<
       if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
         return;
       }
-      entriesByKey.delete(key);
-      entry.disposeReadinessWiring();
-      entry.session.close();
-      notifyReadinessChanged();
+      closeAfterLastReader(key, entry);
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which
@@ -1300,15 +1324,17 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
  * false negative while the current identity finishes dialing, which is the safe
  * direction.
  */
-/**
- * The hosts `userId` holds a live remote session to: the ones whose host-only
- * token is renewed with each sign-in refresh.
- */
-export function liveRemoteSessionHostIds(userId: string): readonly string[] {
+/** Pool sessions participate in presence, but open with the sign-in bearer alone. */
+export function liveRemoteSessionHostIds(
+  userId: string,
+  purpose: "presence" | "host-token-renewal",
+): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
     if (
-      entry.identity.openAuth !== "local-host" &&
+      (purpose === "presence"
+        ? entry.identity.openAuth !== "local-host"
+        : entry.identity.openAuth === "session-grant-or-sign-in") &&
       entry.identity.userId === userId &&
       !entry.superseded
     )
@@ -1343,6 +1369,31 @@ function isReadyRemoteEntry(entry: CacheEntry): boolean {
     suiteMatchesIdentity(entry) &&
     entry.session.isReady()
   );
+}
+
+/** Readers awaiting a relay grant or handshake for this account. */
+export function waitingRemoteSessionHostIds(
+  userId: string,
+  authEpoch: string,
+): ReadonlySet<string> {
+  const hosts = new Set<string>();
+  for (const entry of entriesByKey.values()) {
+    const { identity, session } = entry;
+    if (
+      identity.openAuth === "session-grant-or-sign-in" &&
+      identity.userId === userId &&
+      identity.authEpoch === authEpoch &&
+      entry.refCount > 0 &&
+      entry.beganDial &&
+      !entry.superseded &&
+      !entry.keyRetired &&
+      entry.dialDemand.read() !== "waiting" &&
+      !session.isClosed() &&
+      !session.isReady()
+    )
+      hosts.add(identity.hostId);
+  }
+  return hosts;
 }
 
 export function hasReadyRemoteSession(hostId: string): boolean {
@@ -1623,6 +1674,18 @@ export function tryAcquireReadyRemoteSession<
  */
 export function hasBorrowableRemoteSession(hostId: string): boolean {
   return findBorrowableEntry(hostId) !== null;
+}
+
+/** Check the same owned durable connection later, without taking a lease or dialing. */
+export function captureReadyRemoteSession(
+  hostId: string,
+  userId: string | null,
+) {
+  const entry = findBorrowableEntry(hostId);
+  return () =>
+    entry !== null &&
+    entry.identity.userId === userId &&
+    findBorrowableEntry(hostId) === entry;
 }
 
 /** The single admission test, shared so the predicate cannot drift from the borrow. */

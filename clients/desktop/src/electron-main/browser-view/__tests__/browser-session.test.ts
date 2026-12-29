@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { runInThisContext } from "node:vm";
 import type { Certificate, CertificatePrincipal, Cookie } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -76,6 +77,11 @@ const electronState = vi.hoisted(() => {
     downloadsDirectory: "",
     messageBoxResult: 1,
     messageBoxCalls: 0,
+    /** Scripts main ran in a page's frame, by `processId:routingId`. */
+    frameScripts: [] as Array<{
+      readonly frame: string;
+      readonly script: string;
+    }>,
     fromPartitionCalls: [] as Array<{
       readonly partition: string;
       readonly options: { readonly cache: boolean };
@@ -93,6 +99,15 @@ const electronState = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
+  webFrameMain: {
+    fromId: (processId: number, routingId: number) => ({
+      executeJavaScript: (script: string): Promise<unknown> => {
+        const frame = `${processId}:${routingId}`;
+        electronState.frameScripts.push({ frame, script });
+        return Promise.reject(new Error("the frame is gone"));
+      },
+    }),
+  },
   webContents: {
     fromFrame: (frame: object) =>
       frame === KNOWN_FRAME ? { id: 42 } : undefined,
@@ -217,12 +232,12 @@ class FakePolicySession {
   }
 
   readonly preloadScripts: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }[] = [];
 
   registerPreloadScript(script: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }): string {
     this.preloadScripts.push(script);
@@ -713,7 +728,11 @@ describe("browser view session policy", () => {
         type,
         file: basename(filePath),
       })),
-    ).toEqual([{ type: "frame", file: "guest-prompt.js" }]);
+    ).toEqual([
+      { type: "frame", file: "guest-prompt.js" },
+      { type: "frame", file: "guest-badge.js" },
+      { type: "service-worker", file: "guest-badge.js" },
+    ]);
     expect(electronState.defaultSession?.preloadScripts).toEqual([]);
     expect(electronState.defaultSession?.permissionRequestHandler).toBeNull();
     expect(electronState.defaultSession?.permissionCheckHandler).toBeNull();
@@ -993,6 +1012,29 @@ describe("browser view session policy", () => {
 
     mod.setBrowserViewOnScreenProbe(() => false);
     offDownloadChange();
+  });
+
+  it("takes the app icon's badge away from a page embedded in the tab", async () => {
+    const mod = await import("../browser-session");
+    const webContents = new FakeTrackedWebContents(44);
+    electronState.frameScripts.length = 0;
+    mod.registerBrowserViewWebContents(webContents);
+
+    const url = "https://chat.test/";
+    webContents.emit("did-frame-navigate", {}, url, 200, "OK", true, 7, 1);
+    webContents.emit("did-frame-navigate", {}, url, 200, "OK", false, 7, 2);
+
+    expect(electronState.frameScripts.map(({ frame }) => frame)).toEqual([
+      "7:2",
+    ]);
+    const page = { setAppBadge: () => {}, clearAppBadge: () => {} };
+    vi.stubGlobal("navigator", Object.create(page));
+    try {
+      runInThisContext(electronState.frameScripts[0]?.script ?? "");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(Object.keys(page)).toEqual([]);
   });
 
   it("clears browser identity and pending certificate errors on destruction", async () => {

@@ -16,6 +16,8 @@
  * the routing suite uses — so peek returns the live handle. The rest of the
  * registry stays real.
  */
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
+import { sidebarDragBinding } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -110,6 +112,7 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live sess
     const parent = PARENT_ID;
     const child = CHILD_ID;
     __getOpenEpicRegistryForTests().acquireMounted("epic-1", () => handle);
+    publishMountedSidebarTask("epic-1", "tab-1");
 
     expect(handle.store.getState().tree.nodeById[child].parentId).toBeNull();
 
@@ -119,7 +122,11 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live sess
       newParentId: parent,
       panelId: "artifacts",
       viewTabId: "tab-1",
-      binding: { kind: "projection" },
+      binding: sidebarDragBinding({
+        epicId: "epic-1",
+        viewTabId: "tab-1",
+        nodeId: child,
+      }),
     });
 
     // The user sees the move immediately - that is the optimistic overlay the

@@ -152,7 +152,11 @@ export const EpicsListRow = memo(function EpicsListRow(
               <Pencil />
               Rename
             </ContextMenuItem>
-            <HistoryTaskOrganizationMenu item={item} canEdit={canEditTitle} />
+            <HistoryTaskOrganizationMenu
+              item={item}
+              canEdit={canEditTitle}
+              dropdown={false}
+            />
             <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
           </>
         )

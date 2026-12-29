@@ -1,3 +1,4 @@
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   negotiatedVersionMeetsRequirement,
@@ -225,11 +226,13 @@ export function subscribeRecordWriteRouting(listener: () => void): () => void {
   const unsubscribeFleet = useSelectionAuthorityStore.subscribe(listener);
   const unsubscribeManifests = subscribeNegotiatedManifests(listener);
   const unsubscribeSessions = subscribeRemoteSessionReadiness(listener);
+  const unsubscribeDirectory = subscribeAnyHostRowChanged(listener);
   const unsubscribeSandboxes = useListedSandboxStatesStore.subscribe(listener);
   const unsubscribeEnds = useEndedSandboxesStore.subscribe(listener);
   return () => {
     unsubscribeEnds();
     unsubscribeSandboxes();
+    unsubscribeDirectory();
     unsubscribeSessions();
     unsubscribeFleet();
     unsubscribeManifests();

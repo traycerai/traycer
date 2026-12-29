@@ -171,6 +171,37 @@ afterEach(() => {
 });
 
 describe("a live chat's sandbox lifecycle reconciliation", () => {
+  it.each(["task", "list"])(
+    "uses the first post-disconnect list when the %s identifies the sandbox",
+    async (source) => {
+      sources.status = "reconnecting";
+      if (source === "task")
+        sources.task = { kind: "sandbox", name: "test-box" };
+      const { result, binding } = setup(listed("awake"), "none");
+      await waitFor(() =>
+        expect(result.current.state.kind).toBe("unreachable"),
+      );
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reads again when a task later identifies a sandbox missing from the list", async () => {
+    sources.status = "reconnecting";
+    const { binding, result, rerender, queryClient } = setup(
+      { sandboxes: [] },
+      "none",
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    binding.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: listed("stopped"),
+    });
+    sources.task = { kind: "sandbox", name: "test-box" };
+    rerender();
+    await waitFor(() => expect(result.current.state.kind).toBe("resting"));
+  });
+
   it("does not claim a lifecycle read is pending while unverified, and resumes when eligible", async () => {
     const { result, rerender, binding } = setup(listed("awake"), "none");
     await waitFor(() => expect(result.current.listedState).toBe("awake"));

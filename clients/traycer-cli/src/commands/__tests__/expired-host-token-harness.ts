@@ -1,11 +1,9 @@
-import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
-import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
@@ -26,6 +24,7 @@ import {
   type CliSignInHandle,
 } from "../../internal/cli-host-tokens";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "../../internal/__tests__/credentials-reserve-test-support";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import { CliError } from "../../runner/errors";
 import { makeCtx } from "./command-test-support";
@@ -758,6 +757,7 @@ export interface World {
 }
 
 let hostsMade = 0;
+const openedHandles: CliSignInHandle[] = [];
 
 export async function openWorld(
   home: HomeRef,
@@ -824,22 +824,13 @@ export async function openWorld(
       publishLag.release = null;
       vi.unstubAllGlobals();
       const unscripted = unscriptedBearers.splice(0);
-      const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
-      if (existsSync(lockPath)) {
-        await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
-          timeout: 10_000,
-        });
-      }
       const path = home.path;
       home.path = null;
       processReleasedHosts.forgetAll();
-      if (path !== null)
-        await rm(path, {
-          recursive: true,
-          force: true,
-          maxRetries: 10,
-          retryDelay: 100,
-        });
+      await disposeAndRemoveCredentialsDirectory(
+        path ?? "",
+        openedHandles.splice(0),
+      );
       expect(unscripted).toEqual([]);
     },
   };
@@ -874,8 +865,8 @@ export function holdPublication(): {
  * about the sign-in reads (`ownerSignInEligible`) is read through it. Dispose
  * it at the end of the case.
  */
-export function personOf(world: World): Promise<CliSignInHandle> {
-  return acquireCliSignIn(
+export async function personOf(world: World): Promise<CliSignInHandle> {
+  const handle = await acquireCliSignIn(
     {
       token: STORED_SIGN_IN,
       authnBaseUrl: "http://authn.invalid",
@@ -883,6 +874,8 @@ export function personOf(world: World): Promise<CliSignInHandle> {
     },
     null,
   );
+  openedHandles.push(handle);
+  return handle;
 }
 
 /**

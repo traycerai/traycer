@@ -38,7 +38,7 @@ import { StartPageSettingsSection } from "@/components/settings/start-page-setti
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import type { SettingsGroupDefinition } from "@/lib/settings-search/settings-definitions";
 
-/** How one section of Customization looks (`appearance-sections.ts`). */
+/** How one section of Appearance looks (`appearance-sections.ts`). */
 interface AppearanceSectionView {
   readonly icon: LucideIcon;
   /** The one line under the section's name, above its rows. */
@@ -127,7 +127,7 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   },
   workerOffice: {
     icon: Building2,
-    description: "The view a task's worker office opens in.",
+    description: "The view a task's office opens in.",
     detail: "Default view",
     body: rowsOf(APPEARANCE.definitions.workerOffice, <WorkerOfficeViewRow />),
   },

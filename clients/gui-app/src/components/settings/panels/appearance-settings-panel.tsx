@@ -40,6 +40,7 @@ import { MasterDetailSections } from "@/components/settings/settings-master-deta
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { isVisible } from "@/components/settings/use-settings-anchor-reveal";
 import { Tabs, TabsList, TabsRow, TabsTrigger } from "@/components/ui/tabs";
+import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
@@ -56,11 +57,11 @@ import {
 const TAB_DETAILS: Readonly<Record<AppearanceTabId, string>> = {
   look: "Theme, text and motion",
   layout: "Presets and each part of the window",
-  tools: "Terminal, diff viewer, worker office",
+  tools: "Terminal, diff viewer, office",
 };
 
 /**
- * Customization: three tabs, and in each a list of sections beside the
+ * Appearance: three tabs, and in each a list of sections beside the
  * open one (`MasterDetailSections`), so a person goes to the few settings they
  * came to change.
  */
@@ -241,12 +242,16 @@ function TabSections({
   /** Something in the section differs from its baseline: the item's dot. */
   readonly isChanged: (section: AppearanceSectionId) => boolean;
 }): ReactNode {
+  const availability = useSettingsAvailabilityContext();
+  const sections = tab.sections.filter((id) =>
+    APPEARANCE.definitions[id].availableWhen(availability),
+  );
   return (
     <MasterDetailSections
       ref={ref}
       listLabel={`${tab.label} sections`}
       selectLabel={`${tab.label} section`}
-      sections={tab.sections.map((id) => ({
+      sections={sections.map((id) => ({
         id,
         label: APPEARANCE.definitions[id].label,
         icon: APPEARANCE_SECTION_VIEWS[id].icon,
@@ -254,7 +259,7 @@ function TabSections({
         detail: APPEARANCE_SECTION_VIEWS[id].detail,
         changed: isChanged(id),
       }))}
-      open={tab.sections.includes(section) ? section : tab.sections[0]}
+      open={sections.includes(section) ? section : sections[0]}
       onPick={onPick}
       renderBody={(id) => APPEARANCE_SECTION_VIEWS[id].body}
     />

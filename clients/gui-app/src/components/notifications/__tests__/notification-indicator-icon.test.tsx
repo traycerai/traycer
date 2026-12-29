@@ -134,8 +134,8 @@ describe("<NotificationIndicatorIcon />", () => {
         state: { pendingApproval: true },
         running: false,
         testId: "approval",
-        name: "Task waiting for your approval",
-        wordsName: "Task waiting for your approval",
+        name: "Task waiting for you",
+        wordsName: "Task waiting for you",
         text: "Needs you",
       },
       {
@@ -394,7 +394,7 @@ describe("<NotificationIndicatorIcon />", () => {
     renderIcon({ ...DEFAULT_STATE, pendingApproval: true }, "background");
 
     expect(
-      screen.getByRole("status", { name: "Task waiting for your approval" }),
+      screen.getByRole("status", { name: "Task waiting for you" }),
     ).toBeDefined();
     expect(
       screen.queryByRole("status", {

@@ -16,7 +16,8 @@ import { SeededChatTimeline } from "@/components/chat/chat-timeline";
 import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcript-column";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -74,7 +75,7 @@ export function OpeningChatTranscript(props: {
   readonly chat: OpeningChat;
   readonly liveDrawn: boolean;
 }): ReactNode {
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
   const opening = useChatTileOpening(props.chat, true);
   const { chatId } = props.chat;
   const waitedForSandbox = usePendingSandboxSendStore((state) =>
@@ -87,7 +88,7 @@ export function OpeningChatTranscript(props: {
   return (
     <OpeningTranscript
       {...props}
-      top={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
+      firstMessageHeader={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
       opening={opening?.rows ?? null}
       dock={owner?.dock ?? null}
       dockRows={owner?.dockRows ?? null}
@@ -110,14 +111,14 @@ export function OpeningTranscript(props: {
   /** What to draw of the chat, or `null` to draw nothing. */
   readonly opening: OpeningRows | null;
   readonly liveDrawn: boolean;
-  /** What stands above the messages, at the top of the tile. */
-  readonly top: ReactNode;
+  readonly firstMessageHeader?: ReactNode;
   /** The box's dock, whose height the list keeps clear under its last row. */
   readonly dock: HTMLDivElement | null;
   /** Where in the dock the working line stands on the box. */
   readonly dockRows: HTMLDivElement | null;
 }): ReactNode {
-  const { chat, opening, liveDrawn, top, dock, dockRows } = props;
+  const { chat, opening, liveDrawn, firstMessageHeader, dock, dockRows } =
+    props;
   const courierSkin = useCourierChatSkin(chat.chatId);
   // The follow-ups the chat's queue lists are drawn in the dock, not here.
   const queued = useMemo(
@@ -179,17 +180,21 @@ export function OpeningTranscript(props: {
   const minimapShown = useRegionShown("minimap");
   const mobileViewport = useIsMobileViewport();
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
+  const marksAtRight = railDrawsTurns && minimapSide === "right";
   if (rows.length === 0) return null;
   const timeline = (
-    <SeededChatTimeline rows={rows} contentInsetEndAdjustment={dockHeight} />
+    <SeededChatTimeline
+      rows={rows}
+      firstMessageHeader={firstMessageHeader}
+      contentInsetEndAdjustment={dockHeight}
+    />
   );
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-full min-h-0 flex-col">
-        {top}
         <div
           data-chat-pane=""
-          className="relative flex min-h-0 flex-1 flex-col [anchor-name:--restored-chat-pane] [container-type:size]"
+          className="relative flex min-h-0 flex-1 flex-col [anchor-name:--opening-chat-pane] [container-type:size]"
         >
           <CourierSkinContext value={courierSkin}>
             <div
@@ -209,7 +214,9 @@ export function OpeningTranscript(props: {
             >
               {courierSkin ? (
                 <CourierThreadProvider rows={rows} chatId={chat.chatId}>
-                  {timeline}
+                  <CourierActionRoom enabled marksAtRight={marksAtRight}>
+                    {timeline}
+                  </CourierActionRoom>
                 </CourierThreadProvider>
               ) : (
                 timeline

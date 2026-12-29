@@ -361,7 +361,6 @@ function forkTarget(profileId: string | null): ChatForkDialogTarget {
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: {
       ultracode: false,
@@ -377,13 +376,6 @@ function forkTarget(profileId: string | null): ChatForkDialogTarget {
       workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
       intent: null,
     },
-    // A plain fork, matching `forkAtAssistantMessage`'s non-"ab-worktree"
-    // branch: no worktree pre-selection override, no re-opened interviews.
-    // This file's tombstoned-profile scenarios are orthogonal to fork-mode
-    // presentation, so any mode would do here - "plain" is the simplest.
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId: null,
     onlyHostIds: null,
     stagedSandbox: null,
@@ -458,35 +450,6 @@ describe("D4: ChatForkDialog seeded from a tombstoned profile", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     cleanup();
-  });
-
-  it("forwards the selected Q&A checkpoint in the fork request", async () => {
-    dialogMocks.providersByClient.set(TAB_HOST_CLIENT, [
-      claudeState([profile("ambient", "ambient", "Terminal account")]),
-    ]);
-    renderDialog({
-      ...forkTarget(null),
-      interviewBlockId: "question-tool:interview",
-      forkMode: "cross-question",
-    });
-
-    await submitFork();
-
-    const [request] = dialogMocks.createMutate.mock.calls[0];
-    expect(request).toEqual(
-      expect.objectContaining({
-        forkSource: {
-          boundary: "assistantMessage",
-          sourceChatId: "source-chat",
-          assistantMessageId: "assistant-message-1",
-          interviewBlockId: "question-tool:interview",
-          carriedInterviews: "settled",
-          // This client does not know the source owner. `null` is the safe
-          // value — inventing the current user would be trusted by the host.
-          sourceOwnerUserId: null,
-        },
-      }),
-    );
   });
 
   it("preserves live workspace edits after a failed attempt so retry submits the same snapshot", async () => {

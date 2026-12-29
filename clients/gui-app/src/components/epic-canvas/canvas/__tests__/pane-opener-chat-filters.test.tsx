@@ -11,7 +11,7 @@
  *   on the root, after clearing a search and in ranked results.
  * - A split that mounts late and inactive never takes focus from the pane the
  *   person is typing in.
- * - The first filter on Bots, Threads and Workers (a paste or one typed
+ * - The first filter on Bots and Threads (a paste or one typed
  *   letter, including a match that is only archived, and a match count that
  *   stays the same) always selects the first visible enabled match, and
  *   `aria-activedescendant` names that option's DOM id, so Enter opens it.
@@ -301,22 +301,16 @@ describe("PaneOpener first filter on the moved chat pages", () => {
     expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Maple");
   });
 
-  it.each([
-    ["Threads", "birch", "Birch thread"],
-    ["Workers", "quill", "Quill worker"],
-  ])(
-    "selects an archived match after pasting into an empty %s search, and Enter opens it",
-    (page, query, label) => {
-      renderOpener(`tab-${page}-paste`);
-      openPage(page);
+  it("selects an archived match after pasting into an empty Threads search, and Enter opens it", () => {
+    renderOpener("tab-threads-paste");
+    openPage("Threads");
 
-      fireEvent.change(searchInput(), { target: { value: query } });
+    fireEvent.change(searchInput(), { target: { value: "birch" } });
 
-      expectSelected(label);
-      fireEvent.keyDown(searchInput(), { key: "Enter" });
-      expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith(label);
-    },
-  );
+    expectSelected("Birch thread");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Birch thread");
+  });
 });
 
 describe("PaneOpener legacy combined queries", () => {

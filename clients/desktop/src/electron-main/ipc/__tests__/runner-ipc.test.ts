@@ -40,6 +40,8 @@ import type {
   LocalHostUnresponsiveOffer,
 } from "../../../ipc-contracts/host-types";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type {
   IpcHostLifecycle,
@@ -680,6 +682,14 @@ class FakeWindowRegistry implements IpcWindowRegistry {
     return this.mruWindowId;
   }
 
+  windowIdsByRecency(): readonly string[] {
+    const mru = this.mruWindowId;
+    const others = [...this.recordsByWindowId.keys()].filter(
+      (id) => id !== mru,
+    );
+    return mru === null ? others : [mru, ...others];
+  }
+
   on(event: "change" | "geometry", listener: () => void): void {
     (event === "geometry" ? this.geometryListeners : this.listeners).add(
       listener,
@@ -942,11 +952,6 @@ describe("RunnerIpcBridge", () => {
       expect(channels).toEqual(
         [
           RunnerHostInvoke.readSoundtrackSet,
-          // A build that is not production records the music to disk.
-          RunnerHostInvoke.openSoundtrackRecording,
-          RunnerHostInvoke.appendSoundtrackRecording,
-          RunnerHostInvoke.closeSoundtrackRecording,
-          RunnerHostInvoke.revealSoundtrackRecording,
           RunnerHostInvoke.listSandboxSetupBuilds,
           RunnerHostInvoke.readSandboxSetupBuildLog,
           RunnerHostInvoke.rebuildSandboxSetup,
@@ -993,8 +998,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getSandbox,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
-          RunnerHostInvoke.getTeamChatAutoArchive,
-          RunnerHostInvoke.setTeamChatAutoArchive,
           RunnerHostInvoke.createSandbox,
           RunnerHostInvoke.destroySandbox,
           RunnerHostInvoke.patchSandbox,
@@ -1022,11 +1025,14 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
+          RunnerHostInvoke.claimWhatsNew,
           RunnerHostInvoke.mintHostCredential,
           RunnerHostInvoke.requestStepUpChallenge,
           RunnerHostInvoke.verifyStepUpChallenge,
           RunnerHostInvoke.notificationShow,
+          RunnerHostInvoke.notificationClickListening,
           RunnerHostInvoke.openExternalLink,
+          RunnerHostInvoke.remoteMcpLogin,
           RunnerHostInvoke.getRegisteredUrlSchemes,
           RunnerHostInvoke.requestMicrophoneAccess,
           RunnerHostInvoke.openMicrophoneSettings,
@@ -1123,6 +1129,7 @@ describe("RunnerIpcBridge", () => {
           // These channels are registered by `registerHostManagementIpc`
           // which the bridge invokes during `install()`.
           RunnerHostInvoke.traycerHostControllerStatusGet,
+          RunnerHostInvoke.traycerHostReopenForUpdate,
           RunnerHostInvoke.traycerHostConvergeReady,
           RunnerHostInvoke.traycerHostApplyStaged,
           RunnerHostInvoke.traycerHostActivateInstalled,
@@ -1145,6 +1152,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
+          RunnerHostInvoke.traycerHostStartStatus,
+          RunnerHostInvoke.traycerHostStartStopped,
+          RunnerHostInvoke.traycerHostOpenLoginItems,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -1223,6 +1233,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewSessionsOpen,
           RunnerHostInvoke.browserViewSessionsClose,
           RunnerHostInvoke.browserViewSessionsSend,
+          RunnerHostInvoke.browserViewDirectRemoval,
           RunnerHostInvoke.browserViewGuestViewportResult,
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
           RunnerHostInvoke.browserViewGuestFrameRehideResult,
@@ -2225,8 +2236,12 @@ describe("RunnerIpcBridge", () => {
     };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
-      [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
-      [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
+      [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, [null]],
+      [
+        RunnerHostInvoke.getSandboxCost,
+        fetchSandboxCostViaHttpMock,
+        ["sbx_1", null],
+      ],
       [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
@@ -2277,6 +2292,72 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    bridge.dispose();
+  });
+
+  it("forwards the viewer's timezone to both cost reads, and rejects one that is neither a string nor null", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-timezone",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+        credentialVersion: 0,
+      },
+      bridge.authSession.beginSet(),
+    );
+    const readCosts = ipcMainState.handlers.get(
+      RunnerHostInvoke.getSandboxCosts,
+    );
+    const readCost = ipcMainState.handlers.get(RunnerHostInvoke.getSandboxCost);
+    if (readCosts === undefined || readCost === undefined) {
+      throw new Error("a cost handler is missing");
+    }
+
+    await expect(readCosts(bareEvent(), "bearer-1", 7)).resolves.toMatchObject(
+      INVOKE_FAILURE,
+    );
+    await expect(
+      readCost(bareEvent(), "bearer-1", "sbx_1", 7),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    expect(fetchSandboxCostsViaHttpMock).not.toHaveBeenCalled();
+    expect(fetchSandboxCostViaHttpMock).not.toHaveBeenCalled();
+
+    await readCosts(bareEvent(), "bearer-1", "America/Los_Angeles");
+    await readCost(bareEvent(), "bearer-1", "sbx_1", "America/Los_Angeles");
+
+    expect(fetchSandboxCostsViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "America/Los_Angeles",
+      ],
+    ]);
+    expect(fetchSandboxCostViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "America/Los_Angeles",
+      ],
+    ]);
     bridge.dispose();
   });
 
@@ -8830,6 +8911,240 @@ exit 1
       ),
     ).toEqual([]);
     bridge.dispose();
+  });
+
+  describe("chat links", () => {
+    const chatLink = (chatId: string): ChatLink => ({
+      kind: "chatLink",
+      epicId: "epic-1",
+      botChatId: "bot-1",
+      chatId,
+    });
+
+    /** A bridge over two windows, `window-b` being the most recent one. */
+    async function installChatLinkBridge(perWindowState: PerWindowState) {
+      const mod = await import("../register-runner-ipc");
+      const registry = new FakeWindowRegistry();
+      const windowA = buildWindow();
+      const windowB = buildWindow();
+      registry.add("window-a", 101, windowA);
+      registry.add("window-b", 202, windowB);
+      const ownership = new EpicWindowOwnership(null);
+      const bridge = new mod.RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        windowRegistry: registry,
+        ownership,
+        perWindowState,
+        authSession: new DesktopAuthSession(),
+        quitState: undefined,
+      });
+      bridge.install();
+      return { bridge, registry, ownership, windowA, windowB };
+    }
+
+    async function reportListening(
+      webContentsId: number,
+      listening: boolean,
+    ): Promise<void> {
+      const handler = ipcMainState.handlers.get(
+        RunnerHostInvoke.notificationClickListening,
+      );
+      if (handler === undefined) {
+        throw new Error("notificationClickListening handler missing");
+      }
+      await handler(sender(webContentsId), listening);
+    }
+
+    const clicksOf = (window: CapturingWindow): unknown[] =>
+      window.sentMessages
+        .filter(
+          (message) => message.channel === RunnerHostEvent.notificationClick,
+        )
+        .map((message) => message.payload);
+
+    it("holds a link until the target window listens, then sends it once and focuses", async () => {
+      const { bridge, windowA, windowB } = await installChatLinkBridge(
+        new PerWindowState(null),
+      );
+
+      bridge.deliverAppLink(chatLink("chat-1"));
+      // Another window listening does not take it.
+      await reportListening(101, true);
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(clicksOf(windowB)).toEqual([]);
+      expect(windowB.isFocused()).toBe(false);
+
+      await reportListening(202, true);
+      await reportListening(202, true);
+
+      expect(clicksOf(windowB)).toEqual([chatLink("chat-1")]);
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(windowB.isFocused()).toBe(true);
+      bridge.dispose();
+    });
+
+    it("sends a link to a listening window at once", async () => {
+      const { bridge, windowB } = await installChatLinkBridge(
+        new PerWindowState(null),
+      );
+      await reportListening(202, true);
+
+      bridge.deliverAppLink(chatLink("chat-1"));
+
+      expect(clicksOf(windowB)).toEqual([chatLink("chat-1")]);
+      bridge.dispose();
+    });
+
+    it("sends a link to the window that has the chat open, not the most recent one", async () => {
+      const perWindowState = new PerWindowState(null);
+      perWindowState.update("window-a", {
+        epicTabs: [{ id: "tab-open", epicId: "epic-1", name: "Epic 1" }],
+        activeTabId: "tab-open",
+        canvasByTabId: {
+          "tab-open": {
+            tilesByInstanceId: {
+              "tile-1": { id: "chat-1", type: "chat", hostId: "host-1" },
+            },
+          },
+        },
+      });
+      const { bridge, registry, windowA, windowB } =
+        await installChatLinkBridge(perWindowState);
+      registry.focusById("window-b");
+      await reportListening(101, true);
+      await reportListening(202, true);
+
+      bridge.deliverAppLink(chatLink("chat-1"));
+
+      expect(clicksOf(windowA)).toEqual([chatLink("chat-1")]);
+      expect(clicksOf(windowB)).toEqual([]);
+      expect(registry.mostRecentlyFocusedId()).toBe("window-a");
+      bridge.dispose();
+    });
+
+    it("sends only the newest of two held links", async () => {
+      const { bridge, windowB } = await installChatLinkBridge(
+        new PerWindowState(null),
+      );
+
+      bridge.deliverAppLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-2"));
+      await reportListening(202, true);
+
+      expect(clicksOf(windowB)).toEqual([chatLink("chat-2")]);
+      bridge.dispose();
+    });
+
+    it("holds a link while there is no window, for the one that opens and listens", async () => {
+      const mod = await import("../register-runner-ipc");
+      const registry = new FakeWindowRegistry();
+      const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+      bridge.install();
+
+      bridge.deliverAppLink(chatLink("chat-1"));
+      const window = buildWindow();
+      registry.add("window-new", 303, window);
+      expect(clicksOf(window)).toEqual([]);
+      await reportListening(303, true);
+
+      expect(clicksOf(window)).toEqual([chatLink("chat-1")]);
+      bridge.dispose();
+    });
+
+    it.each([
+      [
+        "stopped listening",
+        async (_bridge: IpcRunnerBridge) => {
+          await reportListening(202, false);
+        },
+      ],
+      [
+        "lost its renderer",
+        async (bridge: IpcRunnerBridge) => {
+          bridge.markRendererUnavailable("window-b");
+        },
+      ],
+    ])(
+      "does not send a link to a window that %s until it listens again",
+      async (_label, silence) => {
+        const { bridge, windowB } = await installChatLinkBridge(
+          new PerWindowState(null),
+        );
+        await reportListening(202, true);
+        await silence(bridge);
+
+        bridge.deliverAppLink(chatLink("chat-1"));
+        expect(clicksOf(windowB)).toEqual([]);
+
+        await reportListening(202, true);
+        expect(clicksOf(windowB)).toEqual([chatLink("chat-1")]);
+        bridge.dispose();
+      },
+    );
+
+    const connectorLink = (catalogueId: string): AddToBotLink => ({
+      kind: "connectorLink",
+      environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
+      catalogueId,
+    });
+
+    it("sends a connector link to the window used last, once it listens", async () => {
+      const { bridge, registry, windowA, windowB } =
+        await installChatLinkBridge(new PerWindowState(null));
+      registry.focusById("window-a");
+
+      bridge.deliverAppLink(connectorLink("sentry"));
+      await reportListening(202, true);
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(clicksOf(windowB)).toEqual([]);
+
+      await reportListening(101, true);
+      await reportListening(101, true);
+
+      expect(clicksOf(windowA)).toEqual([connectorLink("sentry")]);
+      expect(clicksOf(windowB)).toEqual([]);
+      expect(windowA.isFocused()).toBe(true);
+      bridge.dispose();
+    });
+
+    it.each([
+      ["connector link", connectorLink("slack")],
+      ["chat link", chatLink("chat-1")],
+    ])(
+      "sends a waiting connector link in place of an older %s",
+      async (_label, older) => {
+        const { bridge, windowB } = await installChatLinkBridge(
+          new PerWindowState(null),
+        );
+
+        bridge.deliverAppLink(older);
+        bridge.deliverAppLink(connectorLink("sentry"));
+        await reportListening(202, true);
+
+        expect(clicksOf(windowB)).toEqual([connectorLink("sentry")]);
+        bridge.dispose();
+      },
+    );
+
+    it("does not send a connector link to the window that owns a task", async () => {
+      const { bridge, ownership, windowA, windowB } =
+        await installChatLinkBridge(new PerWindowState(null));
+      ownership.claim("tab-owned", "epic-1", "window-a");
+      await reportListening(101, true);
+      await reportListening(202, true);
+
+      bridge.deliverAppLink(connectorLink("sentry"));
+
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(clicksOf(windowB)).toEqual([connectorLink("sentry")]);
+      bridge.dispose();
+    });
   });
 
   it("falls back to owned-or-MRU when no open chat matches the notification", async () => {

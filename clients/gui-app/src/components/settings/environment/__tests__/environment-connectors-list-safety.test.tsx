@@ -120,9 +120,9 @@ describe("A key in a connector's address", () => {
 
       if (role === "editor") {
         await waitForOffer(() =>
-          expect(offeredBy(row)).toContain("Disconnect"),
+          expect(offeredBy(row)).toContain("Disconnect for Acme"),
         );
-        for (const question of ["Remove", "Disconnect"]) {
+        for (const question of ["Remove", "Disconnect for Acme"]) {
           await press("acme-tools", question);
           const dialog = await screen.findByRole("dialog");
           expectKeyNowhere();
@@ -157,13 +157,13 @@ describe("A key in a connector's address", () => {
       host: "tools.acme.example",
     },
     {
-      line: "GitHub's hand-added line",
+      line: "GitHub's menu",
       url: `https://api.githubcopilot.com/mcp/${KEY}`,
       row: "GitHub",
-      host: "api.githubcopilot.com",
+      host: null,
     },
   ])(
-    "leaves only the host of an address in $line",
+    "never shows the private path of an address in $line",
     async ({ url, row, host }) => {
       const server = serverDeclaration(
         SELECTED_TOOLS_SERVER_ID,
@@ -177,10 +177,16 @@ describe("A key in a connector's address", () => {
         services: () => [],
         role: "editor",
       });
-      await waitFor(() =>
-        expect(connectorNamed(row).textContent).toContain("acme-tools"),
-      );
-      expect(connectorNamed(row).textContent).toContain(host);
+      await waitFor(() => expect(connectorNamed(row)).toBeTruthy());
+      if (host === null) {
+        expect(connectorNamed(row).textContent).not.toContain("acme-tools");
+        expect(connectorNamed(row).textContent).not.toContain(
+          "api.githubcopilot.com",
+        );
+      } else {
+        expect(connectorNamed(row).textContent).toContain("acme-tools");
+        expect(connectorNamed(row).textContent).toContain(host);
+      }
       expectKeyNowhere();
 
       search(KEY);
@@ -238,8 +244,8 @@ describe("The list", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
     expect(listedConnectors().tiles).toContain("Slack");
@@ -284,7 +290,7 @@ describe("A question about a connector whose two reads stop agreeing", () => {
     },
     {
       asking: "a Disconnect that removes the server",
-      question: "Disconnect",
+      question: "Disconnect for Acme",
       catalogueId: "square",
       name: "square",
       row: "Square",
@@ -293,7 +299,7 @@ describe("A question about a connector whose two reads stop agreeing", () => {
     },
     {
       asking: "a Disconnect of a browser sign-in",
-      question: "Disconnect",
+      question: "Disconnect for Acme",
       catalogueId: "notion",
       name: "notion",
       row: "Notion",

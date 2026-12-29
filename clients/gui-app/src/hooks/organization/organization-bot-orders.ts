@@ -26,6 +26,7 @@ import {
   type BotOrderSave,
   type BotOrderShown,
 } from "./organization-bot-order-edits";
+import { useRememberedBotOrder } from "@/stores/task-bots/bot-order-memory-store";
 import { useOrganization, useOrganizationView } from "./organization-context";
 
 /** At most this many tasks are opted into their orders by one request. */
@@ -338,9 +339,10 @@ export function useTaskBotOrderPending(taskId: string): PendingStatus | null {
 }
 
 /**
- * The person's served Bots order of `taskId`, as rank keys; `null` while none
- * is served, which lists the task's bots as they were listed before orders.
- * An empty order is served, and lists them in the order they were added.
+ * The person's Bots order of `taskId`, as rank keys: the one served, and until
+ * then the one this device was last served. `null` with neither, which lists
+ * the task's bots as they were listed before orders. An empty order is served,
+ * and lists them in the order they were added.
  *
  * Nothing is served, for any task, once the computer whose view this is is
  * known to refuse orders: the orders it served at 1.2 stay in its view, and
@@ -356,9 +358,10 @@ export function useTaskBotOrder(taskId: string): ReadonlyArray<string> | null {
     sameEntries,
   );
   const held = useHeldBotOrder(taskId);
+  const remembered = useRememberedBotOrder(taskId);
   const refuses = useOrganizationRefusesBotOrders();
-  if (refuses || order === null) return null;
-  return held ?? order;
+  if (refuses) return null;
+  return order === null ? remembered : (held ?? order);
 }
 
 const subscribeToNothing = (): (() => void) => () => undefined;

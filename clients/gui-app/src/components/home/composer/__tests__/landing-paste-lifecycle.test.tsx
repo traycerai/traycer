@@ -841,8 +841,8 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     competingReservation?.release();
   });
 
-  // Seam 4: delete-before-write → rewrite false, reconcile, zero unrooted keys.
-  it("delete-before-write returns rewrite false, schedules reconcile, and sweeps IDB", async () => {
+  // Seam 4: deletion ends the wait while the write can still be in flight.
+  it("deleting a picture releases Send before the write settles and sweeps IDB", async () => {
     // Call through to the real scheduler so the sweep actually reclaims.
     mocks.scheduleLandingImageReconcile.mockImplementation(() => {
       mocks.actualScheduleLandingImageReconcile?.();
@@ -889,11 +889,13 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       ).toHaveLength(0);
     });
 
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("lifecycle-attachment-pending").textContent,
+      ).toBe("false");
+    });
     setGates.get(hash)?.release();
 
-    await waitFor(() => {
-      expect(mocks.rewriteResults).toContain(false);
-    });
     await waitFor(() => {
       expect(mocks.scheduleLandingImageReconcile).toHaveBeenCalled();
     });
@@ -910,6 +912,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         await mocks.actualReconcile?.();
         const keys = await imageHashKeys();
         expect(keys).toEqual([]);
+        expect(mocks.rewriteResults).toEqual([]);
       },
       { timeout: 3000 },
     );

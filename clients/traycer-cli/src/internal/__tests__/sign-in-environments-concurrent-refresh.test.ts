@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   writeCredentialsFile,
@@ -18,7 +18,11 @@ import { makeCtx } from "../../commands/__tests__/command-test-support";
 import { buildTerminalListCommand } from "../../commands/terminal-list";
 import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { readSignInEnvironments } from "../sign-in-environments";
-import { completeCredentialsReserve } from "./credentials-reserve-test-support";
+import {
+  completeCredentialsReserve,
+  disposeAndRemoveCredentialsDirectory,
+  waitForCredentialsDirectorySettled,
+} from "./credentials-reserve-test-support";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import { nextCasePerson } from "./case-person-test-support";
 
@@ -213,8 +217,11 @@ beforeEach(async () => {
     savedAt: "2026-01-01T00:00:00.000Z",
     user: { id: person.userId, email: "a@b.c", name: "A" },
   };
-  await store.signIn(credentials, false, null);
-  store.dispose();
+  try {
+    await store.signIn(credentials, false, null);
+  } finally {
+    store.dispose();
+  }
   // The CLI stores a host-only token only for the person the file at its own
   // path holds; this suite's store writes elsewhere.
   await writeCredentialsFile(
@@ -226,9 +233,12 @@ beforeEach(async () => {
 
 afterEach(async () => {
   processReleasedHosts.forgetAll();
+  await waitForCredentialsDirectorySettled(
+    dirname(cliCredentialsPath(config.environment)),
+  );
   const dir = home.path;
   home.path = null;
-  if (dir !== null) await rm(dir, { recursive: true, force: true });
+  if (dir !== null) await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("the concurrent pair of a sign-in read and a unary host call", () => {

@@ -238,12 +238,14 @@ const TILE_CATEGORY_BY_KIND: Record<TileKindId, TileCategory> = {
   "snapshot-diff": "content",
   "managed-command-output": "content",
   "comm-graph": "content",
+  "bots-depth": "content",
   "published-chat": "content",
   "pr-detail": "content",
   "pr-diff": "content",
   dashboard: "content",
   "deleted-artifacts": "content",
   "agent-conversation": "content",
+  "outside-activity": "content",
   "chat-draft": "content",
   // A device viewer, placed where browsers are: the two are the same kind of
   // surface to a person laying out a canvas.

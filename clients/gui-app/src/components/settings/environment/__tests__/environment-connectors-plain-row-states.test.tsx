@@ -11,19 +11,10 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import {
-  BotConnectorSettingsClientContext,
-  type BotConnectorSettingsClient,
-  type BotConnectorSignIn,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
-import type {
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
@@ -32,10 +23,7 @@ import {
   TOOLS_ACTION_SNAPSHOT,
   confirmDisconnect,
 } from "./environment-connectors-support";
-import {
-  poolSource,
-  TEAM_TEST_VIEWER,
-} from "./team-configuration-test-support";
+import { poolSource } from "./team-configuration-test-support";
 import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
@@ -44,8 +32,7 @@ import {
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import {
-  SLACK_INSTALL_KEY,
-  SLACK_OWNERSHIP_GENERATION,
+  OneBotUsageClient,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   defaultSlackDisconnectedService,
@@ -57,11 +44,13 @@ import {
   slackServiceRow,
   startedOAuthAuthnServer,
   LIST_CHANGED_LINE,
+  MOVED_AT,
 } from "./environment-connectors-plain-row-support";
 import {
   connectorsNamed,
   connectorNamed,
   isTile,
+  listedConnectors,
   offeredBy,
   expectTile,
   waitForOffer,
@@ -69,59 +58,9 @@ import {
 } from "./connector-list-test-support";
 import {
   SLACK_DISCONNECT_PATH,
+  disconnectEntry,
   pastedTokenServer,
 } from "./environment-connectors-plain-row-fixtures";
-
-/** Answers one bot for the named provider's install. */
-class OneBotUsageClient implements BotConnectorSettingsClient {
-  private readonly provider: "slack" | "gitlab";
-
-  constructor(provider: "slack" | "gitlab") {
-    this.provider = provider;
-  }
-
-  private readonly signInValue: BotConnectorSignIn = {
-    identity: TEAM_TEST_VIEWER,
-    session: 1,
-    credential: 1,
-  };
-
-  signIn(): BotConnectorSignIn {
-    return this.signInValue;
-  }
-
-  subscribe(): () => void {
-    return () => undefined;
-  }
-
-  send(
-    request: BotConnectorSettingsRequest,
-  ): Promise<BotConnectorSettingsResult> {
-    if (request.op !== "usage.list")
-      return Promise.resolve({ kind: "not_found" });
-    const usage: ConnectorUsageResponse = {
-      environmentId: "env-a",
-      installs: [
-        {
-          provider: this.provider,
-          installKey: SLACK_INSTALL_KEY,
-          ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
-          complete: true,
-          total: 1,
-          bots: [
-            {
-              taskId: "slack-task",
-              botOwnerKey: "slack-owner",
-              botChatId: "slack-chat",
-              title: "Slack bot",
-            },
-          ],
-        },
-      ],
-    };
-    return Promise.resolve({ kind: "ok", answer: { op: "usage.list", usage } });
-  }
-}
 
 describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
   it.each([
@@ -207,7 +146,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       }
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await press(label, "Disconnect");
+      await press(label, disconnectEntry(label));
       confirmDisconnect();
 
       await waitForOffer(() => {
@@ -321,7 +260,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         expect(offeredBy(connectorNamed("Slack"))).toEqual([
           "Reconnect",
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]),
       );
       const row = connectorNamed("Slack");
@@ -332,7 +271,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         ).toBeTruthy();
       }
 
-      await press("Slack", "Disconnect");
+      await press("Slack", "Disconnect for Acme");
       confirmDisconnect();
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([
@@ -437,14 +376,14 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       expect(offeredBy(ownOAuthRow)).toEqual([
         "Reconnect",
         "Tools",
-        "Disconnect",
+        "Disconnect for Acme",
       ]);
       expect(isTile(ownOAuthRow)).toBe(false);
 
-      await press("Linear", "Disconnect");
+      await press("Linear", "Disconnect for Acme");
       expect(
         within(await screen.findByRole("dialog")).getByText(
-          "Disconnect Linear?",
+          "Disconnect Linear for Acme?",
         ),
       ).toBeTruthy();
       expect(authnWritesSince(harness, 0)).toEqual([]);
@@ -495,7 +434,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     await press("Linear", "Connect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
-    expect(screen.getAllByText(/^Waiting for /u)).toHaveLength(1);
+    expect(
+      screen.getAllByText("Finish connecting in your browser"),
+    ).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     const dupRow = connectorNamed("linear-dup");
     expect(offeredBy(dupRow)).toContain("Connect");
@@ -816,10 +757,10 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       expect(standingOf(row)).toBe("Connected");
       return row;
     });
-    expect(offeredBy(connectedRow)).toEqual(["Tools", "Disconnect"]);
+    expect(offeredBy(connectedRow)).toEqual(["Tools", "Disconnect for Acme"]);
 
     await settled(harness);
-    await press("Notion", "Disconnect");
+    await press("Notion", "Disconnect for Acme");
     confirmDisconnect();
     await waitForOffer(() => {
       expectTile("Notion");
@@ -839,7 +780,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
-        servers: [connectedOAuthAuthnServer(connectedDeclaration)],
+        servers: [
+          {
+            ...connectedOAuthAuthnServer(connectedDeclaration),
+            updatedAt: Date.parse(MOVED_AT),
+          },
+        ],
       }),
       services: () => ({
         connectors: [
@@ -859,7 +805,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => connectorNamed("Notion"));
     await waitForOffer(() =>
-      expect(offeredBy(row)).toEqual(["Tools", "Disconnect"]),
+      expect(offeredBy(row)).toEqual(["Tools", "Disconnect for Acme"]),
     );
     expect(standingOf(row)).toBe("Connected");
   });
@@ -907,7 +853,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       screen.queryByRole("button", { name: "Having trouble?" }),
     ).toBeNull();
     expect(
-      within(connectorNamed("Slack")).queryByText(/^Waiting for /u),
+      within(connectorNamed("Slack")).queryByText(
+        "Finish connecting in your browser",
+      ),
     ).toBeNull();
   });
 
@@ -1006,7 +954,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       if (!eventsConnected) expectTile("Slack");
       expect(within(settledRow).queryByText(LIST_CHANGED_LINE)).toBeNull();
       expect(within(settledRow).queryByRole("alert")).toBeNull();
-      expect(within(settledRow).queryByText(/^Waiting for /u)).toBeNull();
+      expect(
+        within(settledRow).queryByText("Finish connecting in your browser"),
+      ).toBeNull();
     },
   );
 
@@ -1117,8 +1067,8 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
 
@@ -1132,8 +1082,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
 
     // A search by category finds it too, once.
     fireEvent.change(search, { target: { value: "Productivity" } });
-    await waitFor(() => expect(connectorsNamed("Team Slack")).toHaveLength(1));
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    await waitFor(() =>
+      expect(listedConnectors()).toEqual({
+        rows: ["Team Slack"],
+        tiles: ["Telegram"],
+      }),
+    );
   });
 });
 
@@ -1165,8 +1119,8 @@ describe("A hand-named server at a service's address", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
     expect(connectorsNamed("Slack")).toHaveLength(0);
@@ -1214,7 +1168,7 @@ describe("A hand-named server at a service's address", () => {
     ]);
   });
 
-  it("holds only the line on GitLab's failed row, and after Dismiss puts the projects button after the bot count", async () => {
+  it("holds only the line on GitLab's failed row, and after Dismiss its projects again", async () => {
     const declaration = serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
       "gitlab",
@@ -1256,31 +1210,18 @@ describe("A hand-named server at a service's address", () => {
       prepare: () => wireRefusal(409, "revision_conflict", null),
     });
 
-    render(
-      <BotConnectorSettingsClientContext
-        value={new OneBotUsageClient("gitlab")}
-      >
-        <EnvironmentMcpServersPage />
-      </BotConnectorSettingsClientContext>,
-      { wrapper: harness.Wrapper },
-    );
-    await screen.findByRole("button", { name: "3 projects" });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText("3 projects");
     await press("GitLab", "Reconnect");
 
-    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+    expect(await screen.findByText("Couldn't connect GitLab.")).toBeTruthy();
     const failed = connectorNamed("GitLab");
-    expect(failed.textContent).toBe(`GitLab${LIST_CHANGED_LINE}Try again`);
+    expect(failed.textContent).toBe("GitLabCouldn't connect GitLab.Try again");
     expect(offeredBy(failed)).toEqual(["Try again", "Dismiss"]);
 
     await press("GitLab", "Dismiss");
     const row = within(connectorNamed("GitLab"));
-    const projects = await row.findByRole("button", { name: "3 projects" });
-    // A row that isn't finished names no account.
+    expect(await row.findByText("3 projects")).toBeTruthy();
     expect(standingOf(connectorNamed("GitLab"))).toBe("Setup not finished");
-    expect(
-      row
-        .getByRole("button", { name: "1 bot" })
-        .compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
   });
 });

@@ -22,7 +22,7 @@ export function AddSkillButton(props: {
     >
       <Button
         type="button"
-        variant="outline"
+        variant="default"
         size="sm"
         disabled={locked === null && props.onAdd === null}
         {...unavailableAria(locked)}

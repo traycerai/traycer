@@ -25,7 +25,11 @@ import {
 } from "../cli-host-tokens";
 import { hostSignInKey } from "../../../../shared/auth/host-token-source";
 import type { SignInRotationResult } from "../../store/credentials-store";
-import { completeCredentialsReserve } from "./credentials-reserve-test-support";
+import {
+  completeCredentialsReserve,
+  disposeAndRemoveCredentialsDirectory,
+  type CredentialsDisposable,
+} from "./credentials-reserve-test-support";
 
 // Two overlapping mints, in either completion order, over the real token path
 // (`createCliHostTokens`) and a real credentials file, against a scripted authn.
@@ -186,6 +190,8 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   };
 });
 
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
+
 // The revalidator the registry builds, with the instrumentation each case reads: every
 // rotation and adopting read the code under test starts is counted, held and resumed here.
 vi.mock("../../store/credentials-store", async (importOriginal) => {
@@ -193,6 +199,11 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     await importOriginal<typeof import("../../store/credentials-store")>();
   return {
     ...actual,
+    createCliCredentialsStore: () => {
+      const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
+      return real;
+    },
     createStoreBackedRevalidator: (
       args: Parameters<typeof actual.createStoreBackedRevalidator>[0],
     ) => {
@@ -486,14 +497,19 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await quiet();
+  const dir = workDir;
+  workDir = "";
+  const disposables: CredentialsDisposable[] = [];
   for (const { dispose, store, otherProcess } of opened.splice(0)) {
-    dispose();
-    store.dispose();
-    otherProcess.dispose();
+    disposables.push({ dispose }, store, otherProcess);
   }
+  disposables.push(...createdStores.splice(0));
   processReleasedHosts.forgetAll();
-  credentialsFile.path = "";
-  await rm(workDir, { recursive: true, force: true });
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, disposables);
+  } finally {
+    credentialsFile.path = "";
+  }
 });
 
 const credentialsOf = (token: string): StoredCredentials => ({

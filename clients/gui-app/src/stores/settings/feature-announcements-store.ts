@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
+import { usePreferenceServed } from "@/lib/persist/use-preference-served";
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
@@ -107,6 +108,11 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
 preferenceStorage.subscribe(FEATURE_ANNOUNCEMENTS_PERSIST_KEY, () => {
   void useFeatureAnnouncementsStore.persist.rehydrate();
 });
+
+/** Whether this window knows which announcements the install has seen. */
+export function useFeatureAnnouncementsServed(): boolean {
+  return usePreferenceServed(FEATURE_ANNOUNCEMENTS_PERSIST_KEY);
+}
 
 export function isFeatureAnnouncementConsumed(
   consumed: ConsumedAnnouncements,

@@ -1,6 +1,10 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
-import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hostDirectoryEntryEquals,
+  subscribeAnyHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 
 /**
@@ -21,6 +25,24 @@ export function useRequesterHostId<Registry extends VersionedRpcRegistry>(
     () => client?.getActiveHostId() ?? null,
     [client],
   );
+  return useSyncExternalStore(
+    subscribeAnyHostRowChanged,
+    getSnapshot,
+    () => null,
+  );
+}
+
+/** Also follow changes to the row's kind or owner under the same id.
+ * A directory may allocate an equivalent row on every read. */
+export function useRequesterHost<Registry extends VersionedRpcRegistry>(
+  client: HostRequester<Registry> | null,
+): HostDirectoryEntry | null {
+  const last = useRef<HostDirectoryEntry | null>(null);
+  const getSnapshot = useCallback(() => {
+    const row = client?.getActiveHost() ?? null;
+    if (!hostDirectoryEntryEquals(last.current, row)) last.current = row;
+    return last.current;
+  }, [client]);
   return useSyncExternalStore(
     subscribeAnyHostRowChanged,
     getSnapshot,

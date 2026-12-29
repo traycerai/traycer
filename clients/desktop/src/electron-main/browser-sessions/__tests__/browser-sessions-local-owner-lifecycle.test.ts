@@ -1,3 +1,4 @@
+import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { BrowserSessionsServerFrame } from "@traycer/protocol/host/browser/contracts";
@@ -252,6 +253,47 @@ describe("local browser.sessions ownership changes", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("removes on the direct connection after a registry response retires the local jar stream", async () => {
+    const harness = createLocalOwnerHarness();
+    activeRegistries.push(harness.registry);
+    const { session } = await openLiveLocalStream(harness);
+    expect(harness.directory.peek(LOCAL_HOST_ID)?.owner).toBeNull();
+    expect(session.framesOfKind("primaryProfileForgetLedger")).toHaveLength(1);
+    const adopted = Promise.withResolvers<void>();
+    const unsubscribe = harness.directory.subscribe(() => adopted.resolve());
+    resolveListing(harness, TEAM_OWNER, 0);
+    await adopted.promise;
+    unsubscribe();
+    expect(session.closed).toBe(true);
+
+    const direct = new FakeStreamClient(false);
+    const sends: (() => boolean)[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      scope: OPEN_REQUEST.scope,
+      wsStreamClient: direct,
+      callbacks: { onConnectionStatus: vi.fn(), onServerFrame: vi.fn() },
+      registerLoginRemoval: (send) => {
+        sends.push(send);
+        return { dispose: vi.fn() };
+      },
+    });
+    const live = direct.sessions[0];
+    live.emitStatus("open");
+    expect(sends).toHaveLength(1);
+    expect(harness.registry.prepareForgetLogins("user-1")().size).toBe(0);
+    expect(sends[0]()).toBe(true);
+    expect(live.sentFrames).toEqual([
+      { kind: "forgetLogins", hasBinaryPayload: false },
+    ]);
+    expect(session.framesOfKind("forgetLogins")).toEqual([]);
+    live.emitStatus("reconnecting");
+    live.emitStatus("open");
+    expect(sends[0]()).toBe(false);
+    stream.close();
+    expect(sends[1]()).toBe(false);
+    expect(live.sentFrames).toHaveLength(1);
   });
 
   it("retires a personal stream when its owner changes to team", async () => {

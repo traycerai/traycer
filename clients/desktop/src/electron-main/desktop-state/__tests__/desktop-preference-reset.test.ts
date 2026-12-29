@@ -682,7 +682,7 @@ describe("desktop preference reset", () => {
   it("drops a migrated layout on clear and hydrates the defaults after reload", async () => {
     window.localStorage.setItem(
       SETTINGS_KEY,
-      persistRecord({ homeTabEnabled: false }),
+      persistRecord({ showGlobalResourceMonitor: true }),
     );
     window.localStorage.setItem(LEFT_PANEL_KEY, persistRecord({}));
     const fs = new MemoryFs();

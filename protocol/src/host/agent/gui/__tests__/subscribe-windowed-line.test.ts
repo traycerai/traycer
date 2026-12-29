@@ -369,6 +369,11 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "codexGoalChanged",
     // `1.68`: the private status of a waiting-trigger read.
     "waitingTriggerStatus",
+    // `1.75`: the chat's text before its first snapshot.
+    "openingTranscript",
+    "openingTranscriptState",
+    // `1.80` answers a check for an earlier send.
+    "sendStatus",
     // `1.53`: requests an agent raises to a person.
     "requestOpened",
     "requestChanged",

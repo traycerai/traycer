@@ -2,8 +2,8 @@
  * Edits the server never answered, placed in the document another server
  * serves. Where the served block still matches the writer's base, the edit
  * applies in place — deletions included. Where the served block differs from
- * the base, a deletion-only edit leaves it alone and typed or formatted
- * changes stand in a block of the writer's own below it.
+ * the base, only an insertion at a known gap may change it. Other typing
+ * stands in its own block and a deletion alone leaves it as it is.
  */
 import { updateYFragment } from "@tiptap/y-tiptap";
 import { expect, it, onTestFinished } from "vitest";
@@ -11,6 +11,8 @@ import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { artifactReplaySchema } from "@/stores/epics/open-epic/runtime/worker/artifact-replay-schema";
 import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+
+import type { BodyBlockTarget } from "../place-uncovered-body-changes";
 
 interface Json {
   readonly type: string;
@@ -127,7 +129,11 @@ function place(
     {
       previous: new Map(),
       translated: new Map(),
-      unanswered: { all: Y.createDeleteSet(), takenBack: Y.createDeleteSet() },
+      unanswered: {
+        all: Y.createDeleteSet(),
+        skippedDeletes: new Set(),
+        takenBack: Y.createDeleteSet(),
+      },
       client: undefined,
       served: undefined,
     },
@@ -503,7 +509,7 @@ it.each<{ name: string; edit: Edit; served: Json[]; body: Json[] }>([
     name: "a line someone else typed in",
     edit: [line("alpha zwei Zug one")],
     served: [line("alpha zwei one more")],
-    body: [line("alpha zwei one more"), line("alpha zwei Zug one")],
+    body: [line("alpha zwei Zug one more")],
   },
   {
     name: "a line someone else deleted a word in",
@@ -515,11 +521,14 @@ it.each<{ name: string; edit: Edit; served: Json[]; body: Json[] }>([
     name: "a line that has such a word already",
     edit: [line("alpha zwei Zug one")],
     served: [line("alpha zwei Zug one")],
-    body: [line("alpha zwei Zug one"), line("alpha zwei Zug one")],
+    body: [line("alpha zwei Zug Zug one")],
   },
-])("keeps $name and the writer's below it", ({ edit, served, body }) => {
-  expect(placed([known], edit, served)).toBe(reads(...body));
-});
+])(
+  "keeps $name and inserts at the original gap only when it survived",
+  ({ edit, served, body }) => {
+    expect(placed([known], edit, served)).toBe(reads(...body));
+  },
+);
 
 it.each<{ name: string; edit: Edit; body: Json[] }>([
   {
@@ -687,4 +696,105 @@ it("writes nothing when a pure deletion had already arrived", () => {
   );
   expect(result.body).toBe(reads(line("alpha zw one")));
   expect(result.update).toBeNull();
+});
+
+it.each([
+  ["ab", 1, "aYb", "aYXb"],
+  ["ab", 1, "aXb", "aXXb"],
+  ["ab", 0, "Yab", "YXab"],
+  ["ab", 2, "abY", "abYX"],
+  ["aV they tur", 11, "a they turr", "a they turrX"],
+  ["a🌼b", 3, "za🌼b", "za🌼Xb"],
+  ["hello world", 6, "hello there world", "hello there Xworld"],
+])("inserts at a surviving gap in %s at %i on %s", (base, at, seed, want) => {
+  const result = place([line(base)], typeOver(at, 0, "X"), [line(seed)]);
+  expect(result.body).toBe(reads(line(want)));
+  expect(deletesNothing(result.update)).toBe(true);
+});
+
+it.each([
+  ["go go", 3, "go"],
+  ["ab", 1, "abab"],
+  ["abc def ghi", 1, "ac def ghi b"],
+  ["cat dog park", 0, "at dog park c"],
+  ["keep 🌼", 5, "keep 🌻"],
+])(
+  "keeps both lines if the gap in %s at %i is missing or ambiguous on %s",
+  (base, at, seed) => {
+    expect(placed([line(base)], typeOver(at, 0, "X"), [line(seed)])).toBe(
+      reads(line(seed), line(base.slice(0, at) + "X" + base.slice(at))),
+    );
+  },
+);
+
+it("keeps a delete and retype even where only one insertion is visible", () => {
+  const change = (body: Y.XmlFragment) => {
+    typeOver(0, 3, "cat")(body);
+    typeOver(5, 0, "X")(body);
+  };
+  expect(placed([line("cat ab rest")], change, [line("dog ab rest")])).toBe(
+    reads(line("dog ab rest"), line("cat aXb rest")),
+  );
+});
+
+it.each([
+  {
+    base: [line("ab"), line("ab")],
+    edit: [line("aXb"), line("ab")],
+    seed: [line("aYb")],
+  },
+  {
+    base: [bullets([line("ab")], [line("ab")])],
+    edit: [bullets([line("aXb")], [line("ab")])],
+    seed: [bullets([line("aYb")])],
+  },
+  { base: [line()], edit: [line("aXb")], seed: [line("aYb")] },
+])(
+  "keeps independent edits to ambiguous blocks ($base)",
+  ({ base, edit, seed }) => {
+    const result = placed(base, edit, seed);
+    expect(result).toContain("aYb");
+    expect(result).toContain("aXb");
+  },
+);
+
+it("keeps the server's line and each unanswered digit without cloning the line", () => {
+  const server = documentWith([line("900123456712345671234567123456")]);
+  const local = documentWith([line("9001234567123456712345671234")]);
+  const previous = new Map<string, BodyBlockTarget>();
+  for (const [i, digit] of ["5", "6"].entries()) {
+    const baseUpdate = Y.encodeStateAsUpdate(local);
+    typeOver(28 + i, 0, digit)(local.getXmlFragment(BODY));
+    const result = stageArtifactBodyReplay(
+      KEY,
+      server,
+      {
+        baseUpdate,
+        localUpdate: Y.encodeStateAsUpdate(local),
+        sourceDocGuid: local.guid,
+        includedLocalSequence: i + 1,
+      },
+      {
+        previous,
+        translated: previous,
+        unanswered: {
+          all: Y.createDeleteSet(),
+          skippedDeletes: new Set(),
+          takenBack: Y.createDeleteSet(),
+        },
+        client: undefined,
+        served: undefined,
+      },
+    );
+    if (result.kind !== "placed") throw new Error("expected it to be placed");
+    expect(deletesNothing(result.update)).toBe(true);
+    expect(previous.size).toBe(1);
+    for (const target of previous.values()) {
+      expect(target.kind).toBe("write");
+      expect(target.own).toBeUndefined();
+    }
+  }
+  expect(server.getXmlFragment(BODY).toJSON()).toBe(
+    reads(line("90012345671234567123456712345656")),
+  );
 });

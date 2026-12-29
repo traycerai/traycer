@@ -28,7 +28,6 @@ interface ChatComposerToolbarSlotProps {
   readonly dictation: ComposerDictationControl | null;
   readonly dictationPreparing: DictationPreparingStatus | null;
   readonly settingsLocked: boolean;
-  readonly settingsPending: boolean;
   /** The host "Add a profile" creates on - see `HarnessModelPicker`'s
    *  prop of the same name. */
   readonly createProfileHostId: string | null;
@@ -85,7 +84,7 @@ function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
     dictation: props.dictation,
     dictationPreparing: props.dictationPreparing,
     settingsLocked: props.settingsLocked,
-    settingsPending: props.settingsPending,
+    settingsPending: false,
     createProfileHostId: props.createProfileHostId,
     runTargetHostId: props.runTargetHostId,
     terminalLoginSurface: props.terminalLoginSurface,

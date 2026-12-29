@@ -19,7 +19,10 @@ import {
   useEpicIndexResolvePaths,
   type ArtifactPathBatchLookup,
 } from "@/hooks/epic/use-epic-index-resolve-paths-query";
-import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
+import {
+  useRegisteredArtifactIndexDisplaySession,
+  useRegisteredArtifactIndexSession,
+} from "@/hooks/epic/use-registered-artifact-index-session";
 import { v4 as uuidv4 } from "uuid";
 import type { WorktreeBindingSelectorRow } from "@traycer/protocol/host";
 import type { WorkspaceSearchSource } from "@traycer/protocol/host/workspace/unary-schemas";
@@ -43,6 +46,7 @@ import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import {
+  useActiveEpicArtifactsAwaitIndex,
   useActiveEpicHostId,
   useActiveEpicProjection,
 } from "@/lib/commands/sources/open/use-active-epic-projection";
@@ -452,7 +456,9 @@ function artifactPathNotices(
   if (lookup === null) return [];
   const unresolved = view.results.some((result) => {
     if (result.kind !== "file") return false;
-    const path = lookup.paths.get(normalizeArtifactLogicalPath(result.relPath));
+    const path = lookup.drawnPaths.get(
+      normalizeArtifactLogicalPath(result.relPath),
+    );
     return path === undefined || path.result === "unconfirmed";
   });
   return unresolved
@@ -480,8 +486,12 @@ function useArtifactsStepItems(
   const debouncedQuery = useDebouncedValue(query, FILES_SEARCH_DEBOUNCE_MS);
   const epicId = ctx.activeEpicId ?? "";
   const session = useRegisteredArtifactIndexSession(ctx.activeEpicId);
+  const displaySession = useRegisteredArtifactIndexDisplaySession(
+    ctx.activeEpicId,
+  );
+  const awaitsIndex = useActiveEpicArtifactsAwaitIndex(ctx.activeEpicId);
   const projection = useActiveEpicProjection(
-    session === null ? ctx.activeEpicId : null,
+    awaitsIndex ? null : ctx.activeEpicId,
   );
   const search = useWorkspaceSearchPathsForSource({
     client,
@@ -504,7 +514,7 @@ function useArtifactsStepItems(
   const openConnectComputer = useOpenConnectComputer();
   const connectComputer = search.computerNeeded ? openConnectComputer : null;
   const indexedResults =
-    session !== null &&
+    awaitsIndex &&
     !isError &&
     connectComputer === null &&
     view?.outcome === "ready"
@@ -521,15 +531,16 @@ function useArtifactsStepItems(
   );
   const lookup = useEpicIndexResolvePaths({
     session,
+    displaySession,
     client,
     epicId,
     hostId: activeEpicHostId,
     paths,
   });
-  const indexLookup = session === null ? null : lookup;
+  const indexLookup = awaitsIndex ? lookup : null;
   const pathIndex = useMemo(() => {
     if (indexLookup !== null) {
-      return buildIndexedArtifactDisplayPathIndex(indexLookup.paths);
+      return buildIndexedArtifactDisplayPathIndex(indexLookup.drawnPaths);
     }
     return projection === null
       ? EMPTY_ARTIFACT_PATH_INDEX

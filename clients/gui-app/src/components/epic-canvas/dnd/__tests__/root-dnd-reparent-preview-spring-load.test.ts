@@ -2,7 +2,17 @@
  * A drag hovering a folder row opens it after a delay. Moving over the same
  * folder keeps that hover running; moving to another one starts it again.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
 import {
   SIDEBAR_NODE_DND_TYPE,
   type EpicCanvasDragSourceData,
@@ -67,6 +77,15 @@ function isOpen(folderKey: string): boolean {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  const session = registerEditableEpicSession({
+    epicId: EPIC_ID,
+    title: "Spring-loaded folders",
+    userId: null,
+    hostId: SOURCE.hostId,
+    writes: [],
+  });
+  onTestFinished(() => session.release());
+  publishMountedSidebarTask(EPIC_ID, TAB_ID);
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},

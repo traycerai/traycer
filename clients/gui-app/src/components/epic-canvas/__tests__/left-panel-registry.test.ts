@@ -26,6 +26,7 @@ const BASE_CONTEXT: LeftPanelAvailabilityContext = {
   assistantTask: false,
   commentsPanelRevealed: false,
   hasActiveCommentableArtifact: false,
+  hasOpenCommentThread: false,
   hasPullRequests: false,
   localHostRunsSimulators: false,
   hasSimulatorRecords: false,
@@ -103,6 +104,16 @@ describe("epic left panel registry", () => {
         hasActiveCommentableArtifact: true,
       }),
     ).toBe(true);
+  });
+
+  it("shows comments for an open thread nobody revealed, unless the user switched them off", () => {
+    expect(isVisible("comments", { hasOpenCommentThread: true })).toBe(true);
+    expect(
+      isVisible("comments", {
+        hasOpenCommentThread: true,
+        visibilityOverrideById: { comments: false },
+      }),
+    ).toBe(false);
   });
 
   it("hides pull requests until the epic has one", () => {

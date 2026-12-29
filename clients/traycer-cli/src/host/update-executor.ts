@@ -306,10 +306,11 @@ export function runDesktopStagedApply(
             installed !== null &&
             installGeneration !== null
           ) {
-            await parkDesktopStagedApply(
+            await parkStagedApply(
               options,
               capability,
               staged,
+              null,
               installed.version,
               installGeneration,
             );
@@ -337,23 +338,27 @@ export function runDesktopStagedApply(
   );
 }
 
-async function parkDesktopStagedApply(
+export async function parkStagedApply(
   options: WithCliAttemptExecutorOptions,
   capability: UpdateMutationCapability,
-  staged: DesktopStagedApply,
+  staged: Pick<
+    DesktopStagedApply,
+    "targetVersion" | "stageFingerprint" | "acceptStoreFormatLoss"
+  >,
+  replacing: HostUpdateAttemptIdentity | null,
   installedVersion: string,
   installGeneration: string,
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   const parked = await commitCliExecutorAttemptMutation(capability, options, {
-    kind: "park-staged-apply",
+    kind: replacing === null ? "park-staged-apply" : "replace-automatic-park",
     request: {
       nowIso,
       action: "start",
-      expected: null,
+      expected: replacing,
       newAttemptId: randomUUID(),
       targetVersion: staged.targetVersion,
-      trigger: "manual",
+      trigger: replacing === null ? "manual" : "automatic",
       initialPhase: "preparing",
       initialContinuation: null,
       claim: {
@@ -556,7 +561,12 @@ export interface RunAttemptExecutorClaimOptions {
 export type RunLocalAttemptExecutorSegmentOptions = Omit<
   RunAttemptExecutorClaimOptions,
   "readRecoveryEvidence"
->;
+> & {
+  /** Additional constraints on both locked observations, before any recovery write. */
+  readonly validateRecoveryEvidence?: (
+    observation: AttemptRecoveryEvidenceObservation,
+  ) => void;
+};
 
 export type ExecutorClaimOutcome =
   | {
@@ -1168,12 +1178,15 @@ export async function runLocalAttemptExecutorSegment<T>(
   return runAttemptExecutorSegment(
     {
       ...options,
-      readRecoveryEvidence: () =>
-        observeAttemptRecoveryEvidence(
+      readRecoveryEvidence: async () => {
+        const observation = await observeAttemptRecoveryEvidence(
           options.contender.environment,
           home,
           "identity-required",
-        ),
+        );
+        options.validateRecoveryEvidence?.(observation);
+        return observation;
+      },
     },
     acknowledge,
     execute,

@@ -360,10 +360,14 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
 
   const UNFOLDED: ChatOldHistory = { version: 1, state: "unfolded" };
 
-  it("is not offered while nothing has been sent since the update", () => {
+  it("shows why the switch is disabled until the chat folds", () => {
     renderOldBot(OLD_BOT, UNFOLDED);
-
-    expect(screen.queryByRole("menuitem")).toBeNull();
+    const item = screen.getByRole("menuitem", {
+      name: /Send a message to switch to Focused view/,
+    });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(item.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("offers the way back from Detailed view when the chat is kept in it", () => {

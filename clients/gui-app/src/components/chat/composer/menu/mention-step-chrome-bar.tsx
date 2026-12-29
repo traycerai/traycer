@@ -51,6 +51,7 @@ export function MentionStepChromeBar(props: {
         <RefreshButton
           key={chrome.refresh.targetKey}
           refresh={chrome.refresh}
+          onReturnFocus={onReturnFocus}
         />
       )}
     </>
@@ -104,8 +105,9 @@ function UpdatedStamp(props: { readonly updatedAt: number }): ReactNode {
  */
 function RefreshButton(props: {
   readonly refresh: MentionStepChromeRefresh;
+  readonly onReturnFocus: (resumeText: string | null) => void;
 }): ReactNode {
-  const { refresh } = props;
+  const { refresh, onReturnFocus } = props;
   const spinner = useRefreshSpinner({
     onRefresh: refresh.onRefresh,
     externalRefreshing: refresh.refreshing,
@@ -129,7 +131,21 @@ function RefreshButton(props: {
           onMouseDown={(event) => {
             event.preventDefault();
           }}
-          onClick={spinner.trigger}
+          onClick={(event) => {
+            // Keyboard activation (after Shift+Tab) is about to disable this
+            // button, and clicking Refresh while the Filter popover is closing
+            // can otherwise leave focus stranded on `document.body`.
+            const active = document.activeElement;
+            if (
+              active === event.currentTarget ||
+              active === document.body ||
+              (active instanceof Element &&
+                active.closest("[data-composer-menu-owner]") !== null)
+            ) {
+              onReturnFocus(null);
+            }
+            spinner.trigger();
+          }}
         >
           <RefreshIcon refreshing={spinner.refreshing} className="size-3.5" />
         </Button>

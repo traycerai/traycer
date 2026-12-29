@@ -65,13 +65,8 @@ const EPIC_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
 ];
 
 const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
-  {
-    module: "@/components/home-focus/home-focus-view",
-    load: () => import("@/components/home-focus/home-focus-view"),
-  },
-  // The Start Page's two halves load through their deferred components, which
-  // keep the loaded components: the next Start Page then renders in the
-  // commit that opens it rather than behind a Suspense fallback.
+  // Preload both halves of the Start Page so the next render can
+  // show the composer without a Suspense fallback.
   {
     module: "@/components/home/landing-draft-surface",
     load: () => preloadLandingDraftSurface(),

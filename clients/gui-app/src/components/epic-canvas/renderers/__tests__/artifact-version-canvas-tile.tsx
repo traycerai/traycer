@@ -17,6 +17,7 @@ export function CanvasTile({
   const node = useEpicCanvasStore(
     (state) => state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId],
   );
-  if (node?.type !== "file" && node?.type !== "html") return null;
+  if (node?.type !== "file" && node?.type !== "html" && node?.type !== "canvas")
+    return null;
   return <ObjectArtifactTile node={node} epicId={epicId} />;
 }

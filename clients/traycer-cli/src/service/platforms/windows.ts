@@ -3,6 +3,7 @@ import {
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
 import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "./windows-task-instances";
+import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spool";
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -757,6 +758,9 @@ async function prepareUnattendedHostSwap(
 ): Promise<(() => Promise<void>) | null> {
   const mode = await retryWindowsRegistrationMode(label);
   if (mode === "absent" || mode === "logon") return null;
+  if (mode === "hidden") {
+    throw serviceTaskNotOwnedError(label, "create", "unconfirmed");
+  }
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${windowsTaskName(label)}'`,
@@ -795,6 +799,7 @@ type WindowsRegistrationMode =
   | "absent"
   | "logon"
   | "unattended"
+  | "hidden"
   | "unavailable";
 
 async function readWindowsRegistrationMode(
@@ -808,6 +813,11 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
+  // A hidden task could start at boot. We cannot establish either its
+  // principal or its mode. Retry once, just as for a failed query.
+  if (task.kind === "not-owned" && task.probe === "hidden-from-caller") {
+    return "hidden";
+  }
   if (task.xml === null) return "unavailable";
   if (task.kind === "not-owned" && task.reason === "other-owner") {
     return "absent";
@@ -820,7 +830,9 @@ export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
 ): Promise<WindowsRegistrationMode> {
   const mode = await readWindowsRegistrationMode(label);
-  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
+  return mode === "unavailable" || mode === "hidden"
+    ? readWindowsRegistrationMode(label)
+    : mode;
 }
 
 function taskRegistrationFailed(
@@ -4483,6 +4495,42 @@ function hiddenHostLauncherPath(label: ServiceLabel): string {
   return join(cliInstallHomeDir(label.environment), "host-start-hidden.vbs");
 }
 
+// The image registers the task under its local traycer account after marking
+// the slot. Leave personal launchers byte-identical. The task needs room even
+// for the first CLI probe, before the host can use its own reserve.
+function sandboxReserveRelease(label: ServiceLabel): string[] {
+  if (!isSandboxHostDataDir(hostHomeDir(label.environment))) return [];
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne ([Environment]::MachineName + '\\traycer')) { exit }",
+    "if ([IO.DriveInfo]::new('C').AvailableFreeSpace -ge 8MB) { exit }",
+    "foreach ($dir in 'C:\\ProgramData','C:\\ProgramData\\Traycer') { if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { exit } }",
+    "$file = Get-Item -LiteralPath 'C:\\ProgramData\\Traycer\\disk-reserve' -Force",
+    "if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.LinkType) { exit }",
+    "[IO.File]::Delete($file.FullName)",
+  ].join("; ");
+  const command = [
+    windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    script,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
+  return [
+    "Dim availableBytes",
+    "On Error Resume Next",
+    'Set fileSystem = CreateObject("Scripting.FileSystemObject")',
+    'availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)',
+    "If Err.Number = 0 And availableBytes < 8388608 Then",
+    `  shell.Run ${quoteVbsString(command)}, 0, True`,
+    "End If",
+    "Err.Clear",
+    "On Error Goto 0",
+  ];
+}
+
 /**
  * The Scheduled Task's hidden launcher.
  *
@@ -4580,6 +4628,7 @@ function buildHiddenHostLauncher(
     "Dim noncePattern",
     "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
+    ...sandboxReserveRelease(label),
     "attempts = 0",
     "Do",
     'nonceFile = ""',

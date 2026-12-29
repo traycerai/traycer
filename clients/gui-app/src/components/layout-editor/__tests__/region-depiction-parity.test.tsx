@@ -19,7 +19,6 @@ import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-a
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
-import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
 import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
 import { depictRegion } from "@/components/layout-editor/region-depiction";
@@ -107,13 +106,6 @@ const AS_FULL: LayoutValues[RegionId] = { shown: "shown", size: "full" };
  * region nothing ever compares.
  */
 const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
-  homeTab: [
-    realLeaf(
-      TabStripHomeItemView,
-      "@/components/layout/tabs/tab-strip-home-item",
-      null,
-    ),
-  ],
   tracyTab: [
     realLeaf(
       TracyStripItemView,

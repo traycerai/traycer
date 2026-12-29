@@ -22,6 +22,7 @@ import {
   type TerminalTitleSource,
 } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatModelLook } from "./chat-model-look";
 import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
@@ -227,19 +228,41 @@ function parsePinnedVersions(
   return {};
 }
 
+function parseModelLabel(value: unknown): Pick<EpicArtifactRef, "modelLabel"> {
+  const modelLabel = parseChatModelLook(value);
+  return modelLabel === null ? {} : { modelLabel };
+}
+
 function parseChatTileFields(
   value: Record<string, unknown>,
-): Pick<EpicArtifactRef, "ownerUserId" | "localDraftOwnerUserId" | "chatMark"> {
+): Pick<
+  EpicArtifactRef,
+  | "ownerUserId"
+  | "localDraftOwnerUserId"
+  | "chatMark"
+  | "modelLabel"
+  | "publicId"
+> {
   if (value.type !== "chat") return {};
   return {
+    ...(typeof value.publicId === "string" && value.publicId.length > 0
+      ? { publicId: value.publicId }
+      : {}),
     ...(typeof value.ownerUserId === "string"
       ? { ownerUserId: value.ownerUserId }
       : {}),
     ...(typeof value.localDraftOwnerUserId === "string"
       ? { localDraftOwnerUserId: value.localDraftOwnerUserId }
       : {}),
+    ...parseModelLabel(value.modelLabel),
     ...parseChatMarkField(value.chatMark),
   };
+}
+
+function serializeModelLabel(
+  modelLabel: unknown,
+): Readonly<Record<string, DesktopJsonValue>> {
+  return isDesktopJsonValue(modelLabel) ? { modelLabel } : {};
 }
 
 function serializeChatTileFields(
@@ -247,12 +270,14 @@ function serializeChatTileFields(
 ): Readonly<Record<string, DesktopJsonValue>> {
   if (node.type !== "chat") return {};
   return {
+    ...(typeof node.publicId === "string" ? { publicId: node.publicId } : {}),
     ...(node.ownerUserId === undefined
       ? {}
       : { ownerUserId: node.ownerUserId }),
     ...(node.localDraftOwnerUserId === undefined
       ? {}
       : { localDraftOwnerUserId: node.localDraftOwnerUserId }),
+    ...serializeModelLabel(node.modelLabel),
     ...serializeChatMarkField(node),
   };
 }

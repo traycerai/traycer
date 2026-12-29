@@ -169,6 +169,9 @@ describe("SidebarDropdownMenuItems against real Radix", () => {
 
     const tip = screen.getByRole("tooltip");
     expect(tip.textContent).toContain(BUSY_REASON);
+
+    fireEvent.blur(screen.getByTestId("item-archive"));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("opens no tooltip for an entry with no reason", () => {

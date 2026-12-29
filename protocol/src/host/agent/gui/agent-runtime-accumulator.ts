@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
@@ -250,6 +251,42 @@ function withSkillChange(change: ToolCallSkillChange | undefined): {
   return change === undefined ? {} : { skillChange: change };
 }
 
+type OutsideStamps = Pick<
+  Extract<RuntimeEvent, { type: "tool_call.completed" }>,
+  "connectorPost" | "connectorLine" | "answersEvent"
+>;
+
+/** The outside message a block answers, only when there is one. */
+function withAnswersEvent(
+  answersEvent: OutsideStamps["answersEvent"],
+): Pick<OutsideStamps, "answersEvent"> {
+  return answersEvent === undefined ? {} : { answersEvent };
+}
+
+/**
+ * What the call did in a conversation outside Traycer: each key only when there
+ * is one. A `checking` that arrives after its post was confirmed changes
+ * nothing.
+ */
+function withOutsideStamps(
+  stamps: OutsideStamps,
+  known: OutsideStamps["connectorPost"],
+): OutsideStamps {
+  const late =
+    known?.status === "posted" &&
+    stamps.connectorPost?.status === "checking" &&
+    known.sendId === stamps.connectorPost.sendId;
+  return {
+    ...(stamps.connectorPost === undefined || late
+      ? {}
+      : { connectorPost: stamps.connectorPost }),
+    ...(stamps.connectorLine === undefined
+      ? {}
+      : { connectorLine: stamps.connectorLine }),
+    ...withAnswersEvent(stamps.answersEvent),
+  };
+}
+
 // THE single rule for how a turn's terminal outcome maps to the status its
 // still-open action blocks adopt. Every layer that has to finalize in-flight
 // blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
@@ -400,11 +437,10 @@ export function reopenStreamingSubagentBlocks(
   if (finalized === before) return finalized;
   const streamingDetachedIds = streamingDetachedBlockIds(before);
   if (streamingDetachedIds.size === 0) return finalized;
-  const beforeById = new Map(before.map((block) => [block.blockId, block]));
-  return finalized.map((block) =>
-    streamingDetachedIds.has(block.blockId)
-      ? (beforeById.get(block.blockId) ?? block)
-      : block,
+  // By position: one id can name two blocks (see `replaceBlock`), and
+  // finalizing keeps every block in its place.
+  return finalized.map((block, index) =>
+    streamingDetachedIds.has(block.blockId) ? (before[index] ?? block) : block,
   );
 }
 
@@ -938,6 +974,27 @@ function reduceEvent(
       return next;
     }
 
+    case "connector_line.stamped": {
+      const at = blocks.findIndex(
+        (block) =>
+          block.type === event.blockType && block.blockId === event.blockId,
+      );
+      const block = blocks[at];
+      if (
+        event.connectorLine === undefined ||
+        block === undefined ||
+        (block.type !== "tool_call" && block.type !== "approval") ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
+        block.connectorLine !== undefined
+      ) {
+        return blocks;
+      }
+      const next = [...blocks];
+      next[at] = { ...block, connectorLine: event.connectorLine };
+      return next;
+    }
+
     case "steer.submitted":
       return [
         ...blocks,
@@ -992,6 +1049,7 @@ function reduceEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           timestamp: event.timestamp,
         };
         return replaceBlock(blocks, event.blockId, updated);
@@ -1008,6 +1066,7 @@ function reduceEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           providerNotice: null,
         },
       ];
@@ -1153,6 +1212,11 @@ function reduceEvent(
     }
 
     case "tool_call.completed": {
+      const reading =
+        event.reading !== undefined &&
+        event.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+          ? { reading: event.reading }
+          : {};
       // Host-built events can reach the accumulator before wire validation.
       const deferred =
         event.deferredTriggerProposal !== undefined &&
@@ -1213,6 +1277,7 @@ function reduceEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1237,7 +1302,9 @@ function reduceEvent(
             event.personReaction ?? existing.personReaction,
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange ?? existing.skillChange),
+          ...withOutsideStamps(event, existing.connectorPost),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1285,6 +1352,7 @@ function reduceEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1297,7 +1365,9 @@ function reduceEvent(
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange),
+          ...withOutsideStamps(event, undefined),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),
@@ -1765,10 +1835,9 @@ function reduceEvent(
         // A late or duplicate request never reopens a settled interview. Its
         // answer or Skip may already have reached a provider, so re-arming the
         // pending gate would ask the user to answer something the agent has
-        // already consumed. Only the explicit pending-fork transform may clear
-        // terminal facts (`clearInterviewSettlement`) and synthesize a fresh
-        // request. The predicate is the shared union rule, so this agrees with
-        // host hydration and notification reconciliation by construction.
+        // already consumed. The predicate is the shared union rule, so this
+        // agrees with host hydration and notification reconciliation by
+        // construction.
         if (isInterviewBlockSettled(existing)) {
           // A settlement can be observed before its request (resume/replay or
           // transport reordering), producing a terminal synthetic block with
@@ -1787,13 +1856,15 @@ function reduceEvent(
                 ? [...event.questions]
                 : existing.questions,
             metadata: existing.metadata ?? nullableMetadata(event.metadata),
+            ...withAnswersEvent(existing.answersEvent ?? event.answersEvent),
           };
           const framingUnchanged =
             enriched.toolName === existing.toolName &&
             enriched.title === existing.title &&
             enriched.description === existing.description &&
             enriched.questions === existing.questions &&
-            enriched.metadata === existing.metadata;
+            enriched.metadata === existing.metadata &&
+            enriched.answersEvent === existing.answersEvent;
           return framingUnchanged
             ? blocks
             : replaceBlock(blocks, event.blockId, enriched);
@@ -1807,6 +1878,7 @@ function reduceEvent(
           questions: [...event.questions],
           metadata: event.metadata ?? existing.metadata,
           timestamp: event.timestamp,
+          ...withAnswersEvent(event.answersEvent),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1823,6 +1895,7 @@ function reduceEvent(
           description: nullableString(event.description),
           questions: [...event.questions],
           metadata: nullableMetadata(event.metadata),
+          ...withAnswersEvent(event.answersEvent),
         },
       ];
     }

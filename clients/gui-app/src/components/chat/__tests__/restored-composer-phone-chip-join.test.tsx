@@ -5,10 +5,7 @@ import { domAnimation, LazyMotion } from "motion/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
-import {
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+import { OpeningChatComposerOwner } from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -30,7 +27,6 @@ import {
   SAMPLE_TODO,
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import {
   __getOpenEpicRegistryForTests,
@@ -125,7 +121,6 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {
@@ -185,7 +180,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
   };
 }
 
-describe("restored draft composer under the phone's single chip", () => {
+describe("new task composer under the phone's single chip", () => {
   beforeEach(() => {
     useLayoutStore.getState().applyPreset("compact");
   });
@@ -197,7 +192,7 @@ describe("restored draft composer under the phone's single chip", () => {
     useLayoutStore.getState().replaceAll(DEFAULT_LAYOUT_SNAPSHOT);
   });
 
-  it("squares only the end corner of a restored draft's composer under the one phone chip", () => {
+  it("squares only the end corner of a new task's composer under the one phone chip", () => {
     warmEpic(EPIC_ID, [
       chatProjection(CHAT_ID, {
         title: "Restored phone chat",
@@ -212,12 +207,9 @@ describe("restored draft composer under the phone's single chip", () => {
       viewTabId: "tab-1",
       tileInstanceId: "tile-1",
     };
-    const binding: BoundRestoredChatDraft = {
+    const binding = {
       tile,
       hostId: HOST_ID,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
     };
 
     render(
@@ -227,23 +219,20 @@ describe("restored draft composer under the phone's single chip", () => {
             <EpicSessionContext value={session}>
               <TabHostProvider hostId={HOST_ID}>
                 <CourierSkinContext value>
-                  <RestoredChatComposerOwner
-                    binding={binding}
-                    showPending
-                    liveRouteMatches
-                    livePresented
-                    maySettle
+                  <OpeningChatComposerOwner
+                    tile={binding.tile}
+                    hostId={binding.hostId}
+                    preLive={null}
+                    topJoin={null}
+                    routeMatches
+                    presented
                     liveReadOnly={false}
                     composing={false}
                   >
                     <ComposerStartupTileContext value={tile}>
-                      <RestoredChatComposerSnapshot
-                        tile={tile}
-                        verdict="writable"
-                      />
                       <ChatLowerInteractionSurfaces {...surfaceProps()} />
                     </ComposerStartupTileContext>
-                  </RestoredChatComposerOwner>
+                  </OpeningChatComposerOwner>
                 </CourierSkinContext>
               </TabHostProvider>
             </EpicSessionContext>
@@ -261,13 +250,11 @@ describe("restored draft composer under the phone's single chip", () => {
         ?.getAttribute("data-dock-phone-chip"),
     ).toBe("filesChanged");
 
-    const restoredDock = document.querySelector(
-      "[data-restored-chat-composer]",
-    );
+    const restoredDock = document.querySelector("[data-opening-chat-composer]");
     expect(restoredDock).not.toBeNull();
     const shell = restoredDock?.querySelector("[data-composer-shell]");
     if (!(shell instanceof HTMLElement)) {
-      throw new Error("expected [data-composer-shell] inside restored dock");
+      throw new Error("expected [data-composer-shell] inside opening dock");
     }
     const tokens = classTokens(shell);
     expect(tokens).toContain("rounded-se-none");

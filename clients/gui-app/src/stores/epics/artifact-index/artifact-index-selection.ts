@@ -1,5 +1,5 @@
 import {
-  EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
+  epicIndexSelectionPositionKey,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
 import {
@@ -42,10 +42,6 @@ export interface ArtifactIndexSelectionState {
   readonly selection: EpicIndexSelection;
 }
 
-export type OnlySelectedArtifact =
-  | { readonly artifactId: string }
-  | { readonly position: EpicIndexPosition };
-
 export type ArtifactIndexSelectionAction =
   | { readonly type: "enter" }
   | { readonly type: "cancel" }
@@ -74,21 +70,14 @@ const EMPTY_LAYOUT: ArtifactSelectionLayout = {
 };
 
 const utf8 = new TextEncoder();
-// A JSON-escaped code unit can occupy six bytes. The actual envelope includes
-// the quotes and every other field in the request.
-const LARGEST_CURSOR = "\0".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH);
-
 function selectionFits(epicId: string, selection: EpicIndexSelection): boolean {
-  const summary = { epicId, selection, cursor: LARGEST_CURSOR };
   const exportOpen = {
     epicId,
     selection: { kind: "selection", selection, includeNested: false },
   };
   return (
-    utf8.encode(JSON.stringify(summary)).length <=
-      EPIC_INDEX_PIN_FRAME_TARGET_BYTES &&
     utf8.encode(JSON.stringify(exportOpen)).length <=
-      EPIC_INDEX_PIN_FRAME_TARGET_BYTES
+    EPIC_INDEX_PIN_FRAME_TARGET_BYTES
   );
 }
 
@@ -141,23 +130,6 @@ export function artifactIndexAllSelected(
     state.selection.exclude.length === 0 &&
     [...state.layout.levels.keys()].every((key) => state.positions.has(key))
   );
-}
-
-export function artifactIndexOnlySelected(
-  state: ArtifactIndexSelectionState,
-  selectedCount: number,
-): OnlySelectedArtifact | null {
-  if (selectedCount !== 1) return null;
-  if (state.selection.include.length === 1) {
-    return { artifactId: state.selection.include[0] };
-  }
-  // A position hint names the first artifact offset. With exclusions the
-  // surviving row can be elsewhere, so the summary resolves its id.
-  if (state.selection.exclude.length > 0) return null;
-  for (const level of state.positions.values()) {
-    if (level.artifactCount === 1) return { position: level.position };
-  }
-  return null;
 }
 
 function withSelection(
@@ -265,6 +237,55 @@ function togglePick(
   return next === state || next.active ? next : { ...next, active: true };
 }
 
+/**
+ * Without the rows picked one by one that have ended. The other picks, the
+ * levels selected whole and the selection mode stay.
+ */
+function withoutEndedArtifactPicks(
+  state: ArtifactIndexSelectionState,
+  ended: ReadonlySet<string>,
+): ArtifactIndexSelectionState {
+  const picks = new Map(
+    [...state.picks].filter(([id, pick]) => !pick.selected || !ended.has(id)),
+  );
+  return picks.size === state.picks.size
+    ? state
+    : withSelection(state, state.positions, picks, false);
+}
+
+/** Only the levels, and the picks in levels, whose chain `keep` accepts. */
+function withChains(
+  state: ArtifactIndexSelectionState,
+  keep: (chain: readonly string[]) => boolean,
+): ArtifactIndexSelectionState {
+  const positions = new Map(
+    [...state.positions].filter(([, level]) => keep(level.chain)),
+  );
+  const picks = new Map(
+    [...state.picks].filter(([, pick]) => keep(pick.chain)),
+  );
+  return withSelection(state, positions, picks, false);
+}
+
+/**
+ * Without the picked `roots` and everything selected under them: deleting a
+ * root deletes its whole subtree.
+ */
+export function withoutDeletedArtifactRoots(
+  state: ArtifactIndexSelectionState,
+  roots: ReadonlySet<string>,
+): ArtifactIndexSelectionState {
+  const levels = new Set(
+    [...roots].map((artifactId) =>
+      epicIndexSelectionPositionKey({ kind: "artifact", artifactId }),
+    ),
+  );
+  return withoutEndedArtifactPicks(
+    withChains(state, (chain) => !chain.some((key) => levels.has(key))),
+    roots,
+  );
+}
+
 export function artifactIndexSelectionReducer(
   state: ArtifactIndexSelectionState,
   action: ArtifactIndexSelectionAction,
@@ -284,19 +305,9 @@ export function artifactIndexSelectionReducer(
     case "layout":
       return reconcileLayout(state, action.layout);
     case "collapse":
-    case "collapseAll": {
-      const keep = (chain: readonly string[]): boolean =>
-        action.type === "collapse"
-          ? !chain.includes(action.positionKey)
-          : chain.length === 1;
-      const positions = new Map(
-        [...state.positions].filter(([, level]) => keep(level.chain)),
-      );
-      const picks = new Map(
-        [...state.picks].filter(([, pick]) => keep(pick.chain)),
-      );
-      return withSelection(state, positions, picks, false);
-    }
+      return withChains(state, (chain) => !chain.includes(action.positionKey));
+    case "collapseAll":
+      return withChains(state, (chain) => chain.length === 1);
     case "toggle":
       return togglePick(state, action.id, action.chain);
   }

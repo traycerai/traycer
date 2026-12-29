@@ -29,6 +29,8 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isConnectorServiceRead,
+  isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
   type BotConnectorReadScope,
@@ -40,11 +42,6 @@ export {
   taskMoveQueryKeys,
 } from "@/lib/query-keys/task-move-query-keys";
 export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
-export {
-  chatAutoArchiveMutationKeys,
-  chatAutoArchiveWriteScope,
-  teamChatAutoArchiveWriteScope,
-} from "@/lib/query-keys/chat-auto-archive-keys";
 export { hostMaintenanceMutationKeys } from "@/lib/query-keys/host-maintenance-mutation-keys";
 export { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 export { sessionImportQueryKeys } from "@/lib/query-keys/session-import-query-keys";
@@ -72,6 +69,7 @@ export {
   connectorProposalMutationKeys,
   connectorProposalQueryKeys,
 } from "@/lib/query-keys/connector-proposal-keys";
+export { connectorPostMutationKeys } from "@/lib/query-keys/connector-post-mutation-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";
@@ -94,7 +92,6 @@ export {
   CLASSIC_PROVIDERS_LIST_PARAMS,
   isNativeMcpListQueryKey,
   isNativePluginsListQueryKey,
-  isNativeSkillsListQueryKey,
   nativeMcpDiscoverParams,
   nativeMcpListParams,
   nativePluginsListParams,
@@ -140,7 +137,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
-  isSkillActivityOf,
+  isSkillLogOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,

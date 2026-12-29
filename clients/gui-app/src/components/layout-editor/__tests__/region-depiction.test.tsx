@@ -76,7 +76,6 @@ describe("the host context a depiction is drawn in", () => {
 
   it("puts every other region in its own surface", () => {
     const expected: ReadonlyArray<[RegionId, HostContextId]> = [
-      ["homeTab", "top-bar"],
       ["resourceMonitor", "status-bar"],
       ["minimap", "chat"],
       ["contextUsage", "composer-foot"],

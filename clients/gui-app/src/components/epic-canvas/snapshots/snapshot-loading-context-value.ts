@@ -1,6 +1,7 @@
 import { createContext, use } from "react";
-import { useEpicShown } from "@/lib/epic-selectors";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 
 export interface SnapshotLoadingContextValue {
   readonly snapshotLoaded: boolean;
@@ -26,6 +27,5 @@ export function useSnapshotLoading(): SnapshotLoadingContextValue {
  */
 export function useSnapshotShown(): boolean {
   const { snapshotLoaded } = useSnapshotLoading();
-  const shown = useEpicShown();
-  return snapshotLoaded || shown;
+  return useMaybeEpicStore(showsTask, snapshotLoaded);
 }
