@@ -132,6 +132,6 @@ export function useArtifactCardFacts(
                 : null,
           },
     fileViewer: pinnedFileViewer(pin),
-    absenceIsDeletion: false,
+    absenceIsDeletion: answer?.state === "deleted",
   };
 }

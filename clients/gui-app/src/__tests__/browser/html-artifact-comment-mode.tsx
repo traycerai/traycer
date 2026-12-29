@@ -74,6 +74,9 @@ const DETAIL_PATH = "detail.html";
 const DETAIL_SHA = "d".repeat(64);
 const BROKEN_PATH = "broken.html";
 const BROKEN_SHA = "e".repeat(64);
+/** Text a reader quoted, far down and deep inside tall blocks. */
+const QUOTES_PATH = "quotes.html";
+const QUOTES_SHA = "f".repeat(64);
 const SECTION_COUNT = 42;
 const DEEP_SECTION = 32;
 
@@ -141,11 +144,51 @@ function pageDocument(body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">${PAGE_STYLE}</head><body>${body}${PAGE_BEHAVIOR}</body></html>`;
 }
 
-const PAGE_HTML = pageDocument(
-  `<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
-);
+function entryPage(above: string): string {
+  return pageDocument(
+    `${above}<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
+  );
+}
+
+const PAGE_HTML = entryPage("");
 const DETAIL_HTML = pageDocument(
-  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p>`,
+  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
+);
+
+/** What is beside each quote on its line, which no other line has. */
+const QUOTES = {
+  early: { quote: "amber token", before: "early mark: ", after: " :early end" },
+  late: { quote: "cobalt token", before: "late mark: ", after: " :late end" },
+  inner: { quote: "olive token", before: "inner mark: ", after: " :inner end" },
+} as const;
+
+function lines(count: number, quoted: ReadonlyMap<number, string>): string {
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    return quoted.get(number) ?? `row ${String(number)} of the log`;
+  }).join("\n");
+}
+
+function quotedLine({
+  quote,
+  before,
+  after,
+}: (typeof QUOTES)[keyof typeof QUOTES]): string {
+  return `${before}${quote}${after}`;
+}
+
+// Space between the blocks keeps each quote out of view until it is revealed.
+const QUOTES_HTML = pageDocument(
+  `<h2 id="quotes-top" data-tid="quotes-top">Logs</h2><div style="height:1500px"></div><pre id="tall-log">${lines(
+    200,
+    new Map([
+      [3, quotedLine(QUOTES.early)],
+      [197, quotedLine(QUOTES.late)],
+    ]),
+  )}</pre><div style="height:1500px"></div><pre id="own-scroll" style="overflow:auto;height:200px">${lines(
+    100,
+    new Map([[50, quotedLine(QUOTES.inner)]]),
+  )}</pre><div style="height:1500px"></div>`,
 );
 
 interface ServedFile {
@@ -158,6 +201,11 @@ interface CommentModeProbe {
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
   readonly lastThreadId: () => string | null;
+  /**
+   * Writes the entry page anew, as somebody else does: it loads again, with a
+   * paragraph added at its top, so that all below it has moved.
+   */
+  readonly changePage: () => void;
 }
 interface ProbeWindow extends Window {
   __commentModeProbe?: CommentModeProbe;
@@ -166,9 +214,11 @@ const probeWindow: ProbeWindow = window;
 
 const pageBytes = new TextEncoder().encode(PAGE_HTML);
 const detailBytes = new TextEncoder().encode(DETAIL_HTML);
+const quotesBytes = new TextEncoder().encode(QUOTES_HTML);
 const bytesBySha = new Map<string, Uint8Array>([
   [PAGE_SHA, pageBytes],
   [DETAIL_SHA, detailBytes],
+  [QUOTES_SHA, quotesBytes],
 ]);
 
 function manifestFile(
@@ -187,6 +237,7 @@ let currentManifest: ArtifactManifest = {
   files: {
     [ENTRY_PATH]: manifestFile(PAGE_SHA, pageBytes),
     [DETAIL_PATH]: manifestFile(DETAIL_SHA, detailBytes),
+    [QUOTES_PATH]: manifestFile(QUOTES_SHA, quotesBytes),
     // Present, so a link here is a page whose bytes never arrive.
     [BROKEN_PATH]: {
       sha256: BROKEN_SHA,
@@ -344,6 +395,19 @@ probeWindow.__commentModeProbe = {
     requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, threadId);
   },
   lastThreadId: () => lastCreatedThreadId,
+  changePage: () => {
+    const sha256 = "f".repeat(64);
+    const bytes = new TextEncoder().encode(
+      entryPage("<p>Added by somebody else.</p>"),
+    );
+    bytesBySha.set(sha256, bytes);
+    publishManifest({
+      files: {
+        ...currentManifest.files,
+        [ENTRY_PATH]: manifestFile(sha256, bytes),
+      },
+    });
+  },
 };
 
 const files: Record<string, ArtifactObjectRef> = {
@@ -461,7 +525,59 @@ const MARKED_THREAD: CommentThreadWire = {
   },
 };
 
-let threads: CommentThreadWire[] = [TOP_THREAD, DEEP_THREAD, MARKED_THREAD];
+function threadOn(
+  threadId: string,
+  createdAt: number,
+  data: Omit<CommentThreadWire["data"], "createdByUserId" | "artboard">,
+): CommentThreadWire {
+  return {
+    threadId,
+    resolved: false,
+    createdAt,
+    comments: [
+      {
+        commentId: `${threadId}-c1`,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "about the logs" }],
+            },
+          ],
+        },
+        createdAt,
+        updatedAt: null,
+        author: { userId: "user-1", fallbackHandle: "You" },
+      },
+    ],
+    data: { createdByUserId: "user-1", artboard: QUOTES_PATH, ...data },
+  };
+}
+
+// The first brings a spec to the page; the rest are a reader's quotes on it.
+const QUOTE_THREADS: CommentThreadWire[] = [
+  threadOn("thread-quotes-top", 3, {
+    anchorKind: "element",
+    elementId: "quotes-top",
+    label: "Logs",
+  }),
+  ...Object.entries(QUOTES).map(([name, { quote, before, after }], index) =>
+    threadOn(`thread-quote-${name}`, 4 + index, {
+      anchorKind: "artifact",
+      quotedText: quote,
+      before,
+      after,
+    }),
+  ),
+];
+
+let threads: CommentThreadWire[] = [
+  TOP_THREAD,
+  DEEP_THREAD,
+  MARKED_THREAD,
+  ...QUOTE_THREADS,
+];
 
 useAuthStore
   .getState()

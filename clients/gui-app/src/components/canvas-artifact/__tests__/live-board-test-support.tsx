@@ -76,7 +76,7 @@ import {
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
 import { answerTextEdit } from "./canvas-host-edit-test-support";
-import type { CanvasDrawnItems } from "../canvas-model";
+import type { CanvasDrawnItems, PlacedBoard } from "../canvas-model";
 import {
   EditProbe,
   LiveBoardStage,
@@ -453,6 +453,7 @@ export interface LiveCanvasView {
   readonly drawn: CanvasDrawnItems;
   /** The page each drawn item is on, by the item's id. */
   readonly notePages: ReadonlyMap<string, string>;
+  readonly placedBoards: ReadonlyMap<string, PlacedBoard>;
 }
 
 export interface LiveBoards {
@@ -763,6 +764,7 @@ async function openSurfaces(
       order: paths,
       drawn: { pages: [""], boards: paths },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
   };
   for (const tile of tiles) setCommenting(tile, true);
@@ -851,7 +853,6 @@ async function openSurfaces(
       commentOnSpot: async (spotPage, text, on) => {
         act(() => {
           eventsOf(tile).onPaneComment?.({
-            screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
             on,

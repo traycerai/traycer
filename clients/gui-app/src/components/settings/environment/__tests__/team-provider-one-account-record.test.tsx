@@ -220,6 +220,23 @@ function releasedProfileValue(change: {
 }
 
 describe("EnvironmentProviderSource with one account record", () => {
+  it("keeps Kiro account creation out of synced Personal profiles", async () => {
+    teamProfileRecordHttpBoundary.list = { status: 200, body: REAL_SHAPE.list };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: REAL_SHAPE.items },
+    };
+    const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: /^Claude Code profile: / });
+    await userEvent.click(railButton("Kiro"));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Profiles & Limits" }),
+    );
+    await screen.findByText("No profiles yet");
+    expect(screen.queryByRole("button", { name: "Add a profile" })).toBeNull();
+  });
+
   it.each(ONE_ACCOUNT_SCENARIOS)(
     "lists one Personal row for $record",
     async ({ items, list, rowName }) => {

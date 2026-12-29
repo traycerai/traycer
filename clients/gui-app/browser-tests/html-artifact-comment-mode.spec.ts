@@ -223,12 +223,23 @@ async function scrollSettled(page: Page): Promise<void> {
     .toBeGreaterThanOrEqual(3);
 }
 
-/** One move to the element's centre. The caller asserts where the outline lands. */
+/**
+ * Moves about the element's centre until its outline is there. Chrome gives a
+ * move to the app, not to the page in the frame, while it has not drawn that
+ * page yet, and nothing repeats the move for the page.
+ */
 async function hoverElement(page: Page, selector: string): Promise<void> {
   const center = await elementCenter(page, selector);
-  await page.mouse.move(center.x, center.y);
+  let moves = 0;
   await expect
-    .poll(() => markerDelta(page, hoverOutline(page), selector))
+    .poll(async () => {
+      const missedBy = await markerDelta(page, hoverOutline(page), selector);
+      if (missedBy > 2) {
+        await page.mouse.move(center.x + (moves % 2), center.y);
+        moves += 1;
+      }
+      return missedBy;
+    })
     .toBeLessThanOrEqual(2);
 }
 
@@ -871,6 +882,120 @@ test("revealing a thread on the other page opens it and Back returns", async ({
   await expect(pageFrame(page).locator("#counter")).toBeVisible();
   await expect(pageFrame(page).locator("#marked")).toHaveCount(0);
   await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "true");
+});
+
+async function revealThread(page: Page, threadId: string): Promise<void> {
+  await page.evaluate((id) => {
+    const probe = (window as ProbeWindow).__commentModeProbe;
+    if (probe === undefined) throw new Error("no comment-mode probe");
+    probe.revealThread(id);
+  }, threadId);
+}
+
+/**
+ * Whether the quoted text itself can be seen: inside the frame's viewport, and
+ * inside the box of the block it is in, which may scroll its own text.
+ */
+async function quoteInView(
+  page: Page,
+  block: string,
+  quote: string,
+): Promise<boolean> {
+  return pageFrame(page)
+    .locator(block)
+    .evaluate((element, text) => {
+      const document = element.ownerDocument;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(text) ?? -1;
+        if (at === -1) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + text.length);
+        const quoted = range.getBoundingClientRect();
+        const view = document.documentElement;
+        const around = element.getBoundingClientRect();
+        return (
+          quoted.top >= Math.max(0, around.top) &&
+          quoted.left >= Math.max(0, around.left) &&
+          quoted.bottom <= Math.min(view.clientHeight, around.bottom) &&
+          quoted.right <= Math.min(view.clientWidth, around.right)
+        );
+      }
+      throw new Error(`the page has no text ${text}`);
+    }, quote);
+}
+
+/** A pin's box sits inside the frame's. */
+async function pinInsideFrame(page: Page, threadId: string): Promise<boolean> {
+  const frameBox = await boxOf(frameElement(page));
+  const box = await pin(page, threadId).boundingBox();
+  return (
+    box !== null &&
+    box.x >= frameBox.x &&
+    box.y >= frameBox.y &&
+    box.x + box.width <= frameBox.x + frameBox.width &&
+    box.y + box.height <= frameBox.y + frameBox.height
+  );
+}
+
+const QUOTE_CASES = [
+  {
+    claim: "near the start of a block several windows tall",
+    threadId: "thread-quote-early",
+    block: "#tall-log",
+    quote: "amber token",
+  },
+  {
+    claim: "near the end of a block several windows tall",
+    threadId: "thread-quote-late",
+    block: "#tall-log",
+    quote: "cobalt token",
+  },
+  {
+    claim: "in the middle of a block that scrolls its own text",
+    threadId: "thread-quote-inner",
+    block: "#own-scroll",
+    quote: "olive token",
+  },
+];
+
+for (const { claim, threadId, block, quote } of QUOTE_CASES) {
+  test(`opening a comment on a quote ${claim} brings the quote into view`, async ({
+    page,
+  }) => {
+    await open(page);
+    await revealThread(page, "thread-quotes-top");
+    await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
+    await pageDrawn(page);
+    expect(await quoteInView(page, block, quote)).toBe(false);
+
+    await revealThread(page, threadId);
+
+    await expect.poll(() => quoteInView(page, block, quote)).toBe(true);
+    await expect(pin(page, threadId)).toBeVisible();
+    await expect.poll(() => pinInsideFrame(page, threadId)).toBe(true);
+  });
+}
+
+test("opening a comment on a quote brings the quote into view at 150% zoom too", async ({
+  page,
+}) => {
+  await open(page);
+  await revealThread(page, "thread-quotes-top");
+  await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
+  await page.keyboard.down("Control");
+  await wheelOnPage(page, ZOOM_TO_150_DELTA);
+  await page.keyboard.up("Control");
+  await expect(zoomReadout(page)).toHaveValue("150%");
+
+  for (const { claim, threadId, block, quote } of QUOTE_CASES) {
+    expect(await quoteInView(page, block, quote), claim).toBe(false);
+    await revealThread(page, threadId);
+    await expect
+      .poll(() => quoteInView(page, block, quote), { message: claim })
+      .toBe(true);
+  }
 });
 
 test("a missing page stays on its stand-in when Comments turns on", async ({

@@ -1958,6 +1958,8 @@ function TaskThreadRow(props: {
     taskChatIdentity(thread.chat, props.sessionHostId),
   ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
+  const move = useChatRowMove(props.epicId, thread.chat.id);
+  const reason = threadReason(powers, move !== null);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
@@ -2011,8 +2013,9 @@ function TaskThreadRow(props: {
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
-        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <ThreadRowTitle title={title} line={reason} shown={inDrawer} />
         {props.unread ? <UnreadWord /> : null}
+        {move ? <ThreadWorkingMark label={move.activity.word} /> : null}
         <span
           className="contents"
           onPointerDown={stopRowDrag}
@@ -2074,7 +2077,7 @@ function TaskThreadRow(props: {
             <Lock className="size-3 shrink-0" aria-hidden />
           )}
           {externalMark}
-          <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+          <ThreadRowTitle title={title} line={reason} shown={inDrawer} />
           <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
           {props.unread ? <UnreadWord /> : null}
           <NotificationWatch
@@ -2083,21 +2086,35 @@ function TaskThreadRow(props: {
             chatId={thread.chat.id}
             hostId={thread.chat.hostId}
           />
-          {powers === "full" ? (
-            <ThreadRowStateMarks
-              epicId={props.epicId}
-              thread={thread}
-              swapsWithMenu={swapsWithMenu}
-            />
-          ) : (
-            <ThreadRowIdleTime
-              updatedAt={thread.chat.updatedAt}
-              swapsWithMenu={swapsWithMenu}
-            />
-          )}
+          <ThreadRowStateMarks
+            thread={thread}
+            swapsWithMenu={swapsWithMenu}
+            movingLabel={move?.activity.word ?? null}
+            powers={powers}
+          />
         </button>
       </ChatRowTooltip>
     </ManagedThreadRow>
+  );
+}
+
+function threadReason(powers: ChatPowers, moving: boolean): string | null {
+  return moving || powers === "full" ? null : CHAT_POWERS_ROW_LINE[powers];
+}
+
+function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
+  return (
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span data-testid="thread-working-glyph" className="flex shrink-0">
+        <WorkingDots />
+        <span className="sr-only">{label}</span>
+      </span>
+    </TooltipWrapper>
   );
 }
 
@@ -2107,27 +2124,25 @@ function TaskThreadRow(props: {
  * bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
+  readonly movingLabel: string | null;
+  readonly powers: ChatPowers;
   readonly thread: TaskThreadSummary;
-  readonly epicId: string;
   readonly swapsWithMenu: boolean;
 }): ReactNode {
-  const move = useChatRowMove(props.epicId, props.thread.chat.id);
-  const thread = move?.state ?? props.thread;
-  const label = move?.activity.word ?? "Working";
+  const { thread } = props;
+  if (props.movingLabel !== null)
+    return <ThreadWorkingMark label={props.movingLabel} />;
+  if (props.powers !== "full")
+    return (
+      <ThreadRowIdleTime
+        updatedAt={thread.chat.updatedAt}
+        swapsWithMenu={props.swapsWithMenu}
+      />
+    );
   return (
     <>
       {thread.activity === "working" ? (
-        <TooltipWrapper
-          label={label}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-working-glyph" className="flex shrink-0">
-            <WorkingDots />
-            <span className="sr-only">{label}</span>
-          </span>
-        </TooltipWrapper>
+        <ThreadWorkingMark label="Working" />
       ) : null}
       {thread.activity === "waiting" ? (
         <LabelledStatusDot
@@ -2181,6 +2196,7 @@ function TeammateBotThreadRow(props: {
   const { chat } = props;
   const title = displayTitle(chat.title ?? "", "thread");
   const { line, locked } = useTeammateChatLine(props.epicId, chat);
+  const move = useChatRowMove(props.epicId, chat.identity.chatId);
   const inFront = useChatInFrontOnCanvas([
     {
       id: chat.identity.chatId,
@@ -2206,23 +2222,19 @@ function TeammateBotThreadRow(props: {
     >
       <ThreadMark className="size-3.5" />
       {locked ? <Lock className="size-3 shrink-0" aria-hidden /> : null}
-      {inDrawer ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{title}</span>
-          <span className="truncate font-normal text-muted-foreground">
-            {line}
-          </span>
-        </span>
-      ) : (
-        <>
-          <span className="min-w-0 flex-1 truncate">{title}</span>
-          <span className="sr-only">{line}</span>
-        </>
-      )}
-      <ThreadRowIdleTime
-        updatedAt={cloudChatLastActiveAt(chat)}
-        swapsWithMenu={false}
+      <ThreadRowTitle
+        title={title}
+        line={move ? null : line}
+        shown={inDrawer}
       />
+      {move ? (
+        <ThreadWorkingMark label={move.activity.word} />
+      ) : (
+        <ThreadRowIdleTime
+          updatedAt={cloudChatLastActiveAt(chat)}
+          swapsWithMenu={false}
+        />
+      )}
     </button>
   );
 }
@@ -2267,7 +2279,11 @@ function ArchivedThreadRow(props: {
       >
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
-        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <ThreadRowTitle
+          title={title}
+          line={CHAT_POWERS_ROW_LINE[powers]}
+          shown={inDrawer}
+        />
         <ReportIssueAction
           context={setAsideReportContext("thread")}
           presentation="icon"
@@ -2324,27 +2340,25 @@ function ArchivedThreadRow(props: {
  */
 function ThreadRowTitle(props: {
   readonly title: string;
-  readonly powers: ChatPowers;
+  readonly line: string | null;
   readonly shown: boolean;
 }): ReactNode {
-  const { powers } = props;
-  if (powers === "full") {
+  const { line } = props;
+  if (line === null) {
     return <span className="min-w-0 flex-1 truncate">{props.title}</span>;
   }
   if (!props.shown) {
     return (
       <>
         <span className="min-w-0 flex-1 truncate">{props.title}</span>
-        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
+        <span className="sr-only">{line}</span>
       </>
     );
   }
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{props.title}</span>
-      <span className="truncate font-normal text-muted-foreground">
-        {CHAT_POWERS_ROW_LINE[powers]}
-      </span>
+      <span className="truncate font-normal text-muted-foreground">{line}</span>
     </span>
   );
 }
@@ -2479,6 +2493,7 @@ function TaskBotRowLine(props: {
   const now = useSampledNow();
 
   if (
+    move === null &&
     powers !== "full" &&
     !(powers === "unknown" && bot.opening === true) &&
     !omitsTeamMigrationLine(powers, bot.ordinaryTeamChat === true)

@@ -15,10 +15,8 @@ import {
   indexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "../artifact-index-session";
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type { ArtifactIndexSession } from "../artifact-index-session";
 import { TASK_ROOT } from "../artifact-index-tree";
 import {
   useArtifactIndexTree,

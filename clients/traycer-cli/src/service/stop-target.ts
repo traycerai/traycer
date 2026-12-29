@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { decodeBooleanSentinel } from "@traycer-clients/shared/host-lifecycle";
+import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { refuseUnlessRestartTarget } from "../host/restart-target-guard";
 import type { Environment } from "../runner/environment";
@@ -31,6 +34,7 @@ import type { Environment } from "../runner/environment";
  * nothing is running (`rearmStopTarget`).
  */
 interface StopTarget {
+  readonly enableDisabledFallback?: boolean;
   readonly verify: (progress: StopTargetProgress) => Promise<void>;
   // The next actuator call is the one a spawn edge guards.
   spawnPending: boolean;
@@ -68,9 +72,36 @@ const stopTarget = new AsyncLocalStorage<StopTarget>();
 export function withStopTarget<T>(
   verb: string,
   environment: Environment,
-  host: RestartTargetHost | "down" | null,
+  host:
+    | RestartTargetHost
+    | "down"
+    | null
+    | {
+        readonly removalPath: string;
+        readonly enableDisabledFallback: boolean;
+      },
   run: () => Promise<T>,
 ): Promise<T> {
+  if (host !== null && host !== "down" && "removalPath" in host) {
+    return stopTarget.run(
+      {
+        enableDisabledFallback: host.enableDisabledFallback,
+        verify: (progress) => {
+          assertDesktopNotRemoved(host.removalPath);
+          return refuseUnlessRestartTarget(
+            verb,
+            environment,
+            "down",
+            PROGRESS_REPORT[progress],
+          );
+        },
+        spawnPending: false,
+        launched: false,
+        progress: "nothing",
+      },
+      run,
+    );
+  }
   return host === null
     ? run()
     : withStopTargetGuard(
@@ -83,6 +114,34 @@ export function withStopTarget<T>(
           ),
         run,
       );
+}
+
+// Consent is scoped to a single down-only registration and its rechecks.
+export function mayEnableDisabledFallback(): boolean {
+  return stopTarget.getStore()?.enableDisabledFallback === true;
+}
+
+function assertDesktopNotRemoved(path: string): void {
+  try {
+    const file = readRegularFileBytesNoFollowSync(path, 64 * 1024);
+    if (file.kind === "absent") return;
+    if (file.kind === "bytes") {
+      const record = decodeBooleanSentinel(
+        { kind: "bytes", text: file.bytes.toString("utf8") },
+        "removedByUser",
+      );
+      if (record.kind === "observed" && !record.value) return;
+    }
+  } catch {
+    // An unreadable removal record cannot authorize a fallback start.
+  }
+  throw cliError({
+    code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+    message:
+      "The host was removed or its removal status could not be confirmed. Check the host in Traycer Desktop.",
+    details: null,
+    exitCode: 1,
+  });
 }
 
 export function withStopTargetGuard<T>(

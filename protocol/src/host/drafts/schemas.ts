@@ -313,6 +313,20 @@ export type DraftsDeleteCheckedRequest = z.infer<
 >;
 
 /**
+ * Omitted kind retains the 1.0 composer contract. A landing cleanup requires
+ * negotiated 1.1 and the revision of the consumed draft in this store.
+ */
+export const draftsDeleteCheckedRequestSchemaV11 = lazySchema(() =>
+  z.union([
+    draftsDeleteCheckedRequestSchema,
+    draftsDeleteCheckedRequestSchema.extend({ kind: z.literal("landing") }),
+  ]),
+);
+export type DraftsDeleteCheckedRequestV11 = z.infer<
+  typeof draftsDeleteCheckedRequestSchemaV11
+>;
+
+/**
  * Only "deleted" with the matching operation ID proves a committed delete.
  * "conflict" leaves the store unchanged when the live row or revision differs.
  * "unavailable" covers a scope mismatch, a reused key with different input,

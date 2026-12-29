@@ -1373,6 +1373,9 @@ interface TypedField {
    *  started to follow (`contentBelowField`). Taking the caret in a held view,
    *  only what fits below it in the view. */
   readonly contentBelowPx: number;
+  /** The same at the last write that left the view at the end. Its card can
+   *  settle by a pixel after the field takes the caret, which is no reply. */
+  readonly shownBelowPx: number;
   /** What the list lays out below it, read at the same time. */
   readonly listedBelow: ListedBelow | null;
   /** Follow stopped to keep it in place, and the reader has not moved the
@@ -1499,6 +1502,57 @@ function focusedField(typed: TypedField | null): HTMLElement | null {
     typed?.owner.deref()?.contains(active) === true
     ? active
     : null;
+}
+
+/** `typed` with where its field stands now, if the view is at the end and that
+ *  is at most a pixel from where the field took the caret. */
+function typedFieldShownAtEnd(
+  typed: TypedField | null,
+  list: LegendListRef | null,
+  node: HTMLElement,
+): TypedField | null {
+  const field = focusedField(typed);
+  if (typed === null || field === null || list === null) return typed;
+  const shownBelowPx = node.clientHeight - fieldFootFromEdge(field, node);
+  const isAtEnd =
+    Math.abs(chatTimelineContentEnd(list, node) - node.scrollTop) <=
+    CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+  const isSettling =
+    Math.abs(shownBelowPx - typed.contentBelowPx) <=
+    CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+  return isAtEnd && isSettling ? { ...typed, shownBelowPx } : typed;
+}
+
+/** The space below a held field at the place it is kept in. Its card can have
+ *  settled by a pixel at the end (`shownBelowPx`), and the person can have seen
+ *  it before or after: halfway between is within a pixel of both, also once the
+ *  browser rounds to a pixel of the screen. Zoomed out, that pixel is too coarse
+ *  for it, and only the place where the field took the caret counts. */
+function heldFieldBelowPx(typed: TypedField): number {
+  return window.devicePixelRatio < 1
+    ? typed.contentBelowPx
+    : (typed.contentBelowPx + typed.shownBelowPx) / 2;
+}
+
+/** How far down from where the browser shows it a held field's place is: the
+ *  part of a pixel lost to rounding. An anchor taken without it would add the
+ *  rounding of the next write to this one. Zoomed out, a field may be left a
+ *  part of a pixel off (`keepTypedFieldInPlace`), and is held where it shows. */
+function heldFieldOffsetPx(
+  typed: TypedField | null,
+  node: HTMLElement,
+): number {
+  const field = focusedField(typed);
+  if (typed?.held !== true || field === null) return 0;
+  if (window.devicePixelRatio < 1) return 0;
+  const offsetPx =
+    node.clientHeight -
+    fieldFootFromEdge(field, node) -
+    heldFieldBelowPx(typed);
+  // Further off, the field has grown or moved since.
+  return Math.abs(offsetPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+    ? offsetPx
+    : 0;
 }
 
 /** Whether content came in below a field the person is typing in, which
@@ -2519,13 +2573,21 @@ function readingPointInRow(
 // the reader moves the view again.
 function captureReaderAnchor(
   list: LegendListRef,
-  generation: number,
-  landingOffset: number | null,
   view: ReaderView | undefined,
+  {
+    generation,
+    landingOffset,
+    typed,
+  }: {
+    readonly generation: number;
+    readonly landingOffset: number | null;
+    readonly typed: TypedField | null;
+  },
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
   const viewport = node.getBoundingClientRect();
+  const viewportTop = viewport.top - heldFieldOffsetPx(typed, node);
   const readingY =
     viewport.top + Math.min(landingOffset ?? 0, node.clientHeight - 1);
   const state = list.getState();
@@ -2551,7 +2613,7 @@ function captureReaderAnchor(
     }
     const identity = readerAnchorRowIdentity(item);
     if (identity === null) continue;
-    const row = { ...identity, screenTop: rect.top - viewport.top };
+    const row = { ...identity, screenTop: rect.top - viewportTop };
     rows.push(row);
     const point = readingPointInRow(item, rect, readingY, {
       reading,
@@ -2577,7 +2639,7 @@ function captureReaderAnchor(
             }
           : readerAnchorReadingAt(row, element, rect, {
               readingY: point,
-              viewportTop: viewport.top,
+              viewportTop,
             });
     }
   }
@@ -3159,12 +3221,11 @@ export function useChatTimelineFollowLatch(
       return;
     const list = listRef.current;
     if (!list || list.getState().readerAnchorCaptureBlocked) return;
-    const capture = captureReaderAnchor(
-      list,
-      ownerGenerationRef.current,
-      readerLandingOffsetRef.current,
-      readerViewRef.current,
-    );
+    const capture = captureReaderAnchor(list, readerViewRef.current, {
+      generation: ownerGenerationRef.current,
+      landingOffset: readerLandingOffsetRef.current,
+      typed: typedFieldRef.current,
+    });
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
       readScrollGeometry(list.getScrollableNode()),
@@ -3537,19 +3598,22 @@ export function useChatTimelineFollowLatch(
         const field = focusedField(typed);
         const list = listRef.current;
         const node = list?.getScrollableNode();
-        typedFieldRef.current =
-          typed !== null && field !== null && list && node
-            ? {
-                ...typed,
-                contentBelowPx: contentBelowField(
-                  field,
-                  node,
-                  chatTimelineContentEnd(list, node),
-                ),
-                listedBelow: listedBelowField(list, field),
-                held: false,
-              }
-            : null;
+        if (typed !== null && field !== null && list && node) {
+          const contentBelowPx = contentBelowField(
+            field,
+            node,
+            chatTimelineContentEnd(list, node),
+          );
+          typedFieldRef.current = {
+            ...typed,
+            contentBelowPx,
+            shownBelowPx: contentBelowPx,
+            listedBelow: listedBelowField(list, field),
+            held: false,
+          };
+        } else {
+          typedFieldRef.current = null;
+        }
       }
       readerAnchorStore.publish({ detached: !isFollowing, capture: null });
       if (!isFollowing) noteReaderAnchorActivity();
@@ -4143,15 +4207,18 @@ export function useChatTimelineFollowLatch(
   );
 
   // Puts a field the person types in back where it stood with the view at the
-  // end and nothing yet come in below it.
+  // end and nothing yet come in below it (`heldFieldBelowPx`).
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
-      const moved =
-        fieldFootFromEdge(field, node) +
-        typed.contentBelowPx -
-        node.clientHeight;
-      if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
-      const top = node.scrollTop + moved;
+      const belowPx = node.clientHeight - fieldFootFromEdge(field, node);
+      const shownBelowPx =
+        window.devicePixelRatio < 1 ? typed.contentBelowPx : typed.shownBelowPx;
+      const isInPlace = [typed.contentBelowPx, shownBelowPx].every(
+        (seenPx) =>
+          Math.abs(belowPx - seenPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
+      );
+      if (isInPlace) return;
+      const top = node.scrollTop + heldFieldBelowPx(typed) - belowPx;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;
       });
@@ -4184,8 +4251,9 @@ export function useChatTimelineFollowLatch(
         list.retireReaderAnchor(retired);
         publishingDepartureRef.current = false;
         keepTypedFieldInPlace(typed, field, node);
-        setExplicitFollowIntent(false);
+        // Held first: stopping takes the reader's anchor.
         typedFieldRef.current = { ...typed, held: true };
+        setExplicitFollowIntent(false);
         return true;
       }
       return false;
@@ -4761,6 +4829,18 @@ export function useChatTimelineFollowLatch(
     [isCorrectionSuppressed, publishArmedDeparture],
   );
 
+  const noteTypedFieldShown = useCallback(
+    (node: HTMLElement | null): void => {
+      if (node === null || !permissionRef.current) return;
+      typedFieldRef.current = typedFieldShownAtEnd(
+        typedFieldRef.current,
+        listRef.current,
+        node,
+      );
+    },
+    [listRef],
+  );
+
   // An announced write moves the ledger, a published departure and a
   // gesture's offset by what it moved the view: none of it is the reader's,
   // so a gesture whose scroll has not landed still awaits it. A view on the
@@ -4851,8 +4931,14 @@ export function useChatTimelineFollowLatch(
       }
       if (geometry !== null) noteEndWrite(move, geometry);
       noteReaderAnchorWrite(move, geometry, droppedEndWrite);
+      noteTypedFieldShown(node);
     },
-    [isDroppedEndWriteAtOrigin, noteEndWrite, noteReaderAnchorWrite],
+    [
+      isDroppedEndWriteAtOrigin,
+      noteEndWrite,
+      noteReaderAnchorWrite,
+      noteTypedFieldShown,
+    ],
   );
 
   // The first report after a lift that a held-back write may land after: a
@@ -6358,16 +6444,18 @@ export function useChatTimelineFollowLatch(
         isEditableEventTarget(target)
       ) {
         const held = typedFieldRef.current?.held === true;
+        // A held view stands above the end, and stays there.
+        const contentBelowPx = held
+          ? node.clientHeight - fieldFootFromEdge(target, node)
+          : contentBelowField(
+              target,
+              node,
+              endAtFieldFocus(target, list, node),
+            );
         typedFieldRef.current = {
           owner: new WeakRef(target.closest("[data-request-card]") ?? target),
-          // A held view stands above the end, and stays there.
-          contentBelowPx: held
-            ? node.clientHeight - fieldFootFromEdge(target, node)
-            : contentBelowField(
-                target,
-                node,
-                endAtFieldFocus(target, list, node),
-              ),
+          contentBelowPx,
+          shownBelowPx: contentBelowPx,
           listedBelow: listedBelowField(list, target),
           held,
         };

@@ -277,8 +277,6 @@ export function toastFromOwnerHostBatchWriteFailures(
 interface UnconfirmedBatchWriteRows {
   readonly beforeDispatch: number;
   readonly afterDispatch: number;
-  /** Count selected rows even for one request, and report unconfirmed-only results. */
-  readonly reportBySelectedRow?: boolean;
 }
 
 /**
@@ -299,21 +297,11 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
       !isLeftOutOfBatch(error),
   );
   const failed = counted.filter((outcome) => outcome.error !== null);
-  if (failed.length === 0) {
-    toastUnconfirmedBatchWithoutRefusals(
-      counted,
-      unconfirmedRows,
-      copy,
-      unconfirmed.reportBySelectedRow === true,
-    );
-    return;
-  }
+  if (failed.length === 0) return;
   const errors = failed.flatMap(({ error }) => (error === null ? [] : [error]));
   const toastId = nextBatchResultToastId();
   const attempted = selectedRowsOf(counted) + unconfirmedRows;
-  const singleCount =
-    unconfirmed.reportBySelectedRow === true ? attempted : counted.length;
-  if (singleCount === 1 && unconfirmedRows === 0) {
+  if (counted.length === 1 && unconfirmedRows === 0) {
     toastSingleBatchFailure(failed[0], errors[0], copy.single, toastId);
     return;
   }
@@ -402,18 +390,6 @@ function isSleepingSandboxBatchOutcome(
       servingHostId: outcome.servingHostId ?? null,
     })
   );
-}
-
-function toastUnconfirmedBatchWithoutRefusals(
-  counted: readonly OwnerHostBatchWriteOutcome[],
-  unconfirmedRows: number,
-  copy: OwnerHostBatchWriteCopy,
-  requested: boolean,
-): void {
-  if (!requested || unconfirmedRows === 0) return;
-  toast.error(copy.unconfirmed(selectedRowsOf(counted) + unconfirmedRows), {
-    id: nextBatchResultToastId(),
-  });
 }
 
 function unconfirmedBatchSummary(

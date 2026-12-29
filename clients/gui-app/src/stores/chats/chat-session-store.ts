@@ -7021,9 +7021,13 @@ function buildChatSessionStore(
   };
 
   const store = create<ChatSessionState>()((rawSet, get) => {
+    // A pool reader belongs to one opening. Replacing its stream must not
+    // give it another automatic attempt, even if the next stream opens.
+    let openingPoolRead = poolSessionId !== null;
     let openTiming: OpenStreamMark | undefined;
     const finishOpen = (outcome: "snapshot" | "failed"): void => {
       awaitingRetryAfterRefusal = false;
+      openingPoolRead = false;
       if (!openTiming) return;
       if (outcome === "snapshot") openTiming.receive(outcome);
       else openTiming.failed();
@@ -10906,6 +10910,9 @@ function buildChatSessionStore(
       readonly toOrdinal: number;
     } | null = null;
 
+    // The last answer the host cut short of what was asked.
+    let cutRead: (OrdinalRange & { readonly epoch: number }) | null = null;
+
     // A bot row can disappear when its body arrives. Fill a short run
     // starting at the visible gap so each newly exposed row doesn't need
     // another round trip. Leave the live tail alone.
@@ -11189,6 +11196,7 @@ function buildChatSessionStore(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
+      cutRead = null;
       if (interviewEpoch === null) retiredReads.clear();
       for (const [id, mark] of hydrationRequestMarks) {
         if (interviewEpoch !== null && keep.has(id)) {
@@ -12744,6 +12752,19 @@ function buildChatSessionStore(
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
     };
+    // The host serves the first row asked for whatever it weighs. A full window
+    // drops the rows before this one, so after such a cut its page starts at it.
+    const pageCutBefore = (
+      epoch: number,
+      pageStart: number,
+      at: number,
+    ): boolean =>
+      cutRead !== null &&
+      cutRead.epoch === epoch &&
+      cutRead.fromOrdinal >= pageStart &&
+      cutRead.fromOrdinal < at &&
+      cutRead.toOrdinal <= at;
+
     // A tab holds only what is mounted. Fetch a stable page around a missing
     // arrival without crossing a different kind of row or rereading a span.
     const activityPage = (
@@ -12752,7 +12773,8 @@ function buildChatSessionStore(
     ): OrdinalRange => {
       const at = range.fromOrdinal;
       if (window.skeleton[at]?.outside?.kind !== "arrival") return range;
-      const start = at - (at % EAGER_TAIL_ROW_COUNT);
+      const pageStart = at - (at % EAGER_TAIL_ROW_COUNT);
+      const start = pageCutBefore(window.epoch, pageStart, at) ? at : pageStart;
       let fromOrdinal = at;
       let toOrdinal = at + 1;
       while (
@@ -12761,7 +12783,7 @@ function buildChatSessionStore(
       )
         fromOrdinal--;
       while (
-        toOrdinal < start + EAGER_TAIL_ROW_COUNT &&
+        toOrdinal < pageStart + EAGER_TAIL_ROW_COUNT &&
         window.skeleton[toOrdinal]?.outside?.kind === "arrival"
       )
         toOrdinal++;
@@ -13216,6 +13238,11 @@ function buildChatSessionStore(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      cutRead = {
+        epoch: window.epoch,
+        fromOrdinal: response.fromOrdinal,
+        toOrdinal: response.truncatedAtOrdinal,
+      };
       // Rows above the visible gap used up the answer. Ask for the gap alone.
       if (
         visibleTranscriptRange !== null &&
@@ -19934,10 +19961,31 @@ function buildChatSessionStore(
           set({ poolChatIdentityMismatch: true });
         }
       };
+      const retryFailedPoolOpen = (event: ChatStreamStatus): boolean => {
+        if (
+          !openingPoolRead ||
+          event.status !== "closed" ||
+          poolIndexCloseCode(event.reason) !== "CHAT_INDEX_BUILD_FAILED"
+        )
+          return false;
+        finishOpen("failed");
+        try {
+          return retryStream(requiredHandshake, !attempt.mayNotify, false);
+        } catch {
+          // Keep the original failure and manual retry if construction fails.
+          return false;
+        }
+      };
+      const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
+        attempt.mayNotify &&
+        !get().poolChatIdentityMismatch &&
+        options.fatalCloseNotification !== "silent" &&
+        !closeHasOwnSurface(reason);
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
         recordConnectionChange(event);
+        if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&
@@ -19959,12 +20007,7 @@ function buildChatSessionStore(
           finishOpen("failed");
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          if (
-            attempt.mayNotify &&
-            !get().poolChatIdentityMismatch &&
-            options.fatalCloseNotification !== "silent" &&
-            !closeHasOwnSurface(reason)
-          ) {
+          if (shouldNotifyClose(reason)) {
             notificationDependencies.appLocalNotifications
               .getState()
               .upsertRecurringFailure(

@@ -210,9 +210,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter with Ctrl or Cmd sends the form; a named key on a focused field,
   // not a registered chord.
   "gui-app/src/components/factory-dashboard/changes/change-form.tsx": 1,
-  // A held Enter on Send that is off asks why once; a named key, not a
-  // registered chord.
-  "gui-app/src/components/home/composer/composer-send-button.tsx": 1,
+  // Native button activation ignores Enter repeats and checks Space on both
+  // keydown and keyup so a held press cannot switch from Send to cancel.
+  "gui-app/src/components/home/composer/composer-send-button.tsx": 3,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,

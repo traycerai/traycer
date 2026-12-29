@@ -20,13 +20,14 @@ export function useScrollAreaWindow(
   list: RefObject<HTMLElement | null>,
   count: number,
   areaSelector: string,
+  onScrollWindow: ((window: IndexLevelWindow | null) => void) | null,
 ): IndexLevelWindow {
   const [window, setWindow] = useState<IndexLevelWindow>(FIRST_WINDOW);
   useLayoutEffect(() => {
     const element = list.current;
     const area = element?.closest<HTMLElement>(areaSelector);
     if (element === null || area === undefined || area === null) return;
-    const update = (): void => {
+    const update = (scrolling: boolean): void => {
       const measure = element.getBoundingClientRect();
       if (count === 0 || measure.height === 0 || area.clientHeight === 0)
         return;
@@ -38,23 +39,24 @@ export function useScrollAreaWindow(
         start,
         count,
       );
+      const measured = { start, end };
+      if (scrolling) onScrollWindow?.(start === end ? null : measured);
       setWindow((previous) =>
-        previous.start === start && previous.end === end
-          ? previous
-          : { start, end },
+        previous.start === start && previous.end === end ? previous : measured,
       );
     };
-    update();
-    const resize = new ResizeObserver(update);
+    update(false);
+    const resize = new ResizeObserver(() => update(false));
+    const onScroll = () => update(true);
     resize.observe(area);
     resize.observe(element);
     for (const content of area.children) resize.observe(content);
-    area.addEventListener("scroll", update, { passive: true });
+    area.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       resize.disconnect();
-      area.removeEventListener("scroll", update);
+      area.removeEventListener("scroll", onScroll);
     };
-  }, [list, count, areaSelector]);
+  }, [list, count, areaSelector, onScrollWindow]);
   return useMemo(
     () => ({
       start: Math.min(window.start, count),

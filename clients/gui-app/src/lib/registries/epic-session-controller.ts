@@ -1,3 +1,6 @@
+import { lanePresence } from "./return-wait-stream-artifact-presence";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
 import { discardChatMovesForTask } from "@/lib/chats/chat-live-move-state";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import { retireNewTaskOpening } from "@/stores/epics/initial-chat-handoff-store";
@@ -213,12 +216,12 @@ import {
 import {
   indexLaneOn,
   openArtifactIndexSession,
+  openArtifactPageReaders,
   type ArtifactIndexLaneSource,
 } from "@/lib/registries/artifact-index-seam";
 import { createArtifactRecordPort } from "./artifact-record-port";
 import {
   decidedPresence,
-  lanePresence,
   pinnedPresence,
   projectedPresence,
   type ReturnArtifactPresence,
@@ -1045,7 +1048,8 @@ function createEpicSessionController(): EpicSessionController {
     let stood = false;
     const acquiring = (state: ArtifactIndexState): boolean =>
       serving &&
-      mode?.pair === "state2Index1" &&
+      mode?.pair !== "state1" &&
+      mode !== null &&
       !stood &&
       indexCanAnswerLanding(state) &&
       state.authorityEpoch === null;
@@ -1085,40 +1089,68 @@ function createEpicSessionController(): EpicSessionController {
       entry.tabSnapshots = new Map();
       emit();
     };
-    const attachLane = (): void => {
-      lane = openArtifactIndexSession(
-        entry.epicId,
-        source.streamClientFor(client),
-        handleArtifactIndexAccounts.get(held) ?? null,
-      );
+    const attachLane = (readPages: boolean): void => {
+      const account = handleArtifactIndexAccounts.get(held) ?? null;
+      const pages = held.artifactPages ?? null;
+      lane =
+        readPages && pages !== null
+          ? openArtifactPageReaders(entry.epicId, pages, account)
+          : openArtifactIndexSession(
+              entry.epicId,
+              source.streamClientFor(client),
+              account,
+              pages,
+            );
       stopStanding = lane.store.subscribe((state, previous) => {
         if (entry.artifactIndex !== next) return;
         const acquisitionChanged = acquiring(state) !== acquiring(previous);
         if (syncStanding() || acquisitionChanged) notify();
       });
     };
+    const selectsPages = (
+      current: OpenEpicState["artifactRecordMode"],
+    ): boolean => current?.pair === "state2Read1";
+
+    const preservesDisplay = (
+      current: OpenEpicState["artifactRecordMode"],
+      sameSelection: boolean,
+      revoked: boolean,
+      changeReader: boolean,
+    ): boolean =>
+      TASK_STATE_SELECTION_SUPPORTED &&
+      stood &&
+      !revoked &&
+      !changeReader &&
+      (current === null || sameSelection);
+
     const decide = (): boolean | null => {
       const state = held.store.getState();
-      const served = source.serves(client, state);
       const current = state.artifactRecordMode;
+      const sameSelection = sameArtifactIndexMode(current, mode);
+      const readPages = selectsPages(current);
+      const served = readPages ? true : source.serves(client, state);
       const revoked =
         TASK_STATE_SELECTION_SUPPORTED &&
         (state.accessLost || state.epicDeleted !== null);
-      const sameSelection = sameArtifactIndexMode(current, mode);
-      const keepDisplayedLane =
-        TASK_STATE_SELECTION_SUPPORTED &&
-        stood &&
-        !revoked &&
-        (current === null || sameSelection);
+      const changeReader =
+        current !== null &&
+        lane !== null &&
+        readPages !== (lane.pages !== undefined);
+      const keepDisplayedLane = preservesDisplay(
+        current,
+        sameSelection,
+        revoked,
+        changeReader,
+      );
       serving = served === true && !revoked;
       if (keepDisplayedLane) {
         mode = current ?? mode;
         lane?.setTaskSelectionHeld(!serving);
       } else {
-        if (!serving || !sameSelection) releaseLane();
+        if (!serving || !sameSelection || changeReader) releaseLane();
         mode = current;
       }
-      if (serving && lane === null) attachLane();
+      if (serving && lane === null) attachLane(readPages);
       return served;
     };
     const initial = decide();
@@ -1150,7 +1182,12 @@ function createEpicSessionController(): EpicSessionController {
               stopSupport?.();
           })
         : null;
+    const stopManifest =
+      held.artifactPages === undefined
+        ? null
+        : subscribeNegotiatedManifests(refresh);
     next.stopDeciding = () => {
+      stopManifest?.();
       stopMode?.();
       stopSupport?.();
       releaseLane();
@@ -1162,7 +1199,15 @@ function createEpicSessionController(): EpicSessionController {
    * the seam decides it: `null` while its transport cannot say. A handle with
    * no stream client of its own reads its projection.
    */
+  function canReadArtifactPages(handle: OpenEpicStoreHandle): boolean {
+    return (
+      handle.artifactPages !== undefined &&
+      handle.store.getState().artifactRecordMode?.pair === "state2Read1"
+    );
+  }
+
   function readsThroughLane(handle: OpenEpicStoreHandle): boolean | null {
+    if (canReadArtifactPages(handle)) return true;
     const client = handleStreamClients.get(handle);
     return client === undefined
       ? false
@@ -1202,6 +1247,23 @@ function createEpicSessionController(): EpicSessionController {
       if (source === null || !served) return projectedPresence(handle);
       const attached = entry.artifactIndex;
       if (attached?.handle !== handle) {
+        if (
+          handle.artifactPages !== undefined &&
+          canReadArtifactPages(handle)
+        ) {
+          const readers = createArtifactPageReaders(
+            entry.epicId,
+            handle.artifactPages,
+          );
+          const presence = pinnedPresence(readers, onChange);
+          return {
+            ...presence,
+            close() {
+              presence.close();
+              readers.dispose();
+            },
+          };
+        }
         return lanePresence(
           entry.epicId,
           indexLaneOn(source.streamClientFor(client)),
@@ -1226,6 +1288,10 @@ function createEpicSessionController(): EpicSessionController {
       (listener) => {
         const stop = client.subscribeMethodSupport(listener);
         if (!TASK_STATE_SELECTION_SUPPORTED) return stop;
+        const stopManifest =
+          handle.artifactPages === undefined
+            ? null
+            : subscribeNegotiatedManifests(listener);
         const stopMode = handle.store.subscribe((state, previous) => {
           if (
             state.artifactRecordMode !== previous.artifactRecordMode ||
@@ -1237,6 +1303,7 @@ function createEpicSessionController(): EpicSessionController {
         return () => {
           stop();
           stopMode();
+          stopManifest?.();
           listeners.delete(listener);
         };
       },
@@ -1246,6 +1313,7 @@ function createEpicSessionController(): EpicSessionController {
             const attached = entry.artifactIndex;
             if (attached?.handle === handle && attached.session !== null)
               return attached.session;
+            if (canReadArtifactPages(handle)) return handle.artifactPages;
             const state = handle.store.getState();
             return state.artifactRecordMode ?? state.installedArm;
           }
@@ -2995,7 +3063,15 @@ function createEpicSessionController(): EpicSessionController {
         artifactRecordsFor: (client) =>
           createArtifactRecordPort({
             readsThroughLane: () =>
-              clientReadsThroughLane(client, built?.store.getState() ?? null),
+              built !== null &&
+              (canReadArtifactPages(built) ||
+                (entry.artifactIndex?.handle === built &&
+                  entry.artifactIndex.session?.pages !== undefined))
+                ? true
+                : clientReadsThroughLane(
+                    client,
+                    built?.store.getState() ?? null,
+                  ),
             session: () =>
               built !== null && entry.artifactIndex?.handle === built
                 ? entry.artifactIndex.session

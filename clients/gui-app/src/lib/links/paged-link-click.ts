@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -56,7 +57,7 @@ export function linkTaskStarting(handle: OpenEpicStoreHandle): boolean {
 export function isPagedLinkTask(handle: OpenEpicStoreHandle): boolean {
   const state = handle.store.getState();
   const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
-  return mode?.pair === "state2Index1";
+  return taskArtifactModeUsesIndex(mode);
 }
 
 /**

@@ -844,7 +844,9 @@ function describeFatalCopy(
   { chatKind, hostLabel }: Pick<ChatPreContentInput, "chatKind" | "hostLabel">,
 ): ChatTileFatalCopy {
   // The reason's `CODE: ` prefix repeats the code the report carries.
-  const reason = details.reason.replace(/^[A-Z_]+:\s*/, "");
+  const reason = details.reason
+    .replace(/^[A-Z_]+:\s*/, "")
+    .replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
   if (offersHostUpdate) {
     return {
       paneTitle: HOST_UPDATE_SKEW_COPY.title,

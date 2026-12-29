@@ -1,3 +1,4 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -177,6 +178,7 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
 
 function useMoveToTarget(): ChatMove {
   return useChatMove({
+    sourceTileInstanceId: "moving-tile",
     epicId: "epic-1",
     chatId: "chat-1",
     sourceHostId: SOURCE_HOST_ID,
@@ -567,6 +569,7 @@ describe("the transcript a move carries", () => {
       snapshotLoaded: true,
       connectionStatus: "open",
       messages: [sessionMessage],
+      currentComposerSettings: PRESTART_SETTINGS,
       transcriptWindow: focusedWindow,
     });
     owned.views.open("detailed");
@@ -588,6 +591,7 @@ describe("the transcript a move carries", () => {
 
     const move = pressAndReadMove();
 
+    expect(move?.carriedSettings).toEqual(PRESTART_SETTINGS);
     expect(move?.carriedMessages).toEqual([detailedMessage]);
     expect(move?.carriedTranscriptWindow).toBe(detailedWindow);
     owned.dispose();
@@ -601,6 +605,24 @@ describe("the transcript a move carries", () => {
     expect(move?.carriedMessages).toEqual([sessionMessage]);
     expect(move?.carriedTranscriptWindow).toBe(focusedWindow);
     owned.dispose();
+  });
+
+  it("carries the starting tile's cloud copy when the source computer is offline", () => {
+    const session = createFixtureChatSession(source, []);
+    getChatSessionRegistry().acquire(
+      { ...source, tileInstanceId: "moving-tile", scopeKey: "owner-copy" },
+      () => session,
+    );
+    session.store.setState({
+      snapshotLoaded: true,
+      messages: [sessionMessage],
+      currentComposerSettings: PRESTART_SETTINGS,
+      transcriptWindow: sessionWindow,
+    });
+    const move = pressAndReadMove();
+    expect(move?.carriedMessages).toEqual([sessionMessage]);
+    expect(move?.carriedTranscriptWindow).toBe(sessionWindow);
+    expect(move?.carriedSettings).toEqual(PRESTART_SETTINGS);
   });
 
   it("is the session's when the session keeps no window per view", () => {

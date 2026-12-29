@@ -22,6 +22,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -32,6 +33,7 @@ import { Stethoscope } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import type { HostDoctorIssue } from "@traycer/protocol/host/maintenance/index";
+import { handleHostRestartFailure } from "@/stores/host/host-start-failure";
 import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
 import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
 import {
@@ -641,7 +643,14 @@ export function HostOverviewPanel(props: {
     onError: (error) => {
       setForceRestartOffer(null);
       closeRestartConfirm();
-      toastFromRunnerError(error, "Couldn't restart host");
+      return handleHostRestartFailure(
+        management,
+        {
+          hostId: forceRestartLocalHostId,
+          lastVersion: host?.version ?? null,
+        },
+        error,
+      );
     },
   });
   // CACHE-derived, not observer-derived, for the page-wide gate. The panel's
@@ -1446,10 +1455,15 @@ export function HostOverviewPanel(props: {
   // otherwise (the header item's pending state has no dialog to read).
   const restartDialogRoute =
     restartConfirm ?? (restartViaForceFallback ? "bridge" : "cooperative");
+  const startOwner = useId();
+  const startingHere =
+    useIsMutatingOf({ mutationKey: runnerMutationKeys.hostStart(startOwner) }) >
+    0;
   const restartDialogOwnDispatch =
-    restartDialogRoute === "bridge"
+    startingHere ||
+    (restartDialogRoute === "bridge"
       ? forceRestart.isPending
-      : restart.isPending;
+      : restart.isPending);
   // The restart confirmation has the same stale-open window the OS-service
   // confirms do (`host-overview-os-service-section.tsx`): opened while idle,
   // it stays answerable while an automatic install or another lifecycle write
@@ -2482,6 +2496,15 @@ export function HostOverviewPanel(props: {
           showing: each is armed by a control on one tab (or the header) and
           must outlive a switch to another. */}
       <RestartHostConfirmDialog
+        {...(forceRestartLocalHostId !== null
+          ? {
+              local: {
+                ownerId: startOwner,
+                lastVersion: view.hostVersion ?? host.version,
+                canStart: canEditNow,
+              },
+            }
+          : {})}
         hostId={
           restartConfirm === "bridge" ? forceRestartLocalHostId : scope.hostId
         }

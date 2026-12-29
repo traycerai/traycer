@@ -12045,6 +12045,24 @@ function firstRequiredGap(
 }
 
 /**
+ * The spans no budget may drop: those that reach the end of the transcript,
+ * and the one with the last row that takes a place. Rows that take none can
+ * follow that row, and the planner asks for it wherever the reader is
+ * ({@link tailReadRange}), so dropping it would fetch it again at once.
+ */
+function tailSpans(window: TranscriptWindow): (span: HydratedSpan) => boolean {
+  const { rowCount } = window;
+  const tailEnd = transcriptTailEnd(window);
+  return (span) => {
+    const end = spanEnd(span);
+    return (
+      (rowCount > 0 && end >= rowCount) ||
+      (span.fromOrdinal < tailEnd && end >= tailEnd)
+    );
+  };
+}
+
+/**
  * Evict the coldest spans until the window fits its byte budget.
  *
  * The tail is never evicted, however cold it looks. It is where a live turn
@@ -12137,11 +12155,12 @@ function evictTranscriptWindowWithRecordOverhead(
       : { ...window, evictionTerminal: "none" };
   }
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const isProtected = (span: HydratedSpan): boolean => {
     // A fresh answer can move a reply before the next viewport report.
     // Keep its charged span until the newly drawn screen takes over.
     if (screen && span.rowIds.some((id) => screen.has(id))) return true;
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return true;
+    if (holdsTail(span)) return true;
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,
@@ -12408,9 +12427,10 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
   recordOverheadBytes: number,
 ): readonly ProtectedBytes[] {
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const byKind = new Map<ProtectedRegionKind, HydratedSpan[]>();
   const classify = (span: HydratedSpan): ProtectedRegionKind | null => {
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return "tail";
+    if (holdsTail(span)) return "tail";
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,

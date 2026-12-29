@@ -84,6 +84,16 @@ const draft: PerWindowLandingDraft = {
   runSettingsKey: "original-key",
   mirrorHostId: "mirror-1",
 };
+const sentLanding = {
+  accountId: ACCOUNT,
+  hostId: "mirror-1",
+  landing: {
+    storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    expectedRevision: 7,
+    operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+    contentFingerprint: "submitted",
+  },
+};
 /** The unissued marked send its landing left unconfirmed, naming the staged source. */
 const unconfirmed = {
   ...pendingSend({
@@ -93,6 +103,7 @@ const unconfirmed = {
     dispatch: null,
     epicConfirmed: false,
     landingSource: {
+      sentLanding,
       draftId: draft.id,
       windowId: WRITER,
       ownershipEpoch: null,
@@ -171,6 +182,7 @@ type IpcHandler = (
 
 /** Real desktop stores and main behind the real IPC handlers, one set per test. */
 interface World {
+  readonly landingSends: LandingSendStore;
   readonly store: DesktopStateStore;
   put(key: string, value: string, expected: string | null): void;
   served(key: string): string | null;
@@ -408,7 +420,7 @@ async function loadWorld(
       expect(windows.get(OTHER).landingDrafts).toMatchObject([
         {
           closedOnThisDevice: true,
-          localContentEditId: "synced-edit",
+          localContentEdit: true,
           content: lagging.content,
         },
       ]);
@@ -419,7 +431,7 @@ async function loadWorld(
     put(pendingKey, unconfirmedRaw, null);
     put(stageKey, stageRaw, null);
     await store.flush();
-    if (sibling && sibling !== "late")
+    if (sibling && typeof sibling !== "string")
       expect(store.lookupPendingLandingReturn(ACCOUNT, draft.id)).toEqual({
         kind: "held",
       });
@@ -462,6 +474,7 @@ async function loadWorld(
     await preferences.flush();
   };
   return {
+    landingSends,
     writeThird,
     thirdDrafts: () => windows.get(THIRD).landingDrafts,
     async reload() {
@@ -628,6 +641,22 @@ describe("a new sandbox send in two windows", () => {
     },
   );
 
+  it("keeps the staged Send's exact delete operation after restart", async () => {
+    let world = await openWorld(null, draft);
+    try {
+      const token = await world.retire();
+      expect(world.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(world.served(pendingKey)).toBe(confirmedRaw);
+      world = await world.reload();
+      expect(
+        world.landingSends
+          .view()
+          ?.deliveries.find((item) => item.draftId === draft.id)?.deleteTarget,
+      ).toEqual(sentLanding);
+    } finally {
+      await world.close();
+    }
+  });
   it("sweeps a host copy arriving after source removal but before acceptance", async () => {
     const world = await openWorld("late", draft);
     try {
@@ -667,27 +696,35 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
-  it("leaves all three rows if a second sibling is open", async () => {
+  it("retires the open mirror along with passive siblings", async () => {
     const w = await openWorld(lagging, draft);
     try {
       await w.writeThird(draft);
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
-      expect(w.siblingDrafts()).toMatchObject([lagging]);
-      expect(w.thirdDrafts()).toMatchObject([draft]);
-      expect(w.drafts()).toMatchObject([draft]);
-      expect(w.removedFrom).toEqual([]);
+      await w.remove();
+      expect(w.siblingDrafts()).toEqual([]);
+      expect(w.thirdDrafts()).toEqual([]);
+      expect(w.drafts()).toEqual([]);
+      expect(w.removedFrom.sort()).toEqual([OTHER, THIRD]);
     } finally {
       await w.close();
     }
   });
-  it("preserves an acknowledged edit handed to the sibling by a closing window", async () => {
-    const w = await openWorld("handoff", draft);
+  it("keeps a closing acknowledged edit under its own ID through a sibling's confirmed send", async () => {
+    let w = await openWorld("handoff", draft);
     try {
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
-      expect(w.siblingDrafts()).toMatchObject([
-        { localContentEditId: "synced-edit", content: lagging.content },
+      const token = await w.remove();
+      const copies = w.siblingDrafts();
+      expect(copies).toMatchObject([
+        { content: lagging.content, closedOnThisDevice: true },
       ]);
-      expect(w.drafts()).toMatchObject([draft]);
+      expect(copies[0]?.id).not.toBe(draft.id);
+      expect(await w.retireSource(token)).toEqual({ kind: "source-retired" });
+      await w.store.flush();
+      expect(w.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(w.served(pendingKey)).toBe(confirmedRaw);
+      w = await w.reload();
+      expect(w.drafts()).toEqual([]);
+      expect(w.siblingDrafts()).toEqual(copies);
     } finally {
       await w.close();
     }
@@ -716,13 +753,38 @@ describe("a new sandbox send in two windows", () => {
 
   it.each([
     ["another open tab", draft, draft],
-    ["a moved row", { ...mirror, ownershipEpoch: "another" }, draft],
     [
       "a local edit",
       { ...lagging, localContentEdit: true, localContentEditId: "other-edit" },
       draft,
     ],
+    [
+      "a live acknowledged edit",
+      { ...lagging, localContentEditId: "synced-edit" },
+      draft,
+    ],
     ["a retained edit", { ...mirror, retainedEdit: true }, draft],
+  ] as const)(
+    "saves authored siblings and removes mirrors for %s",
+    async (_, copy, owner) => {
+      const world = await openWorld(copy, owner);
+      try {
+        await world.remove();
+        expect(world.drafts()).toEqual([]);
+        if (copy === draft) expect(world.siblingDrafts()).toEqual([]);
+        else {
+          expect(world.siblingDrafts()).toMatchObject([
+            { content: copy.content, closedOnThisDevice: true },
+          ]);
+          expect(world.siblingDrafts()[0]?.id).not.toBe(draft.id);
+        }
+      } finally {
+        await world.close();
+      }
+    },
+  );
+  it.each([
+    ["a moved row", { ...mirror, ownershipEpoch: "another" }, draft],
     ["another host", { ...mirror, mirrorHostId: "different" }, draft],
     ["changed owner text", mirror, { ...draft, content: lagging.content }],
   ] as const)(
