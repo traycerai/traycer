@@ -62,8 +62,8 @@ interface MobileTaskPanelDrawerProps {
   readonly tabId: string;
   /**
    * The tile this drawer belongs to. Where two show, each has its own: the
-   * second's opens only from that tile's header, and a pick in it lands there;
-   * the first's opens for everything else.
+   * second's opens from that tile's header and for the comments of its artifact,
+   * and a pick in it lands there; the first's opens for everything else.
    */
   readonly slot: MobileTileSlot;
   /**
@@ -142,11 +142,12 @@ function PresentedTaskPanelDrawer(
   );
   // Drawn only while its task is on screen, so leaving the task closes it
   // rather than leaving it to open over the next visit; so does its tile
-  // leaving the screen. Another drawer of the task can follow at once, as when a
-  // tile replaces an empty pane, and takes over one opened for its tile.
+  // leaving the screen. Another drawer of the first tile can follow at once, as
+  // when a tile replaces an empty pane, and takes over one opened for its tile.
   useEffect(
     () => () => {
       if (
+        slot === "secondary" ||
         !usesModalTaskPanel(tabId) ||
         !isTaskInFront(tabId) ||
         !isOpenedFor(artifactOnScreen(tabId, slot))

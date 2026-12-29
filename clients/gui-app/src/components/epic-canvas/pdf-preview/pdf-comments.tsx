@@ -219,11 +219,9 @@ export function PdfComments({
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
-  const activate = useActivateCommentThread({
-    ...scope,
-    tileInstanceId: tileId,
-  });
-  const openComments = useOpenArtifactComments(scope);
+  const place = { ...scope, tileInstanceId: tileId };
+  const activate = useActivateCommentThread(place);
+  const openComments = useOpenArtifactComments(place);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();

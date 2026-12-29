@@ -4,7 +4,10 @@ import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
+  type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
+import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import {
   ownsAnchoredDraft,
   type AnchoredCommentDraft,
@@ -16,7 +19,10 @@ import {
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
 interface RegisteredCommentEditor {
@@ -69,26 +75,51 @@ function surfacesChanged(): void {
 }
 
 /**
- * The tile that shows the artifact in that view: the one in front, or else the
- * second of a phone that shows two, which stays there when its artifact is
- * opened again. In a view with no active pane, the first pane's is in front.
+ * The tile in front in that view, and the second of a phone that shows two. The
+ * second counts also while the phone is turned and has no room for it. In a view
+ * with no active pane, the first pane's is in front.
  */
-export function tileShowing(
-  viewTabId: string,
-  artifactId: string,
-): string | null {
+function tilesOf(viewTabId: string): {
+  readonly front: MobileTileSelection | null;
+  readonly second: MobileTileSelection | null;
+} {
   const { canvasByTabId, mobileSecondaryTileByTabId } =
     useEpicCanvasStore.getState();
   const canvas = canvasByTabId[viewTabId];
-  if (canvas === undefined) return null;
+  if (canvas === undefined) return { front: null, second: null };
   const front = selectMobileTile(canvas);
   const second = selectMobileSecondaryTile(
     canvas,
     mobileSecondaryTileByTabId[viewTabId],
     front,
   );
+  return { front, second };
+}
+
+/**
+ * The tile that shows the artifact in that view: the one in front, or else the
+ * second of a phone, which stays there when its artifact is opened again.
+ */
+export function tileShowing(
+  viewTabId: string,
+  artifactId: string,
+): string | null {
+  const { front, second } = tilesOf(viewTabId);
   const shown = [front, second].find((tile) => tile?.ref.id === artifactId);
   return shown?.ref.instanceId ?? null;
+}
+
+/** Which of the phone's tiles on screen that one is, `null` for neither. */
+export function slotShowing(
+  viewTabId: string,
+  tileInstanceId: string | null,
+): MobileTileSlot | null {
+  if (tileInstanceId === null) return null;
+  const { front, second } = tilesOf(viewTabId);
+  if (front?.ref.instanceId === tileInstanceId) return "primary";
+  return second?.ref.instanceId === tileInstanceId && readMobileTwoTilesFit()
+    ? "secondary"
+    : null;
 }
 
 function isInView(viewTabId: string, tileInstanceId: string): boolean {
@@ -132,10 +163,31 @@ function retireOver(): void {
     if (isOver(pending)) retirePending(epicId);
 }
 
+/**
+ * Ends the wait of a phone's second tile once that side is closed or shows
+ * another tile, unless the tile is in front now.
+ */
+function retireLeftSecond(
+  _state: EpicCanvasStore,
+  previous: EpicCanvasStore,
+): void {
+  for (const [epicId, { viewTabId, tileInstanceId }] of pendingReveals) {
+    const held = previous.mobileSecondaryTileByTabId[viewTabId];
+    if (held?.instanceId !== tileInstanceId) continue;
+    const { front, second } = tilesOf(viewTabId);
+    if (
+      front?.ref.instanceId !== tileInstanceId &&
+      second?.ref.instanceId !== tileInstanceId
+    )
+      retirePending(epicId);
+  }
+}
+
 function watchPending(): () => void {
   const unsubscribes = [
     useCommentThreadsStore.subscribe(retireOver),
     useEpicCanvasStore.subscribe(retireOver),
+    useEpicCanvasStore.subscribe(retireLeftSecond),
     subscribeExplicitNestedFocusIntents(retireOver),
   ];
   return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
