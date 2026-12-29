@@ -2006,48 +2006,74 @@ async function openAllOnPhone(
 test.describe("phone tabs", () => {
   test.use({ hasTouch: true });
 
-  test("both tabs keep their scroll place with long lists", async ({
-    page,
-  }) => {
-    const dialog = await openLesson(page, undefined);
-    await openAllLargeWorkers(dialog);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await nextFrames(page, 2);
-    const before = dialog.getByRole("tab", { name: /^Before/ });
-    const now = dialog.getByRole("tab", { name: /^Now/ });
-    const tap = async (tab: Locator): Promise<void> => {
-      const box = await boxOf(tab);
-      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    };
+  for (const scenario of [
+    {
+      title: "Before keeps its scroll place while Now is open, with long lists",
+      firstTab: "Before",
+      firstFraction: 0.8,
+      otherTab: "Now",
+      otherFraction: 0.65,
+    },
+    {
+      title: "Now keeps its scroll place while Before is open, with long lists",
+      firstTab: "Now",
+      firstFraction: 0.65,
+      otherTab: "Before",
+      otherFraction: 0.8,
+    },
+  ] as const) {
+    test(scenario.title, async ({ page }) => {
+      const dialog = await openLesson(page, undefined);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await nextFrames(page, 2);
+      const before = dialog.getByRole("tab", { name: /^Before/ });
+      const now = dialog.getByRole("tab", { name: /^Now/ });
+      const tab = (name: "Before" | "Now") =>
+        name === "Before" ? before : now;
+      const tap = async (target: Locator): Promise<void> => {
+        const box = await boxOf(target);
+        await page.touchscreen.tap(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        );
+      };
 
-    await tap(before);
-    await scrollTo(dialog, 0.8);
-    await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(340);
-    const beforePlace = await (
-      await listOf(dialog)
-    ).evaluate((element) => element.scrollTop);
-    await tap(now);
-    await scrollTo(dialog, 0.65);
-    await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(340);
-    const nowPlace = await (
-      await listOf(dialog)
-    ).evaluate((element) => element.scrollTop);
-    expect(beforePlace).toBeGreaterThan(0);
-    expect(nowPlace).toBeGreaterThan(0);
-    expect(nowPlace).not.toBe(beforePlace);
-    await tap(before);
-    await expect
-      .poll(async () =>
-        (await listOf(dialog)).evaluate((element) => element.scrollTop),
-      )
-      .toBe(beforePlace);
-    await tap(now);
-    await expect
-      .poll(async () =>
-        (await listOf(dialog)).evaluate((element) => element.scrollTop),
-      )
-      .toBe(nowPlace);
-  });
+      await tap(now);
+      await dialog.getByRole("button", { name: "340 workers" }).click();
+      for (;;) {
+        const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
+        if ((await more.count()) === 0) break;
+        await more.first().click();
+      }
+      await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(
+        340,
+      );
+      await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(
+        340,
+      );
+
+      await tap(tab(scenario.firstTab));
+      await scrollTo(dialog, scenario.firstFraction);
+      const firstPlace = await (
+        await listOf(dialog)
+      ).evaluate((element) => element.scrollTop);
+      await tap(tab(scenario.otherTab));
+      await scrollTo(dialog, scenario.otherFraction);
+      const otherPlace = await (
+        await listOf(dialog)
+      ).evaluate((element) => element.scrollTop);
+      expect(firstPlace).toBeGreaterThan(0);
+      expect(otherPlace).toBeGreaterThan(0);
+      expect(firstPlace).not.toBe(otherPlace);
+
+      await tap(tab(scenario.firstTab));
+      await expect
+        .poll(async () =>
+          (await listOf(dialog)).evaluate((element) => element.scrollTop),
+        )
+        .toBe(firstPlace);
+    });
+  }
 
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({
     page,
