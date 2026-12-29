@@ -216,6 +216,7 @@ interface WindowPublication extends TurnPublication {
 }
 
 interface PublishedRow {
+  readonly anchor: string | null;
   readonly turnId: string;
   readonly rowId: string;
   readonly ordinal: number | null;
@@ -249,85 +250,136 @@ function placedOrdinal(
 }
 
 /**
- * Placement is independent of body currency. Follow an indexed anchor by
- * name, including chains of as-yet unindexed rows. A reader awaiting a new
- * proof keeps the old seats even if a new index has finished streaming.
+ * Start with the seats that survived. Rechecking a manifest is not an
+ * insertion, even if its anchor disappeared or has yet to be rechecked.
+ * Only explicit placement changes and new rows need an insertion point.
  */
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
-  const indexed = skeletonOrdinalByRowId(window.skeleton);
-  const previous = new Map(
-    window.turnLayout?.rows.map((row, index) => [row.rowId, { row, index }]),
-  );
-  const byId = new Map<string, PublishedRow>();
-  const after = new Map<string, PublishedRow[]>();
-  const roots: PublishedRow[] = [];
+  const previous = window.turnLayout?.rows ?? [];
+  const old = new Map(previous.map((row) => [row.rowId, row]));
+  const retained = new Map<string, PublishedRow>();
+  const insert = new Map<string, PublishedRow>();
   for (const [turnId, { manifest }] of publication.published) {
     const { placement } = manifest;
     let anchor = placement.afterRowId;
     for (const row of placement.rows) {
       const { rowId, hidden } = row;
-      const old = publication.frozen.has(turnId) && previous.get(rowId)?.row;
-      const ordinal = old
-        ? old.ordinal
-        : placedOrdinal(window, placement.epoch, row);
-      const at = old
-        ? old.at
-        : (ordinal ??
-          (anchor === null
-            ? 0
-            : (indexed.get(anchor) ?? window.rowCount - 1) + 1));
-      const placed = { turnId, rowId, ordinal, at, hidden };
-      byId.set(rowId, placed);
-      if (!old && ordinal === null && anchor !== null) {
-        const children = after.get(anchor) ?? [];
-        children.push(placed);
-        after.set(anchor, children);
-      } else roots.push(placed);
+      const prior = old.get(rowId);
+      const ordinal = placedOrdinal(window, placement.epoch, row);
+      if (prior && publication.frozen.has(turnId)) {
+        retained.set(rowId, prior);
+      } else if (
+        prior &&
+        prior.ordinal === ordinal &&
+        (ordinal !== null || prior.anchor === anchor)
+      ) {
+        retained.set(rowId, { ...prior, anchor, turnId, hidden });
+      } else {
+        insert.set(rowId, {
+          turnId,
+          rowId,
+          hidden,
+          ordinal,
+          anchor,
+          at: ordinal ?? 0,
+        });
+      }
       anchor = rowId;
     }
   }
-  return orderPublishedRows(roots, byId, after, previous);
+  return placeChanges(window, previous, retained, insert);
 }
 
-function orderPublishedRows(
-  roots: PublishedRow[],
-  byId: ReadonlyMap<string, PublishedRow>,
-  after: Map<string, PublishedRow[]>,
-  previous: ReadonlyMap<string, { index: number }>,
+function placeChanges(
+  window: TranscriptWindow,
+  previous: readonly PublishedRow[],
+  retained: ReadonlyMap<string, PublishedRow>,
+  insert: ReadonlyMap<string, PublishedRow>,
 ) {
-  // Rechecking one owner can move it to the end of the reducer map.
-  // In a tie preserve the actual screen order, including when a chain
-  // freezes and each child becomes a root at the same insertion slot.
-  const rank = (row: PublishedRow) =>
-    previous.get(row.rowId)?.index ?? previous.size;
-  for (const [id, children] of after) {
-    const parent = byId.get(id);
-    if (!parent) roots.push(...children);
-    else if (parent.ordinal !== null) {
-      // A frozen sibling already sits at this slot. Resolve children of
-      // indexed parents before sorting so a partial check keeps that tie.
-      for (const child of children)
-        roots.push({ ...child, at: parent.ordinal + 1 });
-      after.delete(id);
-    } else if (children.length > 1) children.sort((a, b) => rank(a) - rank(b));
+  const seated: PublishedRow[] = [];
+  // When an anchor itself acquires a new slot, carry the unindexed run
+  // behind it in the order already shown, ahead of any newcomers.
+  const following = new Map<string, PublishedRow>();
+  for (const { rowId } of previous) {
+    const row = retained.get(rowId);
+    if (!row) continue;
+    const anchor = row.anchor;
+    if (
+      row.ordinal === null &&
+      anchor !== null &&
+      (insert.has(anchor) || following.has(anchor))
+    )
+      following.set(rowId, row);
+    else seated.push(row);
   }
-  roots.sort(
+  if (!insert.size) return seated;
+  return insertPublishedRows(
+    window,
+    seated,
+    following.size ? new Map([...following, ...insert]) : insert,
+  );
+}
+
+function endOfRun(
+  lastChild: ReadonlyMap<string, string>,
+  anchor: string,
+): string {
+  let end = anchor;
+  let child = lastChild.get(end);
+  while (child !== undefined) {
+    end = child;
+    child = lastChild.get(end);
+  }
+  return end;
+}
+
+function insertPublishedRows(
+  window: TranscriptWindow,
+  seated: PublishedRow[],
+  insert: ReadonlyMap<string, PublishedRow>,
+) {
+  // Append a newcomer after its last seated sibling and that sibling's
+  // children. The previous run stays in place, including orphaned rows.
+  const lastChild = new Map<string, string>();
+  const present = new Set(insert.keys());
+  for (const row of seated) {
+    present.add(row.rowId);
+    if (row.ordinal === null && row.anchor !== null)
+      lastChild.set(row.anchor, row.rowId);
+  }
+  const after = new Map<string, PublishedRow[]>();
+  const indexed = skeletonOrdinalByRowId(window.skeleton);
+  for (const row of insert.values()) {
+    const { anchor } = row;
+    if (row.ordinal !== null || anchor === null) seated.push(row);
+    else if (!present.has(anchor)) {
+      seated.push({
+        ...row,
+        at: (indexed.get(anchor) ?? window.rowCount - 1) + 1,
+      });
+    } else {
+      const end = endOfRun(lastChild, anchor);
+      const children = after.get(end) ?? [];
+      children.push(row);
+      after.set(end, children);
+    }
+  }
+  // Stable sort merges new ordinal slots with the previous order.
+  seated.sort(
     (a, b) =>
-      a.at - b.at ||
-      Number(a.ordinal !== null) - Number(b.ordinal !== null) ||
-      rank(a) - rank(b),
+      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
   );
   const rows: PublishedRow[] = [];
-  const stack = roots.reverse();
+  const stack = seated.reverse();
   while (stack.length) {
     const row = stack.pop();
     if (!row) break;
     rows.push(row);
     const children = after.get(row.rowId);
-    if (children) {
-      for (let i = children.length - 1; i >= 0; i--)
-        stack.push({ ...children[i], at: row.at });
-    }
+    if (!children) continue;
+    const at = row.ordinal === null ? row.at : row.ordinal + 1;
+    for (let i = children.length - 1; i >= 0; i--)
+      stack.push({ ...children[i], at });
   }
   return rows;
 }
@@ -667,8 +719,21 @@ function protectedTurns(
   return held;
 }
 
-// Rebuild the pins without retaining the old staging iterator. The session
-// forwards dropped published and frozen ids to the reducer and releases reads.
+// A producer may supply an iterator. Account for each offer and pin it
+// in the replacement during the same traversal.
+function evictionPins(turns: WindowPublication, candidates: readonly string[]) {
+  const accounted = new Set<object>();
+  if (!turns.offers || !candidates.length) return { pins: turns, accounted };
+  const offers: TaggedLedgerEntry[] = [];
+  for (const entry of turns.offers) {
+    accounted.add(entry.record);
+    offers.push(entry);
+  }
+  return { pins: { ...turns, offers }, accounted };
+}
+
+// Detach the old staging iterator. The session forwards removed ids to
+// the reducer and releases their reads.
 function withoutTurns(
   turns: WindowPublication,
   dropped: ReadonlySet<string>,
@@ -732,9 +797,7 @@ function evictTurns(
   let bytes = size(window);
   // A retag, or a move between linked owners, can share the old body.
   // Only the final release of a body can count towards the budget.
-  const accounted = new Set(
-    Array.from(turns.offers ?? [], (entry) => entry.record),
-  );
+  const { pins, accounted } = evictionPins(turns, candidates);
   const release = (entry: TaggedLedgerEntry) => {
     if (accounted.has(entry.record)) return;
     bytes -= entry.bytes;
@@ -757,7 +820,7 @@ function evictTurns(
     for (const member of turns.linked.get(id) ?? []) drop(member);
   }
   const next = dropped.size
-    ? seatTurnPublication(window, withoutTurns(turns, dropped))
+    ? seatTurnPublication(window, withoutTurns(pins, dropped))
     : window;
   const evictionTerminal =
     size(next) > maxBytes ? "over-budget-accepted" : "none";
