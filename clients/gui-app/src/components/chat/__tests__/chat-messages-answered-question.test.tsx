@@ -72,9 +72,43 @@ function chart(hash: string): ImageResolutionEntry {
   };
 }
 
-it.each(["Focused", "Detailed", "worker"])(
-  "keeps each image with its text and shows the answer once during repair in %s",
-  async (viewKind) => {
+const missingChart: ImageResolutionEntry = {
+  ...chartSource,
+  state: "not-found",
+  attachmentHash: null,
+  mediaType: null,
+};
+
+const imageCases = [
+  ...["Focused", "Detailed", "worker"].map((viewKind) => ({
+    name: "keeps image owners and one answer during repair",
+    viewKind,
+    watch: false,
+    initial: chart("b"),
+  })),
+  {
+    name: "refreshes a buffered image after a file change",
+    viewKind: "Detailed",
+    watch: true,
+    initial: chart("f"),
+  },
+  {
+    name: "shows a previously missing buffered image",
+    viewKind: "Detailed",
+    watch: true,
+    initial: missingChart,
+  },
+  {
+    name: "leaves unbuffered images out of the live copy",
+    viewKind: "Detailed",
+    watch: true,
+    initial: null,
+  },
+];
+
+it.each(imageCases)(
+  "$name in $viewKind",
+  async ({ viewKind, watch, initial }) => {
     const focused = viewKind === "Focused";
     const h = createWindowedHarness();
     onTestFinished(() => h.handle.dispose());
@@ -125,8 +159,25 @@ it.each(["Focused", "Detailed", "worker"])(
       },
     });
     raiseActiveTurn(c, "t");
-    // Three records mention the same path. The first has no resolution.
-    // Both other owners receive updates before the range names the records.
+    function updateImage(
+      id: string,
+      entry: ImageResolutionEntry,
+      timestamp: number,
+    ) {
+      c.onBlockDelta({
+        ...address,
+        kind: "blockDelta",
+        event: {
+          type: "image_resolution.updated",
+          turnId: "t",
+          blockId: id,
+          messageId: id,
+          timestamp,
+          entry,
+        },
+      });
+    }
+    // Three records mention the same path. C is always the last buffered owner.
     for (const id of ["a", "b", "c"]) {
       c.onBlockDelta({
         ...address,
@@ -135,22 +186,13 @@ it.each(["Focused", "Detailed", "worker"])(
           type: "text.delta",
           blockId: "chart-" + id,
           timestamp: 4,
-          delta: `![${id}](/chart.png)`,
+          delta:
+            `![${id}](/chart.png)` +
+            (id === "c" && !initial ? " ![other](/other.png)" : ""),
         },
       });
-      if (id !== "a")
-        c.onBlockDelta({
-          ...address,
-          kind: "blockDelta",
-          event: {
-            type: "image_resolution.updated",
-            turnId: "t",
-            blockId: id,
-            messageId: id,
-            timestamp: 4,
-            entry: chart(id),
-          },
-        });
+      if (id === "b" && initial) updateImage(id, initial, 4);
+      if (id === "c") updateImage(id, chart("c"), 4);
     }
     c.onBlockDelta({
       ...address,
@@ -182,7 +224,8 @@ it.each(["Focused", "Detailed", "worker"])(
     const live = get().liveAssistantMessage;
     if (!live) throw new Error("Expected a live question");
     // The host can omit a large running record. Keep the text short in the fixture.
-    publish(2, 0);
+    // With just the index append, watcher deltas apply immediately.
+    if (!watch) publish(2, 0);
     const entry = {
       rowId: "assistant:t",
       role: "assistant" as const,
@@ -236,6 +279,7 @@ it.each(["Focused", "Detailed", "worker"])(
         expect.soft(screen.queryAllByText("Thinking."), step).toHaveLength(1);
       const segments = messages.flatMap((m) => m.segments);
       if (step !== "live") {
+        const expected = step === "range" ? initial : chart("b");
         const charts = segments
           .filter((s) => s.kind === "text")
           .filter((s) => s.id.startsWith("chart-"));
@@ -246,7 +290,7 @@ it.each(["Focused", "Detailed", "worker"])(
           )
           .toEqual([
             ["chart-a", []],
-            ["chart-b", [{ messageId: "b", entry: chart("b") }]],
+            ["chart-b", expected ? [{ messageId: "b", entry: expected }] : []],
             ["chart-c", [{ messageId: "c", entry: chart("c") }]],
           ]);
       }
@@ -297,7 +341,7 @@ it.each(["Focused", "Detailed", "worker"])(
 
     function respond(
       copy: NonNullable<typeof live>,
-      middle: ImageResolutionEntry,
+      middle: ImageResolutionEntry | null,
     ) {
       const request = h.rangeRequests.at(-1);
       if (!request) throw new Error("Expected a range request");
@@ -326,7 +370,7 @@ it.each(["Focused", "Detailed", "worker"])(
               messageId: "b",
               blocks: record.blocks.slice(1, 2),
               blocksVersion: 1,
-              imageResolutions: [middle],
+              imageResolutions: middle ? [middle] : [],
             },
             {
               ...record,
@@ -344,6 +388,42 @@ it.each(["Focused", "Detailed", "worker"])(
       });
     }
 
+    if (watch) {
+      respond(live, initial);
+      await check("range");
+      const before = get().liveAssistantMessage;
+      if (!before) throw new Error("Expected overlapping live text");
+      updateImage("b", chart("b"), 8);
+      expect(get().messages.find((m) => m.messageId === "b")).toMatchObject({
+        imageResolutions: [chart("b")],
+      });
+      await check("watcher");
+      const after = get().liveAssistantMessage;
+      if (initial) {
+        expect(after).toMatchObject({
+          imageResolutionOwnerMessageId: "c",
+          imageResolutionsVersion: before.imageResolutionsVersion + 1,
+          imageResolutions: [
+            { messageId: "b", entry: chart("b") },
+            { messageId: "c", entry: chart("c") },
+          ],
+        });
+      } else {
+        expect(after).toBe(before);
+        // Same owner as a buffered image, but a different source.
+        const other = {
+          ...chart("d"),
+          source: "/other.png",
+          canonicalSource: "/other.png",
+        };
+        updateImage("c", other, 9);
+        expect(get().messages.find((m) => m.messageId === "c")).toMatchObject({
+          imageResolutions: [chart("c"), other],
+        });
+        expect(get().liveAssistantMessage).toBe(before);
+      }
+      return;
+    }
     // The first read predates the answer. Its repair covers the later text too.
     respond(live, {
       ...chartSource,

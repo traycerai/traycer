@@ -25638,6 +25638,38 @@ function applyBlockDelta(
     : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
+function liveImageResolutionPatch(
+  live: LiveAssistantMessage,
+  event: Extract<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
+  mode: "buffer" | "refresh",
+): Partial<ChatSessionState> {
+  const index = live.imageResolutions.findIndex(
+    (resolution) =>
+      resolution.messageId === event.messageId &&
+      resolution.entry.canonicalSource === event.entry.canonicalSource,
+  );
+  // A stored write can supersede a buffered image during range repair.
+  // It cannot claim ownership of the live-only text.
+  if (index < 0 && mode === "refresh") return {};
+  const resolution = { messageId: event.messageId, entry: event.entry };
+  return {
+    liveAssistantMessage: {
+      ...live,
+      ...(mode === "buffer"
+        ? {
+            imageResolutionOwnerMessageId: event.messageId,
+            timestamp: event.timestamp,
+          }
+        : {}),
+      imageResolutions:
+        index < 0
+          ? [...live.imageResolutions, resolution]
+          : live.imageResolutions.with(index, resolution),
+      imageResolutionsVersion: live.imageResolutionsVersion + 1,
+    },
+  };
+}
+
 function applyImageResolutionDelta(
   state: ChatSessionState,
   event: Extract<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25665,34 +25697,7 @@ function applyImageResolutionDelta(
       state.liveAssistantMessage,
       activeTurn,
     );
-    const resolutionIndex = liveAssistant.imageResolutions.findIndex(
-      (resolution) =>
-        resolution.messageId === event.messageId &&
-        resolution.entry.canonicalSource === event.entry.canonicalSource,
-    );
-    const imageResolutions =
-      resolutionIndex < 0
-        ? [
-            ...liveAssistant.imageResolutions,
-            {
-              messageId: event.messageId,
-              entry: event.entry,
-            },
-          ]
-        : liveAssistant.imageResolutions.map((resolution, index) =>
-            index === resolutionIndex
-              ? { ...resolution, entry: event.entry }
-              : resolution,
-          );
-    return {
-      liveAssistantMessage: {
-        ...liveAssistant,
-        imageResolutionOwnerMessageId: event.messageId,
-        imageResolutions,
-        imageResolutionsVersion: liveAssistant.imageResolutionsVersion + 1,
-        timestamp: event.timestamp,
-      },
-    };
+    return liveImageResolutionPatch(liveAssistant, event, "buffer");
   }
   const message = state.messages[messageIndex];
   if (message.role !== "assistant") return {};
@@ -25732,7 +25737,10 @@ function applyImageResolutionDelta(
       witnessSeq,
     );
   }
-  return patch;
+  const live = state.liveAssistantMessage;
+  return live !== null && patch.messages !== undefined
+    ? { ...patch, ...liveImageResolutionPatch(live, event, "refresh") }
+    : patch;
 }
 
 function usageUpdateMatchesTurn(
