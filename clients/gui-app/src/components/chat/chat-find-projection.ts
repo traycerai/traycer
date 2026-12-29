@@ -82,6 +82,7 @@ import {
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -1468,7 +1469,9 @@ function segmentSearchUnits(
 
   return compactUnits([
     chatFindUnit({
-      unitId: chatFindSegmentUnitId(segment.id),
+      unitId: chatFindSegmentUnitId(
+        segment.kind === "text" ? segmentKey(segment) : segment.id,
+      ),
       text: segmentSearchText(segment, reading).join("\n"),
       owningChain: parentChain,
     }),

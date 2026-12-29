@@ -1,4 +1,37 @@
+import type { TranscriptWindow } from "./transcript-window";
 import type { MessageSegment } from "@/stores/composer/chat-store";
+
+/** A list item belongs to a record. Its bare id is still the protocol address. */
+export function segmentKey(segment: MessageSegment): string {
+  return segment.sourceMessageId === undefined
+    ? segment.id
+    : `part:${JSON.stringify([segment.sourceMessageId, segment.kind, segment.id])}`;
+}
+
+/** For in-app navigation. A card can also be the target of a markdown echo. */
+export function localBlockTarget(segment: MessageSegment): string {
+  if (segment.kind === "text") return segmentKey(segment);
+  if (segment.kind === "tool" && segment.imageCardId)
+    return segment.imageCardId;
+  return segment.id;
+}
+
+/** Local address for one generated card. Protocol and saved ids stay bare. */
+export function imageCardId(messageId: string, blockId: string): string {
+  return `image:${JSON.stringify([messageId, blockId])}`;
+}
+
+/** A local card has no collapsible state or host locator. Keep it out of
+ * both even if its row was evicted between the click and the scroll. */
+export function isLocalBlockTarget(
+  window: (TranscriptWindow & { readonly turns?: unknown }) | null,
+  blockId: string,
+): boolean {
+  return (
+    window?.turns !== undefined &&
+    (blockId.startsWith('image:["') || blockId.startsWith('part:["'))
+  );
+}
 
 /**
  * Whether a rendered segment holds a given protocol block id, at any depth.
@@ -53,6 +86,9 @@ export function segmentContainsBlockId(
   blockId: string,
 ): boolean {
   if (segment.id === blockId) return true;
+  if ("sourceMessageId" in segment && segmentKey(segment) === blockId)
+    return true;
+  if ("imageCardId" in segment && segment.imageCardId === blockId) return true;
   return segmentBlockChildren(segment).some((child) =>
     segmentContainsBlockId(child, blockId),
   );

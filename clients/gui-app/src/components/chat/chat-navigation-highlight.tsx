@@ -1,4 +1,6 @@
 /* oxlint-disable react/only-export-components -- store, hooks, and the anchor share one module */
+import { localBlockTarget } from "@/stores/chats/segment-block-ids";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   createContext,
@@ -150,11 +152,18 @@ export function useRowNavigationHighlightGeneration(
   });
 }
 
-function useNavigationHighlightedBlockGeneration(blockId: string): number {
+function useNavigationHighlightedBlockGeneration(
+  blockId: string,
+  localId: string | undefined,
+): number {
   const store = use(NavigationHighlightStoreContext);
   return useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
-    if (snapshot === null || snapshot.blockId !== blockId) return 0;
+    if (
+      snapshot === null ||
+      (snapshot.blockId !== blockId && snapshot.blockId !== localId)
+    )
+      return 0;
     return Math.max(1, snapshot.generation ?? 1);
   });
 }
@@ -410,13 +419,19 @@ export function useChatNavigationBlockReveal(args: {
  * renders (no provider) never flash.
  */
 export function ChatBlockNavigationAnchor(props: {
+  readonly segment?: MessageSegment;
   readonly blockId: string;
   readonly className?: string;
   readonly children: ReactNode;
 }): ReactElement {
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const localId =
+    props.segment?.sourceMessageId === undefined
+      ? undefined
+      : localBlockTarget(props.segment);
   const highlightGeneration = useNavigationHighlightedBlockGeneration(
     props.blockId,
+    localId,
   );
   const highlighted = highlightGeneration > 0;
   useReplayNavigationHighlight(highlightGeneration, anchorRef);
@@ -428,6 +443,7 @@ export function ChatBlockNavigationAnchor(props: {
     <div
       ref={anchorRef}
       data-block-id={props.blockId}
+      data-local-block-id={localId === props.blockId ? undefined : localId}
       data-current-request={currentRequest ? "" : undefined}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(

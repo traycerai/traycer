@@ -507,11 +507,13 @@ import {
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
+import { isLocalBlockTarget } from "@/stores/chats/segment-block-ids";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
+  recordProjection,
   useRenderedMessages,
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
@@ -4539,12 +4541,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       clearComposerHighlight();
       const messageId =
         heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
+      const localCard = isLocalBlockTarget(transcriptWindow, blockId);
       if (messageId === null) {
         // On a window of the chat, a block the held rows cannot place may sit
         // in an unloaded row, or in one Focused left out: park the press so
         // the host locates its first row, loads it when the view shows it, and
         // goes with the person to the other view.
-        if (transcriptWindow !== null) {
+        if (transcriptWindow !== null && !localCard) {
           useChatTranscriptJumpStore.getState().requestJump({
             tileInstanceId: jumpInstanceId,
             chatId,
@@ -4555,7 +4558,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         }
         return;
       }
-      openBlockCard(props.node.instanceId, blockId, card);
+      if (!localCard) openBlockCard(props.node.instanceId, blockId, card);
       issueScrollRequest({
         kind: "message",
         messageId,
@@ -7129,6 +7132,7 @@ function useChatTileSessionViewModel(
   );
   const renderedMessages = useRenderedMessages(
     {
+      ...recordProjection(transcript.transcriptWindow, props.courierSkin),
       messages: transcript.messages,
       events: transcript.events,
       // Published in the same `set` as `messages`, so the rows and what they

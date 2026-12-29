@@ -38,6 +38,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  isLocalBlockTarget,
+  localBlockTarget,
   segmentBlockChildren,
   segmentContainsBlockId,
   type SegmentBlockNode,
@@ -390,10 +392,68 @@ export function landingOfJumpTarget(input: {
 }): LocatedRow | null {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
+  if (target.kind === "block" && target.messageId !== undefined) {
+    return namedBlockLanding(messages, target.messageId, target.blockId);
+  }
+  if (target.kind === "block" && located.status === "found") {
+    const rowId =
+      landed?.rowId ??
+      input.transcriptWindow?.skeleton.at(located.ordinal)?.rowId;
+    const card = locatedBlock(messages, rowId, target.blockId);
+    if (card) return card;
+  }
   const blockId =
     landingBlockIdForJumpTarget(messages, target) ?? landed?.blockId ?? null;
   const rowId = landingRowIdForJumpTarget({ ...input, landed, blockId });
   return rowId === null ? null : { rowId, blockId };
+}
+
+// The record named by the link is preferred, but a later steer can
+// move the card to a sibling. Only then use the first match elsewhere.
+function namedBlockLanding(
+  messages: readonly ChatMessageModel[],
+  messageId: string,
+  blockId: string,
+): LocatedRow | null {
+  const named = messageIdForTranscriptTarget(messages, messageId);
+  const turnId = messages.find((row) => row.id === named)?.turnId;
+  let sibling: LocatedRow | null = null;
+  let first: LocatedRow | null = null;
+  for (const row of messages) {
+    for (const segment of blocksIn(row.segments)) {
+      if (segment.id !== blockId || !("sourceMessageId" in segment)) continue;
+      const landing = { rowId: row.id, blockId: localBlockTarget(segment) };
+      if (segment.sourceMessageId === messageId) return landing;
+      if (turnId !== undefined && row.turnId === turnId) sibling ??= landing;
+      first ??= landing;
+    }
+  }
+  return sibling ?? first;
+}
+
+function* blocksIn(
+  segments: readonly SegmentBlockNode[],
+): Generator<SegmentBlockNode> {
+  for (const segment of segments) {
+    yield segment;
+    yield* blocksIn(segmentBlockChildren(segment));
+  }
+}
+
+// A host answer can disambiguate the same block id in two rows. An
+// unqualified link still uses the first occurrence, as on legacy windows.
+function locatedBlock(
+  messages: readonly ChatMessageModel[],
+  rowId: string | undefined,
+  blockId: string,
+): LocatedRow | null {
+  if (!rowId || messageIdForBlock(messages, blockId) === rowId) return null;
+  const row = messages.find((message) => message.id === rowId);
+  for (const segment of blocksIn(row?.segments ?? [])) {
+    if (segment.id === blockId && "sourceMessageId" in segment)
+      return { rowId, blockId: localBlockTarget(segment) };
+  }
+  return null;
 }
 
 function landingRowIdForJumpTarget(input: {
@@ -903,7 +963,7 @@ export function hostLocatorForJumpTarget(input: {
     return hostLocatorForBlockTarget({
       messages,
       pendingInterviewBlockId,
-      blockId: target.blockId,
+      target,
       transcriptWindow,
     });
   }
@@ -950,11 +1010,20 @@ export function hostLocatorForJumpTarget(input: {
 function hostLocatorForBlockTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly pendingInterviewBlockId: string | null;
-  readonly blockId: string;
+  readonly target: Extract<ChatTranscriptJumpTarget, { kind: "block" }>;
   readonly transcriptWindow: TranscriptWindow;
 }): TranscriptRowLocator | null {
-  const { blockId, messages, pendingInterviewBlockId, transcriptWindow } =
-    input;
+  const { target, messages, pendingInterviewBlockId, transcriptWindow } = input;
+  const { blockId, messageId } = target;
+  if (isLocalBlockTarget(transcriptWindow, blockId)) return null;
+  if (messageId !== undefined) {
+    if (namedBlockLanding(messages, messageId, blockId)) return null;
+    if (
+      !("turns" in transcriptWindow) ||
+      messageIdForTranscriptTarget(messages, messageId) === null
+    )
+      return { kind: "message", messageId };
+  }
   if (
     pendingInterviewBlockId === blockId ||
     isStreamingInterviewBlock(messages, blockId)

@@ -183,8 +183,15 @@ export interface SkillChangeWorker {
   readonly deleted: boolean;
 }
 
-export interface ToolSegment {
+/** The record supplying this block, absent for legacy and synthetic content. */
+interface SegmentSource {
+  sourceMessageId?: string;
+}
+
+export interface ToolSegment extends SegmentSource {
   id: string;
+  /** Only for locally addressing the card when two records reuse a tool id. */
+  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the
@@ -420,7 +427,7 @@ export interface CommandSegment {
   parentId: string | null;
 }
 
-export interface SubagentSegment {
+export interface SubagentSegment extends SegmentSource {
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own
@@ -554,7 +561,9 @@ export interface ArtifactChangeRow {
  */
 export type ArtifactChangeEntry = ArtifactFolderGrouping<ArtifactChangeRow>;
 
-export type MessageSegment =
+export type MessageSegment = SegmentContent & SegmentSource;
+
+type SegmentContent =
   | {
       id: string;
       kind: "text";
