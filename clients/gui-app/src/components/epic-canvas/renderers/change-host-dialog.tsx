@@ -74,7 +74,11 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const target =
     destinations.hosts.find((host) => host.hostId === pickedHostId) ?? null;
   const beingWoken = useHostBeingWoken(pickedHostId ?? "");
-  const workspace = useChatFolders(chat, destinations, target, clones);
+  const workspace = useChatFolders(chat, destinations, {
+    target,
+    pickedHostId,
+    allowFolders: clones,
+  });
   const { move, waking, moving, refusal, rejectedFolders } = useChatMove({
     worktreeIntent: workspace.intent,
     epicId: chat.epicId,
@@ -118,6 +122,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const pick = (hostId: string): void => {
     const host = destinations.offered.find((row) => row.hostId === hostId);
     if (host === undefined) return;
+    if (hostId === pickedHostId) workspace.reset();
     setPickedHostId(hostId);
     wakeSandboxOnPick(host, null);
   };
@@ -165,22 +170,28 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
 function useChatFolders(
   chat: ChatOfferSource,
   destinations: ChatMoveDestinations,
-  target: HostScopeOption | null,
-  allowFolders: boolean,
+  {
+    target,
+    allowFolders,
+    pickedHostId,
+  }: {
+    target: HostScopeOption | null;
+    allowFolders: boolean;
+    pickedHostId: string | null;
+  },
 ) {
   return useMoveWorkspace({
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
     online: destinations.source !== null && hostAnswersNow(destinations.source),
-    targetHostId:
-      allowFolders &&
-      !destinations.sourceCannotGive &&
-      target !== null &&
-      hostAnswersNow(target) &&
-      destinations.offered.includes(target)
-        ? target.hostId
-        : null,
+    targetHostId: pickedHostId,
+    unavailable:
+      !allowFolders ||
+      destinations.sourceCannotGive ||
+      target === null ||
+      !hostAnswersNow(target) ||
+      !destinations.offered.includes(target),
   });
 }
 

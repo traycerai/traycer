@@ -30,6 +30,7 @@ interface MoveWorkspaceInput {
   readonly sourceHostId: string;
   readonly online: boolean;
   readonly targetHostId: string | null;
+  readonly unavailable?: boolean;
 }
 
 export interface MoveWorkspace {
@@ -39,6 +40,9 @@ export interface MoveWorkspace {
   readonly checking: boolean;
   readonly retry: (() => void) | null;
   readonly update: (changes: MoveEdits) => void;
+  readonly preparing: boolean;
+  readonly blocked: boolean;
+  readonly prepare: (select: () => Promise<MoveEdits | null>) => Promise<void>;
 }
 
 function useBinding(
@@ -106,7 +110,8 @@ function sourceFolder(
         );
   return {
     workspacePath: entry.workspacePath,
-    repoIdentifier: summary?.repoIdentifier ?? entry.repoIdentifier,
+    repoIdentifier:
+      summary === undefined ? entry.repoIdentifier : summary.repoIdentifier,
     mode: entry.mode,
     branch,
     isPrimary: entry.isPrimary,
@@ -160,30 +165,62 @@ const EMPTY_EDITS: MoveEdits = new Map();
 
 function useMoveDraft(targetHostId: string | null) {
   const id = useId();
-  const [current, setCurrent] = useState({ targetHostId, revision: 0 });
-  const [drafts, setDrafts] = useState<ReadonlyMap<string, MoveEdits>>(
-    () => new Map(),
-  );
-  // Cache reads belong to a visit, edits to the dialog and destination. A
-  // late reply from B must not populate a second visit after B → C → B.
-  if (current.targetHostId !== targetHostId)
-    setCurrent({ targetHostId, revision: current.revision + 1 });
-  const visit = id + "-" + current.revision;
-  const edits =
-    targetHostId === null
-      ? EMPTY_EDITS
-      : (drafts.get(targetHostId) ?? EMPTY_EDITS);
+  const [draft, setDraft] = useState({
+    targetHostId,
+    revision: 0,
+    edits: EMPTY_EDITS,
+    preparing: false,
+  });
+  const reset = () =>
+    setDraft({
+      targetHostId,
+      revision: draft.revision + 1,
+      edits: EMPTY_EDITS,
+      preparing: false,
+    });
+  if (draft.targetHostId !== targetHostId) reset();
+  // Retrying keeps this computer's edits. Choosing a computer starts fresh,
+  // including a return to the same one while an old picker is settling.
+  const visit = id + "-" + draft.revision;
   const retry = () =>
-    setCurrent({ targetHostId, revision: current.revision + 1 });
+    setDraft({ ...draft, revision: draft.revision + 1, preparing: false });
   function update(changes: MoveEdits) {
-    if (targetHostId === null) return;
-    setDrafts((old) => {
-      const merged = new Map(old.get(targetHostId));
-      for (const [key, value] of changes) merged.set(key, value);
-      return new Map(old).set(targetHostId, merged);
+    setDraft((current) => {
+      if (current.revision !== draft.revision || current.preparing)
+        return current;
+      return { ...current, edits: new Map([...current.edits, ...changes]) };
     });
   }
-  return { visit, edits, retry, update };
+  async function prepare(select: () => Promise<MoveEdits | null>) {
+    if (draft.preparing) return;
+    setDraft({ ...draft, preparing: true });
+    function finish(selection: MoveEdits | null) {
+      setDraft((current) => {
+        if (current.revision !== draft.revision) return current;
+        return {
+          ...current,
+          preparing: false,
+          edits:
+            selection === null
+              ? current.edits
+              : new Map([...current.edits, ...selection]),
+        };
+      });
+    }
+    await select().then(finish, (error: unknown) => {
+      finish(null);
+      throw error;
+    });
+  }
+  return {
+    visit,
+    edits: draft.edits,
+    preparing: draft.preparing,
+    prepare,
+    retry,
+    reset,
+    update,
+  };
 }
 
 function useMoveTarget(targetHostId: string | null) {
@@ -200,6 +237,17 @@ function useMoveTarget(targetHostId: string | null) {
   const target =
     targetHostId !== null && (supported || version === null) ? named : null;
   return { target, supported, negotiating: version === null };
+}
+
+function targetPaths(
+  folders: readonly { workspacePath: string }[],
+  edits: MoveEdits,
+) {
+  const paths = new Set(folders.map((f) => f.workspacePath));
+  for (const edit of edits.values()) {
+    if (edit !== null) paths.add(edit.folder.workspacePath);
+  }
+  return Array.from(paths);
 }
 
 function useTargetRows(
@@ -231,17 +279,24 @@ function useTargetRows(
     previous.data?.binding?.entries.filter(
       (entry) => !missing.has(entry.workspacePath),
     ) ?? [];
+  const mappings = resolve.data?.mappings ?? [];
+  const checking =
+    previous.isPending || (repoIdentifiers.length > 0 && resolve.isPending);
+  const summaries = useSummaries(
+    target,
+    checking ? [] : targetPaths([...kept, ...mappings], edits),
+    visit,
+  );
   const rows = moveRows(
     folders ?? [],
-    kept,
-    resolve.data?.mappings ?? [],
+    { entries: kept, mappings, summaries: summaries.byPath },
     edits,
   );
   return {
     rows,
-    checking:
-      previous.isPending || (repoIdentifiers.length > 0 && resolve.isPending),
-    failed: previous.isError || resolve.isError,
+    summaries: summaries.byPath,
+    checking: checking || summaries.checking,
+    failed: previous.isError || resolve.isError || summaries.failed,
   };
 }
 
@@ -249,19 +304,17 @@ function useTargetPairs(
   target: Client | null,
   visit: string,
   rows: readonly MoveRow[],
+  summaries: ReadonlyMap<string, Summary>,
 ) {
-  const paths = Array.from(
-    new Set(
-      rows.flatMap((row) =>
-        row.folder === null ? [] : [row.folder.workspacePath],
-      ),
-    ),
-  );
-  const summaries = useSummaries(target, paths, visit);
-  const workspaces = Array.from(summaries.byPath.values());
-  const git = workspaces.filter(
-    (w) => w.presence === "present" && w.isGitRepo && w.resolvedAt !== null,
-  );
+  const git = rows.flatMap(({ folder }) => {
+    const summary =
+      folder === null ? undefined : summaries.get(folder.workspacePath);
+    return summary?.presence === "present" &&
+      summary.isGitRepo &&
+      summary.resolvedAt !== null
+      ? [summary]
+      : [];
+  });
   const branches = useHostQueries({
     client: target,
     requests: git.map((w) => ({
@@ -271,8 +324,8 @@ function useTargetPairs(
     cacheKeyIdentity: visit,
     options: { staleTime: Infinity, gcTime: 0, retry: false },
   });
-  const failed = summaries.failed || branches.some((b) => b.isError);
-  const checking = summaries.checking || branches.some((b) => b.isPending);
+  const failed = branches.some((b) => b.isError);
+  const checking = branches.some((b) => b.isPending);
   const byPath = new Map(
     git.map((w, index) => [
       w.workspacePath,
@@ -281,8 +334,7 @@ function useTargetPairs(
   );
   const pairs = rows.map((row): MovePair => {
     const path = row.folder?.workspacePath;
-    const summary =
-      path === undefined ? null : (summaries.byPath.get(path) ?? null);
+    const summary = path === undefined ? null : (summaries.get(path) ?? null);
     const options = path === undefined ? [] : (byPath.get(path) ?? []);
     return {
       row,
@@ -294,13 +346,22 @@ function useTargetPairs(
   return { pairs, checking, failed };
 }
 
-export function useMoveWorkspace(input: MoveWorkspaceInput): MoveWorkspace {
-  const draft = useMoveDraft(input.targetHostId);
-  const { visit, retry, update } = draft;
-  const { target, supported, negotiating } = useMoveTarget(input.targetHostId);
+function useMovePreview(
+  input: MoveWorkspaceInput,
+  draft: { visit: string; edits: MoveEdits },
+) {
+  const { visit } = draft;
+  const { target, supported, negotiating } = useMoveTarget(
+    input.unavailable ? null : input.targetHostId,
+  );
   const source = useSource(input, supported, visit);
   const destination = useTargetRows(input, target, source.folders, draft);
-  const preview = useTargetPairs(target, visit, destination.rows);
+  const preview = useTargetPairs(
+    target,
+    visit,
+    destination.rows,
+    destination.summaries,
+  );
   const reads = [source, destination, preview];
   const failed = target === null || reads.some((r) => r.failed);
   const checking =
@@ -312,9 +373,28 @@ export function useMoveWorkspace(input: MoveWorkspaceInput): MoveWorkspace {
   return {
     pairs,
     target,
-    intent: pairs === null ? undefined : moveIntent(pairs),
     checking,
-    retry: (supported || negotiating) && failed ? retry : null,
+    failed: (supported || negotiating) && failed,
+  };
+}
+
+export function useMoveWorkspace(
+  input: MoveWorkspaceInput,
+): MoveWorkspace & { reset: () => void } {
+  const draft = useMoveDraft(input.targetHostId);
+  const { retry, reset, update, prepare, preparing } = draft;
+  const { pairs, target, checking, failed } = useMovePreview(input, draft);
+  const missingDraft = draft.edits.size > 0 && pairs === null;
+  return {
+    pairs,
+    target,
+    intent: pairs === null || preparing ? undefined : moveIntent(pairs),
+    checking,
+    blocked: preparing || missingDraft,
+    retry: !checking && !preparing && (missingDraft || failed) ? retry : null,
     update,
+    prepare,
+    preparing,
+    reset,
   };
 }

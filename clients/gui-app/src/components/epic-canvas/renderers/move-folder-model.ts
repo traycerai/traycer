@@ -62,72 +62,98 @@ export function checkedOutBranch(
     : (checkout?.branch ?? null);
 }
 
+interface TargetFolders {
+  readonly entries: readonly WorktreeBindingEntry[];
+  readonly mappings: readonly WorkspaceRepoPathMapping[];
+  readonly summaries: ReadonlyMap<string, Summary>;
+}
+
+function liveFolders({ entries, mappings, summaries }: TargetFolders) {
+  // A saved path is a hint. A Local binding can lack an ID even for Git,
+  // and a different clone (or a plain folder) can now occupy a mapped path.
+  const kept = new Map<string, WorktreeBindingEntry>();
+  const live = new Map<string, Summary>();
+  for (const entry of entries) {
+    const summary = summaries.get(entry.workspacePath);
+    if (summary?.presence === "present")
+      kept.set(entry.workspacePath, {
+        ...entry,
+        repoIdentifier: summary.repoIdentifier,
+      });
+  }
+  for (const mapping of mappings) {
+    const summary = summaries.get(mapping.workspacePath);
+    if (
+      summary?.presence === "present" &&
+      summary.repoIdentifier !== null &&
+      repoKey(summary) === repoKey(mapping)
+    )
+      live.set(mapping.workspacePath, summary);
+  }
+  return { kept, candidates: Array.from(live.values()) };
+}
+
 export function moveRows(
   sources: readonly SourceFolder[],
-  kept: readonly WorktreeBindingEntry[],
-  mappings: readonly WorkspaceRepoPathMapping[],
+  target: TargetFolders,
   edits: MoveEdits,
 ): MoveRow[] {
-  // Preparing a picked folder can also publish a new repository mapping.
-  // It must not silently claim a second row when that lookup refreshes.
-  const chosen = new Set(
-    Array.from(edits.values(), (edit) => edit?.folder.workspacePath),
-  );
+  const { kept, candidates } = liveFolders(target);
+  const retained = Array.from(kept.values());
   const rows: MoveRow[] = [];
-  const paired = new Set<WorktreeBindingEntry>();
-  for (const source of sources) {
-    const previous = matching(kept, source);
-    const candidates = matching(mappings, source);
-    const unique = matching(sources, source).length === 1;
-    const prior = unique && previous.length === 1 ? previous[0] : null;
-    if (prior !== null) paired.add(prior);
+  // A new mapping can appear while preparing a selection. Reserve explicit
+  // choices first so no automatic or retained row can claim their path.
+  const reserved = new Map<string, string>();
+  for (const [key, edit] of edits) {
+    if (edit !== null) reserved.set(edit.folder.workspacePath, key);
+  }
+  const remaining = new Map(edits);
+  function add(
+    key: string,
+    source: SourceFolder | null,
+    prior: WorktreeBindingEntry | null,
+    fallback: Folder | null,
+  ) {
+    const edit = remaining.get(key);
+    remaining.delete(key);
+    let folder = edit === undefined ? fallback : (edit?.folder ?? null);
+    if (folder !== null) {
+      const owner = reserved.get(folder.workspacePath);
+      if (owner !== undefined && owner !== key) folder = null;
+      else reserved.set(folder.workspacePath, key);
+    }
+    if (source === null && folder === null) return;
     rows.push({
-      key: "source:" + source.workspacePath,
+      key,
       source,
-      kept: prior,
-      folder:
-        prior ??
-        (unique &&
-        previous.length === 0 &&
-        candidates.length === 1 &&
-        !chosen.has(candidates[0].workspacePath)
-          ? candidates[0]
-          : null),
-      choice: null,
-      removed: false,
+      kept: edit === undefined && folder !== null ? prior : null,
+      folder,
+      choice: folder === null ? null : (edit?.choice ?? null),
+      removed: edit === null,
     });
   }
-  for (const entry of kept) {
-    if (!paired.has(entry))
-      rows.push({
-        key: "kept:" + entry.workspacePath,
-        source: null,
-        kept: entry,
-        folder: entry,
-        choice: null,
-        removed: false,
-      });
+  for (const source of sources) {
+    const previous = matching(retained, source);
+    const matches = matching(candidates, source);
+    const unique = matching(sources, source).length === 1;
+    const prior =
+      unique &&
+      previous.length === 1 &&
+      !edits.has("kept:" + previous[0].workspacePath)
+        ? previous[0]
+        : null;
+    if (prior !== null) kept.delete(prior.workspacePath);
+    const mapped =
+      unique && previous.length === 0 && matches.length === 1
+        ? matches[0]
+        : null;
+    add("source:" + source.workspacePath, source, prior, prior ?? mapped);
   }
-  for (const [key, edit] of edits) {
-    if (key.startsWith("added:") && edit !== null)
-      rows.push({
-        key,
-        source: null,
-        kept: null,
-        folder: edit.folder,
-        choice: edit.choice,
-        removed: false,
-      });
-  }
-  return rows.flatMap((row) => {
-    const edit = edits.get(row.key);
-    if (edit === undefined) return [row];
-    if (edit === null)
-      return row.source === null
-        ? []
-        : [{ ...row, folder: null, removed: true }];
-    return [{ ...row, kept: null, folder: edit.folder, choice: edit.choice }];
-  });
+  for (const entry of kept.values())
+    add("kept:" + entry.workspacePath, null, entry, entry);
+  // Keep explicit choices even if their source row disappeared on retry.
+  for (const key of remaining.keys()) add(key, null, null, null);
+  return rows;
 }
 
 export function branchIntent(

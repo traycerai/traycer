@@ -248,7 +248,7 @@ export function MoveDialog(props: MoveDialogProps) {
           {props.showPicker ? (
             <MoveButton
               key={selectedId}
-              move={props.move}
+              move={workspace?.blocked ? null : props.move}
               busy={busy}
               checking={workspace?.checking === true}
             />
@@ -269,7 +269,6 @@ function MovePreview({
 }) {
   return (
     <>
-      {" "}
       {workspace?.checking ? (
         <p role="status" className="text-ui-sm text-muted-foreground">
           Checking folders…
@@ -284,7 +283,10 @@ function MovePreview({
         </div>
       ) : null}
       {workspace?.pairs && target !== null ? (
-        <fieldset disabled={busy} className="flex min-w-0 flex-col gap-2">
+        <fieldset
+          disabled={busy || workspace.preparing}
+          className="flex min-w-0 flex-col gap-2"
+        >
           <MoveFolderPairs
             key={target.hostId}
             workspace={workspace}

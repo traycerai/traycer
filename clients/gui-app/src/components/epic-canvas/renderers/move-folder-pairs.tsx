@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -299,42 +299,40 @@ export function MoveFolderPairs(props: MoveFolderProps) {
   const recent = (recents.data?.recentWorkspaces ?? []).filter(
     (r) => !paths.has(r.path),
   );
-  const active = useRef(false);
-  useLayoutEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
-  async function locate(key: string | null, path: string | null) {
-    const lifetime = captureAccountWriteLifetime();
-    const result =
-      path === null
-        ? await actions.pickAndPrepareFolders(true)
-        : await actions.prepareFoldersMutation
-            .mutateAsync({
-              operation: "prepare",
-              folderPaths: [path],
-              path: null,
-              bumpRecency: true,
-            })
-            .catch(() => null);
-    if (
-      result === null ||
-      !active.current ||
-      !accountWriteLifetimeCurrent(lifetime) ||
-      target?.getActiveHostId() !== hostId ||
-      ("hostId" in result && result.hostId !== hostId)
-    )
-      return;
-    const next = new Map<string, { folder: MoveFolder; choice: null }>();
-    for (const [index, folder] of result.folders.entries()) {
-      if (paths.has(folder.workspacePath)) continue;
-      const id =
-        key !== null && index === 0 ? key : "added:" + folder.workspacePath;
-      next.set(id, { folder, choice: null });
-    }
-    update(next);
+  function locate(key: string | null, path: string | null) {
+    return workspace.prepare(async () => {
+      const lifetime = captureAccountWriteLifetime();
+      const result =
+        path === null
+          ? await actions.pickAndPrepareFolders(true)
+          : await actions.prepareFoldersMutation
+              .mutateAsync({
+                operation: "prepare",
+                folderPaths: [path],
+                path: null,
+                bumpRecency: true,
+              })
+              .catch(() => null);
+      if (
+        result === null ||
+        !accountWriteLifetimeCurrent(lifetime) ||
+        target?.getActiveHostId() !== hostId ||
+        ("hostId" in result && result.hostId !== hostId)
+      )
+        return null;
+      const next = new Map<string, { folder: MoveFolder; choice: null }>();
+      const selected = new Set(paths);
+      for (const folder of result.folders) {
+        if (selected.has(folder.workspacePath)) continue;
+        selected.add(folder.workspacePath);
+        const id =
+          key !== null && next.size === 0
+            ? key
+            : "added:" + crypto.randomUUID();
+        next.set(id, { folder, choice: null });
+      }
+      return next;
+    });
   }
   return (
     <>

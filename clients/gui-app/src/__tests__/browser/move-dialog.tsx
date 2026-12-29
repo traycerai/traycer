@@ -56,28 +56,36 @@ export function Fixture() {
   const [selected, choose] = useState(checking ? "" : office.hostId);
   const hosts = checking ? [office] : [other, office];
   const target = hosts.find((h) => h.hostId === selected) ?? null;
-  const pairs = moveRows(folders, [], mappings, edits).map((row) => {
-    const summary: Summary | null =
+  const summaries = new Map<string, Summary>();
+  for (const mapping of mappings) {
+    summaries.set(mapping.workspacePath, {
+      ...mapping,
+      isGitRepo: true,
+      mainBranch: "main",
+      worktrees: [
+        {
+          worktreePath: mapping.workspacePath,
+          isMain: true,
+          branch: "main",
+          head: null,
+          isLocked: false,
+        },
+      ],
+      scripts: null,
+      repoBranchPrefix: { status: "absent" },
+      resolvedAt: 1,
+      presence: "present",
+    });
+  }
+  const pairs = moveRows(
+    folders,
+    { entries: [], mappings, summaries },
+    edits,
+  ).map((row) => {
+    const summary =
       row.folder === null
         ? null
-        : {
-            ...row.folder,
-            isGitRepo: true,
-            mainBranch: "main",
-            worktrees: [
-              {
-                worktreePath: row.folder.workspacePath,
-                isMain: true,
-                branch: "main",
-                head: null,
-                isLocked: false,
-              },
-            ],
-            scripts: null,
-            repoBranchPrefix: { status: "absent" },
-            resolvedAt: 1,
-            presence: "present",
-          };
+        : (summaries.get(row.folder.workspacePath) ?? null);
     return {
       row,
       summary,
@@ -105,6 +113,9 @@ export function Fixture() {
               update: (changes) =>
                 update((old) => new Map([...old, ...changes])),
               checking: false,
+              preparing: false,
+              blocked: false,
+              prepare: () => Promise.resolve(),
               retry: null,
               target: null,
               intent,

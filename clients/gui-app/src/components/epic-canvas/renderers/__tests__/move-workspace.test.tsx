@@ -1,5 +1,7 @@
 import { MoveFolderPairs } from "@/components/epic-canvas/renderers/move-folder-pairs";
+import { MoveDialog } from "@/components/epic-canvas/renderers/move-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useRemoteFolderPickerStore } from "@/stores/workspace/remote-folder-picker-store";
 import {
   recordNegotiatedHostManifest,
@@ -45,12 +47,15 @@ const TARGET_PATH = "/work/app";
 const harness = vi.hoisted(() => ({
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   failTargetBinding: false,
+  failBranches: false,
+  absentPaths: new Set<string>(),
   readTarget: vi.fn<() => Promise<WorktreeGetBindingResponse>>(),
   sourceEntries: [] as WorktreeBindingEntry[],
   targets: [] as string[],
   checkedOut: null as string | null,
   branch: null as string | null,
   git: true,
+  prepareGate: null as { started: () => void; release: Promise<void> } | null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -111,7 +116,7 @@ function summary(workspacePath: string): WorktreeWorkspaceSummaryV15 {
     scripts: null,
     repoBranchPrefix: { status: "absent" },
     resolvedAt: 1,
-    presence: "present",
+    presence: harness.absentPaths.has(workspacePath) ? "absent" : "present",
   };
 }
 
@@ -124,8 +129,12 @@ function makeClient(
     registry: hostRpcRegistry,
     requestId: () => `move-${hostId}`,
     handlers: {
-      "workspace.prepareFolders": ({ operation, folderPaths }) =>
-        Promise.resolve({
+      "workspace.prepareFolders": async ({ operation, folderPaths }) => {
+        if (operation === "prepare" && harness.prepareGate !== null) {
+          harness.prepareGate.started();
+          await harness.prepareGate.release;
+        }
+        return {
           operation,
           folders: (folderPaths ?? []).map((workspacePath) => ({
             workspacePath,
@@ -137,7 +146,8 @@ function makeClient(
           homeDir: null,
           validation: null,
           recentWorkspaces: [],
-        }),
+        };
+      },
       "worktree.getBinding": async () => {
         if (target && harness.failTargetBinding)
           throw new Error("binding read failed");
@@ -161,15 +171,17 @@ function makeClient(
             })),
           ),
         }),
-      "worktree.listBranches": () =>
-        Promise.resolve({
+      "worktree.listBranches": () => {
+        if (harness.failBranches) throw new Error("branch read failed");
+        return Promise.resolve({
           branches: [
             { name: "main", isRemoteOnly: false, isCurrent: true },
             { name: "feature", isRemoteOnly: false, isCurrent: false },
             { name: "upstream/team/fix", isRemoteOnly: true, isCurrent: false },
           ],
           uncommittedFileCount: 0,
-        }),
+        });
+      },
     },
   });
   const hostEntry = target ? mockLocalHostEntry : mockRemoteHostEntry;
@@ -188,6 +200,7 @@ function makeClient(
 function setup(): {
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 } {
+  movePressed.mockClear();
   harness.readTarget
     .mockReset()
     .mockResolvedValue({ binding: null, missingWorktreePaths: [] });
@@ -195,7 +208,10 @@ function setup(): {
   harness.targets = [TARGET_PATH];
   harness.branch = "feature";
   harness.git = true;
+  harness.prepareGate = null;
   harness.checkedOut = null;
+  harness.absentPaths.clear();
+  harness.failBranches = false;
   vi.mocked(readLastLiveChat).mockReturnValue(null);
   recordNegotiatedHostManifest(TARGET_HOST, {
     "chat.continueHere": { major: 1, minor: 3 },
@@ -221,6 +237,8 @@ afterEach(() => {
   useRemoteFolderPickerStore.getState().settle(null);
   harness.clients.clear();
   harness.failTargetBinding = false;
+  harness.failBranches = false;
+  harness.absentPaths.clear();
 });
 
 const params = {
@@ -263,12 +281,113 @@ function PairChoices() {
   );
 }
 
+const targetOption = hostScopeOptionFixture({
+  hostId: TARGET_HOST,
+  name: "Office Linux",
+});
+const movePressed = vi.fn<(intent: unknown) => void>();
+
+function MoveSurface() {
+  const workspace = useMoveWorkspace(params);
+  return (
+    <TooltipProvider>
+      <MoveDialog
+        title="Move agent"
+        description="Choose where to move this agent."
+        source={null}
+        target={targetOption}
+        hosts={[targetOption]}
+        showPicker
+        checking={workspace.checking}
+        note={null}
+        onChoose={vi.fn()}
+        workspace={workspace}
+        rejectedFolders={false}
+        moving={false}
+        busy={false}
+        move={() => movePressed(workspace.intent)}
+        onClose={vi.fn()}
+        actions={null}
+      />
+    </TooltipProvider>
+  );
+}
+
 describe("move worktree pairing", () => {
+  it("pairs a kept Local folder without a saved repository ID exactly once using its live identity", async () => {
+    const fixture = setup();
+    const localKept = {
+      ...kept,
+      workspacePath: TARGET_PATH,
+      mode: "local" as const,
+      repoIdentifier: null,
+      worktreePath: null,
+      branch: null,
+    };
+    harness.readTarget.mockResolvedValue({
+      binding: { entries: [localKept] },
+      missingWorktreePaths: [],
+    });
+
+    const rendered = mount(fixture, true);
+    await waitFor(() => expect(rendered.result.current.pairs).toHaveLength(1));
+    expect(rendered.result.current.pairs?.[0].row.source).toEqual(
+      expect.objectContaining({ repoIdentifier: REPO, mode: "worktree" }),
+    );
+    expect(rendered.result.current.intent).toEqual({
+      entries: [
+        {
+          workspacePath: TARGET_PATH,
+          repoIdentifier: REPO,
+          isPrimary: true,
+          kind: "local",
+        },
+      ],
+    });
+  });
+
+  it("chooses the sole live clone when another mapping is stale, and leaves two live clones ambiguous", async () => {
+    const fixture = setup();
+    harness.targets = ["/stale/app", TARGET_PATH, TARGET_PATH];
+    harness.absentPaths.add("/stale/app");
+    const rendered = mount(fixture, true);
+
+    await waitFor(() =>
+      expect(rendered.result.current.intent?.entries).toHaveLength(1),
+    );
+    expect(rendered.result.current.intent?.entries[0].workspacePath).toBe(
+      TARGET_PATH,
+    );
+
+    rendered.unmount();
+    harness.absentPaths.clear();
+    const ambiguous = mount(fixture, true);
+    await waitFor(() => expect(ambiguous.result.current.pairs).not.toBeNull());
+    expect(ambiguous.result.current.pairs?.[0].row.folder).toBeNull();
+    expect(ambiguous.result.current.intent).toEqual({ entries: [] });
+  });
+
+  it("ignores a stale mapping to a plain directory but accepts an explicit choice of it", async () => {
+    const fixture = setup();
+    harness.git = false;
+    const { result } = mount(fixture, true);
+    await waitFor(() => expect(result.current.intent).toEqual({ entries: [] }));
+    expect(result.current.pairs?.[0].row.folder).toBeNull();
+    const folder = { workspacePath: TARGET_PATH, repoIdentifier: null };
+    act(() =>
+      result.current.update(
+        new Map([["source:" + SOURCE_PATH, { folder, choice: null }]]),
+      ),
+    );
+    expect(result.current.intent).toEqual({
+      entries: [{ ...folder, kind: "local", isPrimary: true }],
+    });
+  });
+
   it.each([
     {
       branch: "feature",
       checkedOut: null,
-      git: true,
       choice: {
         kind: "worktree",
         scripts: null,
@@ -278,7 +397,6 @@ describe("move worktree pairing", () => {
     {
       branch: "team/fix",
       checkedOut: null,
-      git: true,
       choice: {
         kind: "worktree",
         scripts: null,
@@ -294,37 +412,28 @@ describe("move worktree pairing", () => {
     {
       branch: "feature",
       checkedOut: "feature",
-      git: true,
       choice: { kind: "import", worktreePath: "/kept/tree" },
     },
-    { branch: "main", checkedOut: null, git: true, choice: { kind: "local" } },
+    { branch: "main", checkedOut: null, choice: { kind: "local" } },
     {
       branch: "absent",
       checkedOut: null,
-      git: true,
       choice: { kind: "local" },
     },
-    { branch: null, checkedOut: null, git: true, choice: { kind: "local" } },
-    {
-      branch: "feature",
-      checkedOut: null,
-      git: false,
-      choice: { kind: "local" },
-    },
+    { branch: null, checkedOut: null, choice: { kind: "local" } },
   ])(
-    "uses the current checkout $branch with $checkedOut already in a worktree (Git $git)",
-    async ({ branch, checkedOut, git, choice }) => {
+    "uses the current checkout $branch with $checkedOut already in a worktree",
+    async ({ branch, checkedOut, choice }) => {
       const fixture = setup();
       harness.branch = branch;
       harness.checkedOut = checkedOut;
-      harness.git = git;
       const { result } = mount(fixture, true);
       await waitFor(() =>
         expect(result.current.intent).toEqual({
           entries: [
             {
               workspacePath: TARGET_PATH,
-              repoIdentifier: git ? REPO : null,
+              repoIdentifier: REPO,
               isPrimary: true,
               ...choice,
             },
@@ -393,9 +502,56 @@ describe("move worktree pairing", () => {
     await screen.findByText("Not available on Office Linux");
   });
 
+  it("holds Move while a located folder is still being prepared, then submits the edited intent", async () => {
+    const fixture = setup();
+    harness.targets = [];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    harness.prepareGate = {
+      started: started.resolve,
+      release: release.promise,
+    };
+    render(<MoveSurface />, { wrapper: fixture.Wrapper });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Locate on this host…" }),
+    );
+    const picker = useRemoteFolderPickerStore.getState();
+    expect(picker.client?.getActiveHostId()).toBe(TARGET_HOST);
+
+    await act(async () => {
+      picker.settle({ kind: "prepare", folderPaths: ["/located"] });
+      await started.promise;
+    });
+    expect(useRemoteFolderPickerStore.getState().open).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "Move" }).matches(":disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Add folder" }).matches(":disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Move to" }).matches(":disabled"),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).not.toHaveBeenCalled();
+
+    release.resolve();
+    await screen.findByRole("button", { name: "Move without located" });
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).toHaveBeenCalledWith({
+      entries: [
+        expect.objectContaining({
+          workspacePath: "/located",
+          kind: "worktree",
+        }),
+      ],
+    });
+  });
+
   it("retains a target-only folder for an unbound bot and lets it be removed", async () => {
     const fixture = setup();
     harness.sourceEntries = [];
+    harness.git = false;
     harness.readTarget.mockResolvedValue({
       binding: { entries: [{ ...kept, mode: "local", worktreePath: null }] },
       missingWorktreePaths: [],
@@ -405,7 +561,11 @@ describe("move worktree pairing", () => {
       expect(result.current.pairs?.[0].row.source).toBeNull(),
     );
     expect(result.current.intent?.entries).toMatchObject([
-      { workspacePath: kept.workspacePath, kind: "local" },
+      {
+        workspacePath: kept.workspacePath,
+        kind: "local",
+        repoIdentifier: null,
+      },
     ]);
     act(() =>
       result.current.update(new Map([["kept:" + kept.workspacePath, null]])),
@@ -463,12 +623,40 @@ describe("move worktree pairing", () => {
     );
   });
 
+  it("discards a prepared selection from a previous visit to the same computer", async () => {
+    const view = mount(setup(), true);
+    await waitFor(() =>
+      expect(view.result.current.intent?.entries).toHaveLength(1),
+    );
+    const late = Promise.withResolvers<void>();
+    let done: Promise<void>;
+    act(() => {
+      done = view.result.current.prepare(async () => {
+        await late.promise;
+        return new Map([["source:" + SOURCE_PATH, null]]);
+      });
+    });
+    view.rerender({ host: SOURCE_HOST });
+    view.rerender({ host: TARGET_HOST });
+    await waitFor(() =>
+      expect(view.result.current.intent?.entries).toHaveLength(1),
+    );
+    await act(async () => {
+      late.resolve();
+      await done;
+    });
+    expect(view.result.current.intent?.entries[0].workspacePath).toBe(
+      TARGET_PATH,
+    );
+  });
+
   it("offers a retry after the target binding read fails and recovers on retry", async () => {
     const fixture = setup();
     harness.failTargetBinding = true;
     const rendered = mount(fixture, true);
     await waitFor(() => expect(rendered.result.current.retry).not.toBeNull());
     expect(rendered.result.current.intent).toBeUndefined();
+    expect(rendered.result.current.blocked).toBe(false);
 
     harness.failTargetBinding = false;
     act(() => rendered.result.current.retry?.());
@@ -476,5 +664,86 @@ describe("move worktree pairing", () => {
       expect(rendered.result.current.intent?.entries).toHaveLength(1),
     );
     expect(rendered.result.current.retry).toBeNull();
+  });
+
+  it("keeps a removal and an added folder when a branch read fails, blocking Move until retry succeeds", async () => {
+    const fixture = setup();
+    render(<MoveSurface />, { wrapper: fixture.Wrapper });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Move without app" }),
+    );
+    harness.failBranches = true;
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    act(() =>
+      useRemoteFolderPickerStore
+        .getState()
+        .settle({ kind: "prepare", folderPaths: ["/work/extra"] }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).not.toHaveBeenCalled();
+
+    harness.failBranches = false;
+    fireEvent.click(retry);
+    await screen.findByRole("button", { name: "Move without extra" });
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).toHaveBeenCalledWith({
+      entries: [
+        {
+          workspacePath: "/work/extra",
+          repoIdentifier: REPO,
+          kind: "local",
+          isPrimary: true,
+        },
+      ],
+    });
+  });
+
+  it("keeps edited intent unavailable when the target no longer supports 1.3", async () => {
+    const fixture = setup();
+    const rendered = mount(fixture, true);
+    await waitFor(() =>
+      expect(rendered.result.current.intent?.entries).toHaveLength(1),
+    );
+    act(() =>
+      rendered.result.current.update(
+        new Map([
+          [
+            `source:${SOURCE_PATH}`,
+            {
+              folder: { workspacePath: TARGET_PATH, repoIdentifier: REPO },
+              choice: {
+                workspacePath: TARGET_PATH,
+                repoIdentifier: REPO,
+                isPrimary: true,
+                kind: "local",
+              },
+            },
+          ],
+        ]),
+      ),
+    );
+
+    act(() =>
+      recordNegotiatedHostManifest(TARGET_HOST, {
+        "chat.continueHere": { major: 1, minor: 2 },
+      }),
+    );
+
+    await waitFor(() => expect(rendered.result.current.intent).toBeUndefined());
+    expect(rendered.result.current.pairs).toBeNull();
+    expect(rendered.result.current.blocked).toBe(true);
+    expect(rendered.result.current.retry).not.toBeNull();
+
+    act(() =>
+      recordNegotiatedHostManifest(TARGET_HOST, {
+        "chat.continueHere": { major: 1, minor: 3 },
+        "workspace.prepareFolders": { major: 1, minor: 4 },
+      }),
+    );
+    await waitFor(() =>
+      expect(rendered.result.current.intent?.entries).toHaveLength(1),
+    );
+    expect(rendered.result.current.intent?.entries[0].kind).toBe("local");
   });
 });
