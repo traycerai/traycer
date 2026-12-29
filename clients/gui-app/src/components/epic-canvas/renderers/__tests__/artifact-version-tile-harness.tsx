@@ -24,6 +24,7 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
+import type { ArtifactObjectStatus } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -291,16 +292,17 @@ export function versionTileHarness(state: VersionTileState) {
   function writeTextFile(
     artifactId: string,
     object: FileArtifactVersion["object"],
+    status: ArtifactObjectStatus,
   ): void {
     writeArtifact(artifactId, {
       kind: "file",
       folderName: "notes.txt",
-      object: { ...object, status: "published" },
+      object: { ...object, status },
     });
   }
 
   function setTextFile(object: FileArtifactVersion["object"]): void {
-    writeTextFile(ARTIFACT_ID, object);
+    writeTextFile(ARTIFACT_ID, object, "published");
   }
 
   /** Projects the artifact as an html page serving `page`'s files. */

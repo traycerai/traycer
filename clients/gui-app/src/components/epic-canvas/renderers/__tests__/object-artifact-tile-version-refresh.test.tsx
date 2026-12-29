@@ -116,25 +116,36 @@ describe("a file tile's version list as it is read again", () => {
     });
   });
 
-  it("moves a pinned button to v3 of 4 by itself once the new content is listed, then asks no more", async () => {
+  it("moves a pinned button to v3 of 4 after a change the server accepts late, then asks no more", async () => {
     vi.useFakeTimers();
-    let answer: EpicListFileArtifactVersionsResponse = {
+    let answer = singlePage([fileVersion(3, ALPHA)]);
+    const host = startFileHost(() => answer);
+    setTextFile(ALPHA);
+    mountTile({ ...tileRef("file"), fileVersion: fileVersion(3, ALPHA) });
+    await passTime(100);
+
+    // On show here before the server has it, so its list has not moved.
+    writeTextFile(ARTIFACT_ID, BETA, "queued");
+    await passTime(100);
+    expect(versionButton().textContent).toBe("v3");
+    const readsUnaccepted = host.fileListRequests.length;
+    await passTime(60_000);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted);
+
+    answer = {
       versions: [fileVersion(3, ALPHA)],
       nextCursor: null,
       currentVersionNumber: null,
     };
-    const host = startFileHost(() => answer);
-    setTextFile(BETA);
-    mountTile({ ...tileRef("file"), fileVersion: fileVersion(3, ALPHA) });
+    writeTextFile(ARTIFACT_ID, BETA, "published");
     await passTime(100);
-    expect(versionButton().textContent).toBe("v3");
-    const readsOnMount = host.fileListRequests.length;
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 1);
 
     await passTime(59_000);
-    expect(host.fileListRequests).toHaveLength(readsOnMount);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 1);
     await passTime(1_000);
     // Still in no version, so the tile waits another minute.
-    expect(host.fileListRequests).toHaveLength(readsOnMount + 1);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 2);
     expect(versionButton().textContent).toBe("v3");
 
     answer = singlePage([fileVersion(4, BETA), fileVersion(3, ALPHA)]);
@@ -224,7 +235,7 @@ describe("a file tile's version list as it is read again", () => {
     await screen.findByRole("menuitemradio", { name: /Version 1/ });
     await tile.user.keyboard("{Escape}");
 
-    writeTextFile(otherId, GAMMA);
+    writeTextFile(otherId, GAMMA, "published");
     tile.reuseFor({
       ...tileRef("file"),
       id: otherId,
