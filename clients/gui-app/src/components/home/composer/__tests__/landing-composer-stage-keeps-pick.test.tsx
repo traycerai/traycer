@@ -20,7 +20,13 @@ import {
 import type { ModelOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { QueryActivityOptions } from "@/hooks/harnesses/use-gui-harness-catalog";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
@@ -715,6 +721,10 @@ vi.mock(
 vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
+const providerReads = vi.hoisted(() => ({
+  useList:
+    vi.fn<(_client: unknown, activity: QueryActivityOptions) => unknown>(),
+}));
 let providerList:
   | { readonly providers: ReadonlyArray<ProviderCliState> }
   | undefined;
@@ -724,7 +734,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
-    useProvidersListForClient: () => {
+    useProvidersListForClient: providerReads.useList.mockImplementation(() => {
       if (host.providers === undefined) {
         const failed = host.providersStatus === "error";
         return {
@@ -755,7 +765,7 @@ vi.mock(
         isFetching: host.providersFetchStatus === "fetching",
         fetchStatus: host.providersFetchStatus,
       };
-    },
+    }),
   }),
 );
 
@@ -3635,4 +3645,47 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     });
     expect(read().label).toMatch(/^Select model/);
   });
+
+  it.for([
+    { minor: 9, outcome: "error" },
+    { minor: 10, outcome: "error" },
+    { minor: 9, outcome: "success" },
+    { minor: 10, outcome: "success" },
+  ] as const)(
+    "review async list 10.$minor $outcome",
+    async ({ minor, outcome }, { signal }) => {
+      recordNegotiatedHostManifest("guest-awake", {
+        "providers.list": { major: 10, minor },
+      });
+      const answer = Promise.withResolvers<{ providers: ProviderCliState[] }>();
+      const original = providerReads.useList.getMockImplementation();
+      if (!original) throw new Error("Missing provider fixture");
+      onTestFinished(() => {
+        providerReads.useList.mockImplementation(original);
+      });
+      providerReads.useList.mockImplementation(
+        function useAsyncList(_client, activity) {
+          const guest = host.placementHostId === "guest-awake";
+          return useQuery(
+            queryOptions({
+              queryKey: ["providers.list", guest],
+              enabled: activity.enabled,
+              subscribed: activity.subscribed,
+              queryFn: () => (guest ? answer.promise : { providers: [] }),
+              retry: false,
+              staleTime: Infinity,
+            }),
+          );
+        },
+      );
+      const { read, redraw } = await handOffDraft(signal, "codex");
+      host.localModels = "empty";
+      redraw();
+      expect(read().label).toContain("GPT-6-Luna");
+      // Only the query notification can now change the displayed name.
+      if (outcome === "error") answer.reject(new Error("offline"));
+      else answer.resolve({ providers: [] });
+      await waitFor(() => expect(read().label).toBe("Select model"));
+    },
+  );
 });

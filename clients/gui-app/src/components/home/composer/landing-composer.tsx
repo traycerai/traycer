@@ -933,9 +933,10 @@ function useLandingStagedHandoffReadiness(input: {
   });
   const chatLaunch = handoff?.chatLaunch ?? null;
   const checkProviders = chatLaunch !== null;
+  const catalog = useStore(toolbarStore, (s) => s.handoffLabel && s.catalog);
   const providers = useProvidersListForClient(client, {
     enabled: checkProviders,
-    subscribed: checkProviders,
+    subscribed: checkProviders || catalog !== null,
   });
   const guest =
     handoff?.draftStart && !handoff.sendTaken && handoff.target.kind === "new"
@@ -957,7 +958,6 @@ function useLandingStagedHandoffReadiness(input: {
 
   // A default login can change in layout when both lists answer together.
   // Only the query for the resulting selection can retire the staged name.
-  const catalog = useStore(toolbarStore, (s) => s.handoffLabel && s.catalog);
   const settled =
     input.defaultAccountReady || (providers.isError && !providers.data);
   useLayoutEffect(() => {
