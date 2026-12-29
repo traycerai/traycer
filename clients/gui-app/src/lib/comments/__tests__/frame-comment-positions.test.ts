@@ -143,7 +143,7 @@ describe("deriveFrameCommentPositions", () => {
     expect(positions.size).toBe(0);
   });
 
-  it("positions a reader's quote at the quoted element of its page", () => {
+  it("positions a reader's quote where its text starts in the file", () => {
     const { positions } = deriveFrameCommentPositions(
       [
         frameThread("quote", {
@@ -157,7 +157,7 @@ describe("deriveFrameCommentPositions", () => {
       boards,
       new Set(),
     );
-    expect(positions.get("quote")).toBe(10_000_000 + BOARD.indexOf("<p"));
+    expect(positions.get("quote")).toBe(10_000_000 + BOARD.indexOf("Ship it"));
   });
 
   it.each([

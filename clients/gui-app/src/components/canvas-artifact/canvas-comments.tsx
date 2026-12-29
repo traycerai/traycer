@@ -255,11 +255,13 @@ export function CanvasCommentPins(props: {
     [registry, boardPath, text],
   );
   const { epicId } = props.scope;
+  const sourceSha256 = document.data?.sha256 ?? null;
+  // The page on show can be read later than the board's text, or before it.
   const quoteIsPlaced =
     source !== null &&
+    sourceSha256 === entry.sha256 &&
     activeThread !== undefined &&
     locateQuote(source, activeThread) !== null;
-  const sourceSha256 = document.data?.sha256 ?? null;
   // A pending comment knows its element's place while the page is still the
   // one it was picked in, as after a failed save. A quote is looked up in the
   // text of the page that is on show, and in no other.
@@ -274,28 +276,17 @@ export function CanvasCommentPins(props: {
         source === null || sourceSha256 !== sha256 || thread === undefined
           ? null
           : locateQuote(source, thread);
-      if (quote !== null) {
-        const { element, start, end, text: quotedText } = quote;
-        return element.startTag === null
-          ? null
-          : {
-              marker: element.startTag.start,
-              range: { start, end, quotedText },
-            };
-      }
+      if (quote !== null) return { kind: "passage", passage: quote.passage };
       const picked = readPendingComment(epicId, threadId)?.draft.selection;
       if (picked === undefined || picked === null) return null;
       const marker = followInsertedIds(picked, sha256)?.element.marker ?? null;
-      return marker === null ? null : { marker, range: null };
+      return marker === null ? null : { kind: "element", marker };
     },
     [registry, boardPath, epicId, threads, source, sourceSha256],
   );
   // An id put on another element moves a place, which must not bring the
   // opened comment into view again.
-  const placeOf = useEffectEvent((threadId: string) => {
-    const place = locateWithoutId(threadId);
-    return place === null ? null : { marker: place.marker };
-  });
+  const placeOf = useEffectEvent(locateWithoutId);
   const noteUnplaced = useCallback(
     (threadIds: readonly string[]): void =>
       registry.setUnplacedComments(boardPath, threadIds),
@@ -333,8 +324,13 @@ export function CanvasCommentPins(props: {
         targetId === undefined ? null : { tid: targetId };
       if (locator === null || !(await bridge.revealElement(locator))) {
         // Another thread can be open by now, and its element stays in view.
-        locator = active ? placeOf(activeThreadId) : null;
-        if (locator === null) return;
+        const place = active ? placeOf(activeThreadId) : null;
+        if (place === null) return;
+        if (place.kind === "passage") {
+          await bridge.passageBox(place.passage, true);
+          return;
+        }
+        locator = { marker: place.marker };
         await bridge.revealElement(locator);
       }
       if (!commenting) return;

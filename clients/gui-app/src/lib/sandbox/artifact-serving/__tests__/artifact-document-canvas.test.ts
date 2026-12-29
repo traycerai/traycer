@@ -1,4 +1,4 @@
-import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
 import {
@@ -8,42 +8,32 @@ import {
   parseCanvasScroll,
 } from "../../canvas-bridge";
 import { buildHtmlSelectionPrelude } from "../../canvas-bootstrap";
-import type { SandboxTheme } from "../../theme-map";
-import {
-  buildArtifactDocument,
-  type ArtifactDocumentOptions,
-} from "../artifact-document";
+import { buildArtifactDocument } from "../artifact-document";
 import { buildHtmlViewerPrelude } from "../../html-viewer-bootstrap";
 import { buildPageFindPrelude } from "../../page-find-prelude";
+import {
+  closeComposedPages,
+  installPaintObserver,
+  loaded,
+  NONCE,
+  optionsFor,
+  request,
+  runComposedPage,
+  scriptsOf,
+  type ObserverRecord,
+  type Page,
+  type Posted,
+  windows,
+} from "./composed-page-support";
 
-const NONCE = "canvas-doc-nonce";
+function runCanvasPage(markup: string): Page {
+  return runComposedPage(buildArtifactDocument(markup, optionsFor(true)));
+}
+
+afterEach(closeComposedPages);
+
 const STAMP = "data-traycer-pos";
 const STAMP_PATTERN = new RegExp(` ${STAMP}="\\d+"`, "g");
-
-const THEME: SandboxTheme = {
-  appliesToRoot: true,
-  colorScheme: "light",
-  background: null,
-  variables: {},
-};
-
-function optionsFor(canvas: boolean | undefined): ArtifactDocumentOptions {
-  return {
-    policySource: "traycer-sandbox:",
-    csp: null,
-    theme: THEME,
-    nonce: NONCE,
-    shortcuts: [],
-    ...(canvas === undefined ? {} : { canvas }),
-  };
-}
-
-/** Every inline `<script>` a composed document carries, in document order. */
-function scriptsOf(composed: string): string[] {
-  return [...composed.matchAll(/<script>[\s\S]*?<\/script>/g)].map(
-    (match) => match[0],
-  );
-}
 
 describe("canvas documents stamp source positions", () => {
   it("stamps every element with its original start-tag offset", () => {
@@ -203,156 +193,6 @@ describe("a commentable html page", () => {
   });
 });
 
-interface Posted {
-  readonly jsonrpc?: string;
-  readonly id?: unknown;
-  readonly method?: string;
-  readonly params?: Record<string, unknown>;
-  readonly result?: Record<string, unknown>;
-}
-
-const windows: DOMWindow[] = [];
-
-afterEach(() => {
-  for (const window of windows.splice(0)) window.close();
-});
-
-interface Page {
-  readonly window: DOMWindow;
-  readonly posted: Posted[];
-  /** Deliver a message as if the app had posted it to the page. */
-  readonly deliver: (data: unknown) => void;
-  /** Deliver a message whose `event.source` is something else. */
-  readonly deliverFrom: (data: unknown, source: unknown) => void;
-  readonly canvasPosts: () => Posted[];
-  /** Every ResizeObserver the page's scripts built, in construction order. */
-  readonly observers: ObserverRecord[];
-  /** Runs the animation frames the page asked for, once each. */
-  readonly flushFrames: () => void;
-  /** The browser records a paint entry. */
-  readonly paint: () => void;
-}
-
-/**
- * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
- * browser does: an observer that asks for buffered ones also gets those
- * recorded before it began, and a disconnected one gets no more.
- */
-function installPaintObserver(window: DOMWindow): () => void {
-  const observers = new Set<() => void>();
-  let painted = false;
-  Object.defineProperty(window, "PerformanceObserver", {
-    value: class {
-      private readonly deliver: () => void;
-      constructor(callback: (entries: null, observer: unknown) => void) {
-        this.deliver = () => callback(null, this);
-      }
-      observe(options: { type: string; buffered: boolean }): void {
-        if (options.type !== "paint") return;
-        observers.add(this.deliver);
-        if (painted && options.buffered) this.deliver();
-      }
-      disconnect(): void {
-        observers.delete(this.deliver);
-      }
-    },
-  });
-  return () => {
-    painted = true;
-    for (const deliver of [...observers]) deliver();
-  };
-}
-
-interface ObserverRecord {
-  readonly callback: () => void;
-  readonly observed: Set<Element>;
-}
-
-/**
- * Runs a composed canvas document's real scripts in an isolated jsdom window.
- * The window is its own parent, so what it posts to its parent lands here.
- */
-function runCanvasPage(markup: string): Page {
-  const composed = buildArtifactDocument(markup, optionsFor(true));
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-    runScripts: "dangerously",
-    url: "https://sandbox.test/page.html",
-  });
-  const { window } = dom;
-  windows.push(window);
-  const observers: ObserverRecord[] = [];
-  window.ResizeObserver = class {
-    private readonly record: ObserverRecord;
-    constructor(callback: () => void) {
-      this.record = { callback, observed: new Set() };
-      observers.push(this.record);
-    }
-    observe(target: Element): void {
-      this.record.observed.add(target);
-    }
-    unobserve(target: Element): void {
-      this.record.observed.delete(target);
-    }
-  };
-  const paint = installPaintObserver(window);
-  // The page's frames are driven by the test, not a clock.
-  const frames: FrameRequestCallback[] = [];
-  window.requestAnimationFrame = (callback) => frames.push(callback);
-  // jsdom has no layout, so a range has no rectangles.
-  Object.defineProperty(window.Range.prototype, "getClientRects", {
-    value: () => [],
-  });
-  // jsdom has neither; the page's own bootstrap relies on both.
-  Object.defineProperty(window, "CSS", {
-    value: { escape: (value: string) => value },
-  });
-  const posted: Posted[] = [];
-  window.postMessage = (message: Posted) => {
-    posted.push(message);
-  };
-  // The stamped markup is what a real canvas page would parse.
-  const stamped = composed.slice(
-    composed.lastIndexOf("</script>") + "</script>".length,
-  );
-  window.document.body.innerHTML = stamped;
-  for (const script of scriptsOf(composed)) {
-    window.eval(script.slice("<script>".length, -"</script>".length));
-  }
-  const dispatchFrom = (data: unknown, source: unknown): void => {
-    const event = new window.MessageEvent("message", { data });
-    Object.defineProperty(event, "source", { value: source });
-    window.dispatchEvent(event);
-  };
-  return {
-    window,
-    posted,
-    deliver: (data) => {
-      dispatchFrom(data, window);
-    },
-    deliverFrom: dispatchFrom,
-    observers,
-    paint,
-    flushFrames: () => {
-      for (const frame of frames.splice(0)) frame(0);
-    },
-    canvasPosts: () =>
-      posted.filter(
-        (message) =>
-          message.method?.startsWith("traycer/canvas/") === true ||
-          (message.result !== undefined && "nonce" in message.result),
-      ),
-  };
-}
-
-function request(id: number, method: string, params: Record<string, unknown>) {
-  return {
-    jsonrpc: "2.0",
-    id,
-    method: `traycer/canvas/${method}`,
-    params: { ...params, nonce: NONCE },
-  };
-}
-
 /**
  * Presses a key and returns whether the page kept the event (not cancelled),
  * after the page's deferred verdict callbacks, captured from its own window
@@ -386,10 +226,6 @@ function pressAndSettle(
   } finally {
     page.window.setTimeout = pageSetTimeout;
   }
-}
-
-function loaded(page: Page): void {
-  page.window.dispatchEvent(new page.window.Event("load"));
 }
 
 describe("the canvas bootstrap in a running page", () => {
@@ -2413,4 +2249,70 @@ describe("startup errors in a real composed document", () => {
       ),
     ).toBe(true);
   });
+});
+
+describe("passage-box", () => {
+  const MARKUP = "<p>Plans start at <b>$10</b> a month</p>";
+  const PASSAGE = {
+    quote: "$10",
+    before: "Plans start at ",
+    after: " a month",
+  };
+
+  /** A loaded page that keeps what it was asked to scroll into view. */
+  function passagePage() {
+    const page = runCanvasPage(MARKUP);
+    const scrolled: { tag: string; options: unknown }[] = [];
+    Object.defineProperty(
+      page.window.Range.prototype,
+      "getBoundingClientRect",
+      {
+        value: () => new DOMRect(1, 2, 30, 10),
+      },
+    );
+    Object.defineProperty(page.window.Element.prototype, "scrollIntoView", {
+      value(this: Element, options: unknown) {
+        scrolled.push({ tag: this.localName, options });
+      },
+    });
+    loaded(page);
+    const ask = (params: Record<string, unknown>) => {
+      page.deliver(request(1, "passage-box", params));
+      return page.canvasPosts().at(-1)?.result;
+    };
+    return { ask, scrolled };
+  }
+
+  it.each([
+    { what: "no quote", params: { before: "", after: "" } },
+    { what: "a number for a side", params: { ...PASSAGE, before: 1 } },
+    { what: "no words after", params: { quote: "$10", before: "" } },
+  ])("has no box for a question with $what", ({ params }) => {
+    const { ask, scrolled } = passagePage();
+
+    expect(ask({ ...params, reveal: true })).toEqual({
+      box: null,
+      nonce: NONCE,
+    });
+    expect(scrolled).toEqual([]);
+  });
+
+  it.each([
+    {
+      reveal: true,
+      moved: [{ tag: "b", options: { block: "center", inline: "nearest" } }],
+    },
+    { reveal: false, moved: [] },
+  ])(
+    "scrolls the text's element to the centre only when asked: $reveal",
+    ({ reveal, moved }) => {
+      const { ask, scrolled } = passagePage();
+
+      expect(ask({ ...PASSAGE, reveal })).toEqual({
+        box: { x: 1, y: 2, width: 30, height: 10 },
+        nonce: NONCE,
+      });
+      expect(scrolled).toEqual(moved);
+    },
+  );
 });

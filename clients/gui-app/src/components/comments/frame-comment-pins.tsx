@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { HtmlSource } from "@traycer/html-source";
+import type { HtmlSource, Passage } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -33,15 +33,10 @@ function usePinFlash(epicId: string) {
   return flash;
 }
 
-/** An element of the page, and which of its text a comment is on, if any. */
-export interface PlaceWithoutId {
-  readonly marker: number;
-  readonly range: {
-    readonly start: number;
-    readonly end: number;
-    readonly quotedText: string;
-  } | null;
-}
+export type PlaceWithoutId =
+  | { readonly kind: "element"; readonly marker: number }
+  /** What a reader of the shared page quoted, as the page's file has it. */
+  | { readonly kind: "passage"; readonly passage: Passage };
 type LocateWithoutId = (threadId: string) => PlaceWithoutId | null;
 
 async function commentThreadBox(
@@ -69,10 +64,9 @@ async function commentThreadBox(
   }
   const place = locateWithoutId(thread.threadId);
   if (place === null) return null;
-  const { marker, range } = place;
-  return range === null
-    ? bridge.elementBox({ marker })
-    : bridge.textRangeRect({ marker, ...range });
+  return place.kind === "element"
+    ? bridge.elementBox({ marker: place.marker })
+    : bridge.passageBox(place.passage, false);
 }
 async function readPinBoxes(
   bridge: SandboxBridgeHost,

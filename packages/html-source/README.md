@@ -52,7 +52,9 @@ if (identified.ok) {
 | `setTextContent(text, locator, newText)`              | Replaces the inner text of an element with only text children.                                                       |
 | `setTextNode(text, locator, index, newText)`          | Replaces a direct text child; zero-based index counts text children only, including whitespace.                      |
 | `findLiteralText(text, locator, quote)`               | First matching source range, or `null`; matches decoded text, then normalized whitespace, across inline descendants. |
-| `locatePassage(text, {quote, before, after})`         | The one place where the quote stands with the words around it, as an element and a range of its text, or `null`.     |
+| `findPassage(text, {quote, before, after})`           | The one place where the quote stands with the words on both sides of it, and those words as the file has them.       |
+| `locatePassage(source, {quote, before, after})`       | The same for a page edited since: also a quote that is there once, if it is long or the words on one side stand.     |
+| `passageFinder(pieces, maxChars)`                     | The search itself, over text pieces from anywhere, such as a live page's (`textPiecesIn`). It can run in a page.     |
 | `replaceRange(text, {start, end, replacement})`       | `{text, splices}`; low-level primitive without HTML semantics.                                                       |
 
 Every function that takes `text` and a locator also takes an `HtmlSource`, and a

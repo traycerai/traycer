@@ -12,17 +12,41 @@
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HtmlSource } from "@traycer/html-source";
+import type { DOMWindow } from "jsdom";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import {
+  HtmlSource,
+  SEARCHED_PAGE_MAX_CHARS,
+  type Passage,
+} from "@traycer/html-source";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import {
+  FrameCommentPins,
+  type PlaceWithoutId,
+} from "@/components/comments/frame-comment-pins";
 import type { OrderedFrameThread } from "@/components/comments/use-ordered-frame-threads";
 import {
   SandboxBridgeHost,
   type SandboxServedPages,
 } from "@/lib/sandbox/bridge-host";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { buildArtifactDocument } from "@/lib/sandbox/artifact-serving/artifact-document";
+import {
+  closeComposedPages,
+  loaded,
+  NONCE,
+  optionsFor,
+  runComposedPage,
+} from "@/lib/sandbox/artifact-serving/__tests__/composed-page-support";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "html-1";
@@ -62,13 +86,14 @@ const ordered: readonly OrderedFrameThread[] = [
 
 function bridgeTo(
   pages: SandboxServedPages | null,
+  nonce: string,
   post: (message: unknown) => void,
 ): SandboxBridgeHost {
   return new SandboxBridgeHost({
     document: {
       kind: "served",
       canvas: true,
-      nonce: "n",
+      nonce,
       forwardedShortcuts: [],
       pages,
     },
@@ -95,7 +120,7 @@ function bridgeTo(
 }
 
 function createBridge(box: CanvasBox | null): SandboxBridgeHost {
-  const bridge = bridgeTo(null, () => undefined);
+  const bridge = bridgeTo(null, "n", () => undefined);
   vi.spyOn(bridge, "elementBox").mockResolvedValue(box);
   return bridge;
 }
@@ -142,6 +167,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  closeComposedPages();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -237,6 +263,7 @@ describe("<FrameCommentPins />", () => {
         onPageMissing: () => undefined,
         onPageUnreachable: () => undefined,
       },
+      "n",
       (message) => {
         if (
           typeof message === "object" &&
@@ -304,7 +331,7 @@ describe("<FrameCommentPins />", () => {
     vi.useFakeTimers();
     let unloading = false;
     const unanswered = vi.fn();
-    const bridge = bridgeTo(null, (message) => {
+    const bridge = bridgeTo(null, "n", (message) => {
       if (
         typeof message !== "object" ||
         message === null ||
@@ -408,61 +435,6 @@ describe("<FrameCommentPins />", () => {
     bridge.dispose();
   });
 
-  it("measures a reader's quote by its text, and never asks for one with no place", async () => {
-    const quoted = (
-      threadId: string,
-      quotedText: string,
-    ): CommentThreadWire => ({
-      threadId,
-      resolved: false,
-      createdAt: 1,
-      comments: [],
-      data: {
-        createdByUserId: "user-1",
-        anchorKind: "artifact",
-        artboard: "index.html",
-        quotedText,
-        before: "Plans start at ",
-        after: " a month",
-      },
-    });
-    const placed = quoted("placed", "$10");
-    const gone = quoted("gone", "$99");
-    const place = {
-      marker: 0,
-      range: { start: 15, end: 18, quotedText: "$10" },
-    };
-    const locate = vi.fn((_threadId: string) => place);
-    const bridge = createBridge(ON_SCREEN_BOX);
-    const textRangeRect = vi
-      .spyOn(bridge, "textRangeRect")
-      .mockResolvedValue(ON_SCREEN_BOX);
-    const elementBox = vi.spyOn(bridge, "elementBox");
-    render(
-      <FrameCommentPins
-        epicId={EPIC_ID}
-        artifactId={ARTIFACT_ID}
-        artifactType="html"
-        ordered={[
-          { thread: placed, number: 1 },
-          { thread: gone, number: 2 },
-        ]}
-        threads={[placed, gone]}
-        source={new HtmlSource("<p>Plans start at $10 a month</p>")}
-        bridge={bridge}
-        frame={document.createElement("iframe")}
-        locateWithoutId={locate}
-        onUnplaced={() => undefined}
-        onActivate={() => undefined}
-      />,
-    );
-
-    await screen.findByRole("button", { name: "Open comment 1" });
-    expect(textRangeRect).toHaveBeenCalledWith({ marker: 0, ...place.range });
-    expect(new Set(locate.mock.calls.flat())).toEqual(new Set(["placed"]));
-    expect(elementBox).not.toHaveBeenCalled();
-  });
-
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {
@@ -502,5 +474,304 @@ describe("<FrameCommentPins />", () => {
 
     expect(first.style.top).toBe("calc(50px + 0rem)");
     expect(second.style.top).toBe("calc(200px + 0rem)");
+  });
+});
+
+interface LivePage {
+  readonly window: DOMWindow;
+  readonly bridge: SandboxBridgeHost;
+  /** The canvas questions the app asked the page, by name, in order. */
+  readonly asked: readonly string[];
+  /** The text of each range the page measured. */
+  readonly measured: readonly string[];
+}
+
+/**
+ * A commentable page's real script, answering a real bridge. jsdom has no
+ * layout, so a box is made of what is measured: it starts at the place of its
+ * text in the page's text and is as wide as it, which puts a pin's left edge
+ * at the number of characters before the end of what was measured.
+ */
+function livePage(markup: string): LivePage {
+  const page = runComposedPage(
+    buildArtifactDocument(markup, {
+      ...optionsFor(true),
+      canvasLinks: "native",
+    }),
+  );
+  const { window } = page;
+  const boxAt = (range: Range): DOMRect => {
+    const before = window.document.createRange();
+    before.setStart(window.document.body, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    return new DOMRect(
+      before.toString().length,
+      10,
+      range.toString().length,
+      10,
+    );
+  };
+  const measured: string[] = [];
+  Object.defineProperty(window.Range.prototype, "getBoundingClientRect", {
+    value(this: Range) {
+      measured.push(this.toString());
+      return boxAt(this);
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "getBoundingClientRect", {
+    value(this: Element) {
+      const range = window.document.createRange();
+      range.selectNodeContents(this);
+      return boxAt(range);
+    },
+  });
+  const asked: string[] = [];
+  const bridge = bridgeTo(null, NONCE, (message) => {
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "method" in message &&
+      typeof message.method === "string" &&
+      message.method.startsWith("traycer/canvas/")
+    )
+      asked.push(message.method.slice("traycer/canvas/".length));
+    page.deliver(message);
+  });
+  window.postMessage = (message: unknown) => bridge.receive(message);
+  bridge.frameLoaded();
+  loaded(page);
+  return { window, bridge, asked, measured };
+}
+
+const PRICE: Passage = {
+  quote: "$10",
+  before: "Plans start at ",
+  after: " a month",
+};
+const PRICE_PAGE = "<p>Plans start at $10 a month</p><p>Cancel any time</p>";
+
+function quoteThread(threadId: string, passage: Passage): CommentThreadWire {
+  return {
+    threadId,
+    resolved: false,
+    createdAt: 1,
+    comments: [],
+    data: {
+      createdByUserId: "user-1",
+      anchorKind: "artifact",
+      artboard: "index.html",
+      quotedText: passage.quote,
+      before: passage.before,
+      after: passage.after,
+    },
+  };
+}
+
+function placeFor(passage: Passage): PlaceWithoutId {
+  return { kind: "passage", passage };
+}
+
+interface ShownPins {
+  readonly page: LivePage;
+  readonly onUnplaced: Mock<(threadIds: readonly string[]) => void>;
+}
+
+function showPins(
+  markup: string,
+  threads: readonly CommentThreadWire[],
+  passageOf: (threadId: string) => Passage,
+): ShownPins {
+  const page = livePage(markup);
+  const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+  render(
+    <FrameCommentPins
+      epicId={EPIC_ID}
+      artifactId={ARTIFACT_ID}
+      artifactType="html"
+      ordered={threads.map((thread, index) => ({ thread, number: index + 1 }))}
+      threads={threads}
+      source={new HtmlSource(markup)}
+      bridge={page.bridge}
+      frame={document.createElement("iframe")}
+      locateWithoutId={(threadId) => placeFor(passageOf(threadId))}
+      onUnplaced={onUnplaced}
+      onActivate={() => undefined}
+    />,
+  );
+  return { page, onUnplaced };
+}
+
+const showPrice = (markup: string): ShownPins =>
+  showPins(markup, [quoteThread("price", PRICE)], () => PRICE);
+
+const pinButton = () =>
+  screen.queryByRole("button", { name: "Open comment 1" });
+
+/** Where the pin stands across: the end of what was measured. */
+async function pinLeft(): Promise<string> {
+  const pin = await screen.findByRole("button", { name: "Open comment 1" });
+  return pin.style.left;
+}
+
+const endOf = (page: LivePage, text: string): string => {
+  const all = page.window.document.body.textContent;
+  return `${all.lastIndexOf(text) + text.length}px`;
+};
+
+/** The first element of the page with this tag. */
+function first(page: LivePage, tag: string): Element {
+  const element = page.window.document.querySelector(tag);
+  if (element === null) throw new Error(`the page has no ${tag}`);
+  return element;
+}
+
+describe("<FrameCommentPins /> on a quote, asking the page's own script", () => {
+  it("measures exactly the quoted words, with an inline tag inside them", async () => {
+    const { page } = showPrice(
+      "<p>Plans start at <b>$</b>10 a month</p><p>Cancel any time</p>",
+    );
+
+    expect(await pinLeft()).toBe(endOf(page, "$10"));
+    expect(new Set(page.measured)).toEqual(new Set(["$10"]));
+  });
+
+  it("stays on its quote when a script puts the same price before it", async () => {
+    const { page } = showPrice(PRICE_PAGE);
+    await pinLeft();
+
+    first(page, "p").prepend("Add-ons are $10 once. ");
+
+    await waitFor(() => {
+      expect(pinButton()?.style.left).toBe(endOf(page, "$10"));
+    });
+  });
+
+  it("has no pin once the quoted text is replaced where it stood", async () => {
+    const { page, onUnplaced } = showPrice(PRICE_PAGE);
+    await pinLeft();
+
+    first(page, "p").textContent = "Plans start at $99 a month";
+
+    await waitFor(() => {
+      expect(pinButton()).toBeNull();
+    });
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("has no pin once the page has the whole passage twice", async () => {
+    const { page, onUnplaced } = showPrice(PRICE_PAGE);
+    await pinLeft();
+
+    // Written as a script would add it, so it has no position of the file's.
+    first(page, "p").insertAdjacentHTML(
+      "afterend",
+      "<p>Plans start at $10 a month</p>",
+    );
+
+    await waitFor(() => {
+      expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+    });
+    expect(pinButton()).toBeNull();
+  });
+
+  it("follows the page's text both ways after the pin was measured", async () => {
+    const { page } = showPrice(PRICE_PAGE);
+    await pinLeft();
+
+    first(page, "p").textContent = "Plans are free";
+    await waitFor(() => {
+      expect(pinButton()).toBeNull();
+    });
+
+    first(page, "p").textContent = "New! Plans start at $10 a month";
+    expect(await pinLeft()).toBe(endOf(page, "$10"));
+  });
+
+  it("has no pin once the page's text is too long to search", async () => {
+    const { page, onUnplaced } = showPrice(PRICE_PAGE);
+    await pinLeft();
+
+    first(page, "p + p").textContent = "x".repeat(SEARCHED_PAGE_MAX_CHARS);
+
+    await waitFor(() => {
+      expect(pinButton()).toBeNull();
+    });
+    expect(onUnplaced).toHaveBeenLastCalledWith(["price"]);
+  });
+
+  it("reads the page once for many comments and many readings", async () => {
+    const passages = new Map<string, Passage>([
+      ["price", PRICE],
+      ["cancel", { quote: "Cancel", before: "a month", after: " any time" }],
+      ["gone", { quote: "Refunds", before: "", after: "" }],
+    ]);
+    const threads = [
+      quoteThread("price", PRICE),
+      quoteThread("cancel", { quote: "Cancel", before: "", after: "" }),
+      quoteThread("gone", { quote: "Plans", before: "", after: "" }),
+    ];
+    let reads = 0;
+    const { page } = showPins(PRICE_PAGE, threads, (threadId) => {
+      const passage = passages.get(threadId);
+      if (passage === undefined) throw new Error(`no passage: ${threadId}`);
+      return passage;
+    });
+    const data = Object.getOwnPropertyDescriptor(
+      page.window.CharacterData.prototype,
+      "data",
+    );
+    Object.defineProperty(page.window.CharacterData.prototype, "data", {
+      configurable: true,
+      get(this: CharacterData): string {
+        reads += 1;
+        return String(data?.get?.call(this));
+      },
+      set(this: CharacterData, value: string) {
+        data?.set?.call(this, value);
+      },
+    });
+    const questions = () =>
+      page.asked.filter((name) => name === "passage-box").length;
+
+    await waitFor(() => {
+      expect(questions()).toBeGreaterThanOrEqual(3);
+    });
+    const afterOneReading = reads;
+    // Readings come on a timer, so three of them outlast the usual wait.
+    await waitFor(
+      () => {
+        expect(questions()).toBeGreaterThanOrEqual(9);
+      },
+      { timeout: 5_000 },
+    );
+
+    // Each of the page's two text nodes, once.
+    expect(afterOneReading).toBe(2);
+    expect(reads).toBe(2);
+  });
+
+  it("still measures an app's comment by its element", async () => {
+    const page = livePage(
+      `<p data-tid="open-tid">one</p><p>Plans start at $10 a month</p>`,
+    );
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={page.bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => placeFor(PRICE)}
+        onUnplaced={() => undefined}
+        onActivate={() => undefined}
+      />,
+    );
+
+    expect(await pinLeft()).toBe(endOf(page, "one"));
+    expect(page.asked).toContain("element-box");
+    expect(page.asked).not.toContain("passage-box");
   });
 });

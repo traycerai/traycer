@@ -1,4 +1,13 @@
 import {
+  PAGE_TEXT_RULES,
+  passageFinder,
+  SEARCHED_PAGE_MAX_CHARS,
+  textPiecesIn,
+  type FindPassage,
+  type PageTextRules,
+  type TextPiece,
+} from "@traycer/html-source";
+import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
   CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_SCROLLED_LISTS_MAX_BYTES,
@@ -19,9 +28,22 @@ export interface CanvasBootstrapConfig {
   readonly scrolledListsMaxBytes: number;
   readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
+  readonly pageTextRules: PageTextRules;
+  readonly searchedPageMaxChars: number;
 }
-/** Serialized into canvas documents only. Keep every runtime helper inside. */
-export function canvasBootstrap(config: CanvasBootstrapConfig): void {
+/** How a page's text is read and searched, as its file is in the app. */
+interface PassageReading {
+  readonly textPiecesIn: typeof textPiecesIn;
+  readonly passageFinder: typeof passageFinder;
+}
+/**
+ * Serialized into canvas documents only, with the two functions of `reading`.
+ * Keep every other runtime helper inside.
+ */
+export function canvasBootstrap(
+  config: CanvasBootstrapConfig,
+  reading: PassageReading,
+): void {
   document.currentScript?.remove();
   const host = window.parent;
   let ready = false;
@@ -34,7 +56,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // Whether the app has a shield over this board while it plays (comment
   // mode): a covered board is not being tried out.
   let covered = false;
-  const reading = (): boolean => page && mode === "play";
+  const isRead = (): boolean => page && mode === "play";
   let textTarget: Element | null = null;
   let hasTextTarget = false;
   const record = (value: unknown): value is Record<string, unknown> =>
@@ -286,6 +308,60 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         range?.getBoundingClientRect() ?? element.getBoundingClientRect(),
       ),
     };
+  };
+  // Passages of the page's text, looked for again only once it has changed.
+  let findPassage: FindPassage<TextPiece & { readonly node: Text }> | null =
+    null;
+  const passageRanges = new Map<string, Range | null>();
+  const textChanges = new MutationObserver(() => {
+    findPassage = null;
+    passageRanges.clear();
+  });
+  let watchesText = false;
+  const passageRange = (params: Record<string, unknown>): Range | null => {
+    const { quote, before, after } = params;
+    if (
+      typeof quote !== "string" ||
+      typeof before !== "string" ||
+      typeof after !== "string"
+    )
+      return null;
+    if (!watchesText) {
+      watchesText = true;
+      textChanges.observe(document, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
+    const key = JSON.stringify([quote, before, after]);
+    const known = passageRanges.get(key);
+    if (known !== undefined) return known;
+    findPassage ??= reading.passageFinder(
+      reading.textPiecesIn(document, config.pageTextRules),
+      config.searchedPageMaxChars,
+    );
+    const found = findPassage({ quote, before, after }, false);
+    let range: Range | null = null;
+    if (found !== null) {
+      range = document.createRange();
+      range.setStart(found.start.piece.node, found.start.at);
+      range.setEnd(found.end.piece.node, found.end.at);
+    }
+    passageRanges.set(key, range);
+    return range;
+  };
+  const passageBox = (
+    params: Record<string, unknown>,
+  ): { box: CanvasBox | null } => {
+    const range = passageRange(params);
+    if (range === null) return { box: null };
+    if (params.reveal === true)
+      range.startContainer.parentElement?.scrollIntoView({
+        block: "center",
+        inline: "nearest",
+      });
+    return { box: boxOf(range.getBoundingClientRect()) };
   };
   const describeElement = (
     params: Record<string, unknown>,
@@ -967,6 +1043,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/describe-element": describeElement,
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
+    "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": (params) => {
       const element = locate(params);
       return {
@@ -1263,7 +1340,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (reading() || event.code !== "Escape" || !bare(event)) return;
+      if (isRead() || event.code !== "Escape" || !bare(event)) return;
       const settle = (): void => {
         if (fullscreen && mode === "play" && ownsArrows(event.target)) {
           event.target.blur();
@@ -1480,7 +1557,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   let selectedElement: Element | null = null;
   // A page being read keeps its text selection to itself.
   const reportSelection = (): void => {
-    if (selectionQueued || reading()) return;
+    if (selectionQueued || isRead()) return;
     selectionQueued = true;
     requestAnimationFrame(() => {
       selectionQueued = false;
@@ -1577,6 +1654,8 @@ const PRELUDE_LIMITS = {
   scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
   scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
+  pageTextRules: PAGE_TEXT_RULES,
+  searchedPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
@@ -1602,5 +1681,6 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `<script>(${canvasBootstrap.toString()})(${json});</script>`;
+  const reading = `{textPiecesIn:${textPiecesIn.toString()},passageFinder:${passageFinder.toString()}}`;
+  return `<script>(${canvasBootstrap.toString()})(${json},${reading});</script>`;
 }

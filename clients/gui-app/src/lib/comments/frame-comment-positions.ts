@@ -74,21 +74,21 @@ export function deriveFrameCommentPositions(
     if (entry === undefined) continue;
     const { board, index } = entry;
     const start =
-      board.source === null ? null : commentedTagStart(board.source, thread);
+      board.source === null ? null : commentedPlace(board.source, thread);
     if (start !== null)
       positions.set(thread.threadId, index * 10_000_000 + start);
   }
   return { positions };
 }
 
-/** Where the start tag of the element with the comment's anchor is. */
-function commentedTagStart(
+/** Where the element with the comment's anchor starts, or the quoted text. */
+function commentedPlace(
   source: HtmlSource,
   thread: CommentThreadWire,
 ): number | null {
   const { anchorKind, elementId } = thread.data;
   if (anchorKind === "artifact")
-    return locateQuote(source, thread)?.element.startTag?.start ?? null;
+    return locateQuote(source, thread)?.offset ?? null;
   if (
     elementId === undefined ||
     frameCommentStatus(source, thread) !== "present"
