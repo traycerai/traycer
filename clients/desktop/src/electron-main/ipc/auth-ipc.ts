@@ -1,5 +1,13 @@
 import { listVolume } from "@traycer/protocol/common/list-volume";
-import { isListRead } from "@traycer/protocol/common/list-read";
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import {
+  isListRead,
+  ListReadActivity,
+} from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
   sandboxSetupApprovalSchema,
@@ -1379,6 +1387,27 @@ export function registerAuthIpc(
     },
   );
 
+  // The renderer may read independently of the fleet poll. Its own accepted
+  // raw answer is the only base for that path, never the joined pinned rows.
+  const windowChecks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  const activity = new ListReadActivity((counts) =>
+    log.info("[list reads]", counts),
+  );
+  let generation = 0;
+  let disposed = false;
+  const retireChecks = () => {
+    generation++;
+    windowChecks.clear();
+  };
+  bridge.disposeFns.push(() => {
+    disposed = true;
+    retireChecks();
+    activity.close();
+  });
+
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
     async (_event, bearerToken: unknown, read: unknown) => {
@@ -1421,39 +1450,55 @@ export function registerAuthIpc(
           };
         }
       }
+      const label = isListRead(read) ? read : "desktop-window:user-action";
+      const isCurrent = () => !disposed && bridge.authSession.get() === session;
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
-        isListRead(read) ? read : "desktop-window:user-action",
+        label,
+        session.profile
+          ? {
+              reader: windowChecks,
+              authority: ["bearer", session.profile.userId, generation],
+              current: isCurrent,
+              fallback: (reason) => {
+                activity.count(label, `fallback-${reason}`, 1);
+                listVolume.note("hosts", "fallbacks");
+              },
+            }
+          : undefined,
       );
-      if (bridge.authSession.get() !== session)
-        return { kind: "network-error" };
-      if (result.kind !== "ok") return result;
-      const isCurrent = (): boolean => bridge.authSession.get() === session;
-      const admitted = await applyHostKeyPinsGuarded(
-        result.response.hosts,
-        isCurrent,
-      );
-      if (!isCurrent()) return { kind: "network-error" };
-      admitted.notify();
-      if (!isCurrent()) return { kind: "network-error" };
-      listVolume.note("hosts", "accepted");
-      const hosts = admitted.hosts.filter((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      );
-      return {
-        kind: "ok",
-        response: registeredHostList({
-          hosts,
-          offered: result.response.hosts,
-          changedStaticKeys: admitted.changedStaticKeys,
-          userId: session.profile?.userId,
-        }),
-      };
+      try {
+        if (!isCurrent()) return { kind: "network-error" };
+        if (result.kind !== "ok") return result;
+        const admitted = await applyHostKeyPinsGuarded(
+          result.response.hosts,
+          isCurrent,
+        );
+        if (!isCurrent()) return { kind: "network-error" };
+        admitted.notify();
+        if (!isCurrent()) return { kind: "network-error" };
+        result.candidate?.commit();
+        listVolume.note("hosts", "accepted");
+        const hosts = admitted.hosts.filter((host) =>
+          isHostKeyRowAdmitted(
+            host.hostId,
+            host.publicKey,
+            host.pqPublicKey ?? null,
+          ),
+        );
+        return {
+          kind: "ok",
+          response: registeredHostList({
+            hosts,
+            offered: result.response.hosts,
+            changedStaticKeys: admitted.changedStaticKeys,
+            userId: session.profile?.userId,
+          }),
+        };
+      } finally {
+        result.candidate?.discard();
+      }
     },
   );
 
@@ -1689,6 +1734,7 @@ export function registerAuthIpc(
   );
 
   return registerAuthSessionIpc(bridge, () => {
+    retireChecks();
     retainedStepUpCredential = null;
   });
 }

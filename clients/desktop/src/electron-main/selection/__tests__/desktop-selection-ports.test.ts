@@ -32,7 +32,17 @@ import {
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  fetchRegisteredHostsUnpinned,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+  canonicalJsonStringify,
+  listAnswerDigest,
+  listRowTag,
+} from "@traycer/protocol/common/list-check";
 import type {
   HostConnectivity,
   HostListItem,
@@ -560,6 +570,282 @@ function buildFleetSourceWithPublisher(overrides: {
     },
   };
 }
+
+describe("conditional desktop registry reads", () => {
+  const query = { include: "sandboxState,owner,pqKey" };
+
+  function proof(hosts: HostListItem[]) {
+    return canonicalJsonStringify({
+      ...query,
+      check: {
+        rev: 1,
+        base: listAnswerDigest("hosts", query, { hosts }),
+        map: hosts.map((host) => listRowTag("hosts", query, host)).join(""),
+      },
+    });
+  }
+
+  function registry(checked: boolean) {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    localHostIdentityTestDoubles.readLastKnownLocalHostId.mockResolvedValue(
+      null,
+    );
+    const source = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host: new FakeHostLifecycle(),
+      listRegisteredHosts: fetchRegisteredHostsUnpinned,
+    });
+    const requests: Request[] = [];
+    const replies: Array<(request: Request) => Promise<Response>> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const request = new Request(url, init);
+      requests.push(request);
+      const next = replies.shift();
+      if (!next) throw new Error("Unexpected registry request");
+      return next(request);
+    });
+    function queue(
+      hosts: HostListItem[],
+      change: {
+        base: HostListItem[];
+        order: (HostListItem | number)[] | null;
+      } | null,
+    ) {
+      const sent = deferred<void>();
+      const release = deferred<void>();
+      replies.push(async (request) => {
+        sent.resolve();
+        await release.promise;
+        if (change === null || request.method === "GET")
+          return Response.json(
+            { hosts },
+            { headers: checked ? { [LIST_CHECK_HEADER]: "hosts/1" } : {} },
+          );
+        return Response.json({
+          rev: 1,
+          base: listAnswerDigest("hosts", query, { hosts: change.base }),
+          digest: listAnswerDigest("hosts", query, { hosts }),
+          ...(change.order === null
+            ? { kind: "unchanged" }
+            : { kind: "patch", order: change.order }),
+        });
+      });
+      return { sent: sent.promise, release: release.resolve };
+    }
+    return { ...source, authSession, requests, queue };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearHostKeyPinStore();
+  });
+
+  it.each(["older", "newer"])(
+    "matches full reads when the %s answer lands first across deregistration and loss of a team seat",
+    async (first) => {
+      const removed = buildHostListItem("removed");
+      const kept = buildHostListItem("kept");
+      const team = buildTeamHostListItem("team");
+      const renamed = { ...kept, displayName: "Renamed" };
+      const base = [removed, kept, team];
+      const before = [renamed, removed, team];
+      const after = [kept];
+      async function run(checked: boolean) {
+        const { fleet, published, queue, requests } = registry(checked);
+        try {
+          queue(base, null).release();
+          await fleet.refresh();
+          const older = queue(before, { base, order: [renamed, 0, 2] });
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          const newer = queue(after, { base, order: [1] });
+          const mutation = fleet.refresh("desktop-fleet:mutation");
+          await newer.sent;
+          const olderFirst = first === "older";
+          (olderFirst ? older : newer).release();
+          await (olderFirst ? poll : mutation);
+          const during = fleet.snapshot();
+          (olderFirst ? newer : older).release();
+          await Promise.all([poll, mutation]);
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh("desktop-fleet:timer");
+          expect(requests.map((r) => r.method)).toEqual(
+            checked
+              ? ["GET", "POST", "POST", "POST"]
+              : ["GET", "GET", "GET", "GET"],
+          );
+          if (checked) {
+            for (const request of requests.slice(1)) {
+              expect(new URL(request.url).pathname).toBe(
+                LIST_CHECK_ROUTES.hosts,
+              );
+              expect(new URL(request.url).search).toBe("");
+              expect(request.redirect).toBe("manual");
+              expect(request.headers.get("authorization")).toBe(
+                "Bearer token-1",
+              );
+            }
+            expect(
+              await Promise.all(requests.slice(1).map((r) => r.text())),
+            ).toEqual([proof(base), proof(base), proof(after)]);
+          }
+          return { during, settled, published };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.during.registryComplete).toBe(first === "newer");
+      expect(ordinary.settled.registryHostIds).toEqual(["kept"]);
+      expect(ordinary.published.map((push) => push.response.hosts)).toEqual(
+        first === "older" ? [base, before, after, after] : [base, after, after],
+      );
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
+  it.each(["still owed", "superseded", "rotated"])(
+    "recovers a malformed patch only while the original read is still current (%s)",
+    async (state) => {
+      const { fleet, published, authSession, requests, queue } = registry(true);
+      const base = [buildHostListItem("a"), buildHostListItem("b")];
+      const next = [base[0]];
+      const repaired = [buildHostListItem("c")];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const invalidFirst = state !== "still owed";
+        const first = queue(next, { base, order: [invalidFirst ? 2 : 0] });
+        const earlier = fleet.refresh("desktop-fleet:timer");
+        await first.sent;
+        if (state === "rotated") {
+          setVerifiedSession(
+            authSession,
+            signedInSnapshot("user-a", "token-2"),
+          );
+          first.release();
+          await earlier;
+          expect(published.map((p) => p.response.hosts)).toEqual([base]);
+          expect(requests).toHaveLength(2);
+          queue(repaired, null).release();
+          await fleet.refresh();
+          expect(requests[2].headers.get("authorization")).toBe(
+            "Bearer token-2",
+          );
+          expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
+          return;
+        }
+        const second = queue(next, { base, order: [invalidFirst ? 0 : 2] });
+        const later = fleet.refresh("desktop-fleet:timer");
+        await second.sent;
+        (invalidFirst ? second : first).release();
+        await (invalidFirst ? later : earlier);
+        if (!invalidFirst) queue(repaired, null).release();
+        (invalidFirst ? first : second).release();
+        await Promise.all([earlier, later]);
+        expect(published.map((p) => p.response.hosts)).toEqual(
+          invalidFirst ? [base, next] : [base, next, repaired],
+        );
+        expect(requests.map((r) => r.method)).toEqual(
+          invalidFirst
+            ? ["GET", "POST", "POST"]
+            : ["GET", "POST", "POST", "GET"],
+        );
+        if (!invalidFirst) {
+          expect(
+            requests[3].headers.get("x-traycer-list-read")?.split(";")[0],
+          ).toMatch(/^desktop-fleet:(retry|mismatch)$/);
+        }
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it("never seeds a combined base from a bearer read that won only the team scope", async () => {
+    const { fleet, published, queue, requests, setNow } = registry(true);
+    try {
+      const personal = buildHostListItem("personal");
+      const local = buildHostListItem("pushed");
+      const team = buildTeamHostListItem("team");
+      const partial = queue([personal, team], null);
+      const poll = fleet.refresh();
+      await partial.sent;
+      await fleet.acceptPushedRows({
+        response: { hosts: [local] },
+        readAtMs: 2000,
+        openedAtGeneration: 0,
+      });
+      partial.release();
+      await poll;
+      expect(published.at(-1)?.response.hosts).toStrictEqual([local, team]);
+      expect(fleet.snapshot().registryComplete).toBe(false);
+      setNow(3000);
+      const complete = [personal, team];
+      queue(complete, null).release();
+      await fleet.refresh();
+      queue(complete, { base: complete, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
+      expect(await requests[2].text()).toBe(proof(complete));
+      expect(fleet.snapshot().registryHostIds).toEqual(["personal", "team"]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+
+  it("rechecks pins on identical answers and keeps raw key presence separate from admitted rows", async () => {
+    const { fleet, published, queue, requests } = registry(true);
+    const omitted = {
+      ...buildHostListItem("unreported"),
+      publicKey: staticKeyHex("unreported"),
+    };
+    const keyed = {
+      ...buildHostListItem("keyed"),
+      publicKey: staticKeyHex("keyed"),
+      pqPublicKey: pqKeyWire("keyed"),
+    };
+    const base = [omitted, keyed];
+    const edited = [
+      { ...omitted, pqPublicKey: null },
+      {
+        ...keyed,
+        status: { ...keyed.status, lastSeenAt: "2026-01-02T00:00:00.000Z" },
+      },
+    ];
+    try {
+      queue(base, null).release();
+      await fleet.refresh();
+      expect(published[0].response.hosts[0]).not.toHaveProperty("pqPublicKey");
+      queue(edited, { base, order: edited }).release();
+      await fleet.refresh();
+      expect(published[1].response.hosts).toStrictEqual(edited);
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: keyed.hostId,
+        publicKey: keyed.publicKey,
+      });
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(published[2].response.hosts).toStrictEqual([edited[0]]);
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "POST",
+      ]);
+      expect(await requests[3].text()).toBe(proof(edited));
+      expect(published[3].response.hosts).toStrictEqual([edited[0]]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+});
 
 describe("DesktopHostFleetSource", () => {
   /**

@@ -1,3 +1,8 @@
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_UNSUPPORTED,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +79,83 @@ function jsonResponse(status: number, body: unknown): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("conditional registry transport", () => {
+  async function against(response: Response) {
+    const seed = jsonResponse(200, envelope());
+    seed.headers.set(LIST_CHECK_HEADER, "hosts/1");
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(seed)
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(jsonResponse(200, { hosts: [] }));
+    vi.stubGlobal("fetch", send);
+    const check = {
+      reader: new ListCheckReader({ bytes: 8192, count: 2 }),
+      authority: ["person", 1],
+      current: () => true,
+      fallback: vi.fn(),
+    };
+    const read = () =>
+      fetchRegisteredHostsUnpinned(
+        AUTHN + "/prefix",
+        "token",
+        "desktop-fleet:timer",
+        check,
+      );
+    expect((await read()).candidate?.commit()).toBe(true);
+    const result = await read();
+    result.candidate?.discard();
+    expect(send.mock.calls[1][0]).toBe(
+      AUTHN + "/prefix/api/v3/hosts/list-check",
+    );
+    return { send, result, fallback: check.fallback };
+  }
+
+  it.each([401, 403])(
+    "keeps sign-in HTTP %i as an ordinary denial",
+    async (status) => {
+      const { send, result, fallback } = await against(
+        jsonResponse(status, {}),
+      );
+      expect(result).toStrictEqual({ kind: "unauthorized", status });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(fallback).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reuses the same deadline for one fresh GET after an unsupported revision", async () => {
+    const { send, result, fallback } = await against(
+      jsonResponse(400, { code: LIST_CHECK_UNSUPPORTED }),
+    );
+    expect(result).toMatchObject({ kind: "ok", response: { hosts: [] } });
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("unsupported");
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "POST",
+      "GET",
+    ]);
+    const recovery = send.mock.calls[2][1];
+    expect(recovery?.signal).toBe(send.mock.calls[1][1]?.signal);
+    expect(
+      new Headers(recovery?.headers).get(LIST_READ_HEADER)?.split(";")[0],
+    ).toBe("desktop-fleet:retry");
+  });
+
+  it("does not spend recovery after an interrupted body", async () => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error("interrupted"));
+        },
+      }),
+    );
+    const { send, result, fallback } = await against(response);
+    expect(result).toStrictEqual({ kind: "network-error" });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(fallback).not.toHaveBeenCalled();
+  });
 });
 
 describe("fetchRegisteredHostsViaHttp", () => {
