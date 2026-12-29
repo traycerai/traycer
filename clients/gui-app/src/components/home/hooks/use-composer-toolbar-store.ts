@@ -413,7 +413,7 @@ export function useComposerToolbarStore(
       modelsLoaded,
       modelsFailed,
     });
-  useHandoffLabel(store, registerAs, catalog, { loaded, failed });
+  useHandoffLabel(store, registerAs, catalog);
   const keepsUnavailablePick = sandboxRunTarget !== null || keep;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
@@ -564,9 +564,7 @@ function useHandoffLabel(
   store: ComposerToolbarStore,
   registerAs: FocusedComposerKind | null,
   { stagedSurfaceKey: surface, hostId }: ComposerToolbarCatalogScope,
-  { loaded, failed }: { readonly loaded: boolean; readonly failed: boolean },
 ) {
-  const answered = loaded || failed;
   const guest = useStagedSandboxStore((s) => {
     if (registerAs !== "landing" || surface === null) return null;
     const stage = s.bySurface[surface];
@@ -577,7 +575,10 @@ function useHandoffLabel(
       ? stage.createdHostId
       : null;
   });
-  const selection = useStore(store, (s) => s.handoffLabel && s.selection);
+  const selection = useStore(
+    store,
+    (s) => s.handoffLabel && s.values.selection,
+  );
   useLayoutEffect(() => {
     if (guest === null) return;
     const state = store.getState();
@@ -595,13 +596,12 @@ function useHandoffLabel(
     const label = store.getState().handoffLabel;
     if (!label || guest !== null) return;
     if (
-      answered ||
       hostId !== label.hostId ||
       selection?.harnessId !== label.harnessId ||
       selection.modelSlug !== label.modelSlug
     )
       store.setState({ handoffLabel: null });
-  }, [store, guest, hostId, selection, answered]);
+  }, [store, guest, hostId, selection]);
 }
 
 function useNewBotPick(

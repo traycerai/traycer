@@ -32,9 +32,10 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import type {
-  ComposerToolbarStore,
-  DefaultAccount,
+import {
+  answeredHandoffLabel,
+  type ComposerToolbarStore,
+  type DefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
@@ -233,10 +234,11 @@ export function useSignedOutTerminalDefaultAccount(
   const shouldResolve =
     followsDefault && client !== null && providerId !== null;
   const enabled = active && shouldResolve;
-  const { data, dataUpdatedAt: providerUpdatedAt } = useProvidersListForClient(
-    client,
-    useListActivity(enabled),
-  );
+  const {
+    data,
+    dataUpdatedAt: providerUpdatedAt,
+    isError,
+  } = useProvidersListForClient(client, useListActivity(enabled));
   // The toolbar already reads this exact client's catalog. Observe that
   // cache entry so a newer sign-in report can supersede older catalog data.
   const catalog = useGuiHarnessesQueryForClient(client, {
@@ -290,7 +292,26 @@ export function useSignedOutTerminalDefaultAccount(
     needsList || probing || applying,
     useState<string | null>(null),
   );
-  return !waiting && !(needsList && waitFrom === "first-list");
+  const ready = !waiting && !(needsList && waitFrom === "first-list");
+  useReleaseHandoffLabel(toolbarStore, ready, needsList, isError);
+  return ready;
+}
+
+function useReleaseHandoffLabel(
+  toolbarStore: ComposerToolbarStore,
+  ready: boolean,
+  needsList: boolean,
+  providerListFailed: boolean,
+) {
+  // The unscoped list can answer before the default account is known.
+  // Recheck after layout applies that account, even if both lists arrived together.
+  const accountSettled = ready || (needsList && providerListFailed);
+  const answered = useStore(toolbarStore, answeredHandoffLabel);
+  useLayoutEffect(() => {
+    if (!answered || !accountSettled) return;
+    if (answeredHandoffLabel(toolbarStore.getState()) === answered)
+      toolbarStore.setState({ handoffLabel: null });
+  }, [toolbarStore, answered, accountSettled]);
 }
 
 /** A prestart reads this render's selection, even if layout changes it before paint. */

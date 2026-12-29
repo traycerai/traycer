@@ -479,6 +479,7 @@ export function createComposerToolbarStore(
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
+      const handoffLabel = patch.selection ? null : state.handoffLabel;
       const derived = deriveToolbarState(
         values,
         state.catalog,
@@ -525,7 +526,7 @@ export function createComposerToolbarStore(
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
         pendingSettingsLifetime = captureAccountWriteLifetime();
-        set({ values, ...derived, pendingSettingsEmit: true });
+        set({ values, ...derived, handoffLabel, pendingSettingsEmit: true });
         return;
       }
       const { values: releasedValues, derived: releasedDerived } =
@@ -541,6 +542,7 @@ export function createComposerToolbarStore(
       set({
         values: releasedValues,
         ...releasedDerived,
+        handoffLabel,
         pendingSettingsEmit: false,
       });
       const releasedSettings = withoutDefaultAccount(
@@ -860,6 +862,16 @@ function resolveReleasedToolbarState(input: {
       input.policy,
     ),
   };
+}
+
+export function answeredHandoffLabel(state: ComposerToolbarState) {
+  const { handoffLabel, catalog, selection } = state;
+  return handoffLabel &&
+    handoffLabel.hostId === catalog.hostId &&
+    catalogMatchesSelection(catalog, selection) &&
+    (catalog.modelsLoaded || catalog.modelsFailed)
+    ? handoffLabel
+    : null;
 }
 
 function catalogMatchesSelection(

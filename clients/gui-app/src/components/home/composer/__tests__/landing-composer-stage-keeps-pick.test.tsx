@@ -104,6 +104,7 @@ const host = vi.hoisted(() => ({
   claudeModelsLoaded: true,
   startOnce: false,
   codexModels: "luna" as "luna" | "pending" | "empty",
+  companyModels: "pending" as "pending" | "luna" | "empty" | "failed",
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
@@ -216,6 +217,9 @@ const NO_MODELS = { models: [] };
 const LUNA_MODELS = {
   models: [{ ...modelOption("codex", "gpt-6-luna"), label: "GPT-6-Luna" }],
 };
+const COMPANY_MODELS = {
+  models: [{ ...modelOption("codex", "gpt-6-luna"), label: "Company Luna" }],
+};
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
 // Stable per answer: a fresh array per render would push a new catalog on
 // every render.
@@ -267,12 +271,18 @@ vi.mock(
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,
       harnessId: string,
+      _workingDirectory: string | null,
+      activity: { readonly profileId: string | null },
     ) => {
       if (host.poolOnly) return { data: undefined };
       if (harnessId === "codex" && host.startOnce) {
-        if (host.codexModels === "pending")
+        const company = activity.profileId === "company";
+        const answer = company ? host.companyModels : host.codexModels;
+        if (answer === "failed") return { data: undefined, isError: true };
+        if (answer === "pending")
           return { data: undefined, isPending: true, isFetching: true };
-        return { data: host.codexModels === "luna" ? LUNA_MODELS : NO_MODELS };
+        if (answer === "empty") return { data: NO_MODELS };
+        return { data: company ? COMPANY_MODELS : LUNA_MODELS };
       }
       if (harnessId === "claude")
         return { data: host.claudeModelsLoaded ? CLAUDE_MODELS : undefined };
@@ -681,13 +691,14 @@ vi.mock(
     >()),
     useProvidersListForClient: () => {
       if (host.providers === undefined) {
+        const failed = host.providersStatus === "error";
         return {
-          status: "pending" as const,
+          status: failed ? "error" : "pending",
           isStale: false,
           data: undefined,
           dataUpdatedAt: 0,
-          isError: false,
-          isPending: true,
+          isError: failed,
+          isPending: !failed,
           isSuccess: false,
           isFetching: false,
           fetchStatus: "idle" as const,
@@ -943,6 +954,7 @@ beforeEach(() => {
   host.claudeModelsLoaded = true;
   host.startOnce = false;
   host.codexModels = "luna";
+  host.companyModels = "pending";
   host.cloudModels = undefined;
   host.cloudFetching = false;
   host.directoryNamesHost = true;
@@ -3398,25 +3410,35 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     expect(toolbar().getState().catalog.hostId).toBe("guest-awake");
     const pending = read();
     expect(readSaved()).toMatchObject(saved);
-    const answer = (list: "providers" | "models") => {
-      if (list === "providers") {
-        const provider: ProvidersListResponse["providers"][number] = {
-          ...providerRow("codex", null),
-          localSignIn: { status: "signed-out", needsSignIn: true },
-          profiles: [
-            accountProfile({
-              profileId: "company",
-              kind: "managed",
-              label: "Company",
-              authenticated: true,
-            }),
-          ],
-        };
-        host.providers = [provider];
-      } else host.codexModels = "luna";
+    const answerProviders = (account: "company" | "signed-out") => {
+      const provider: ProvidersListResponse["providers"][number] = {
+        ...providerRow("codex", null),
+        localSignIn: { status: "signed-out", needsSignIn: true },
+        profiles:
+          account === "signed-out"
+            ? []
+            : [
+                accountProfile({
+                  profileId: "company",
+                  kind: "managed",
+                  label: "Company",
+                  authenticated: true,
+                }),
+              ],
+      };
+      host.providers = [provider];
       redraw();
     };
-    return { before, pending, read, answer, redraw, saved, readSaved, signIn };
+    return {
+      before,
+      pending,
+      read,
+      answerProviders,
+      redraw,
+      saved,
+      readSaved,
+      signIn,
+    };
   }
 
   it("drops the label when the guest returns an empty list", async ({
@@ -3425,6 +3447,9 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     const { redraw, pending, read } = await handOffDraft(signal);
     expect(pending.label).toBe("GPT-6-Luna, Thinking Low");
     host.codexModels = "empty";
+    redraw();
+    expect(read().label).toBe("GPT-6-Luna, Thinking Low");
+    host.providers = [];
     redraw();
     expect(read().label).toBe("Select model");
   });
@@ -3439,26 +3464,84 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     expect(read().label).toBe("Select model");
   });
 
-  it.for(["providers", "models"] as const)(
-    "keeps the inherited label and respects account readiness when %s answer first",
-    async (first, { signal }) => {
-      const { before, pending, read, answer, saved, readSaved } =
-        await handOffDraft(signal);
-      answer(first);
-      const one = read();
-      answer(first === "providers" ? "models" : "providers");
-      const both = read();
-      expect(readSaved()).toMatchObject(saved);
+  it.for(["providers first", "models first", "together"] as const)(
+    "keeps the label until the default account’s own models arrive (%s)",
+    async (order, { signal }) => {
+      const {
+        before,
+        pending,
+        read,
+        answerProviders,
+        redraw,
+        saved,
+        readSaved,
+      } = await handOffDraft(signal);
       const luna = "GPT-6-Luna, Thinking Low";
       const slug = saved.settings.model;
-      expect([before, pending, one, both]).toEqual([
-        { label: luna, disabled: false, slug },
-        { label: luna, disabled: true, slug },
-        first === "providers"
-          ? { label: luna + ", Company", disabled: false, slug }
-          : { label: luna, disabled: true, slug },
-        { label: luna + ", Company", disabled: false, slug },
-      ]);
+      expect(before).toEqual({ label: luna, disabled: false, slug });
+      expect(pending).toEqual({ label: luna, disabled: true, slug });
+      if (order !== "providers first") {
+        host.codexModels = "luna";
+        if (order === "models first") {
+          redraw();
+          expect(read()).toEqual({ label: luna, disabled: true, slug });
+        }
+      }
+      answerProviders("company");
+      expect(toolbar().getState().selection.profileId).toBe("company");
+      const company = { label: luna + ", Company", disabled: false, slug };
+      expect(read()).toEqual(company);
+      host.companyModels = "luna";
+      redraw();
+      expect(read()).toEqual({
+        ...company,
+        label: "Company Luna, Thinking Low, Company",
+      });
+      expect(readSaved()).toMatchObject(saved);
     },
   );
+
+  it.for(["empty", "failed"] as const)(
+    "releases the label on a final %s Company catalog",
+    async (result, { signal }) => {
+      const { answerProviders, redraw, read } = await handOffDraft(signal);
+      answerProviders("company");
+      host.companyModels = result;
+      redraw();
+      expect(read().label).toBe("Select model, Company");
+    },
+  );
+
+  it("releases the label when all accounts are signed out", async ({
+    signal,
+  }) => {
+    const { answerProviders, redraw, read } = await handOffDraft(signal);
+    host.codexModels = "luna";
+    answerProviders("signed-out");
+    expect(read().label).toContain("GPT-6-Luna");
+    host.codexModels = "pending";
+    redraw();
+    expect(read().label).toBe("Select model");
+  });
+
+  it("releases a finished model answer when the provider list fails", async ({
+    signal,
+  }) => {
+    const { redraw, read } = await handOffDraft(signal);
+    host.providersStatus = "error";
+    host.codexModels = "empty";
+    redraw();
+    expect(read().label).toBe("Select model");
+  });
+
+  it("drops the label on an explicit account change for the same model", async ({
+    signal,
+  }) => {
+    const { answerProviders, read } = await handOffDraft(signal);
+    answerProviders("company");
+    act(() => {
+      commitSelection(toolbar(), "codex", "gpt-6-luna", null);
+    });
+    expect(read().label).toMatch(/^Select model/);
+  });
 });

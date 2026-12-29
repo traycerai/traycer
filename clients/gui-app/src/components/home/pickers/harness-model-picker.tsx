@@ -665,10 +665,11 @@ function useChipLook(
       !label ||
       label.hostId !== answers.target ||
       label.harnessId !== harnessId ||
-      label.modelSlug !== modelSlug
+      label.modelSlug !== state.values.selection.modelSlug ||
+      (modelSlug.length > 0 && modelSlug !== label.modelSlug)
     )
       return null;
-    return !answers.catalog || answers.placeholder || waiting ? label : null;
+    return label;
   });
   const bound = useChatOpencodeLine();
   if (held) {
