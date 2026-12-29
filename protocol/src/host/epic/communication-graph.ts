@@ -827,8 +827,14 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  * receipt or stored position. Set at most one of `before`, `after` and
  * `around`. Events are oldest first in every mode.
  *
- * A receipt yields `not-found` when no readable message in the requested
- * pairs matches it. The result gives no reason. A supported, authorized
+ * Set the dispatch floor to host 2.1 or environment 1.1 for `after` and
+ * `around`. A lower minor can discard the new fields and return the newest
+ * page.
+ *
+ * A receipt identifies a sender, receiver and transcript message ID. The
+ * lookup is limited to that directed pair within the requested sides. The
+ * surrounding page covers the full requested sides. A receipt that cannot
+ * be resolved yields `not-found` without a reason. A supported, authorized
  * position read always yields a page, including when the position has no
  * message.
  *
@@ -960,6 +966,7 @@ export const hostCommunicationGraphPairPageAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("receipt"),
+      senderAgentId: z.string().min(1).max(191),
       receiverAgentId: z.string().min(1).max(191),
       messageId: z.string().min(1).max(16_383),
     }),
@@ -1011,7 +1018,7 @@ export const hostCommunicationGraphPairPageResponseSchemaV21 = lazySchema(() =>
       anchor: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
     }),
     hostCommunicationGraphPairPageResponseSchemaV20.options[1],
-    /** No readable message in these pairs matched the receipt. */
+    /** The receipt did not resolve to a readable message in its directed pair. */
     z.object({ result: z.literal("not-found") }),
   ]),
 );

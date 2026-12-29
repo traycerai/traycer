@@ -86,6 +86,7 @@ describe.each([
 describe("pair page anchor modes", () => {
   const receipt = {
     kind: "receipt",
+    senderAgentId: "bot-a",
     receiverAgentId: "bot-b",
     messageId: "message-1",
   };
@@ -129,6 +130,11 @@ describe("pair page anchor modes", () => {
   it("requires a tagged receipt or a valid stored position", () => {
     for (const around of [
       { kind: "receipt", messageId: receipt.messageId },
+      {
+        kind: "receipt",
+        receiverAgentId: receipt.receiverAgentId,
+        messageId: receipt.messageId,
+      },
       { ...receipt, kind: "origin" },
       { kind: "position", ...cursor },
     ]) {
