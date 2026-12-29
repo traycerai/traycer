@@ -96,9 +96,10 @@ describe("restoring kept words after the page opens", () => {
     });
     try {
       // Opening loads the app's modules again, which can take over a second.
-      // The page stays closed until the hold fires, so `opening` can only win
-      // this race by failing.
+      // If it fails, the race ends the test with that error. If it succeeds
+      // first, the refusal still has to come.
       await Promise.race([refused.promise, opening]);
+      await refused.promise;
       await waitFor(() =>
         expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
       );
