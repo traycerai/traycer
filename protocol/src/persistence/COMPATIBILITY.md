@@ -1101,3 +1101,8 @@ No new reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim, and an external message keeps the floor
 of 1.22. The deferred trigger proposal, which is closed, is unchanged. The
 legacy epic record is unchanged and never carries the keys.
+
+An assistant-settled request can also carry optional `via: "assistant"` on
+this unreleased 1.28 line. Old records lack the key and retain their actor
+and outcome. Older readers keep the raw block, so the reader floor stays
+unchanged.
