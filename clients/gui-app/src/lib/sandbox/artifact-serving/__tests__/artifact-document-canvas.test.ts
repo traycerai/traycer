@@ -2313,7 +2313,8 @@ describe("passage-box", () => {
       },
       scrollIntoView: {
         value(this: HTMLElement, options: ScrollIntoViewOptions) {
-          // What a browser brings into view: the box and its scroll margins.
+          // What the frame's own `scrollIntoView` brings into view: the box and
+          // its scroll margins, both on screen, whatever the element's zoom.
           const { style } = this;
           const element = rect(around);
           broughtIntoView.push({

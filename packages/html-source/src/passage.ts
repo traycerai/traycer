@@ -11,6 +11,7 @@ import {
   type JoinedText,
   type Passage,
 } from "./passages";
+import type { HtmlReading } from "./source-tree";
 import type { HtmlElement, HtmlTextNode } from "./types";
 
 /**
@@ -56,13 +57,11 @@ interface SearchedPage {
   readonly find: FindPassage<PageTextPiece>;
   readonly located: Map<string, LocatedPassage | null>;
 }
-const searched = new WeakMap<HtmlSource, SearchedPage>();
+/** Kept by the tree and not by the source, which can let go of its tree. */
+const searched = new WeakMap<HtmlReading, SearchedPage>();
 
-function searchedPage(source: HtmlSource): SearchedPage {
-  const pieces =
-    source.text.length > SEARCHED_PAGE_MAX_CHARS
-      ? []
-      : Array.from(pageText(source.document));
+function searchedPage({ document }: HtmlReading): SearchedPage {
+  const pieces = Array.from(pageText(document));
   const joined = joinText(pieces, SEARCHED_PAGE_MAX_CHARS);
   const { text } = joined;
   const starts = new Map(
@@ -158,10 +157,12 @@ export function locatePassage(
   source: HtmlSource,
   { quote, before, after }: Passage,
 ): LocatedPassage | null {
-  let page = searched.get(source);
+  if (source.text.length > SEARCHED_PAGE_MAX_CHARS) return null;
+  const { reading } = source;
+  let page = searched.get(reading);
   if (page === undefined) {
-    page = searchedPage(source);
-    searched.set(source, page);
+    page = searchedPage(reading);
+    searched.set(reading, page);
   }
   const key = JSON.stringify([quote, before, after]);
   let located = page.located.get(key);

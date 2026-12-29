@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { FakeStreamClient } from "../__testing__/fake-stream-client";
-import type { EpicStateSubscribeServerFrameV21 } from "@traycer/protocol/host/epic/state-subscribe";
+import { offeredStreamVersion } from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import {
+  epicStateSubscribeV110,
+  type EpicStateSubscribeServerFrameV21,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamFrameEnvelope } from "../i-stream-session";
+import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import {
   EpicStateStreamClient,
   type EpicStateDeltaFrame,
@@ -622,6 +629,17 @@ describe("the epic state stream client across host minors", () => {
     );
     expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
       quotedThenPage,
+    );
+  });
+
+  it("offers a host the version that carries the words beside a quote", () => {
+    const offer = buildStreamManifest(
+      hostStreamRpcRegistry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    )["epic.state.subscribe"];
+
+    expect(offeredStreamVersion(offer, 1)).toEqual(
+      epicStateSubscribeV110.schemaVersion,
     );
   });
 

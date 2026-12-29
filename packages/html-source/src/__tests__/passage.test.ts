@@ -1,3 +1,6 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
 import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
@@ -527,6 +530,30 @@ describe("the words of a page as they are shown", () => {
     expect(notShownAs([...unseen, ...white], (c) => `a ${c} b`, "a b")).toEqual(
       [],
     );
+  });
+});
+
+describe("a source that lets go of its tree", () => {
+  it("has none left behind by a search", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage: unknown = runInNewContext("gc");
+    if (typeof collectGarbage !== "function") throw new Error("no gc");
+    const source = new HtmlSource("<p>Ship today</p>");
+    const search = () =>
+      locatePassage(source, { quote: "Ship today", before: "", after: "" });
+    const searchedElement = () => {
+      expect(search()?.offset).toBe(3);
+      return new WeakRef(source.document.elements[0]);
+    };
+
+    const element = searchedElement();
+    source.release();
+    // A weak reference holds on to its target until the turn it was made in ends.
+    await new Promise((resolve) => setImmediate(resolve));
+    collectGarbage();
+
+    expect(element.deref()).toBeUndefined();
+    expect(search()?.offset).toBe(3);
   });
 });
 
