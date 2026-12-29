@@ -11,7 +11,10 @@ import {
   type OutcomeTone,
 } from "@/components/chat/segments/request-look";
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
-import { useMessageTime } from "@/lib/relative-time";
+import { formatFullTimestamp, useMessageTime } from "@/lib/relative-time";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierBubbleTimeLabel } from "@/components/courier/courier-time-label";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import {
   type CardFind,
@@ -402,26 +405,46 @@ function SettledEnd(props: {
       </span>
     );
   }
-  return props.at === null ? null : <RequestTime at={props.at} />;
+  return props.at === null ? null : <SettledTime at={props.at} />;
+}
+
+/** When a request was settled, written as the messages around it write theirs. */
+function useSettledTimeLabel(at: number): string {
+  const messageTime = useMessageTime(at);
+  const bubbleTime = useCourierBubbleTimeLabel(useCourierSkin() ? at : null);
+  return bubbleTime ?? messageTime;
+}
+
+function SettledTime(props: { readonly at: number }): ReactNode {
+  return <TimeStamp at={props.at} label={useSettledTimeLabel(props.at)} />;
 }
 
 /**
- * The link on a settled bubble down to the person's answer: the verb and the
- * day it was given, and an arrow.
+ * The link on a settled bubble down to the person's answer: when it was given
+ * and an arrow, with the verb before them for a screen reader.
  */
 export function RequestAnswerDownLink(props: {
-  readonly label: string;
+  readonly verb: string;
+  readonly at: number;
   readonly onJump: () => void;
 }): ReactNode {
+  const label = useSettledTimeLabel(props.at);
   return (
-    <button
-      type="button"
-      onClick={props.onJump}
-      className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+    <TooltipWrapper
+      label={formatFullTimestamp(props.at)}
+      side="top"
+      align="end"
+      sideOffset={undefined}
     >
-      {props.label}
-      <ArrowDown className="size-3" aria-hidden />
-    </button>
+      <button
+        type="button"
+        onClick={props.onJump}
+        className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+      >
+        <span className="sr-only">{props.verb}</span> {label}
+        <ArrowDown className="size-3" aria-hidden />
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -453,7 +476,13 @@ export function RequestWhy(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function RequestTime(props: { readonly at: number }): ReactNode {
-  const label = useMessageTime(props.at);
+  return <TimeStamp at={props.at} label={useMessageTime(props.at)} />;
+}
+
+function TimeStamp(props: {
+  readonly at: number;
+  readonly label: string;
+}): ReactNode {
   return (
     <time
       // Not part of any line's find text.
@@ -461,7 +490,7 @@ function RequestTime(props: { readonly at: number }): ReactNode {
       dateTime={new Date(props.at).toISOString()}
       className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
-      {label}
+      {props.label}
     </time>
   );
 }
