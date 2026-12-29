@@ -1539,8 +1539,12 @@ export interface ISystemBackHost {
  * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
  */
 export interface IStatusBarTapHost {
-  /** Fires once per tap on the status bar; carries nothing. */
-  onTap(handler: () => void): Disposable;
+  /**
+   * Fires once per tap on the status bar, with how far across the page it was
+   * in CSS pixels, or `null` where the OS does not say. The page never gets the
+   * touch itself.
+   */
+  onTap(handler: (x: number | null) => void): Disposable;
 }
 
 export interface IHapticsHost {
