@@ -1444,29 +1444,43 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().end).toBe(47);
     });
 
-    it("leaves a reader who has scrolled up on their row", async () => {
-      const { list, give, scrollNode, held } = await mountUnderEndCommand();
-      held.mockImplementation(writeScrollTop(scrollNode));
-      const commandOffset = scrollNode.scrollTop;
-      act(() => {
-        scrollNode.scrollTop = commandOffset - ITEM_HEIGHT_PX;
-        fireEvent.scroll(scrollNode);
-      });
+    it.each([
+      {
+        name: "gone",
+        end: [{ id: "row-66" }, { id: TALL_ROW_ID }],
+        grows: "row-66",
+      },
+      {
+        name: "kept",
+        end: [{ id: TALL_ROW_ID }, { id: "row-69" }],
+        grows: "row-65",
+      },
+    ])(
+      "leaves a reader who has scrolled up on their row, with the command's own $name",
+      async ({ end, grows }) => {
+        const { list, give, scrollNode, held } = await mountUnderEndCommand();
+        held.mockImplementation(writeScrollTop(scrollNode));
+        const commandOffset = scrollNode.scrollTop;
+        act(() => {
+          scrollNode.scrollTop = commandOffset - ITEM_HEIGHT_PX;
+          fireEvent.scroll(scrollNode);
+        });
 
-      // The new first row takes the reader's row down by one, so their view
-      // stands at the offset the command was sent to.
-      give([{ id: "insert" }, ...rows(67), { id: TALL_ROW_ID }]);
+        // The new first row takes the reader's row down by one, so their view
+        // stands at the offset the command was sent to.
+        give([{ id: "insert" }, ...rows(66), ...end]);
 
-      expect(list.getState().scroll).toBe(commandOffset);
-      expect(scrollNode.scrollTop).toBe(commandOffset);
+        expect(list.getState().scroll).toBe(commandOffset);
+        expect(scrollNode.scrollTop).toBe(commandOffset);
 
-      // Row 66 is below the reader's, and growth there is not theirs to follow.
-      act(() => {
-        list.setItemSize("row-66", { height: 2 * ITEM_HEIGHT_PX, width: 800 });
-      });
-      expect(list.getState().scroll).toBe(commandOffset);
-      expect(scrollNode.scrollTop).toBe(commandOffset);
-    });
+        // Growth below the reader's row is not theirs to follow.
+        act(() => {
+          list.setItemSize(grows, { height: 2 * ITEM_HEIGHT_PX, width: 800 });
+        });
+        expect(list.getState().scroll).toBe(commandOffset);
+        expect(scrollNode.scrollTop).toBe(commandOffset);
+      },
+    );
 
     it.each([
       { name: "gone", data: rows(48) },
@@ -1481,7 +1495,17 @@ describe("LegendList estimate recovery", () => {
         give(data);
 
         expect(scrollNode.scrollTop).toBe(0);
-        expect(list.getState().start).toBe(0);
+
+        // No later pass takes them back before the report either.
+        act(() => {
+          list.setItemSize("row-1", {
+            height: 2 * ITEM_HEIGHT_PX,
+            width: 800,
+          });
+        });
+        give(data.slice(1));
+
+        expect(scrollNode.scrollTop).toBe(0);
       },
     );
 
@@ -1591,7 +1615,17 @@ describe("LegendList estimate recovery", () => {
         give(data);
 
         expect(scrollNode.scrollTop).toBe(0);
-        expect(list.getState().start).toBe(0);
+
+        // No later pass takes them back before the report either.
+        act(() => {
+          list.setItemSize("row-1", {
+            height: 2 * ITEM_HEIGHT_PX,
+            width: 800,
+          });
+        });
+        give(data.slice(1));
+
+        expect(scrollNode.scrollTop).toBe(0);
       },
     );
 
