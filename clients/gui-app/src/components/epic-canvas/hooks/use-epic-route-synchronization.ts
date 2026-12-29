@@ -169,6 +169,7 @@ import {
 } from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
+  findFixedPane,
   seededOpenerPaneId,
 } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -247,6 +248,7 @@ import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
@@ -827,6 +829,12 @@ export function useEpicRouteSynchronization(
     requestedArtifactId,
   );
 
+  const opensOnFixedChat = useOpensOnFixedChat(
+    epicId,
+    artifactRequestOpen,
+    focusThreadId,
+  );
+
   // Dropped when this surface goes, so the per-tab stamps stay bounded by the
   // tabs actually mounted. Unconditional, and safe to run while this surface
   // still holds a baseline taken from the dropped stamp - see
@@ -868,10 +876,13 @@ export function useEpicRouteSynchronization(
       ) {
         return;
       }
-      const target = getCurrentNestedFocusTarget(canvas);
+      const target = opensOnFixedChat
+        ? fixedChatTarget(canvas, chatRecordListFailed)
+        : getCurrentNestedFocusTarget(canvas);
       if (target === null) {
         return;
       }
+      if (opensOnFixedChat) applyNestedRouteFocus(tabId, target);
       replaceNestedFocusRoute(navigate, { epicId, tabId }, target);
       return;
     }
@@ -904,6 +915,8 @@ export function useEpicRouteSynchronization(
     focusThreadId,
     activeSatisfiesRequest,
     focusRequestRetired,
+    opensOnFixedChat,
+    chatRecordListFailed,
     canvas,
     navigate,
     epicId,
@@ -2236,6 +2249,36 @@ function useAssistantFixedChat(args: {
     sessionHostId,
     directory,
   ]);
+}
+
+/**
+ * The phone leads with one tile, so an address that names none opens the
+ * assistant's task on its bot's chat, whatever was last in front.
+ */
+function useOpensOnFixedChat(
+  epicId: string,
+  artifactRequestOpen: boolean,
+  focusThreadId: string | undefined,
+): boolean {
+  const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(epicId);
+  if (artifactRequestOpen || focusThreadId !== undefined) return false;
+  return isMobile && assistantTask;
+}
+
+/**
+ * The bot's chat, or `null` until it is fixed: any chat of the layout can be a
+ * worker's before, and writing it to the address would make it the one asked
+ * for. While reading the chats has failed, the tile in front, as in any task.
+ */
+function fixedChatTarget(
+  canvas: EpicCanvasState,
+  listFailed: boolean,
+): NestedFocusTarget | null {
+  const fixed = findFixedPane(canvas.root);
+  if (fixed === null)
+    return listFailed ? getCurrentNestedFocusTarget(canvas) : null;
+  return { paneId: fixed.id, tileInstanceId: fixed.tabInstanceIds.at(0) };
 }
 
 /**
