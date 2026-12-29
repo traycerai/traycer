@@ -1,0 +1,188 @@
+import { it, expect } from "vitest";
+import { screen } from "@testing-library/react";
+import { mountOverStore } from "./chat-messages-bots-store-helpers";
+import { transcriptQueue } from "../transcript-queue";
+import { queuedPrompt } from "@/stores/chats/__tests__/reaction-store-harness";
+import {
+  createHarness,
+  connect,
+  oneRow,
+  other,
+  viewsOf,
+  inIndex,
+  streamAt,
+} from "@/stores/chats/__tests__/chat-transcript-views-harness";
+import {
+  EPIC_ID,
+  CHAT_ID,
+  OWNER_ID,
+  userMessage,
+} from "@/stores/chats/__tests__/held-records-host-fixture";
+import { ChatRecordTransfer } from "@traycer-clients/shared/host-transport/chat-record-transfer";
+import { openChatSubscribeWindowedServerFrameSchemaV182 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  TurnFrame,
+  TurnManifest,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
+
+const base = {
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hasBinaryPayload: false,
+} as const;
+const prompt = queuedPrompt({
+  messageId: "next",
+  content: {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "Next prompt" }] },
+    ],
+  },
+  userId: OWNER_ID,
+  status: "pending",
+});
+const message = {
+  ...userMessage("next", 10),
+  role: "user",
+  message: prompt.message,
+  sender: prompt.sender,
+  sessionAnchor: null,
+} as const;
+function group(id: string, ordinal: number | null): TurnManifest {
+  return {
+    turnId: "m/" + id,
+    state: "present",
+    terminal: true,
+    order: [{ kind: "message", id, tag: "v" }],
+    placement: {
+      epoch: 1,
+      indexRevision: null,
+      afterRowId: ordinal === null ? "first" : null,
+      rows: [{ rowId: id, ordinal, hidden: false, context: {} }],
+    },
+  };
+}
+const turn: TurnFrame = {
+  ...base,
+  kind: "turn",
+  turns: [group("next", null)],
+  answer: null,
+  bodies: {
+    messages: [message],
+    events: [],
+    recordTags: { messages: { next: "v" }, events: {} },
+  },
+};
+
+it.each(["detailed", "focused"] as const)(
+  "keeps the queue handoff local to each view when %s receives the owner first",
+  async (first) => {
+    const harness = createHarness(first, true);
+    try {
+      const views = viewsOf(harness);
+      const second = other(first);
+      function open(index: typeof first) {
+        if (index !== first) views.open(index);
+        const stream = streamAt(
+          index === first ? harness.session : harness.beside,
+          0,
+        );
+        connect(stream);
+        const frame = inIndex(index, oneRow("first", 1));
+        const parsed = openChatSubscribeWindowedServerFrameSchemaV182.parse({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chatRole: { kind: "bot" },
+            accessVerdict: { kind: "allowed" },
+            publication: { kind: "published" },
+            liveTurnIds: [],
+            turns: [group("first", 0)],
+            tail: {
+              ...frame.snapshot.tail,
+              recordTags: { messages: { first: "v" }, events: {} },
+            },
+          },
+        });
+        if (parsed.kind !== "snapshot") throw new Error("expected snapshot");
+        stream.callbacks.onRecordFrame?.(parsed);
+        return stream.callbacks;
+      }
+      const main = open(first),
+        side = open(second);
+      const focused = views.storeOf("focused"),
+        detailed = views.storeOf("detailed");
+      expect(focused).not.toBe(detailed);
+      const refresh = mountOverStore(
+        {
+          handle: { store: focused },
+          pending: [],
+        },
+        true,
+      );
+      const counts: number[] = [];
+      for (const view of [focused, detailed])
+        view.subscribe((state) => {
+          const waiting = transcriptQueue(state, state.messages).items.filter(
+            (item) => item.kind === "prompt" && item.messageId === "next",
+          );
+          counts.push(
+            waiting.length +
+              state.messages.filter((m) => m.messageId === "next").length,
+          );
+        });
+      async function check() {
+        await refresh();
+        expect(screen.queryAllByText("Next prompt")).toHaveLength(1);
+        expect(new Set(counts)).toEqual(new Set([1]));
+      }
+      main.onQueueChanged({
+        ...base,
+        kind: "queueChanged",
+        queue: { status: "running", items: [prompt] },
+      });
+      await check();
+      const data = JSON.stringify(turn);
+      const header = {
+        ...base,
+        kind: "part",
+        transferId: "one",
+        requestId: null,
+        frameKind: "turn",
+        ref: turn.turns[0].order[0],
+        totalBytes: data.length,
+        offset: 0,
+        data: btoa(data.slice(0, 20)),
+      } as const;
+      const part = new ChatRecordTransfer(header);
+      expect(part.append(header)).toBeNull();
+      main.onRecordFrame?.(turn);
+      await check();
+      main.onMessageAccepted({ ...base, kind: "messageAccepted", message });
+      await check();
+      main.onQueueChanged({
+        ...base,
+        kind: "queueChanged",
+        queue: { status: "idle", items: [] },
+      });
+      await check();
+      expect(
+        views
+          .storeOf(second)
+          .getState()
+          .transcriptWindow.records.messages.has("next"),
+      ).toBe(false);
+      const assembled = part.append({
+        ...header,
+        offset: 20,
+        data: btoa(data.slice(20)),
+      });
+      if (!assembled) throw new Error("Incomplete transfer");
+      side.onRecordFrame?.(assembled);
+      await check();
+      expect(views.storeOf(second).getState().drainingQueueItems).toEqual([]);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);

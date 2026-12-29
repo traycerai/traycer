@@ -35,6 +35,8 @@ export interface TurnTarget extends TurnSelection {
 
 export interface TurnPublication {
   readonly published: ReadonlyMap<string, TurnSelection>;
+  readonly targets?: ReadonlyMap<string, TurnTarget>;
+  readonly offers?: Iterable<TaggedLedgerEntry>;
   readonly linked: ReadonlyMap<string, ReadonlySet<string>>;
   readonly frozen: ReadonlySet<string>;
   /** Pinned beyond the published selection. Count shared bodies once. */
@@ -58,6 +60,8 @@ export type TurnInput =
       kind: "snapshot";
       turns: TurnManifest[];
       liveTurnIds: string[];
+      /** False for a rebroadcast on the same subscription. */
+      revalidate?: boolean;
       bodies: TurnBodies;
     }
   | { kind: "offer"; bodies: TurnBodies }
@@ -85,5 +89,6 @@ export interface TurnReadPlanner {
   answered(frame: TurnFrame): readonly TaggedLedgerEntry[] | null;
   release(turnIds: readonly string[]): readonly ReleaseTurnFrame[];
   readonly retryDelayMs: number | null;
+  sendFailed(frame: ReadTurnFrame | ReleaseTurnFrame): void;
   reset(): void;
 }

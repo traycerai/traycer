@@ -1,3 +1,4 @@
+import { drainingPromptsForWindow } from "./chat-send-state";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
@@ -253,7 +254,14 @@ function createTranscriptViewStore(
     if (nextSession !== fromSession || nextWindow !== fromWindow) {
       fromSession = nextSession;
       fromWindow = nextWindow;
-      state = sessionWithWindow(nextSession, nextWindow);
+      const next = sessionWithWindow(nextSession, nextWindow);
+      state =
+        nextWindow?.transcriptWindow.turns && !next.fatalClose
+          ? {
+              ...next,
+              drainingQueueItems: drainingPromptsForWindow(state, next),
+            }
+          : next;
     }
     return state;
   };
@@ -639,7 +647,8 @@ export function createChatTranscriptViews(input: {
       // that gave way, whose rows end too early.
       if (gaveWay !== null) return;
       if (opened?.window.store.getState().snapshotLoaded !== true) return;
-      opened.window.acceptMessage(frame);
+      if (!opened.window.store.getState().transcriptWindow.turns)
+        opened.window.acceptMessage(frame);
     },
     setVisible: (next) => {
       visible = next;

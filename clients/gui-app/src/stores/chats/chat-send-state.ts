@@ -170,6 +170,17 @@ export function reconcileSendState(
   return new SendStateReconciler(previous, next, userId).reconcile();
 }
 
+/** The queue belongs to the session, but another view's rows can arrive
+ * later. Reuse only the drain calculation, without moving send custody. */
+export function drainingPromptsForWindow(
+  previous: ChatSessionState,
+  next: ChatSessionState,
+) {
+  if (!previous.queue.items.length && !previous.drainingQueueItems?.length)
+    return next.drainingQueueItems;
+  return new SendStateReconciler(previous, next, null).windowDrain();
+}
+
 class SendStateReconciler {
   private readonly userId: string | null;
   private readonly previous: ChatSessionState;
@@ -203,7 +214,7 @@ class SendStateReconciler {
   reconcile(): Partial<ChatSessionState> {
     this.observeTurn();
     this.placeBufferedSends();
-    this.retainDrainingPrompts();
+    this.retainDrainingPrompts(this.next.drainingQueueItems);
     this.keepComposerAcrossDrain();
     this.reconcilePendingTurn();
     return this.patch;
@@ -310,6 +321,11 @@ class SendStateReconciler {
   }
 
   private hasSavedRow(messageId: string): boolean {
+    if (this.next.transcriptWindow.turns)
+      return (
+        this.next.transcriptWindow.records.messages.get(messageId)?.record
+          .role === "user"
+      );
     if (this.savedMessageIds === null) {
       this.savedMessageIds = new Set(
         this.next.messages
@@ -367,7 +383,14 @@ class SendStateReconciler {
     );
   }
 
-  private retainDrainingPrompts(): void {
+  windowDrain() {
+    this.retainDrainingPrompts(this.previous.drainingQueueItems);
+    return this.patch.drainingQueueItems ?? this.previous.drainingQueueItems;
+  }
+
+  private retainDrainingPrompts(
+    held: ChatSessionState["drainingQueueItems"],
+  ): void {
     if (
       this.queue === this.previous.queue &&
       this.next.messages === this.previous.messages &&
@@ -402,7 +425,7 @@ class SendStateReconciler {
         !this.withdrawn(item.messageId) &&
         !this.cancelled(item),
     );
-    const current = this.next.drainingQueueItems ?? [];
+    const current = held ?? [];
     if (
       drainingQueueItems.length === current.length &&
       drainingQueueItems.every((item, index) => item === current[index])

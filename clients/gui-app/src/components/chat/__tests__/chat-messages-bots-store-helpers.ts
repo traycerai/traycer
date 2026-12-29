@@ -31,6 +31,7 @@ import {
   type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import {
+  recordProjection,
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
 } from "@/stores/chats/rendered-messages";
@@ -375,7 +376,14 @@ export function skeletonChunk(
 
 /** A chat view over the store: the list reports to it and is fed from it. */
 export function mountOverStore(
-  opened: Opened,
+  opened: Pick<Opened, "pending"> & {
+    readonly handle: {
+      readonly store: Pick<
+        ChatSessionStoreHandle["store"],
+        "getState" | "subscribe"
+      >;
+    };
+  },
   botView: boolean,
 ): () => Promise<void> {
   const store = opened.handle.store;
@@ -395,6 +403,7 @@ export function mountOverStore(
           messages,
           events,
           rowContext,
+          ...recordProjection(state.transcriptWindow, botView),
           skeleton: state.transcriptWindow.skeleton,
           pendingUserMessages: opened.pending,
           queuedPromptMessageIds: localSendHiddenPromptIds(state),

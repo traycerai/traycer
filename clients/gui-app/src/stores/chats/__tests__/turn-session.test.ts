@@ -1,0 +1,238 @@
+import { expect, it } from "vitest";
+import type {
+  ReadTurnFrame,
+  ReleaseTurnFrame,
+  TurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
+import { createTurnSession } from "../turn-session";
+import {
+  emptyTranscriptWindow,
+  evictTranscriptWindowToBudget,
+} from "../transcript-window";
+import {
+  scope,
+  message,
+  manifest,
+  bodies,
+  turn,
+} from "./turn-manifest-fixtures";
+
+const x = message("x", "old"),
+  y = message("y", "old");
+const visible = { fromOrdinal: 0, toOrdinal: 1 };
+
+function open() {
+  const requests: ReadTurnFrame[] = [];
+  const releases: ReleaseTurnFrame[] = [];
+  const link = { fail: false };
+  const adapter = createTurnSession(scope, (frame) => {
+    if (link.fail) throw new Error("closed");
+    if (frame.kind === "releaseTurn") releases.push(frame);
+    else requests.push(frame);
+    return true;
+  });
+  const targets = [x, y].map((ref, ordinal) => {
+    const t = manifest("t/" + ref.id, ref);
+    t.placement.rows.push({
+      ordinal,
+      rowId: "assistant:" + ref.id,
+      context: {},
+      hidden: false,
+    });
+    return t;
+  });
+  let window = adapter.snapshot(
+    { ...emptyTranscriptWindow(), rowCount: 3, epoch: 1 },
+    { turns: targets, liveTurnIds: [], tail: { ...bodies(), fromOrdinal: 3 } },
+  );
+  return {
+    link,
+    requests,
+    releases,
+    adapter,
+    plan() {
+      adapter.plan(window, visible, null, []);
+    },
+    all() {
+      adapter.plan(window, visible, null, [1]);
+    },
+    reply(frame: TurnFrame) {
+      const next = adapter.frame(window, frame);
+      if (!next) throw new Error("Invalid reply");
+      window = next;
+    },
+    evict() {
+      window = adapter.evicted(
+        evictTranscriptWindowToBudget(
+          window,
+          0,
+          { fromOrdinal: 2, toOrdinal: 3 },
+          [],
+        ),
+      );
+    },
+    reopen() {
+      window = adapter.disconnect(window) ?? window;
+      window = adapter.snapshot(window, {
+        turns: targets,
+        liveTurnIds: [],
+        tail: { ...bodies(), fromOrdinal: 3 },
+      });
+    },
+    get window() {
+      return window;
+    },
+    denied() {
+      const { request } = requests[0];
+      return {
+        ...turn([targets[0]]),
+        answer: {
+          requestId: request.requestId,
+          turnId: request.turnId,
+          status: "unavailable" as const,
+          unchanged: [],
+          unavailable: [{ kind: x.kind, id: x.id }],
+        },
+      };
+    },
+  };
+}
+
+it("drops the failed read and every unsent sibling when a batch throws", () => {
+  const h = open();
+  h.link.fail = true;
+  expect(() => h.all()).toThrow("closed");
+  h.link.fail = false;
+  h.all();
+  expect(h.requests.map((f) => f.request.turnId)).toEqual(["t/x", "t/y"]);
+});
+
+it("forwards empty demand on rest so the same denied turn can be requested again", () => {
+  const h = open();
+  h.plan();
+  h.reply(h.denied());
+  h.plan();
+  expect(h.requests).toHaveLength(1);
+  h.adapter.rest();
+  h.plan();
+  expect(h.requests).toHaveLength(2);
+});
+
+it("resets unanswered requests on a new subscription even when the tags match", () => {
+  const h = open();
+  h.plan();
+  h.reopen();
+  h.plan();
+  expect(h.requests).toHaveLength(2);
+});
+
+it("retires a stale cold answer before requesting the exact body again", () => {
+  const h = open();
+  h.plan();
+  const answer = h.denied().answer;
+  h.reply({
+    ...turn([left(x)], message("x", "stale")),
+    answer: { ...answer, status: "ok", unavailable: [] },
+  });
+  h.plan();
+  expect(h.requests).toHaveLength(2);
+  expect(h.window.records.messages.has("x")).toBe(false);
+});
+
+it("releases a staged eviction even if its owner is demanded again immediately", () => {
+  const h = open();
+  h.reply(turn([left(x, message("other", "needed"))], x));
+  h.plan();
+  expect(h.adapter.pins).toHaveLength(1);
+  h.evict();
+  expect(h.releases.map((f) => f.turnId)).toContain("t/x");
+  expect(h.adapter.pins).toHaveLength(0);
+  h.reply(turn([left(x)]));
+  h.plan();
+  expect(h.requests).toHaveLength(2);
+  expect(h.requests[1].request.held).toEqual([]);
+});
+
+it("charges and evicts a late complete answer again after the first eviction", () => {
+  const h = open();
+  h.reply(turn([left(x, message("other", "needed"))], x));
+  h.plan();
+  h.evict();
+  h.reply({
+    ...turn([left(x)], x),
+    answer: { ...h.denied().answer, status: "ok", unavailable: [] },
+  });
+  h.evict();
+  expect(h.window.turns?.published.has("t/x")).toBe(false);
+  expect(h.releases.map((f) => f.turnId).filter((id) => id === "t/x")).toEqual([
+    "t/x",
+    "t/x",
+  ]);
+});
+
+function left(...order: TurnFrame["turns"][number]["order"]) {
+  const t = manifest("t/x", ...order);
+  t.placement.rows.push({
+    ordinal: 0,
+    rowId: "assistant:x",
+    context: {},
+    hidden: false,
+  });
+  return t;
+}
+
+function busyWindow() {
+  const sent: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
+  const link = { writable: true };
+  const adapter = createTurnSession(scope, (frame) => {
+    if (!link.writable) return false;
+    sent.push(frame);
+    return true;
+  });
+  const turns = Array.from({ length: 9 }, (_, ordinal) => {
+    const id = String(ordinal);
+    const t = manifest("t/" + id, message(id, "a"));
+    t.placement.rows.push({
+      rowId: "assistant:" + id,
+      ordinal,
+      hidden: false,
+      context: {},
+    });
+    return t;
+  });
+  const window = adapter.snapshot(
+    { ...emptyTranscriptWindow(), rowCount: 9, epoch: 1 },
+    { turns, liveTurnIds: [], tail: { ...bodies(), fromOrdinal: 9 } },
+  );
+  return {
+    sent,
+    link,
+    plan(fromOrdinal: number) {
+      adapter.plan(window, { fromOrdinal, toOrdinal: 9 }, null, []);
+    },
+  };
+}
+it("keeps at most eight reads open and never resends an open request", () => {
+  const h = busyWindow();
+  h.plan(0);
+  h.plan(0);
+  expect(h.sent).toHaveLength(8);
+  expect(
+    new Set(h.sent.map((f) => f.kind === "readTurn" && f.request.turnId)).size,
+  ).toBe(8);
+});
+
+it("retries a refused release before sending the replacement and leaves the other seven requests alone", () => {
+  const h = busyWindow();
+  h.plan(0);
+  h.link.writable = false;
+  h.plan(1);
+  expect(h.sent).toHaveLength(8);
+  h.link.writable = true;
+  h.plan(1);
+  h.plan(1);
+  expect(h.sent.slice(8)).toMatchObject([
+    { kind: "releaseTurn", turnId: "t/0" },
+    { kind: "readTurn", request: { turnId: "t/8" } },
+  ]);
+});

@@ -1,3 +1,7 @@
+import type {
+  ReadTurnFrame,
+  ReleaseTurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -201,6 +205,8 @@ export const waitingInterview: InterviewBlock = {
 
 export interface WindowedHarness {
   readonly handle: ChatSessionStoreHandle;
+  writable: boolean;
+  readonly turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[];
   readonly rangeRequests: ChatLoadRangeRequest[];
   readonly resnapshotCount: () => number;
   callbacks(): ChatStreamCallbacks;
@@ -229,6 +235,7 @@ export function createWindowedHarness(): WindowedHarness {
 export function createHarnessWith(
   streamFlushCoordinator: StreamFlushCoordinator,
 ): WindowedHarness {
+  const turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;
   let providerAuthNudges = 0;
@@ -251,6 +258,10 @@ export function createHarnessWith(
         sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
+        requestTurn: (frame) => {
+          turnRequests.push(frame);
+          return harness.writable;
+        },
         requestTranscriptRange: (request) => {
           rangeRequests.push(request);
         },
@@ -262,9 +273,11 @@ export function createHarnessWith(
       };
     },
   });
-  return {
+  const harness: WindowedHarness = {
+    writable: true,
     handle,
     rangeRequests,
+    turnRequests,
     resnapshotCount: () => resnapshots,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
@@ -277,6 +290,7 @@ export function createHarnessWith(
     },
     providerAuthNudgeCount: () => providerAuthNudges,
   };
+  return harness;
 }
 
 export type WindowedSnapshotFrame = Parameters<
