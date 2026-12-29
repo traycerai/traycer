@@ -105,10 +105,9 @@ export type ReplicaReplacementReason =
  * cleared: two reports of one transition share a token, and a later transition
  * simply has a different one.
  *
- * The three builders below are the only way to make one. Their prefixes are
- * fixed and pairwise distinct at the first character, so no payload - an epoch
- * id containing a colon included - can make a token of one kind equal a token
- * of another.
+ * The builders below are the only way to make one. Their prefixes are fixed,
+ * and none starts another, so no payload - an epoch id containing a colon
+ * included - can make a token of one kind equal a token of another.
  */
 export type ReplicaTransitionToken = string;
 

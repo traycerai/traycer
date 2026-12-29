@@ -36,10 +36,10 @@
  *
  * `unavailable / staleAuthorityEpoch` is the one code that is a statement about
  * the EPIC rather than about this body: the client's whole epic view is void.
- * So the adapter both emits the doc event (the tile has to stop claiming to
- * show a live body) and asks the runtime to replace the replica. Rendering it
- * as a merely-unavailable body would leave the epic silently stale, which is
- * the failure the seam's own doc on that code calls out.
+ * The adapter emits the doc event (the tile has to stop claiming to show a
+ * live body), and its consumer asks the runtime to replace the replica.
+ * Rendering it as a merely-unavailable body would leave the epic silently
+ * stale, which is the failure the seam's own doc on that code calls out.
  *
  * The adapter never re-attaches itself under a new epoch. An attach is bound to
  * one `authorityEpoch` for life - that is the open request's contract - so the

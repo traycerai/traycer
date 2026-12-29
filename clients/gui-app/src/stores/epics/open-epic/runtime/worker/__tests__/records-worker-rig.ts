@@ -222,7 +222,7 @@ export interface RecordsWorkerMain {
 
 export async function openRecordsWorker(options: {
   readonly major: 1 | 2;
-  readonly statusMinor: 3 | 4;
+  readonly statusMinor: 3 | 4 | 7;
   readonly hostId?: string;
   readonly waitForRecordsLead?: boolean;
   readonly bootProbe?: true | undefined;
