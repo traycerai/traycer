@@ -845,7 +845,9 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
+  draftsDeleteCheckedUpgradeV10ToV11,
   draftsDeleteCheckedV10,
+  draftsDeleteCheckedV11,
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
@@ -15401,11 +15403,15 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.deleteChecked": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsDeleteCheckedV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: draftsDeleteCheckedV11,
+          upgradeFromPreviousVersion: draftsDeleteCheckedUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

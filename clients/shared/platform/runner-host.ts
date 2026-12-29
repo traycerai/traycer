@@ -1539,8 +1539,12 @@ export interface ISystemBackHost {
  * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
  */
 export interface IStatusBarTapHost {
-  /** Fires once per tap on the status bar; carries nothing. */
-  onTap(handler: () => void): Disposable;
+  /**
+   * Fires once per tap on the status bar, with how far across the page it was
+   * in CSS pixels, or `null` where the OS does not say. The page never gets the
+   * touch itself.
+   */
+  onTap(handler: (x: number | null) => void): Disposable;
 }
 
 export interface IHapticsHost {
@@ -3109,10 +3113,26 @@ export interface HostControllerStatus {
   readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
 
+/** The local host's /activity report. Terminal counts have no session IDs. */
+export interface OlderHostActivity {
+  readonly workingAgents: readonly {
+    readonly epicId: string;
+    readonly agentId: string;
+  }[];
+  readonly activeTerminalAgents: number;
+  readonly busyTerminals: number;
+  readonly pendingCreates: number;
+}
+
 /** See `HostControllerStatus.olderHostUpdate`. */
 export type OlderHostUpdateState =
   /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
-  | { readonly kind: "host-busy"; readonly message: string }
+  | {
+      readonly kind: "host-busy";
+      readonly message: string;
+      /** Display only. The update gate makes its own decision. */
+      readonly activity?: OlderHostActivity | "idle" | null;
+    }
   /** Whether there is a newer host could not be found out. */
   | { readonly kind: "check-failed" }
   /** The release list has no newer host for this computer. */
@@ -3190,6 +3210,29 @@ export function runnerHostRecoveryGuidance(error: unknown): string | null {
     default:
       return null;
   }
+}
+
+/** A fresh, read-only observation on a packaged Mac. Only `stopped` permits Start. */
+export interface HostStartStatus {
+  readonly state: "stopped" | "running" | "indeterminate";
+  readonly installedVersion: string | null;
+  /** Echo this installation's identity on Start, even for a same-version reinstall. */
+  readonly installGeneration: string | null;
+  readonly reason:
+    | "requires-approval"
+    | "enabled-without-job"
+    | "registration-failed"
+    | null;
+  /** A failed primary registration followed by a confirmed disabled fallback. */
+  readonly fallbackDisabled: boolean;
+  readonly details: string | null;
+}
+
+export interface StartStoppedHostInput {
+  readonly expectedHostId: string | null;
+  readonly expectedInstallGeneration: string;
+  /** True only after the person explicitly agrees to enable background startup. */
+  readonly enableFallback: boolean;
 }
 
 // Result of an explicit restart request (`requestHostRespawn` /
@@ -3633,6 +3676,12 @@ export interface IHostManagement {
   readonly restartHostServiceIfHostIdle: (input: {
     readonly expectedHostId: string;
   }) => Promise<HostServiceRestartResult>;
+  /** macOS only. A null observation means Desktop does not manage this login item. */
+  readonly getHostStartStatus?: () => Promise<HostStartStatus | null>;
+  readonly startStoppedHost?: (
+    input: StartStoppedHostInput,
+  ) => Promise<HostRestartRequestResult>;
+  readonly openHostLoginItems?: () => Promise<void>;
   /**
    * The down-host recovery console's four lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties

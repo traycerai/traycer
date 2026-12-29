@@ -69,6 +69,8 @@ import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-stri
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
@@ -2058,6 +2060,19 @@ function TabItemStateDot(props: {
   readonly tab: EpicArtifactRef;
   readonly kind: TaskChatMarkKind | null;
 }): ReactNode {
+  const move = useChatRowMove(props.epicId, props.tab.id);
+  if (move)
+    return (
+      <LabelledStatusDot
+        status="running"
+        label={move.activity.word}
+        testId={
+          props.kind === "bot"
+            ? "bot-tab-state-dot"
+            : `chat-tab-state-activity-${props.tab.id}`
+        }
+      />
+    );
   switch (props.kind) {
     case "bot":
       return <BotTabStateDot tile={props.tab} />;

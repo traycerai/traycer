@@ -1804,16 +1804,22 @@ window.__eyeProbe = {
     }
   },
   jumpEnd: () =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, { kind: "end" }),
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: { kind: "end" },
+    }),
   jumpTo: (messageId) =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, {
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: {
         kind: "message",
         messageId,
-      }),
+      },
+    }),
   setDefaultDetailed: setDefaultDetailedView,
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

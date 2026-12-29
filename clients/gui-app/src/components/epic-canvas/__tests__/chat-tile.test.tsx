@@ -1,3 +1,9 @@
+import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
+import {
+  TileFindContext,
+  type TileFindContextValue,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import type { TileFindAdapter } from "@/stores/tile-find";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
@@ -659,6 +665,8 @@ function requestWithOptionsFromHost(
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
   if (method === "chat.locateRow") return locateFromHost(hostId, params);
+  if (method === "epic.readChatAttachment")
+    return requestFromHost(hostId, method, params);
   if (method === "epic.createChat")
     return requestFromHost(hostId, method, params);
   if (method === "drafts.findFiles")
@@ -1739,7 +1747,6 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import {
   chatTranscriptEventRowId,
-  chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -2479,6 +2486,7 @@ function emitChatSnapshotWithMessages(input: {
   readonly callbacks: ChatStreamCallbacks;
   readonly chatId?: string;
   readonly chatParentId?: string | null;
+  readonly chatRecordOwnerUserId?: string;
   readonly access: "owner" | "viewer";
   readonly accessOwnerUserId?: string;
   readonly queueItems: ReadonlyArray<ChatQueuedItem>;
@@ -2507,7 +2515,7 @@ function emitChatSnapshotWithMessages(input: {
       chat: {
         id: input.chatId ?? CHAT_ARTIFACT.id,
         parentId: input.chatParentId ?? null,
-        userId: "owner-1",
+        userId: input.chatRecordOwnerUserId ?? "owner-1",
         hostId: HOST_ID,
         title: CHAT_ARTIFACT.name,
         createdAt: 0,
@@ -5402,7 +5410,7 @@ describe("<ChatTile />", () => {
     restoreLegendListTestClock();
     vi.restoreAllMocks();
     resetFocusedComposerControlsForTests();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     harness.teardown();
     chatHarness.teardown();
     resetNegotiatedManifests();
@@ -8641,12 +8649,10 @@ describe("<ChatTile />", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
-  it.each([
-    ["before its first window", false],
-    ["after its first window", true],
-  ] as const)(
-    "shows the pool build failure and retries from a real handle %s",
-    async (_state, loaded) => {
+  it.each(["transient", "persistent", "after loading"] as const)(
+    "retries a failed pool read only once and only on opening (%s)",
+    async (scenario) => {
+      const loaded = scenario === "after loading";
       const ownerHostId = HOST_ID;
       poolChatRoutingTestState.enabled = true;
       harness.teardown();
@@ -8680,34 +8686,56 @@ describe("<ChatTile />", () => {
       const notificationIdsBefore = Object.keys(
         useAppLocalNotificationsStore.getState().byId,
       );
-      act(() => {
-        chatHarness
-          .callbacks()
-          .onConnectionStatus(
-            "closed",
-            poolIndexClose("CHAT_INDEX_BUILD_FAILED"),
-            null,
-            null,
+      const failRead = () =>
+        act(() => {
+          chatHarness
+            .callbacks()
+            .onConnectionStatus(
+              "closed",
+              poolIndexClose("CHAT_INDEX_BUILD_FAILED"),
+              null,
+              null,
+            );
+        });
+
+      failRead();
+      if (!loaded) {
+        expect(chatHarness.streamCreations()).toBe(2);
+        expect(handle?.store.getState().fatalClose).toBeNull();
+        expect(
+          screen.queryByText("This agent could not be opened."),
+        ).toBeNull();
+        if (scenario === "persistent") {
+          act(() =>
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("open", null, null, null),
           );
-      });
+          failRead();
+        }
+      }
 
-      const card = screen.getByTestId("chat-tile-pre-content-chat-1");
-      expect(card.textContent).toContain("This agent could not be opened.");
-      expect(card.textContent).toContain(
-        "this chat could not be read right now.",
-      );
-      expect(card.textContent).not.toContain("CHAT_INDEX_BUILD_FAILED");
-      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
-      expect(screen.queryByTestId("chat-dead-tile-chat-1")).toBeNull();
-      expect(screen.queryByTestId("chat-tile-host-update")).toBeNull();
-      if (loaded) expect(screen.queryByText("Loaded pool copy")).toBeNull();
-      expect(
-        Object.keys(useAppLocalNotificationsStore.getState().byId),
-      ).toEqual(notificationIdsBefore);
+      if (scenario !== "transient") {
+        const card = screen.getByTestId("chat-tile-pre-content-chat-1");
+        expect(card.textContent).toContain("This agent could not be opened.");
+        expect(card.textContent).toContain(
+          "This chat could not be read right now.",
+        );
+        expect(card.textContent).not.toContain("CHAT_INDEX_BUILD_FAILED");
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Report issue" }),
+        ).toBeTruthy();
+        expect(screen.queryByTestId("chat-dead-tile-chat-1")).toBeNull();
+        expect(screen.queryByTestId("chat-tile-host-update")).toBeNull();
+        if (loaded) expect(screen.queryByText("Loaded pool copy")).toBeNull();
+        expect(
+          Object.keys(useAppLocalNotificationsStore.getState().byId),
+        ).toEqual(notificationIdsBefore);
 
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      expect(chatHarness.streamCreations()).toBe(2);
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(chatHarness.streamCreations()).toBe(loaded ? 2 : 3);
+      }
       expect(handle?.store.getState().fatalClose).toBeNull();
       expect(handle?.store.getState().connectionStatus).toBe("connecting");
       expect(
@@ -8933,6 +8961,7 @@ describe("<ChatTile />", () => {
       );
     });
 
+    expect(chatHarness.streamCreations()).toBe(1);
     expect(pool?.store.getState().fatalClose?.code).toBe("CHAT_NOT_VISIBLE");
     expect(
       Object.values(useAppLocalNotificationsStore.getState().byId),
@@ -14538,6 +14567,47 @@ describe("<ChatTile />", () => {
     }
   });
 
+  it("does not re-read an in-flight transcript image when a new message streams in", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const acquire = vi.spyOn(imageBlobCache, "acquire");
+    onTestFinished(() => {
+      acquire.mockRestore();
+    });
+    const imageLeases = () =>
+      acquire.mock.calls.filter(([hash]) => hash === EDIT_IMAGE_HASH);
+    const attachmentReads = () =>
+      workspaceRpcTestState.methods.filter(
+        (method) => method === "epic.readChatAttachment",
+      );
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessageWithImage()],
+        activeTurn: null,
+      });
+    });
+    await waitFor(() => expect(attachmentReads()).toHaveLength(1));
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessageWithImage(), deliveredA2aUserMessage()],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    expect(attachmentReads()).toHaveLength(1);
+    expect(imageLeases()).toHaveLength(1);
+  });
+
   // W-10. The helper-level cases in `landing-image-gc-holder-roots` and
   // `composer-holder-image-bytes` drive `useImageContentRoot` directly and
   // release it by UNMOUNTING, which is the park. That is not what Escape or
@@ -16130,12 +16200,15 @@ describe("<ChatTile />", () => {
           ?.getAttribute("data-navigation-highlighted") ?? null;
 
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: CHAT_ARTIFACT.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: {
             kind: "block",
             blockId: "question-1",
-          });
+          },
+        });
       });
       await waitFor(() => {
         expect(highlighted()).toBe("true");
@@ -22707,14 +22780,17 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "message",
           // A2A rows anchor on the DELIVERED message, which reaches the receiving
           // chat as a user row - and user rows are the ones keyed by `messageId`.
           messageId: DELIVERED_A2A_MESSAGE_ID,
-        });
+        },
+      });
     });
 
     // Warm tile, target absent: the request must SURVIVE, not be swallowed.
@@ -22722,8 +22798,8 @@ describe("<ChatTile />", () => {
       await Promise.resolve();
     });
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
       ],
     ).not.toBeUndefined();
 
@@ -22740,11 +22816,105 @@ describe("<ChatTile />", () => {
 
     await waitFor(() => {
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     });
+  });
+
+  it("drops a pending jump when the same tile starts drawing another public chat", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the tile's task");
+    const original = chatStarterRecord(null);
+    const requests = useChatTranscriptJumpStore;
+    act(() => {
+      epic.store.getState().applyChatRecordRefs(
+        [
+          { ...original, publicId: "agt-original" },
+          {
+            ...original,
+            ownerUserId: "another-owner",
+            publicId: "agt-namesake",
+          },
+        ],
+        null,
+        true,
+        "owner-1",
+      );
+      requests.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: "agt-original",
+        target: { kind: "message", messageId: DELIVERED_A2A_MESSAGE_ID },
+      });
+    });
+    expect(
+      requests.getState().requestsByTileId[CHAT_ARTIFACT.instanceId]?.publicId,
+    ).toBe("agt-original");
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        chatRecordOwnerUserId: "another-owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), deliveredA2aUserMessage()],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    expect(
+      requests.getState().requestsByTileId[CHAT_ARTIFACT.instanceId],
+    ).toBeUndefined();
+    expect(
+      document.querySelector(
+        `[data-message-id="${DELIVERED_A2A_MESSAGE_ID}"][data-navigation-highlighted="true"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it("lets a newer minimap jump retire a cold request before its row arrives", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const requests = useChatTranscriptJumpStore;
+    act(() => {
+      requests.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: { kind: "message", messageId: DELIVERED_A2A_MESSAGE_ID },
+      });
+    });
+    expect(
+      requests.getState().requestsByTileId[CHAT_ARTIFACT.instanceId],
+    ).toBeDefined();
+    fireEvent.keyDown(screen.getByTestId("chat-turn-minimap-hit-strip"), {
+      key: "Enter",
+    });
+    expect(
+      requests.getState().requestsByTileId[CHAT_ARTIFACT.instanceId],
+    ).toBeUndefined();
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), deliveredA2aUserMessage()],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    expect(
+      document.querySelector(
+        `[data-message-id="${DELIVERED_A2A_MESSAGE_ID}"][data-navigation-highlighted="true"]`,
+      ),
+    ).toBeNull();
   });
 
   it("consumes an end jump without waiting for a transcript row", async () => {
@@ -22752,15 +22922,18 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, { kind: "end" });
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: { kind: "end" },
+      });
     });
 
     await waitFor(() => {
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     });
@@ -22774,17 +22947,26 @@ describe("<ChatTile />", () => {
   it("leaves a jump addressed to another tile of the same chat to that tile", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
-    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
-
-    // Parked by find in the chat's other tile.
     act(() => {
-      useChatTranscriptJumpStore.setState({
-        requestsByChatId: {
-          [key]: {
-            target: { kind: "end" },
-            requestId: 1_000,
-            tileInstanceId: "inst-chat-2",
-          },
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: "inst-chat-2",
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: { kind: "end" },
+      });
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByTileId["inst-chat-2"],
+    ).toBeDefined();
+
+    // The same wait is enough for this tile to act on its own jump.
+    act(() => {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
+          kind: "end",
         },
       });
     });
@@ -22792,22 +22974,9 @@ describe("<ChatTile />", () => {
       await Promise.resolve();
     });
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).not.toBeUndefined();
-
-    // The same wait is enough for this tile to act on its own jump.
-    act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestTileJump(HOST_ID, CHAT_ARTIFACT.id, CHAT_ARTIFACT.instanceId, {
-          kind: "end",
-        });
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
+      ],
     ).toBeUndefined();
   });
 
@@ -22818,15 +22987,18 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "message",
           // Notification rows persist the protocol message id. Assistant
           // transcript rows are keyed by turn (`assistant:<turnId>`), so the
           // jump must resolve through ChatMessageModel.persistentMessageId.
           messageId: "next-steps-msg",
-        });
+        },
+      });
     });
 
     act(() => {
@@ -22842,8 +23014,8 @@ describe("<ChatTile />", () => {
 
     await waitFor(() => {
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     });
@@ -22862,15 +23034,17 @@ describe("<ChatTile />", () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
-    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "message",
           messageId: "folded-first",
-        });
+        },
+      });
     });
 
     act(() => {
@@ -22890,7 +23064,9 @@ describe("<ChatTile />", () => {
 
     await waitFor(() => {
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toBeUndefined();
     });
     expect(
@@ -22903,12 +23079,15 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "event",
           eventId: "queued-preparation-failure",
-        });
+        },
+      });
     });
 
     const failure = {
@@ -22943,8 +23122,8 @@ describe("<ChatTile />", () => {
 
     await waitFor(() => {
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     });
@@ -22969,12 +23148,15 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "block",
           blockId: "next-steps-block",
-        });
+        },
+      });
     });
     await act(async () => {
       await Promise.resolve();
@@ -23009,26 +23191,23 @@ describe("<ChatTile />", () => {
           ),
       ).toBe(true);
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
-      ],
-    ).toBeUndefined();
   });
 
   it("lands a request jump on the card of the open request it names", async () => {
     useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
     renderChatTile();
     await waitForChatTileLoaded();
-    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "request",
           requestId: "request-1",
-        });
+        },
+      });
     });
     act(() => {
       emitChatSnapshotWithMessages({
@@ -23045,7 +23224,9 @@ describe("<ChatTile />", () => {
     });
     // The card's row is here, but nothing says yet that it is the request's.
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
+      ],
     ).not.toBeUndefined();
 
     act(() => {
@@ -23074,9 +23255,6 @@ describe("<ChatTile />", () => {
           ),
       ).toBe(true);
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).toBeUndefined();
   });
 
   it("opens the closed subagents around a request it lands on", async () => {
@@ -23145,12 +23323,15 @@ describe("<ChatTile />", () => {
           payload: { name: "API_TOKEN" },
         },
       });
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "request",
           requestId: "request-1",
-        });
+        },
+      });
     });
 
     await waitFor(() => {
@@ -23158,7 +23339,13 @@ describe("<ChatTile />", () => {
     });
   });
 
-  it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {
+  it.each([
+    { result: "lands when its row arrives", find: false },
+    {
+      result: "releases the held row when a newer loaded Find hit takes over",
+      find: true,
+    },
+  ])("a cold block jump through the pool $result", async ({ find }) => {
     poolChatRoutingTestState.enabled = true;
     harness.teardown();
     chatHarness.teardown();
@@ -23170,11 +23357,23 @@ describe("<ChatTile />", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
+    let activeAdapter: TileFindAdapter | null = null;
+    const findContext: TileFindContextValue = {
+      tileInstanceId: CHAT_ARTIFACT.instanceId,
+      registerAdapter: (adapter) => {
+        activeAdapter = adapter;
+        return () => {
+          if (activeAdapter === adapter) activeAdapter = null;
+        };
+      },
+    };
     render(
-      chatTileTestTree(queryClient, true, {
-        ...CHAT_ARTIFACT,
-        ownerUserId: "owner-1",
-      }),
+      <TileFindContext value={findContext}>
+        {chatTileTestTree(queryClient, true, {
+          ...CHAT_ARTIFACT,
+          ownerUserId: "owner-1",
+        })}
+      </TileFindContext>,
     );
     await advanceLegendListTime(0);
     const handle = __getChatSessionRegistryForTests()
@@ -23192,12 +23391,15 @@ describe("<ChatTile />", () => {
     );
 
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: {
           kind: "block",
           blockId: "pool-located-block",
-        });
+        },
+      });
     });
     await waitFor(() => expect(chatLocateTestState.requests).toHaveLength(1));
     expect(chatLocateTestState.requests[0]?.hostId).toBe(POOL_HOST_ID);
@@ -23206,8 +23408,26 @@ describe("<ChatTile />", () => {
       await chatLocateTestState.requests[0].respond(1);
     });
     await waitFor(() => {
-      expect(handle?.store.getState().jumpTargetOrdinal).toBe(1);
+      expect(handle?.store.getState().heldJumpOrdinals).toEqual([1]);
     });
+
+    if (find) {
+      await act(async () => {
+        if (activeAdapter === null)
+          throw new Error("Find adapter was not registered");
+        await activeAdapter.search({
+          requestId: 1,
+          query: "Windowed pool message",
+          matchCase: false,
+        });
+      });
+      expect(handle?.store.getState().heldJumpOrdinals).toEqual([]);
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
+      ).toBeUndefined();
+    }
 
     act(() => {
       chatHarness.callbacks().onWindowedSnapshot(
@@ -23221,6 +23441,14 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.getByText("Pool located assistant text")).toBeTruthy();
     });
+    if (find) {
+      expect(
+        document.querySelector(
+          '[data-block-id="pool-located-block"][data-navigation-highlighted="true"]',
+        ),
+      ).toBeNull();
+      return;
+    }
     await waitFor(() => {
       expect(
         document.querySelector(
@@ -23228,8 +23456,8 @@ describe("<ChatTile />", () => {
         ),
       ).not.toBeNull();
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     });
@@ -23269,14 +23497,12 @@ describe("<ChatTile />", () => {
 
     const target = { kind: "block", blockId: "pool-located-block" } as const;
     act(() => {
-      useChatTranscriptJumpStore
-        .getState()
-        .requestTileJump(
-          HOST_ID,
-          CHAT_ARTIFACT.id,
-          directNode.instanceId,
-          target,
-        );
+      useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: directNode.instanceId,
+        chatId: CHAT_ARTIFACT.id,
+        publicId: null,
+        target: target,
+      });
     });
     await waitFor(() => expect(chatLocateTestState.requests).toHaveLength(1));
 
@@ -23300,11 +23526,11 @@ describe("<ChatTile />", () => {
       await chatLocateTestState.requests[0].respond(1);
     });
     await waitFor(() =>
-      expect(handle?.store.getState().jumpTargetOrdinal).toBeNull(),
+      expect(handle?.store.getState().heldJumpOrdinals).toEqual([]),
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
       ],
     ).toMatchObject({
       target,
@@ -23318,7 +23544,7 @@ describe("<ChatTile />", () => {
       await chatLocateTestState.requests[1].respond(1);
     });
     await waitFor(() => {
-      expect(handle?.store.getState().jumpTargetOrdinal).toBe(1);
+      expect(handle?.store.getState().heldJumpOrdinals).toEqual([1]);
     });
     act(() => {
       chatHarness.callbacks().onWindowedSnapshot(
@@ -23432,14 +23658,12 @@ describe("<ChatTile />", () => {
       });
 
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestTileJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            olderNode.instanceId,
-            target,
-          );
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: olderNode.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: target,
+        });
       });
       await waitFor(() => {
         expect(chatLocateTestState.requests).toHaveLength(1);
@@ -23479,14 +23703,12 @@ describe("<ChatTile />", () => {
       const olderScrollBeforeAnswers = olderScroll.scrollTop;
 
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestTileJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            newerNode.instanceId,
-            target,
-          );
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: newerNode.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: target,
+        });
       });
 
       rendered.rerender(
@@ -23547,15 +23769,15 @@ describe("<ChatTile />", () => {
             `[data-block-id="${locatedBlockId}"][data-navigation-highlighted="true"]`,
           ),
       ).toBeNull();
-      expect(olderHandle.store.getState().jumpTargetOrdinal).toBeNull();
+      expect(olderHandle.store.getState().heldJumpOrdinals).toEqual([]);
 
       await act(async () => {
         await newerAnswer.respond(1);
       });
       await waitFor(() => {
-        expect(newerHandle.store.getState().jumpTargetOrdinal).toBe(1);
+        expect(newerHandle.store.getState().heldJumpOrdinals).toEqual([1]);
       });
-      expect(olderHandle.store.getState().jumpTargetOrdinal).toBeNull();
+      expect(olderHandle.store.getState().heldJumpOrdinals).toEqual([]);
       expect(olderScroll.scrollTop).toBe(olderScrollBeforeAnswers);
 
       const beforeAppend =
@@ -23597,7 +23819,7 @@ describe("<ChatTile />", () => {
             ),
         ).not.toBeNull();
       });
-      expect(olderHandle.store.getState().jumpTargetOrdinal).toBeNull();
+      expect(olderHandle.store.getState().heldJumpOrdinals).toEqual([]);
       expect(olderTile.getByText("Windowed pool message")).toBeTruthy();
       expect(
         olderTile
@@ -23618,19 +23840,22 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
 
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: CHAT_ARTIFACT.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: {
             kind: "message",
             messageId: "message-that-never-arrives",
-          });
+          },
+        });
       });
       await act(async () => {
         await Promise.resolve();
       });
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).not.toBeUndefined();
 
@@ -23641,8 +23866,8 @@ describe("<ChatTile />", () => {
       // Cleared, with no error surfaced: the tile is open on the right agent,
       // which is the degrade this feature already accepts for anchor-less rows.
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
         ],
       ).toBeUndefined();
     } finally {
@@ -26434,10 +26659,9 @@ describe("<ChatTile />", () => {
       loadReplyRows();
       await settleLegendList();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       const parked: ChatTranscriptJumpRequest[] = [];
       const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
-        const request = state.requestsByChatId[key];
+        const request = state.requestsByTileId[CHAT_ARTIFACT.instanceId];
         if (request !== undefined) parked.push(request);
       });
       onTestFinished(unsubscribe);
@@ -26468,16 +26692,12 @@ describe("<ChatTile />", () => {
       loadReplyRows();
       await settleLegendList();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       fireEvent.click(
         screen.getByRole("button", {
           name: /Early question.*go to message/i,
         }),
       );
       await waitFor(() => {
-        expect(
-          useChatTranscriptJumpStore.getState().requestsByChatId[key],
-        ).toBeUndefined();
         const request = surface.mock.calls
           .map(([props]) => props.scrollRequest)
           .find(
@@ -26499,24 +26719,21 @@ describe("<ChatTile />", () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
 
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: "msg-not-loaded-yet" },
-              view: "detailed",
-            },
-          );
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: CHAT_ARTIFACT.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: { kind: "message", messageId: "msg-not-loaded-yet" },
+          glide: "detailed",
+        });
       });
       await settleLegendList();
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
         glide: "detailed",
@@ -26527,7 +26744,9 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toBeUndefined();
     });
 
@@ -26548,19 +26767,15 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       const parked: ChatTranscriptJumpRequest[] = [];
       const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
-        const request = state.requestsByChatId[key];
+        const request = state.requestsByTileId[CHAT_ARTIFACT.instanceId];
         if (request !== undefined) parked.push(request);
       });
       onTestFinished(unsubscribe);
 
       fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-      const list = screen.getByTestId("open-requests-list");
-      fireEvent.click(
-        within(list).getByRole("button", { name: "Next request" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Go to request" }));
 
       expect(parked).toHaveLength(1);
       expect(parked[0]?.glide).toBeUndefined();
@@ -26574,24 +26789,21 @@ describe("<ChatTile />", () => {
       renderChatTile();
       await waitForChatTileLoaded();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: "msg-not-loaded-yet" },
-              view: "conversation",
-            },
-          );
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: CHAT_ARTIFACT.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: { kind: "message", messageId: "msg-not-loaded-yet" },
+          glide: "conversation",
+        });
       });
       await settleLegendList();
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
         tileInstanceId: CHAT_ARTIFACT.instanceId,
@@ -26604,7 +26816,9 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toBeUndefined();
     });
 
@@ -26615,23 +26829,20 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
 
       const targetMessageId = "msg-arrives-after-quote";
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: targetMessageId },
-              view: "conversation",
-            },
-          );
+        useChatTranscriptJumpStore.getState().requestJump({
+          tileInstanceId: CHAT_ARTIFACT.instanceId,
+          chatId: CHAT_ARTIFACT.id,
+          publicId: null,
+          target: { kind: "message", messageId: targetMessageId },
+          glide: "conversation",
+        });
       });
       await waitFor(() => {
         expect(
-          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+          useChatTranscriptJumpStore.getState().requestsByTileId[
+            CHAT_ARTIFACT.instanceId
+          ],
         ).toMatchObject({
           target: { kind: "message", messageId: targetMessageId },
           glide: "conversation",

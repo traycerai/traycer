@@ -160,6 +160,7 @@ export interface EpicRuntimeWorkerCore {
   };
   /** The retained body holds. The lifetime leak's only honest observable. */
   heldBodyDocKeysForTests(): readonly string[];
+  refreshArtifactMembership(): Promise<boolean>;
   /**
    * Enqueue one write command. The QUEUE mints the id and may refuse from its
    * own state, which is why this is a call and not a push.
@@ -540,6 +541,10 @@ export function startEpicRuntimeWorkerHost(
         value: { accepted: core?.adoptReplacementWrites(request) ?? false },
         transfer: NO_TRANSFER,
       }),
+    "artifact-membership/refresh": async () => ({
+      value: { applied: await (core?.refreshArtifactMembership() ?? false) },
+      transfer: NO_TRANSFER,
+    }),
     "command/enqueue": async (request) => {
       // REFUSED without a core, never a minted id: an id handed back for a
       // command nothing queued is a caller waiting on a record that will never

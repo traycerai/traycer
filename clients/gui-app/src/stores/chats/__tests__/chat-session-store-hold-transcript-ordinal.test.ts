@@ -1,3 +1,4 @@
+import { moveJumpHold, setBlockingRead } from "./jump-hydration-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -681,7 +682,7 @@ describe("chat-session-store - held transcript ordinals", () => {
 
       const state = harness.handle.store.getState();
       expect(state.heldReadOrdinals).toEqual([5]);
-      expect(state.jumpTargetOrdinal).toBeNull();
+      expect(state.heldJumpOrdinals).toEqual([]);
       expect(harness.rangeRequests).toHaveLength(1);
       expect(harness.rangeRequests[0]).toMatchObject({
         fromOrdinal: 5,
@@ -823,7 +824,7 @@ describe("chat-session-store - held transcript ordinals", () => {
       harness.handle.dispose();
     }
   });
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "another reader's %s for a cold row asks at once, while the first hold stays",
     (request) => {
       const harness = createHarness();
@@ -832,7 +833,7 @@ describe("chat-session-store - held transcript ordinals", () => {
         harness.handle.store.getState().holdTranscriptOrdinal(5);
         expect(harness.rangeRequests).toHaveLength(1);
 
-        harness.handle.store.getState()[request](15);
+        setBlockingRead(harness.handle.store.getState(), request, 15);
 
         expect(harness.rangeRequests).toHaveLength(2);
         expect(harness.rangeRequests[1]).toMatchObject({
@@ -846,13 +847,13 @@ describe("chat-session-store - held transcript ordinals", () => {
     },
   );
 
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "a held cold row asks as soon as an earlier %s for another cold row clears",
     (request) => {
       const harness = createHarness();
       try {
         primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
-        harness.handle.store.getState()[request](15);
+        setBlockingRead(harness.handle.store.getState(), request, 15);
         expect(harness.rangeRequests).toHaveLength(1);
         expect(harness.rangeRequests[0]).toMatchObject({
           fromOrdinal: 15,
@@ -861,7 +862,7 @@ describe("chat-session-store - held transcript ordinals", () => {
         harness.handle.store.getState().holdTranscriptOrdinal(5);
         const before = harness.rangeRequests.length;
 
-        harness.handle.store.getState()[request](null);
+        setBlockingRead(harness.handle.store.getState(), request, null);
 
         expect(harness.rangeRequests).toHaveLength(before + 1);
         expect(harness.rangeRequests.at(-1)).toMatchObject({
@@ -1196,7 +1197,7 @@ describe("chat-session-store - held transcript ordinals", () => {
       // Unrelated required read and its reply do not push latestViewportSentAt (340 + 750 = 1090).
       startThreeOpenColdViewportReads(escapeHarness);
       vi.advanceTimersByTime(120);
-      escapeHarness.handle.store.getState().requestTranscriptOrdinal(5);
+      moveJumpHold(escapeHarness.handle.store.getState(), 5);
       expect(escapeHarness.rangeRequests).toHaveLength(4);
       vi.advanceTimersByTime(100);
       deliverRangeResponse(escapeHarness, escapeHarness.rangeRequests[3], 500);
@@ -1255,12 +1256,12 @@ describe("chat-session-store - held transcript ordinals", () => {
       expect(timeZeroHarness.rangeRequests).toHaveLength(1);
       vi.advanceTimersByTime(160);
       for (const ordinal of [1, 2, 3, 4]) {
-        timeZeroStore.requestTranscriptOrdinal(ordinal);
+        moveJumpHold(timeZeroStore, ordinal);
       }
       vi.advanceTimersByTime(340);
-      timeZeroStore.requestTranscriptOrdinal(5);
-      // Clear jumpTargetOrdinal so required hydration does not shadow the next visible gap.
-      timeZeroStore.requestTranscriptOrdinal(null);
+      moveJumpHold(timeZeroStore, 5);
+      // Clear jump hold so required hydration does not shadow the next visible gap.
+      moveJumpHold(timeZeroStore, null);
       expect(timeZeroHarness.rangeRequests).toHaveLength(6);
 
       vi.advanceTimersByTime(100);
@@ -1340,8 +1341,8 @@ describe("chat-session-store - held transcript ordinals", () => {
       expect(overtakenHarness.rangeRequests).toHaveLength(6);
 
       vi.advanceTimersByTime(200);
-      overtakenStore.requestTranscriptOrdinal(5);
-      overtakenStore.requestTranscriptOrdinal(null);
+      moveJumpHold(overtakenStore, 5);
+      moveJumpHold(overtakenStore, null);
       expect(overtakenHarness.rangeRequests).toHaveLength(7);
 
       vi.advanceTimersByTime(100);
@@ -1362,10 +1363,10 @@ describe("chat-session-store - held transcript ordinals", () => {
       primeIndexedBotAtTail(noViewportHarness, 500, 480, 1);
       const noViewportStore = noViewportHarness.handle.store.getState();
       for (const ordinal of [1, 2, 3, 4, 5, 6]) {
-        noViewportStore.requestTranscriptOrdinal(ordinal);
+        moveJumpHold(noViewportStore, ordinal);
         vi.advanceTimersByTime(80);
       }
-      noViewportStore.requestTranscriptOrdinal(null);
+      moveJumpHold(noViewportStore, null);
       expect(noViewportHarness.rangeRequests).toHaveLength(6);
 
       noViewportStore.reportVisibleTranscriptRange({
@@ -1387,7 +1388,7 @@ describe("chat-session-store - held transcript ordinals", () => {
     }
   });
 
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "keeps blocking %s ahead of settled visible gaps and passive holds while viewport reads are busy",
     (requestMethod) => {
       vi.useFakeTimers({
@@ -1405,7 +1406,7 @@ describe("chat-session-store - held transcript ordinals", () => {
         store.reportVisibleTranscriptRange({ fromOrdinal: 15, toOrdinal: 20 });
         expect(harness.rangeRequests).toHaveLength(2);
 
-        store[requestMethod](8);
+        setBlockingRead(store, requestMethod, 8);
         expect(harness.rangeRequests).toHaveLength(3);
         expect(harness.rangeRequests[2]).toMatchObject({
           fromOrdinal: 8,
@@ -1489,7 +1490,7 @@ describe("chat-session-store - held transcript ordinals", () => {
       });
 
       // A required jump skips the 750 ms hold and fires immediately.
-      store.requestTranscriptOrdinal(46);
+      moveJumpHold(store, 46);
       expect(harness.rangeRequests).toHaveLength(3);
       expect(harness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 46,
@@ -1539,6 +1540,34 @@ describe("chat-session-store - held transcript ordinals", () => {
       expect(hasOrdinalInSpans(harness, 5)).toBe(true);
       vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
       expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("plans the other tab’s jump row when the first tab releases its hold", () => {
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      const releaseFirst = store.holdJumpTranscriptOrdinal(5);
+      store.holdJumpTranscriptOrdinal(6);
+      const requestedOrdinals = () =>
+        harness.rangeRequests.map(({ fromOrdinal, toOrdinal }) => [
+          fromOrdinal,
+          toOrdinal,
+        ]);
+      expect(requestedOrdinals()).toEqual([[5, 5]]);
+
+      releaseFirst();
+
+      expect(harness.handle.store.getState().heldJumpOrdinals).toEqual([6]);
+      expect(requestedOrdinals()).toEqual([
+        [5, 5],
+        [6, 6],
+      ]);
+      deliverRangeResponse(harness, harness.rangeRequests[1], 80);
+      expect(hasOrdinalInSpans(harness, 6)).toBe(true);
     } finally {
       harness.handle.dispose();
     }
@@ -1720,13 +1749,13 @@ describe("chat-session-store - a run of held transcript ordinals", () => {
     }
   });
 
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "asks for the single row of a %s next to held rows",
     (request) => {
       const harness = createHarness();
       try {
         harness.handle.store.getState().holdTranscriptOrdinals([5, 6, 7]);
-        harness.handle.store.getState()[request](8);
+        setBlockingRead(harness.handle.store.getState(), request, 8);
         primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
 
         expect(harness.rangeRequests[0]).toMatchObject({

@@ -56,7 +56,6 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { toast } from "sonner";
 import { useStore } from "zustand";
 import { useCallback } from "react";
@@ -396,8 +395,7 @@ export function useEpicCreateArtifact() {
 
 /**
  * Mutation hook for epic.deleteArtifact.
- * Caller opens a confirm dialog first; on Delete the button enters
- * pending state; success is silent.
+ * The caller starts the delete and the artifact’s row reflects its pending state.
  */
 export function useEpicDeleteArtifact(artifactId: string | null) {
   return useEpicDeleteArtifactCommand(artifactId, "individual");
@@ -434,7 +432,6 @@ function useEpicDeleteArtifactCommand(
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
-    readonly confirmedWitness?: DeleteAdoptionWitness | null;
   }
   interface Response {
     readonly deleted: boolean;
@@ -446,16 +443,18 @@ function useEpicDeleteArtifactCommand(
         {
           kind: "delete-artifact",
           artifactId: variables.artifactId,
-          ...(variables.confirmedWitness === undefined
-            ? {}
-            : { confirmedWitness: variables.confirmedWitness }),
+          ...(failurePresentation === "aggregate"
+            ? { fromSelection: true }
+            : {}),
         },
         "epic.deleteArtifact",
       );
-      pruneRecoveryTiles(
-        (tile, epicId) =>
-          epicId === variables.epicId && tile.id === variables.artifactId,
-      );
+      if (failurePresentation === "individual") {
+        pruneRecoveryTiles(
+          (tile, epicId) =>
+            epicId === variables.epicId && tile.id === variables.artifactId,
+        );
+      }
       Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
       const hostId = client?.getActiveHostId() ?? null;
       if (hostId !== null) {

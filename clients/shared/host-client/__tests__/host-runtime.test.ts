@@ -852,6 +852,66 @@ describe("HostRuntime host-token era lifecycle", () => {
     });
   }
 
+  it.each([
+    { hostId: "pool", ready: false },
+    { hostId: "another-pool", ready: true },
+  ])(
+    "renews only the registry host on rotation with a pool session (ready=$ready)",
+    async ({ hostId, ready }) => {
+      const { runtime, provider, runnerHost } = buildRuntime({
+        initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+      });
+      const tokens = runnerHost.hostTokens;
+      const renew = vi.spyOn(tokens, "renew");
+      const requests: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) => {
+          requests.push(new URL(String(input)).pathname);
+          return Response.json({
+            session_grant: unsignedJwt({
+              iat: Math.floor(Date.now() / 1000),
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            }),
+            session_grant_expires_in: 3600,
+          });
+        }),
+      );
+      try {
+        runtime.start();
+        tokens.bindSignIn(() => "tok-2");
+        holdConnection("user-1", "live-host");
+        acquireRemoteSession(
+          {
+            hostId,
+            userId: "user-1",
+            hostPublicKey: "",
+            hostPqPublicKey: null,
+            relayAttachUrl: "wss://pool.test",
+            authRecovery: "revalidate",
+            authEpoch: "lease-1",
+            openAuth: "pool-bearer",
+            localGeneration: "",
+          },
+          { proactiveWakeEligible: false },
+          () => ({ ...remoteSessionStandIn(), isReady: () => ready }),
+        );
+
+        provider.rotateCurrentBearer({
+          userId: "user-1",
+          bearerToken: "tok-2",
+        });
+        await renew.mock.results[0]?.value;
+        expect(requests).toEqual(["/api/v3/hosts/live-host/session-grant"]);
+        expect(tokens.current("user-1", "live-host")).not.toBeNull();
+      } finally {
+        runtime.dispose();
+        retireAllRemoteSessions();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("delays this computer and each host with a live connection when the sign-in's renewal cannot reach authn, and no other host", () => {
     const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
       initialSignedIn: { userId: "user-1", bearer: "tok-1" },

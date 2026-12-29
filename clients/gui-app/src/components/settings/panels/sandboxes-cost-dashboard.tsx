@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 function formatTotalLabel(state: SandboxesCostDashboardState): string {
   if (state.empty) return formatSandboxMillicredits(0);
   const totalMc = state.summary?.totals?.settledAmountMc ?? null;
-  if (state.unavailable || totalMc === null) return "—";
+  if (totalMc === null) return "—";
   return formatSandboxMillicredits(totalMc);
 }
 
@@ -31,33 +31,6 @@ function ChartPaneBody(props: {
         className="h-36 w-full"
         data-testid="sandboxes-cost-chart-loading"
       />
-    );
-  }
-  if (state.unavailable) {
-    return (
-      <div className="flex min-h-36 flex-wrap items-center gap-2">
-        <p className="text-ui-sm text-muted-foreground">
-          Sandbox usage unavailable.
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label="Retry sandbox usage"
-          disabled={state.retrying}
-          aria-busy={state.retrying}
-          onClick={state.onRetry}
-        >
-          {state.retrying ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Retry
-        </Button>
-      </div>
     );
   }
   if (state.empty) {
@@ -166,12 +139,10 @@ function TopChargesPaneBody(props: {
       </div>
     );
   }
-  if (state.unavailable || state.topRows.length === 0) {
+  if (state.topRows.length === 0) {
     return (
       <div className="flex flex-1 items-center">
-        <p className="text-ui-sm text-muted-foreground">
-          {state.unavailable ? "Unavailable" : "—"}
-        </p>
+        <p className="text-ui-sm text-muted-foreground">—</p>
       </div>
     );
   }
@@ -206,6 +177,46 @@ export function SandboxesCostDashboard(props: {
 }): ReactNode {
   const { state } = props;
   if (!state.visible) return null;
+  if (state.unavailable) {
+    return (
+      <section
+        aria-label="Cost"
+        data-testid="sandboxes-cost-dashboard"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/40 px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-ui-sm text-muted-foreground">
+            Sandbox usage unavailable.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="Retry sandbox usage"
+            disabled={state.retrying}
+            aria-busy={state.retrying}
+            onClick={state.onRetry}
+          >
+            {state.retrying ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Retry
+          </Button>
+        </div>
+        {state.canSwitchWindow ? (
+          <UsageWindowPicker
+            windowDays={state.windowDays}
+            onChange={state.onWindowDaysChange}
+            triggerClassName={undefined}
+          />
+        ) : null}
+      </section>
+    );
+  }
   const range = formatSandboxCompactDateRange(state.days);
   return (
     <section

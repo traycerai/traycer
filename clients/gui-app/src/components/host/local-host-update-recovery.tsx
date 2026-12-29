@@ -32,6 +32,13 @@ export function LocalHostUpdateRecovery(props: {
   );
 }
 
+// A compatible host only offers its optional update on the strip.
+function cardCanOfferReopen(version: string | null): boolean {
+  return (
+    version === null || hostVersionNeedsUpdate(version, MINIMUM_HOST_VERSION)
+  );
+}
+
 function RecoveryStatus(props: {
   readonly reopen: () => Promise<void>;
   readonly management: IHostManagement;
@@ -41,14 +48,14 @@ function RecoveryStatus(props: {
   if (
     data?.lastEnsureFailure?.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
     data.removedByUser ||
-    // An optional update belongs on the banner. A compatible local host
-    // leaves chat retry and reporting actions available.
-    (data.runningRuntimeVersion !== null &&
-      !hostVersionNeedsUpdate(data.runningRuntimeVersion, MINIMUM_HOST_VERSION))
+    !cardCanOfferReopen(data.runningRuntimeVersion)
   )
     return props.children;
   return (
-    <div className="flex w-full flex-1 flex-col items-center justify-center gap-3 text-center">
+    <div
+      data-host-update-group=""
+      className="flex w-full flex-1 flex-col items-center justify-center gap-3 text-center"
+    >
       <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
         {WINDOWS_HOST_REOPEN_REQUIRED.message}
       </p>
@@ -58,6 +65,11 @@ function RecoveryStatus(props: {
 }
 
 export function HostUpdateReopenButton(props: {
+  readonly banner?: {
+    readonly className: string;
+    readonly localCardDrawn: boolean;
+    readonly runningRuntimeVersion: string | null;
+  };
   readonly reopen: () => Promise<void>;
 }): ReactNode {
   const request = useMutation({
@@ -65,7 +77,16 @@ export function HostUpdateReopenButton(props: {
     mutationFn: () => props.reopen(),
     retry: false,
   });
-  return (
+  // Keep the strip mounted so its own progress and failure survive the
+  // card appearing while the desktop is answering this request.
+  if (
+    props.banner?.localCardDrawn &&
+    cardCanOfferReopen(props.banner.runningRuntimeVersion) &&
+    !request.isPending &&
+    !request.isError
+  )
+    return null;
+  const action = (
     <>
       <Button
         type="button"
@@ -89,5 +110,14 @@ export function HostUpdateReopenButton(props: {
         </p>
       ) : null}
     </>
+  );
+  if (!props.banner) return action;
+  return (
+    <div className={props.banner.className}>
+      <span role="status" className="min-w-0 flex-1">
+        {WINDOWS_HOST_REOPEN_REQUIRED.message}
+      </span>
+      {action}
+    </div>
   );
 }

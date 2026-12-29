@@ -736,9 +736,10 @@ function useLineSwallowsPresses(
  * pill, so the wheel over the status text still scrolls the conversation
  * (`useLineSwallowsPresses` keeps presses there off it). The status keeps a
  * readable minimum while it has words, and the pill's segments scroll before
- * it gives that up. Hidden when it holds nothing; the strip stays mounted
- * with the dock either way, since its arrival latch is what keeps a chat
- * opening from ringing every segment it opens with.
+ * it gives that up. A phone's one chip and its arrows do not scroll, so on a
+ * screen too narrow for both the text gives way to them. Hidden when it holds
+ * nothing; the strip stays mounted with the dock either way, since its arrival
+ * latch is what keeps a chat opening from ringing every segment it opens with.
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
@@ -761,7 +762,7 @@ function ChatDockLine(props: {
       {lead === null ? null : (
         <div
           data-testid="chat-dock-line-status"
-          className="pointer-events-none flex min-w-0 flex-1 self-center has-[*]:min-w-24"
+          className="pointer-events-none flex min-w-0 flex-1 self-center has-[*]:min-w-[min(6rem,100vw-12rem)]"
         >
           {lead.status}
         </div>

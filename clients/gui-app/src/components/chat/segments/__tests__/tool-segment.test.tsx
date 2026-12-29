@@ -1,4 +1,9 @@
 import {
+  activateFixtureTile,
+  placeFixtureTile,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
+import {
   cleanup,
   fireEvent,
   render as rtlRender,
@@ -18,16 +23,13 @@ import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface
 import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useSetA2ASendOpen } from "@/stores/chats/a2a-open-store-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
   coolAllEpics,
@@ -94,7 +96,7 @@ const navigationMocks = vi.hoisted(() => ({
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -241,6 +243,13 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
     openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: (
+      intent: Parameters<typeof placeFixtureTile>[0],
+      provenance: string,
+    ) => {
+      tileNavigationMocks.openTile(intent, provenance);
+      return placeFixtureTile(intent);
+    },
   }),
 }));
 
@@ -354,7 +363,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
   afterEach(() => {
     useToolOpenStore.getState().reset("default");
     tileNavigationMocks.openTile.mockClear();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     cleanup();
   });
 
@@ -725,8 +734,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       }),
       "user",
     );
-    const key = chatTranscriptJumpKey("host-1", "agent-receiver-1");
-    const parked = useChatTranscriptJumpStore.getState().requestsByChatId[key];
+    const parked = postedJumpForChat("agent-receiver-1", "host-1");
     expect(parked?.target).toEqual({
       kind: "message",
       messageId: "receiver-message-1",
@@ -779,10 +787,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       }),
       "user",
     );
-    const key = chatTranscriptJumpKey("host-1", "agent-receiver-1");
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).toBeUndefined();
+    expect(postedJumpForChat("agent-receiver-1", "host-1")).toBeUndefined();
   });
 
   describe("the receiver's name as a drag source", () => {
@@ -861,10 +866,10 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       fireEvent.click(screen.getByRole("button", { name: "Receiver Agent" }));
 
       expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
-      const key = chatTranscriptJumpKey("host-1", RECEIVER);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "message", messageId: "receiver-message-1" });
+      expect(postedJumpForChat(RECEIVER, "host-1")?.target).toEqual({
+        kind: "message",
+        messageId: "receiver-message-1",
+      });
       expect(folded()).toBe(true);
       expect(onDrag).not.toHaveBeenCalled();
     });
@@ -910,7 +915,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     const CANONICAL_ID = "cccc1234-1111-4111-8111-111111111111";
 
     beforeEach(() => {
-      navigationMocks.activateTabIntent.mockImplementation(() => true);
+      navigationMocks.activateTabIntent.mockImplementation(activateFixtureTile);
       useSelectionAuthorityStore.setState({
         effectiveHostId: "active-host-1",
         servingPeer: { kind: "computer", hostId: "active-host-1" },
@@ -963,10 +968,10 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CROSS_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "message", messageId: "cross-message-1" });
+      expect(postedJumpForChat(CROSS_ID, "host-2")?.target).toEqual({
+        kind: "message",
+        messageId: "cross-message-1",
+      });
     });
 
     describe("the receiver's picture in the card's header", () => {
@@ -1167,10 +1172,10 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CANONICAL_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "message", messageId: "cross-message-2" });
+      expect(postedJumpForChat(CANONICAL_ID, "host-2")?.target).toEqual({
+        kind: "message",
+        messageId: "cross-message-2",
+      });
     });
   });
 });

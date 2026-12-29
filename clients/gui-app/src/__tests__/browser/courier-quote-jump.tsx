@@ -44,8 +44,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  chatTranscriptJumpForTile,
-  chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
   type BotChatView,
   type ChatTranscriptJumpTarget,
@@ -678,16 +676,10 @@ function Conversation(): ReactNode {
   const heldRequestIdRef = useRef<number | null>(null);
   const endRequestIdRef = useRef(10_000);
   const subagentDrillIn = useSubagentDrillIn(true);
-  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
-  const requestTileGlideJump = useChatTranscriptJumpStore(
-    (s) => s.requestTileGlideJump,
-  );
-  const consumeJump = useChatTranscriptJumpStore((s) => s.consumeJump);
-  const parked = useChatTranscriptJumpStore((s) =>
-    chatTranscriptJumpForTile(
-      s.requestsByChatId[chatTranscriptJumpKey(HOST_ID, CHAT_ID)],
-      INSTANCE_ID,
-    ),
+  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
+  const finishJump = useChatTranscriptJumpStore((s) => s.finishJump);
+  const parked = useChatTranscriptJumpStore(
+    (s) => s.requestsByTileId[INSTANCE_ID],
   );
 
   useLayoutEffect(() => {
@@ -713,19 +705,27 @@ function Conversation(): ReactNode {
   const quoteJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
-      requestTileGlideJump(HOST_ID, CHAT_ID, INSTANCE_ID, {
+      requestJump({
+        tileInstanceId: INSTANCE_ID,
+        chatId: CHAT_ID,
+        publicId: null,
         target,
-        view: quoteView,
+        glide: quoteView,
       });
     },
-    [quoteView, requestTileGlideJump],
+    [quoteView, requestJump],
   );
   const requestJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
-      requestTileJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
+      requestJump({
+        tileInstanceId: INSTANCE_ID,
+        chatId: CHAT_ID,
+        publicId: null,
+        target,
+      });
     },
-    [requestTileJump],
+    [requestJump],
   );
   const setPanelAnimations = useCallback((enabled: boolean): void => {
     useThemeLibraryStore.setState({ panelAnimations: enabled });
@@ -893,9 +893,9 @@ function Conversation(): ReactNode {
         requestId,
         ...(glide === undefined ? {} : { glide }),
       });
-      consumeJump(HOST_ID, CHAT_ID, requestId);
+      finishJump(INSTANCE_ID, requestId);
     });
-  }, [consumeJump, messages, parked]);
+  }, [finishJump, messages, parked]);
 
   const noop = useCallback(() => undefined, []);
   return (

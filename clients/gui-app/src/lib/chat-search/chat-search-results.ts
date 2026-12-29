@@ -375,6 +375,8 @@ export function chatSearchRoleLabels(
 export interface ChatSearchOpenTarget {
   readonly epicId: string;
   readonly chatId: string;
+  readonly publicId?: string | null;
+  readonly ownerUserId?: string;
   /** Title hits open the chat at the reader's place. */
   readonly messageId: string | null;
   /** A single assistant record can contain several replies. */
@@ -385,13 +387,20 @@ export interface ChatSearchOpenTarget {
 }
 
 export function chatSearchOpenTarget(
-  chat: Pick<ChatSearchOpenTarget, "epicId" | "chatId">,
+  chat: Pick<
+    ChatSearchOpenTarget,
+    "epicId" | "chatId" | "publicId" | "ownerUserId"
+  >,
   hit: ChatSearchMessageHit | null,
 ): ChatSearchOpenTarget {
   const jump = hit === null ? null : chatSearchHitJumpTarget(hit);
   return {
     epicId: chat.epicId,
     chatId: chat.chatId,
+    ...(typeof chat.publicId === "string" ? { publicId: chat.publicId } : {}),
+    ...(chat.ownerUserId !== undefined
+      ? { ownerUserId: chat.ownerUserId }
+      : {}),
     messageId: hit?.messageId ?? null,
     ...(jump?.kind === "person-reply" ? { replyTarget: jump } : {}),
   };

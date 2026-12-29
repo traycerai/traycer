@@ -1,8 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OfferToastContent } from "@/components/layout/bridges/offer-toast-content";
 import { OffersBehindSettingsBridge } from "@/components/layout/bridges/offers-behind-settings-bridge";
 import type { SettingsPresence } from "@/hooks/settings/use-settings-presence";
+import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
+import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useTabsStore } from "@/stores/tabs/store";
 
 const settings = vi.hoisted(() => ({
@@ -15,6 +17,7 @@ vi.mock("@/hooks/settings/use-settings-presence", () => ({
 afterEach(() => {
   cleanup();
   settings.presence = "closed";
+  useMoveSheetStore.getState().closeSheet();
   useTabsStore.setState(useTabsStore.getInitialState());
 });
 
@@ -83,6 +86,41 @@ describe("OffersBehindSettingsBridge", () => {
     expect(offerIsBehind()).toBe(true);
 
     rerender(tree(false));
+    expect(offerIsBehind()).toBe(false);
+  });
+
+  it("hides a standing import, not the invitation, while the move sheet is open", () => {
+    render(
+      <>
+        {tree(true)}
+        <OfferToastContent
+          toastId={MOVE_INVITATION_TOAST_ID}
+          eyebrow={null}
+          title="Move this computer"
+          description="To Personal."
+          actionLabel="Move to Personal"
+          onAction={() => undefined}
+          onLater={null}
+        />
+      </>,
+    );
+    expect(offerIsBehind()).toBe(false);
+
+    act(() => {
+      useMoveSheetStore
+        .getState()
+        .openSheet({ hostId: "local-host", hostName: "This computer" });
+    });
+    expect(offerIsBehind()).toBe(true);
+    expect(
+      screen
+        .getByText("Move this computer")
+        .closest("[data-offer-behind=true]"),
+    ).toBeNull();
+
+    act(() => {
+      useMoveSheetStore.getState().closeSheet();
+    });
     expect(offerIsBehind()).toBe(false);
   });
 });

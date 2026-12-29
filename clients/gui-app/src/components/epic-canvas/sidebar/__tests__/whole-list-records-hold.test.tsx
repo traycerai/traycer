@@ -6,8 +6,9 @@ import {
   ARTIFACT_ID,
   queuedWrites,
   expectQueued,
+  expectOneQueuedDelete,
 } from "./whole-list-records-hold-test-support";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 function menuEntry(action: "rename" | "delete"): HTMLElement {
@@ -43,26 +44,20 @@ describe.each([
       expect(isDisabled(remove)).toBe(false);
     });
 
-    it("keeps an open Delete dialog and queues the confirmed delete", async () => {
+    it("queues one row Delete during the hold without a dialog", async () => {
       const task = await serveWholeListTask();
       openRowMenu();
-      fireEvent.click(
-        await screen.findByTestId(`epic-sidebar-delete-${ARTIFACT_ID}`),
+      const remove = await screen.findByTestId(
+        `epic-sidebar-delete-${ARTIFACT_ID}`,
       );
-      const dialog = await screen.findByRole("dialog");
 
       await hold(task);
-
-      expect(screen.getByRole("dialog")).toBe(dialog);
-      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-        name: "Delete",
-      });
-      expect(confirm.disabled).toBe(false);
       expect(queuedWrites()).toBe("[]");
 
-      fireEvent.click(confirm);
+      fireEvent.click(remove);
 
-      await expectQueued(ARTIFACT_ID);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await expectOneQueuedDelete();
     });
 
     it("keeps a Rename draft editable and queues it when committed", async () => {

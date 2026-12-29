@@ -5599,6 +5599,203 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
+    it.each([
+      { name: "older messages come in shorter than expected", reply: 0 },
+      { name: "a reply comes in with them", reply: 746 },
+    ])(
+      "leaves a focused answer in place, and follows on unless a reply came, when $name",
+      ({ reply }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+
+        // The list went down 500 px for messages it expected above the view, and
+        // padded its end to get there. They are 200 px tall.
+        place(field, { offset: 1600, height: 40 });
+        listRef.setContentLength(1700 + reply);
+        content.style.paddingBottom = "500px";
+        shim.setGeometry(node, { scrollTop: 1500, scrollHeight: 2200 + reply });
+        result.current.followEndIfPermitted();
+
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+          content.style.paddingBottom = "";
+          shim.setGeometry(node, { scrollTop: 1200, scrollHeight: 1700 });
+          result.current.followEndIfPermitted();
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+        expect(node.scrollTop).toBe(1200);
+      },
+    );
+
+    // The card settles a pixel taller. Then rows above the field load with a
+    // reply, which puts the field at `grown`, and the list moves the view by
+    // about as much. `seen` is where the field stood in the view until then.
+    it.each([
+      {
+        name: "after its card settled a pixel taller",
+        seen: [399],
+        grown: 1599.375,
+      },
+      {
+        name: "both before and after its card settled a pixel taller",
+        seen: [400, 399],
+        grown: 1599.75,
+      },
+      {
+        name: "with the list's write ahead of the row it was for",
+        seen: [400],
+        grown: 1601.75,
+      },
+    ])(
+      "keeps a focused answer within a pixel of where it was seen $name",
+      ({ seen, grown }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+        fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
+
+        place(field, { offset: grown, height: 40 });
+        fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
+        result.current.followEndIfPermitted();
+
+        // The browser puts the view on whole pixels.
+        const scrollTop = Math.round(node.scrollTop);
+        shim.setGeometry(node, { scrollTop });
+        for (const top of seen) {
+          expect(Math.abs(grown - scrollTop - top)).toBeLessThanOrEqual(1);
+        }
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(scrollTop);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+      },
+    );
+
+    it("leaves a focused answer a fraction of a pixel off when the page is zoomed out", () => {
+      // At 80 % the browser moves the view in steps of 1.25 px.
+      vi.stubGlobal("devicePixelRatio", 0.8);
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      field.focus();
+      // The list moves the view before the row it is for has all its height.
+      place(field, { offset: 1400.28125, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1001.25,
+        scrollHeight: 1501.25,
+      });
+
+      place(field, { offset: 1601.421875, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1201.25,
+        scrollHeight: 2447,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1201.25);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
+    /** A followed chat at its end, 500 px high of 1500, with the caret in the
+     *  answer of its last row: 150 px of it, and nothing below. The list places
+     *  its rows from the foot of its header. */
+    function mountAnswerRow(headerPx: number) {
+      const mounted = mountHeldFollowing();
+      const { node, listRef } = mounted;
+      const { content, place } = installContentLayout(node);
+      const row = content.appendChild(document.createElement("div"));
+      const field = row.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 60 });
+      listRef.setRowElement(FAKE_LAST_ROW_KEY, row);
+      listRef.setLastRowTop(1350 - headerPx);
+      listRef.setRowSize(FAKE_LAST_ROW_KEY, 150);
+      listRef.setContentLength(1500);
+      field.focus();
+      return { ...mounted, field, place };
+    }
+
+    // The browser takes the view down to the new end by itself, so no
+    // correction is left to notice what came in below the field.
+    it.each([
+      { name: "older messages come in shorter", reply: 0, headerPx: 0 },
+      {
+        name: "a reply comes in that adds less than they lost",
+        reply: 60,
+        headerPx: 0,
+      },
+      {
+        name: "a reply comes in as the list's header goes",
+        reply: 60,
+        headerPx: 150,
+      },
+    ])(
+      "leaves a focused answer in place at the end the browser clamps to when $name",
+      ({ reply, headerPx }) => {
+        const { node, listRef, result, onFollowIntentChange, field, place } =
+          mountAnswerRow(headerPx);
+
+        place(field, { offset: 1100, height: 60 });
+        listRef.setLastRowTop(1050);
+        if (reply > 0) listRef.setRowTop("reply", 1200);
+        listRef.setContentLength(1200 + reply);
+        shim.setGeometry(node, {
+          scrollTop: 700 + reply,
+          scrollHeight: 1200 + reply,
+        });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(700);
+        if (reply > 0) {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+        }
+      },
+    );
+
+    it("keeps following at the end when the view gets more room than the chat needs", () => {
+      const { node, result, onFollowIntentChange } = mountAnswerRow(0);
+
+      shim.setGeometry(node, {
+        scrollTop: 0,
+        scrollHeight: 1600,
+        clientHeight: 1600,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+    });
+
+    it("keeps following at the end when the answer gets shorter before the list measures it", () => {
+      const { node, listRef, result, onFollowIntentChange, field, place } =
+        mountAnswerRow(0);
+
+      place(field, { offset: 1400, height: 20 });
+      result.current.followEndIfPermitted();
+      expect(node.scrollTop).toBe(1000);
+
+      listRef.setRowSize(FAKE_LAST_ROW_KEY, 110);
+      listRef.setContentLength(1460);
+      shim.setGeometry(node, { scrollTop: 960, scrollHeight: 1460 });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(960);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+    });
+
     it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
       const { node, result, onFollowIntentChange } = mountHeldFollowing();
       const { content, place } = installContentLayout(node);

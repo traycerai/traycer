@@ -140,7 +140,10 @@ function resetStores(): void {
   useOnboardingStore.setState({ completedAt: Date.now() });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
-  useFeatureAnnouncementsStore.setState({ consumed: {} });
+  useFeatureAnnouncementsStore.setState({
+    consumed: {},
+    claim: useFeatureAnnouncementsStore.getInitialState().claim,
+  });
   window.localStorage.clear();
 }
 
@@ -254,6 +257,30 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(
       useFeatureAnnouncementsStore.getState().consumed["session-import"],
     ).toBeDefined();
+  });
+
+  it("shows after the move ask when its claim was won while the ask held", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const claim = vi.fn(() => answer.promise);
+    useFeatureAnnouncementsStore.setState({ claim });
+    const { rerender } = render(<SessionImportAnnouncementController />);
+    expect(claim).toHaveBeenCalledTimes(1);
+
+    moveAskHoldMock.value = true;
+    rerender(<SessionImportAnnouncementController />);
+    await act(async () => {
+      useFeatureAnnouncementsStore.setState({
+        consumed: { "session-import": 1 },
+      });
+      answer.resolve(true);
+      await answer.promise;
+    });
+    expect(toastMock).not.toHaveBeenCalled();
+
+    moveAskHoldMock.value = false;
+    rerender(<SessionImportAnnouncementController />);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a shown announcement up when the move ask begins", async () => {

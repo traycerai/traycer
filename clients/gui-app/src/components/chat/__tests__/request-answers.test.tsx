@@ -16,10 +16,7 @@ import {
 } from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   answerRow,
   askingRow,
@@ -55,6 +52,7 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
 import { RequestQuestionCard } from "@/components/chat/segments/request-question-card";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: REQUEST_IDS.epicId,
   chatId: REQUEST_IDS.chatId,
   hostId: "host-a",
@@ -83,7 +81,7 @@ beforeEach(() => {
   session = openRequestSession(true);
   mockSession.handle = session.handle;
   seatRequests(session, OWNER_ACCESS, []);
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 
 afterEach(() => {
@@ -230,8 +228,8 @@ describe("the answer message Traycer sends the agent", () => {
     );
 
     const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ];
     expect(parked?.target).toEqual({ kind: "block", blockId: "ask-block" });
   });
@@ -373,8 +371,8 @@ describe("a settled card's link down to the answer", () => {
     fireEvent.click(screen.getByRole("button", { name: /answered today/ }));
 
     const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ];
     expect(parked?.target).toEqual({
       kind: "message",

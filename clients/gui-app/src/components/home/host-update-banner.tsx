@@ -4,10 +4,12 @@ import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { olderHostBusy } from "@/lib/host/older-host-work";
 import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { HostUpdateReopenButton } from "@/components/host/local-host-update-recovery";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useHostBinding } from "@/lib/host/runtime";
@@ -224,15 +226,14 @@ function localHostLabel(entry: HostDirectoryEntry | null): string {
 }
 
 function reopenBanner(input: {
+  readonly localCardDrawn: boolean;
   readonly status: HostControllerStatus | undefined;
   readonly management: IHostManagement;
   readonly mutationLane: MutationLaneStatus | null;
   readonly showOperation: boolean;
-  readonly busy: BusyState | null;
   readonly className: string | undefined;
 }): ReactNode {
-  const { status, management, mutationLane, showOperation, busy, className } =
-    input;
+  const { status, management, mutationLane, showOperation, className } = input;
   // This banner follows this computer even when a different host is
   // selected. Retrying the same update cannot restore a missing parent.
   if (
@@ -240,20 +241,44 @@ function reopenBanner(input: {
     !status.removedByUser &&
     management.reopenForHostUpdate &&
     mutationLane === null &&
-    !showOperation &&
-    busy === null
+    !showOperation
   ) {
     return (
-      <div className={deriveBannerClassName(false, className)}>
-        <span role="status" className="min-w-0 flex-1">
-          {WINDOWS_HOST_REOPEN_REQUIRED.message}
-        </span>
-        <HostUpdateReopenButton reopen={management.reopenForHostUpdate} />
-      </div>
+      <HostUpdateReopenButton
+        reopen={management.reopenForHostUpdate}
+        banner={{
+          className: deriveBannerClassName(false, className),
+          localCardDrawn: input.localCardDrawn,
+          runningRuntimeVersion: status.runningRuntimeVersion,
+        }}
+      />
     );
   }
 
   return null;
+}
+
+// Force can already be on its way when another window reports Reopen.
+// Success still has its toast. Keep a distinct failure here without Retry.
+function ForceOutcome(props: {
+  readonly outcome: TerminalOutcomeState | null;
+  readonly apply: { readonly force: boolean } | undefined;
+  readonly activate: { readonly force: boolean } | undefined;
+  readonly className: string | undefined;
+}): ReactNode {
+  const { outcome } = props;
+  if (
+    outcome === null ||
+    outcome.errorCode === WINDOWS_HOST_REOPEN_REQUIRED.code
+  )
+    return null;
+  const request = outcome.intent === "apply" ? props.apply : props.activate;
+  if (!request?.force) return null;
+  return (
+    <div role="alert" className={deriveBannerClassName(true, props.className)}>
+      {outcome.message}
+    </div>
+  );
 }
 
 function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
@@ -421,7 +446,17 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     hasControllerOffer,
     dismissedAttemptIds,
   });
+  const updateDeferral = readyUpdateDeferral(showUpdate, status);
+  const localCardDrawn = useLocalUpdateCardDrawn();
   const shouldShow = shouldShowUpdateBanner({
+    localCardDrawn,
+    showBannerUpdate,
+    updateDeferral,
+    foregroundUpdateLine,
+    applying: applyStagedMutation.isPending,
+    activating: activateInstalledMutation.isPending,
+    busy,
+    forceRestartRequested,
     handoff,
     manualActivation: manualActivationTarget !== undefined,
     withdrewDisplayedActivation,
@@ -440,14 +475,30 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   );
 
   const recovery = reopenBanner({
+    localCardDrawn,
     status,
     management: props.management,
     mutationLane,
     showOperation,
-    busy,
     className,
   });
-  if (recovery !== null || !shouldShow) return recovery;
+  if (recovery !== null) {
+    // As on the card, Reopen replaces the update controls and their question.
+    // Forget the question so it cannot return when the host recovers.
+    if (busy !== null) setBusy(null);
+    return (
+      <>
+        {recovery}
+        <ForceOutcome
+          outcome={terminalOutcome}
+          apply={applyStagedMutation.variables}
+          activate={activateInstalledMutation.variables}
+          className={className}
+        />
+      </>
+    );
+  }
+  if (!shouldShow) return null;
 
   // Disables off the mutation lane only (never the download lane) - and off
   // the SHARED lane, not just this banner's own mutations, so a mutation
@@ -504,7 +555,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     branch === "operation"
       ? localUpdate.view.kind === "failed"
       : branch === "terminal-outcome";
-  const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const bannerAriaLabel = updateBannerAriaLabel({
     automatic: handoff !== null,
     branch,
@@ -536,6 +586,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
         }}
       />
       <HostUpdateBusyDialog
+        olderHostUpdate={olderHostBusy(status)}
         busy={busy}
         isForcing={isPending}
         onActivateOutcome={handleActivateOutcome}
@@ -799,7 +850,15 @@ function shouldShowUpdateOperation(input: {
   );
 }
 
-function shouldShowUpdateBanner(input: {
+interface UpdateBannerState {
+  readonly localCardDrawn: boolean;
+  readonly showBannerUpdate: boolean;
+  readonly updateDeferral: HostUpdateDeferral | null;
+  readonly foregroundUpdateLine: string | null;
+  readonly applying: boolean;
+  readonly activating: boolean;
+  readonly busy: BusyState | null;
+  readonly forceRestartRequested: boolean;
   readonly handoff: HostActivationDeferTarget | null;
   readonly manualActivation: boolean;
   readonly withdrewDisplayedActivation: boolean;
@@ -808,7 +867,24 @@ function shouldShowUpdateBanner(input: {
   readonly hasControllerOffer: boolean;
   readonly offeredVersion: string | null;
   readonly snoozed: boolean;
-}): boolean {
+}
+
+// The card repeats a plain offer. It cannot enable the service, explain a
+// foreground run or show progress for a request started on the strip.
+function repeatsCardOffer(input: UpdateBannerState): boolean {
+  return (
+    input.localCardDrawn &&
+    input.showBannerUpdate &&
+    input.updateDeferral === null &&
+    input.foregroundUpdateLine === null &&
+    !input.applying &&
+    !input.activating &&
+    input.busy === null &&
+    !input.forceRestartRequested
+  );
+}
+
+function shouldShowUpdateBanner(input: UpdateBannerState): boolean {
   return (
     input.handoff !== null ||
     input.manualActivation ||
@@ -816,6 +892,7 @@ function shouldShowUpdateBanner(input: {
     input.showOperation ||
     input.terminalOutcome !== null ||
     (input.hasControllerOffer &&
+      !repeatsCardOffer(input) &&
       input.offeredVersion !== null &&
       !input.snoozed)
   );

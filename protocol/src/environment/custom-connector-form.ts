@@ -9,6 +9,7 @@ import {
   hideSecrets,
   hideSecretsWith,
   holdsBrokenMark,
+  invalidAddress,
   mistakesMark,
   isCommandLine,
   isConfigText,
@@ -878,6 +879,82 @@ function isUnknownWord(text: string): boolean {
   return text.length >= 8 && !/\s/.test(text) && !isCommandLine(text);
 }
 
+type FormReading = PasteReading & { readonly refusedAddress?: string };
+
+function hasSensitiveInput(reading: PasteReading): boolean {
+  return (
+    reading.key !== null ||
+    reading.keys.length > 0 ||
+    reading.notes.length > 0 ||
+    reading.servers.some(
+      (server) =>
+        server.key !== "" ||
+        server.keys.length > 0 ||
+        server.headers.length > 0 ||
+        server.notes.length > 0,
+    )
+  );
+}
+
+/** Let the reader remove keys before checking for a split or malformed address. */
+function readInput(input: string): FormReading {
+  const reading = readPaste(input);
+  if (hasSensitiveInput(reading)) return reading;
+  const text = input.trim();
+  return invalidAddress(text) ? { ...reading, refusedAddress: text } : reading;
+}
+
+/** After the reader has ruled out a key, only a single word or the two
+ * halves of a split address may replace the reader's display text. */
+function canRestoreAddress(text: string): boolean {
+  if (/[\r\n\u2028\u2029"'\x60“”‘’()[\]{}<>]/.test(text)) return false;
+  const [, end, extra] = text.split(/\s+/, 3);
+  if (end === undefined) return true;
+  return (
+    extra === undefined &&
+    /[./]/.test(end) &&
+    /^[a-zA-Z0-9./:_~%?=&#-]+$/.test(end) &&
+    !hasSensitiveInput(readPaste(end))
+  );
+}
+
+function refuseAddress(
+  form: CustomConnectorForm,
+  reading: PasteReading,
+  text: string,
+): CustomConnectorForm {
+  const restore = canRestoreAddress(text);
+  const service =
+    !restore &&
+    reading.text !== null &&
+    form.mode.kind === "add" &&
+    !isCommandLine(reading.text)
+      ? serviceInText(reading.text, form.services)
+      : null;
+  const shown = restore
+    ? text
+    : service !== null
+      ? serviceName(service)
+      : (reading.servers[0]?.address ?? reading.text ?? "");
+  return {
+    ...showText(
+      form,
+      shown,
+      isUnknownWord(shown) && webAddress(shown) === null && service === null,
+    ),
+    servers: [],
+    target: null,
+    asCommand: false,
+    read: shown,
+    errors: {
+      box:
+        text.length > ADDRESS_LIMIT
+          ? "This address is too long"
+          : "Enter a valid address",
+    },
+  };
+}
+
 const UNREADABLE_CONFIG = "Couldn't read this config.";
 
 function takeUnread(
@@ -910,7 +987,7 @@ function takeUnread(
 
 function takeReading(
   form: CustomConnectorForm,
-  reading: PasteReading,
+  reading: FormReading,
   typed: boolean,
 ): CustomConnectorForm {
   const [first] = reading.servers;
@@ -926,6 +1003,8 @@ function takeReading(
     keyTrial: null,
     asCustom: false,
   });
+  if (reading.refusedAddress !== undefined)
+    return refuseAddress(next, reading, reading.refusedAddress);
   if (first !== undefined) return takeServer(next, first, typed);
   return reading.key === null
     ? takeUnread(next, reading)
@@ -944,7 +1023,7 @@ export function pasteIntoBox(
   // Goes into the box as typed, which keeps it a command. Pasted over all of
   // it, it is read as a new paste.
   if (editsCommand(form) && !replacesAll) return null;
-  const reading = readPaste(pasted);
+  const reading = readInput(pasted);
   const loneKey = reading.servers.length === 0 && reading.key !== null;
   return replacesAll || loneKey || /\n/.test(pasted.trim())
     ? takeReading(form, reading, false)
@@ -1082,8 +1161,11 @@ function settleAddress(
 }
 
 /** Reads text that is in the box without having been pasted over all of it. */
-function readBox(form: CustomConnectorForm, text: string): PasteReading {
-  const reading = readPaste(text);
+function readBox(
+  form: CustomConnectorForm,
+  text: string,
+  reading: PasteReading,
+): PasteReading {
   // The reader knows its own commands. Any other text is one if the person says so.
   return form.asCommand && reading.text !== null && !hasShellOperators(text)
     ? { ...reading, servers: [readCommand(text)], text: null }
@@ -1145,8 +1227,13 @@ function settleCommand(
 export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
-  if (text === form.read) return showSettled(form, text);
-  if (isConfigText(text)) return takeTyped(form, readPaste(text));
+  if (text === form.read)
+    return form.target === null && form.errors.box !== undefined
+      ? form
+      : showSettled(form, text);
+  const reading = readInput(text);
+  if (isConfigText(text) || reading.refusedAddress !== undefined)
+    return takeTyped(form, reading);
   if (editsCommand(form)) {
     const url = webAddress(text);
     if (url !== null) return settleAddress(showSettled(form, text), text, url);
@@ -1174,8 +1261,8 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   if (url !== null) return settleAddress(showSettled(form, text), text, url);
   if (text === "") return { ...form, target: null, read: "" };
   if (form.arrived) {
-    const reading = readBox(form, text);
-    if (!isPlainCommand(text, reading)) return takeTyped(form, reading);
+    const box = readBox(form, text, reading);
+    if (!isPlainCommand(text, box)) return takeTyped(form, box);
   }
   if (form.asCommand || isCommandLine(text)) return settleCommand(form, text);
   // A word that was hidden whole stays hidden.
@@ -1664,7 +1751,7 @@ function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
     (mode.kind === "edit" && text === savedText(mode.saved).trim())
   )
     return form;
-  const reading = readBox(form, text);
+  const reading = readBox(form, text, readInput(text));
   return reading.text !== null || isPlainCommand(text, reading)
     ? form
     : takeTyped(form, reading);
@@ -1674,9 +1761,12 @@ export function submitCustomConnector(
   form: CustomConnectorForm,
   taken: readonly string[],
 ): { readonly form: CustomConnectorForm; readonly step: CustomConnectorStep } {
-  const settled = readBeforeSave(
-    settleBox({ ...form, pressed: false, formError: null }),
-  );
+  const box = settleBox({ ...form, pressed: false, formError: null });
+  // A refused paste can display just its first link. Never submit that link
+  // until the person edits the box, which clears the error.
+  if (box.target === null && box.errors.box !== undefined)
+    return { form: box, step: "stopped" };
+  const settled = readBeforeSave(box);
   const unseen = settled.warnings.some(
     (warning) => !form.warnings.includes(warning),
   );

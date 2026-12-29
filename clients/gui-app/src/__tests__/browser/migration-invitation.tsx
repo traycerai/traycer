@@ -7,6 +7,8 @@ import {
   buildConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
+import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -63,6 +65,22 @@ const queryClient = createPageQueryClient();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "migration",
   extra: {
+    "providers.list": () => ({
+      native: null,
+      providers: [
+        {
+          ...providerRow("codex", { status: "installed" }),
+          profiles: [
+            providerProfile({
+              profileId: "ambient",
+              kind: "ambient",
+              label: "Codex",
+              authenticated: true,
+            }),
+          ],
+        },
+      ],
+    }),
     "environment.status": () =>
       environmentStatusFixture({
         planes: { records: "local", broker: "local", room: "local" },

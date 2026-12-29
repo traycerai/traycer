@@ -44,6 +44,22 @@
   bottom: 64px;
 }
 
+/* Open and upright the clock and radios are at the strip's right end, from
+   545pt, and a tap in its top 20pt is the system's, to scroll to the top. The
+   buttons go from the clock to the left in the column's order, and leave the
+   other end free over the sidebar's button. */
+[data-mobile-rail-bell="open-upright"] {
+  top: 26px;
+  right: 129px;
+}
+
+[data-mobile-status-rail="open-upright"] {
+  top: 26px;
+  right: 177px;
+  max-width: calc(100vw - 177px);
+  max-height: none;
+}
+
 [data-mobile-rail-bell] button,
 [data-mobile-rail-new-task] button,
 [data-mobile-status-rail] button {

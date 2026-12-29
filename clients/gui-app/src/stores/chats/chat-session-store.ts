@@ -2345,14 +2345,8 @@ export interface ChatSessionState {
    * line, which evicts nothing.
    */
   readonly coldRewrittenMessageIds: ReadonlySet<string>;
-  /**
-   * An ordinal a pending transcript JUMP needs hydrated, or `null`.
-   *
-   * Set by the surface that holds the jump request when its target resolves to
-   * a row outside the retained spans, and cleared when the jump is consumed.
-   * See {@link requiredHydrationOrdinalsOf}.
-   */
-  readonly jumpTargetOrdinal: number | null;
+  /** The rows held by active jumps, one entry per hold. */
+  readonly heldJumpOrdinals: readonly number[];
   /**
    * The one row chat find needs hydrated to confirm an index hit, or `null`.
    *
@@ -2361,10 +2355,6 @@ export interface ChatSessionState {
    * row's ordinal as required hydration - never a viewport move: the reader
    * stays where they are while find reads.
    *
-   * Separate from {@link jumpTargetOrdinal} rather than sharing it, because the
-   * two are held by different surfaces with different lifetimes: a reader's
-   * jump must not clobber a find read, or the reverse. See
-   * {@link requiredHydrationOrdinalsOf}.
    */
   readonly findReadOrdinal: number | null;
   /**
@@ -2957,8 +2947,7 @@ export interface ChatSessionState {
    */
   refreshMissingWorktreePaths: (update: MissingWorktreePathsUpdate) => void;
 
-  /** See the implementation - names the ordinal a pending jump is waiting on. */
-  requestTranscriptOrdinal: (ordinal: number | null) => void;
+  holdJumpTranscriptOrdinal: (ordinal: number) => () => void;
   /** See the implementation - names the ordinal a find index read needs. */
   requestFindReadOrdinal: (ordinal: number | null) => void;
   /** Revalidate the rendered suffix this reader's passive follow attempt needs. */
@@ -5771,6 +5760,16 @@ function buildChatSessionStore(
   // epoch - their ack can never arrive. Never acted on at the connection
   // event itself: a wobble that reconnects cancels nothing by itself.
   let connectionEpoch = 0;
+  // A turn state may overtake the replacement transcript. Its ID can be
+  // renamed by the next state on this stream, even before the tail loads.
+  // Idle can leave a live-only answer on screen, so remember which ID this
+  // stream actually established, not just whether it published a baseline.
+  let turnOwner: { epoch: number; id: string } | null = null;
+  const establishedTurn = (state: ChatSessionState): string | null =>
+    turnOwner?.epoch === state.connectionEpoch ? turnOwner.id : null;
+  const noteTurn = (turn: ChatActiveTurn | null, epoch: number): void => {
+    if (turn !== null) turnOwner = { epoch, id: turn.turnId };
+  };
   // After a terminal close the retained transcript is for display only.
   // Publish open with the replacement's own snapshot, never its socket alone.
   let returningComputer = false;
@@ -7022,9 +7021,13 @@ function buildChatSessionStore(
   };
 
   const store = create<ChatSessionState>()((rawSet, get) => {
+    // A pool reader belongs to one opening. Replacing its stream must not
+    // give it another automatic attempt, even if the next stream opens.
+    let openingPoolRead = poolSessionId !== null;
     let openTiming: OpenStreamMark | undefined;
     const finishOpen = (outcome: "snapshot" | "failed"): void => {
       awaitingRetryAfterRefusal = false;
+      openingPoolRead = false;
       if (!openTiming) return;
       if (outcome === "snapshot") openTiming.receive(outcome);
       else openTiming.failed();
@@ -9233,9 +9236,10 @@ function buildChatSessionStore(
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
           state,
-          extra?.transcriptWindow,
           frame.snapshot,
+          establishedTurn(state),
         );
+        noteTurn(frame.snapshot.activeTurn, transcriptBaselineEpoch);
         const messages = messagesForTurnStateChange(
           frame.snapshot.chat.messages,
           {
@@ -12593,9 +12597,10 @@ function buildChatSessionStore(
     // A reader that lets go of a row asks for no read, but what is still on
     // its way may now be no one's to wait for.
     const replanAfterRelease = (): void => {
-      const { heldReadOrdinals, readerHeldOrdinals } = get();
+      const { heldReadOrdinals, heldJumpOrdinals, readerHeldOrdinals } = get();
       if (
         heldReadOrdinals.length > 0 ||
+        heldJumpOrdinals.length > 0 ||
         readerHeldOrdinals.length > 0 ||
         hasPendingPassiveFollowDemand()
       )
@@ -13749,7 +13754,7 @@ function buildChatSessionStore(
       // published active turn still belongs to the previous stream.
       const activeTurnId =
         deferredWindowedSnapshotAux !== null &&
-        isFocusedReconnect(state, before, deferredWindowedSnapshotAux)
+        isReplacementSnapshot(state, deferredWindowedSnapshotAux)
           ? writingTurnId()
           : (state.activeTurn?.turnId ?? null);
       const servedInterviewProgress = interviewProgressForServe(
@@ -15026,7 +15031,7 @@ function buildChatSessionStore(
           tail,
           interviewAuthority: evidence?.authority,
         },
-        isFocusedReconnect(state, before, snapshot)
+        isReplacementSnapshot(state, snapshot)
           ? (snapshot.activeTurn?.turnId ?? null)
           : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
@@ -15783,7 +15788,6 @@ function buildChatSessionStore(
           // A line below requests cannot answer one the newer line opened.
           pendingRequests: [],
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
-          jumpTargetOrdinal: null,
           findReadOrdinal: null,
           // `heldReadOrdinals` and `readerHeldOrdinals` stay: each hold belongs
           // to the surface still showing its row and ends only by that
@@ -18873,8 +18877,14 @@ function buildChatSessionStore(
           // would be undone by the next republish exactly as the frozen row
           // above was, leaving the moved rows attributed to a turn that no
           // longer exists.
-          const remap = turnRemapFor({ previousTurnId, nextTurnId });
-          carryRemappedTurnWrite(previousTurnId, nextTurnId);
+          // Successive active IDs imply a rename only on the same stream.
+          // After loss, a new attempt can even share the previous prompt.
+          const renameFrom =
+            establishedTurn(state) === previousTurnId ? previousTurnId : null;
+          noteTurn(frame.activeTurn, state.connectionEpoch);
+          const turnIds = { previousTurnId: renameFrom, nextTurnId };
+          const remap = turnRemapFor(turnIds);
+          carryRemappedTurnWrite(renameFrom, nextTurnId);
           const nextWindow =
             remap === null || !windowed
               ? seated
@@ -18885,7 +18895,7 @@ function buildChatSessionStore(
             previousWindow: state.transcriptWindow,
             nextWindow,
             materialized,
-            turnIds: { previousTurnId, nextTurnId },
+            turnIds,
           });
           // Clear liveTurnUsage on any turn transition (turnId changes or
           // activeTurn settles to null). The new turn hasn't emitted its
@@ -19008,7 +19018,7 @@ function buildChatSessionStore(
             ...backgroundStopSlices(state, nextBackgroundItems),
             liveAssistantMessage: liveAssistantForTurnStateFrame({
               current: state.liveAssistantMessage,
-              previousTurnId,
+              previousTurnId: renameFrom,
               previousTurnStatus: activeTurnStatusOf(state.activeTurn),
               activeTurn: frame.activeTurn,
               messages: nextMessages,
@@ -19928,10 +19938,31 @@ function buildChatSessionStore(
           set({ poolChatIdentityMismatch: true });
         }
       };
+      const retryFailedPoolOpen = (event: ChatStreamStatus): boolean => {
+        if (
+          !openingPoolRead ||
+          event.status !== "closed" ||
+          poolIndexCloseCode(event.reason) !== "CHAT_INDEX_BUILD_FAILED"
+        )
+          return false;
+        finishOpen("failed");
+        try {
+          return retryStream(requiredHandshake, !attempt.mayNotify, false);
+        } catch {
+          // Keep the original failure and manual retry if construction fails.
+          return false;
+        }
+      };
+      const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
+        attempt.mayNotify &&
+        !get().poolChatIdentityMismatch &&
+        options.fatalCloseNotification !== "silent" &&
+        !closeHasOwnSurface(reason);
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
         recordConnectionChange(event);
+        if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&
@@ -19953,12 +19984,7 @@ function buildChatSessionStore(
           finishOpen("failed");
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          if (
-            attempt.mayNotify &&
-            !get().poolChatIdentityMismatch &&
-            options.fatalCloseNotification !== "silent" &&
-            !closeHasOwnSurface(reason)
-          ) {
+          if (shouldNotifyClose(reason)) {
             notificationDependencies.appLocalNotifications
               .getState()
               .upsertRecurringFailure(
@@ -20327,6 +20353,27 @@ function buildChatSessionStore(
         })
       : null;
 
+    const holdOrdinals = (
+      field: "heldReadOrdinals" | "heldJumpOrdinals",
+      ordinals: readonly number[],
+    ): (() => void) => {
+      set({ [field]: [...get()[field], ...ordinals] });
+      readOpeningRows();
+      requestPlannedHydration();
+      let released = false;
+      return () => {
+        if (released || disposed) return;
+        released = true;
+        const held = [...get()[field]];
+        for (const ordinal of ordinals) {
+          const at = held.indexOf(ordinal);
+          if (at !== -1) held.splice(at, 1);
+        }
+        set({ [field]: held });
+        replanAfterRelease();
+      };
+    };
+
     return {
       epicId: options.epicId,
       chatId: options.chatId,
@@ -20417,7 +20464,7 @@ function buildChatSessionStore(
       openingTakenBack: null,
       accumulatedFileChangeCount: 0,
       coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
-      jumpTargetOrdinal: null,
+      heldJumpOrdinals: [],
       findReadOrdinal: null,
       heldReadOrdinals: [],
       readerHeldOrdinals: [],
@@ -20511,27 +20558,9 @@ function buildChatSessionStore(
       },
 
       /**
-       * Name (or clear) the ordinal a pending transcript jump is waiting on.
-       *
-       * Called by the surface holding the jump request when its target is not
-       * in the hydrated set. Hydration is otherwise driven by the VIEWPORT, and
-       * the jump does not move the viewport until its target arrives - so
-       * without this the request waits on a row nothing will fetch.
-       */
-      requestTranscriptOrdinal: (ordinal: number | null) => {
-        if (get().jumpTargetOrdinal === ordinal) return;
-        set({ jumpTargetOrdinal: ordinal });
-        if (ordinal === null) replanAfterRelease();
-        else requestPlannedHydration();
-      },
-
-      /**
        * Name (or clear) the ordinal a chat find index read is waiting on.
        *
-       * The same shape as `requestTranscriptOrdinal`, for the same reason: the
-       * row is outside the viewport, and hydration is otherwise driven by the
-       * viewport. Unlike a jump, a find read never moves the viewport at all,
-       * so this is the ONLY thing that will ever fetch the row.
+       * A find read stays outside the viewport until the person picks a result.
        */
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
@@ -20571,23 +20600,10 @@ function buildChatSessionStore(
        */
       holdTranscriptOrdinal: (ordinal: number) =>
         get().holdTranscriptOrdinals([ordinal]),
-      holdTranscriptOrdinals: (ordinals: readonly number[]) => {
-        set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
-        readOpeningRows();
-        requestPlannedHydration();
-        let released = false;
-        return () => {
-          if (released || disposed) return;
-          released = true;
-          const held = [...get().heldReadOrdinals];
-          for (const ordinal of ordinals) {
-            const at = held.indexOf(ordinal);
-            if (at !== -1) held.splice(at, 1);
-          }
-          set({ heldReadOrdinals: held });
-          replanAfterRelease();
-        };
-      },
+      holdTranscriptOrdinals: (ordinals) =>
+        holdOrdinals("heldReadOrdinals", ordinals),
+      holdJumpTranscriptOrdinal: (ordinal) =>
+        holdOrdinals("heldJumpOrdinals", [ordinal]),
       /**
        * Holds the scrolling reader's anchor row at `ordinal` against eviction
        * while coalescing moving reader demand behind settled viewport reads.
@@ -26034,15 +26050,15 @@ interface RequiredOrdinals {
 function requiredHydrationOrdinalsOf(
   state: ChatSessionState,
 ): RequiredOrdinals & { readonly protectedOrdinals: readonly number[] } {
-  let blocking = pendingInterviewOrdinals(
+  const pending = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,
   );
-  for (const ordinal of [state.jumpTargetOrdinal, state.findReadOrdinal]) {
-    if (ordinal !== null && !blocking.includes(ordinal)) {
-      blocking = [...blocking, ordinal];
-    }
-  }
+  const jumpAndFind =
+    state.findReadOrdinal === null
+      ? state.heldJumpOrdinals
+      : [...state.heldJumpOrdinals, state.findReadOrdinal];
+  const blocking = appendDistinctOrdinals(pending, jumpAndFind);
   const all = appendDistinctOrdinals(blocking, state.heldReadOrdinals);
   const protectedOrdinals = appendDistinctOrdinals(
     all,
@@ -26964,22 +26980,18 @@ function findAssistantMessageIndex(
 
 /**
  * A replacement stream can have missed the last writes to the old turn.
- * Only its own active turn has live authority over a reduced Focused copy.
+ * Only its own active turn has authority over the incoming records.
  * The same prompt can have several attempts, so let the window match each
  * assistant by message ID instead of remapping every row to the new turn.
  */
-function isFocusedReconnect(
+function isReplacementSnapshot(
   state: ChatSessionState,
-  window: TranscriptWindow | undefined,
   snapshot: Pick<
     OpenChatSnapshot,
     "activeTurn" | "turnInProgress" | "runStatus"
   >,
 ): boolean {
   return (
-    state.activeTurn !== null &&
-    window !== undefined &&
-    window.focused !== null &&
     state.transcriptBaselineEpoch !== NO_TRANSCRIPT_BASELINE &&
     state.transcriptBaselineEpoch !== state.connectionEpoch &&
     (snapshot.activeTurn !== null ||
@@ -26989,19 +27001,12 @@ function isFocusedReconnect(
 
 function snapshotPreviousTurnId(
   state: ChatSessionState,
-  window: TranscriptWindow | undefined,
   snapshot: OpenChatSnapshot,
+  establishedId: string | null,
 ): string | null {
-  if (isFocusedReconnect(state, window, snapshot)) return null;
-  const { activeTurn, liveAssistantMessage: liveAssistant } = state;
-  const nextTurnId = snapshot.activeTurn?.turnId ?? null;
-  if (activeTurn !== null && activeTurn.turnId !== nextTurnId) {
-    return activeTurn.turnId;
-  }
-  if (liveAssistant !== null && liveAssistant.turnId !== nextTurnId) {
-    return liveAssistant.turnId;
-  }
-  return activeTurn?.turnId ?? liveAssistant?.turnId ?? null;
+  if (isReplacementSnapshot(state, snapshot)) return null;
+  const previous = state.activeTurn ?? state.liveAssistantMessage;
+  return previous?.turnId === establishedId ? establishedId : null;
 }
 
 /**

@@ -59,10 +59,11 @@ import { displayTitle } from "@/lib/display-title";
 
 export type { ChatSearchOpenTarget };
 
-export interface ChatSearchExpansionTarget {
+export interface ChatSearchExpansionTarget extends Pick<
+  ChatSearchOpenTarget,
+  "epicId" | "chatId" | "ownerUserId"
+> {
   readonly chatTitle: string;
-  readonly epicId: string;
-  readonly chatId: string;
   readonly best: ChatSearchMessageHit | null;
   readonly matchCount: number;
   readonly expanded: boolean;
@@ -297,6 +298,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
+            ownerUserId: match.ownerUserId,
             best: null,
             matchCount: match.messageMatchCount,
             expanded,
@@ -403,6 +405,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
+            ownerUserId: match.ownerUserId,
             best: match.best,
             matchCount: match.matchCount,
             expanded,

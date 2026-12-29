@@ -1,4 +1,9 @@
 import {
+  activateFixtureTile,
+  placeFixtureTile,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
+import {
   act,
   cleanup,
   fireEvent,
@@ -71,7 +76,7 @@ import {
   courierBubbleTimeLabel,
   courierClockLabel,
 } from "@/components/courier/courier-time-label";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
   coolAllEpics,
@@ -98,10 +103,7 @@ import {
   transcriptShowsWorkingRow,
 } from "@/stores/chats/rendered-messages";
 import { useSetA2AReceivedOpen } from "@/stores/chats/a2a-open-store-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,
@@ -228,7 +230,7 @@ const navigationMocks = vi.hoisted(() => ({
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -302,7 +304,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(() => null),
+  openTile: vi.fn<(...args: readonly unknown[]) => null>(() => null),
 }));
 
 // Cross-task senders come from the shared `useA2AMessagePeer` hook. An id with
@@ -343,7 +345,16 @@ vi.mock(
 );
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: tileNavigationMocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: (
+      intent: Parameters<typeof placeFixtureTile>[0],
+      provenance: string,
+    ) => {
+      tileNavigationMocks.openTile(intent, provenance);
+      return placeFixtureTile(intent);
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -506,7 +517,7 @@ describe("<UserMessageBody /> agent messages", () => {
     composerPickerMocks.useComposerPickerItems.mockClear();
     useWorkspaceFoldersStore.setState({ byHost: {} });
     tileNavigationMocks.openTile.mockClear();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
   it("reveals the action chip for keyboard focus", () => {
@@ -1667,9 +1678,7 @@ describe("<UserMessageBody /> agent messages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
 
     expect(tileNavigationMocks.openTile).toHaveBeenCalledTimes(1);
-    const state = useChatTranscriptJumpStore.getState();
-    const key = chatTranscriptJumpKey("host-1", "agent-sender-1");
-    expect(state.requestsByChatId[key]?.target).toEqual({
+    expect(postedJumpForChat("agent-sender-1", "host-1")?.target).toEqual({
       kind: "receipt",
       messageId: message.id,
     });
@@ -1760,7 +1769,7 @@ describe("<UserMessageBody /> agent messages", () => {
     const CROSS_ID = "agent-sender-cross";
 
     beforeEach(() => {
-      navigationMocks.activateTabIntent.mockImplementation(() => true);
+      navigationMocks.activateTabIntent.mockImplementation(activateFixtureTile);
       useSelectionAuthorityStore.setState({
         effectiveHostId: TAB_HOST_ID,
         servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
@@ -1821,10 +1830,10 @@ describe("<UserMessageBody /> agent messages", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CROSS_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "receipt", messageId: message.id });
+      expect(postedJumpForChat(CROSS_ID, "host-2")?.target).toEqual({
+        kind: "receipt",
+        messageId: message.id,
+      });
     });
 
     describe("the sender's picture in the card's header", () => {

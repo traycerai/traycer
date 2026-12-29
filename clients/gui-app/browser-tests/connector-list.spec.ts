@@ -873,7 +873,7 @@ test("the bots button opens and closes the list under its row, and keeps the foc
 }) => {
   await open(page, "settled");
   const bots = buttonIn(page, "slack", "3 bots");
-  const first = buttonIn(page, "slack", "Release bot");
+  const first = buttonIn(page, "slack", "Edit Release bot");
 
   await bots.press("Enter");
 
@@ -1746,7 +1746,7 @@ test("a bot's row stays inside its connector on a phone", async ({ page }) => {
 });
 
 for (const width of [320, 360, 390]) {
-  test(`Settings keeps the bot name above Edit and More at ${width}px`, async ({
+  test(`Settings keeps the bot name inside the edit row beside More at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -1767,18 +1767,20 @@ for (const width of [320, 360, 390]) {
           node.scrollHeight <= node.clientHeight && node.clientWidth > 0,
       ),
     ).toBe(true);
-    expect(button.top).toBeGreaterThanOrEqual(text.bottom);
-    expect(menu.left).toBeGreaterThanOrEqual(button.right);
-    expect(
-      Math.abs(button.top + button.bottom - menu.top - menu.bottom),
-    ).toBeLessThanOrEqual(2);
+    expect(button.top).toBeLessThanOrEqual(text.top);
+    expect(button.left).toBeLessThanOrEqual(text.left);
+    expect(button.bottom).toBeGreaterThanOrEqual(text.bottom);
+    expect(menu.left >= text.right || menu.bottom <= text.top).toBe(true);
+    expect(menu.right).toBeLessThanOrEqual(button.right);
+    await expectNothingBeyond(page);
     await edit.click({ trial: true });
     await edit.press("Tab");
     await expect(more).toBeFocused();
     await more.click();
     await expect(
-      page.getByText("Pause in Discord", { exact: true }),
+      page.getByText("Remove from Discord", { exact: true }),
     ).toBeVisible();
+    await expect(page.getByText("Pause", { exact: true })).toBeVisible();
   });
 }
 
@@ -2178,11 +2180,19 @@ for (const [scene, id, title, actions] of [
         const control = await box(
           bot.getByRole("button", { name: action, exact: true }),
         );
+        if (scene !== "pagerDutyPaused") {
+          expect(control.left).toBeGreaterThanOrEqual(row.left);
+          expect(control.right).toBeLessThanOrEqual(row.right);
+          if (action === "More for Release notes")
+            expect(control.left).toBeGreaterThanOrEqual(text.right);
+          else {
+            expect(control.left).toBeLessThanOrEqual(text.left);
+            expect(control.right).toBeGreaterThanOrEqual(text.right);
+          }
+          continue;
+        }
         if (stack) {
-          const lastLine =
-            scene === "pagerDutyPaused"
-              ? await box(bot.getByText("Paused", { exact: true }))
-              : text;
+          const lastLine = await box(bot.getByText("Paused", { exact: true }));
           expect(control.top).toBeGreaterThanOrEqual(lastLine.bottom);
         } else {
           expect(control.left).toBeGreaterThanOrEqual(text.right);
@@ -2563,7 +2573,7 @@ test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {
 });
 
 for (const [scene, id, count, control] of [
-  ["settled", "slack", "3 bots", /^Release bot/],
+  ["settled", "slack", "3 bots", /^Edit Release bot/],
   ["openNow", "sentry", "1 bot", "Edit Incident triage"],
 ] as const) {
   test(`${id}'s open list of bots and its focus stay through a re-read`, async ({
@@ -2708,39 +2718,40 @@ for (const [surface, width] of [
     // A bot below the fold only loads its menu when it comes into view.
     const name = row.getByText("Checkout Reviewer", { exact: true });
     await name.scrollIntoViewIfNeeded();
+    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
     const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
+    await edit.hover();
     await menu.click();
     const action = (name: string) =>
       item(page, name).or(page.getByRole("button", { name, exact: true }));
-    await expect(action("Pause in Discord")).toBeVisible();
-    await action("Pause in Discord").click();
+    await expect(action("Pause")).toBeVisible();
+    await action("Pause").click();
     const paused = row.getByText("Paused", { exact: true });
-    const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
-    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
+    const resume = action("Resume");
+
     await expect(paused).toBeVisible();
     const title = await boxOf(name);
     const status = await boxOf(paused);
     if (width < 640)
       expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
     await menu.scrollIntoViewIfNeeded();
-    const resumeBox = await box(resume);
-    const editBox = await box(edit);
     const menuBox = await box(menu);
-    expect(menuBox.left).toBeGreaterThanOrEqual(editBox.right);
     expect(
-      Math.abs(editBox.top + editBox.bottom - menuBox.top - menuBox.bottom),
-    ).toBeLessThanOrEqual(2);
-    if (surface === "Settings" && width < 640)
-      expect(menuBox.top).toBeGreaterThanOrEqual(resumeBox.bottom);
-    else expect(editBox.top).toBeCloseTo(resumeBox.top, 0);
-    for (const button of [resume, edit, menu]) {
+      menuBox.left >= title.x + title.width || menuBox.bottom <= title.y,
+    ).toBe(true);
+    expect(menuBox.right).toBeLessThanOrEqual((await box(edit)).right);
+    for (const button of [edit, menu]) {
       await expect(button).toBeInViewport({ ratio: 1 });
       expect(
         await button.evaluate((node) => node.scrollWidth <= node.clientWidth),
       ).toBe(true);
     }
+    await edit.hover();
+    await menu.click();
     await resume.click();
-    await expect(edit).toBeFocused();
+    await expect(paused).toHaveCount(0);
+    await expect(menu).toBeFocused();
+    await edit.hover();
     await menu.click();
     await expect(action("Remove from Discord")).toBeVisible();
   });

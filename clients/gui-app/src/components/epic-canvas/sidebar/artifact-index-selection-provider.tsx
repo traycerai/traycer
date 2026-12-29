@@ -12,12 +12,10 @@ import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import {
   artifactIndexAllSelected,
-  artifactIndexOnlySelected,
   artifactIndexSelectedCount,
   artifactIndexSelectionReducer,
   createArtifactIndexSelection,
   withoutDeletedArtifactRoots,
-  withoutEndedArtifactPicks,
   type ArtifactIndexSelectionAction,
   type ArtifactIndexSelectionState,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
@@ -226,11 +224,6 @@ export function ArtifactIndexSelectionProvider(props: {
     },
     [session],
   );
-  const dropEndedPicks = useCallback(
-    (ended: ReadonlySet<string>, revision: number) =>
-      dropFrom(revision, (state) => withoutEndedArtifactPicks(state, ended)),
-    [dropFrom],
-  );
   const dropDeletedRoots = useCallback(
     (roots: ReadonlySet<string>, revision: number) =>
       dropFrom(revision, (state) => withoutDeletedArtifactRoots(state, roots)),
@@ -276,10 +269,8 @@ export function ArtifactIndexSelectionProvider(props: {
     () => ({
       selection: state.selection,
       selectedCount,
-      onlySelected: artifactIndexOnlySelected(state, selectedCount),
       cancelSelection,
       readSelectionRevision,
-      dropEndedPicks,
       dropDeletedRoots,
     }),
     [
@@ -287,7 +278,6 @@ export function ArtifactIndexSelectionProvider(props: {
       selectedCount,
       cancelSelection,
       readSelectionRevision,
-      dropEndedPicks,
       dropDeletedRoots,
     ],
   );

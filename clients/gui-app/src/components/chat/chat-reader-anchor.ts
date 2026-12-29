@@ -1,3 +1,9 @@
+import {
+  type ClosedLayout,
+  type ReadingRow,
+  closedReadingRows,
+  sameReadingRows,
+} from "./closed-reading-rows";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
   assistantRowTurnKey,
@@ -395,6 +401,9 @@ interface ReadingBox {
 }
 
 interface ClosedPlace extends ReadingBox {
+  readonly rows: readonly ReadingRow[] | null;
+  readonly rule: number | undefined;
+  readonly skeleton: WeakRef<object>;
   readonly stream: WeakRef<object>;
   readonly epoch: number;
   readonly index: number;
@@ -408,6 +417,7 @@ const closedPlaces = new WeakMap<SavedChatTabScrollState, ClosedPlace>();
 function measuredReading(
   saved: SavedChatTabScrollState,
   list: LegendListRef | null,
+  positionFromList: boolean,
 ): ReadingBox | null {
   // Only this row and its paragraph define the restored reading position.
   // Rows below it may correctly move down under a new unread marker.
@@ -426,7 +436,8 @@ function measuredReading(
   if (
     box.bottom <= viewport.top ||
     box.top >= viewport.bottom ||
-    Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX
+    (!positionFromList &&
+      Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX)
   )
     return null;
   const reading = saved.readerAnchorReading;
@@ -450,19 +461,45 @@ function measuredReading(
   };
 }
 
+// Never reveal on a DOM match alone. The pending restore can still move
+// the row if the list's absolute target disagrees with the scroller.
+function heldAtTarget(
+  rows: readonly ReadingRow[],
+  saved: SavedChatTabScrollState,
+  list: LegendListRef,
+) {
+  const key = saved.anchorMessageId;
+  const row = rows.find((item) => item.key === key);
+  if (!row || !key) return false;
+  const target = readingViewOffset(
+    list,
+    key,
+    saved.offset,
+    saved.readerAnchorReading ?? null,
+  );
+  return Math.abs(row.top - target) <= SAVED_READING_HELD_PX;
+}
+
 export function rememberClosedReading(
   saved: SavedChatTabScrollState,
   window: TranscriptWindow | null,
   list: LegendListRef | null,
-  inset: number,
+  layout: ClosedLayout,
 ): void {
   if (!window?.screenStream || window.invalidated || !window.skeletonComplete)
     return;
-  const box = measuredReading(saved, list);
+  if (!list || !saved.anchorMessageId || saved.mode !== "free-scrolling")
+    return;
+  const rows = closedReadingRows(window, list, layout, false);
+  if (rows && !heldAtTarget(rows, saved, list)) return;
+  const box = measuredReading(saved, list, rows !== null);
   if (!box) return;
   closedPlaces.set(saved, {
     ...box,
-    inset,
+    rows,
+    rule: window.focused?.ruleVersion,
+    skeleton: new WeakRef(window.skeleton),
+    inset: layout.inset,
     stream: new WeakRef(window.screenStream),
     epoch: window.epoch,
     index: window.indexRevision,
@@ -475,7 +512,7 @@ export function showsClosedReading(
   saved: SavedChatTabScrollState | null,
   window: TranscriptWindow | null,
   list: LegendListRef | null,
-  inset: number,
+  layout: ClosedLayout,
 ): boolean {
   if (
     !saved ||
@@ -485,18 +522,29 @@ export function showsClosedReading(
   )
     return false;
   const before = closedPlaces.get(saved);
-  if (
-    !before ||
-    before.stream.deref() !== window.screenStream ||
-    before.epoch !== window.epoch ||
-    before.index !== window.indexRevision ||
-    before.records !== window.records.revision ||
-    before.count !== window.rowCount ||
-    before.inset !== inset
-  )
+  if (!before || !sameWindow(before, window) || before.inset !== layout.inset)
     return false;
-  const box = measuredReading(saved, list);
-  return box !== null && sameReadingBox(box, before);
+  const box = measuredReading(saved, list, false);
+  if (!box || !sameReadingBox(box, before) || !list) return false;
+  if (!before.rows) return true;
+  const rows = closedReadingRows(window, list, layout, true);
+  return (
+    rows !== null &&
+    heldAtTarget(rows, saved, list) &&
+    sameReadingRows(before.rows, rows)
+  );
+}
+
+function sameWindow(before: ClosedPlace, window: TranscriptWindow) {
+  return (
+    before.stream.deref() === window.screenStream &&
+    before.epoch === window.epoch &&
+    before.index === window.indexRevision &&
+    before.skeleton.deref() === window.skeleton &&
+    before.count === window.rowCount &&
+    before.rule === window.focused?.ruleVersion &&
+    (before.rows !== null || before.records === window.records.revision)
+  );
 }
 
 function sameReadingBox(box: ReadingBox, before: ReadingBox): boolean {

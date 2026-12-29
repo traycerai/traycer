@@ -4,6 +4,9 @@
  * reaches the host with the next content edit. Each draft store the mirror
  * covers is driven through a real mirror session.
  */
+import * as coordinator from "@/lib/drafts/draft-mirror-coordinator";
+import { computerDrafts, mirrorComputer } from "./listing-draft-host";
+import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
@@ -398,6 +401,7 @@ const STORES: ReadonlyArray<MirroredStore> = [
 
 /** A host holding one draft, and the session mirroring it. */
 function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
+  const storeId = checkedLandingHost(HOST_ID);
   const upserts: DraftWrite[] = [];
   // Listed rows and tombstones are applied before the stream is opened.
   const listingApplied = Promise.withResolvers<void>();
@@ -426,6 +430,7 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
           return {
             drafts: "kind" in held ? [held] : [],
             tombstones: "kind" in held ? [] : [held],
+            storeId,
             snapshotSeq: 1,
             scopeId: null,
           };
@@ -729,7 +734,7 @@ describe("restored landing drafts before their first host listing", () => {
     expect(host.upserts).toEqual([]);
   });
 
-  it("keeps a genuinely newer imported content edit over an older host copy", async () => {
+  it("keeps an imported edit separately from a different nonempty host copy", async () => {
     setLandingDraftDesktopProjectionBridge({
       update: () => Promise.resolve(),
       flush: () => Promise.resolve(),
@@ -763,17 +768,35 @@ describe("restored landing drafts before their first host listing", () => {
     });
     expect(landingDraft()?.generation).toBe(0);
     bindLandingAdoptionHost(HOST_ID);
-    const listing = Promise.withResolvers<DraftDocument>();
-    const host = mirror(() => listing.promise);
-    listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
-    await host.listingApplied;
+    // The imported edit has no base. Its create must conflict with the
+    // existing row even though that row was never applied to the editor.
+    const computer = {
+      ...computerDrafts(HOST_ID, "owner-user"),
+      storeId: checkedLandingHost(HOST_ID),
+    };
+    const original = { ...START_PAGE.document, lastTouchedAt: 10 };
+    computer.rows.set(DRAFT_ID, original);
+    const host = mirrorComputer(coordinator, computer);
+    await host.listed;
     await host.session.flush([DRAFT_ID]);
 
-    expect(landingDraft()?.content).toEqual(typed("local edit"));
-    expect(host.upserts).toHaveLength(1);
-    const write = host.upserts[0];
+    const local = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id !== DRAFT_ID);
+    if (!local) throw new Error("missing independent draft");
+    expect(local.content).toEqual(typed("local edit"));
+    await host.session.flush([local.id]);
+    expect(computer.rows.get(DRAFT_ID)).toEqual(original);
+    expect(computer.rows.size).toBe(2);
+    expect(computer.upserts).toHaveLength(1);
+    const write = computer.upserts[0];
     if (write.kind !== "landing") throw new Error("expected a landing write");
-    expect(write.portable.content).toEqual(typed("local edit"));
+    expect(write).toMatchObject({
+      draftId: local.id,
+      revision: 0,
+      supersedes: null,
+      portable: { content: typed("local edit") },
+    });
   });
 });
 

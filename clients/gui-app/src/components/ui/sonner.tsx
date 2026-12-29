@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
-import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
@@ -152,11 +151,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
   const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
-  const [offerStands, setOfferStands] = useState(false);
-  const offersBehind = useOffersBehindSettings((state) => state.behind);
-  // A collapsed stack blanks every card behind its front one, which can be the
-  // hidden offer.
-  const offerHidden = offerStands && offersBehind;
+  // A hidden import still occupies a slot. Expand the stack to keep the
+  // other notices readable whether Settings or a move is covering it.
+  const [offerHidden, setOfferHidden] = useState(false);
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -205,11 +202,17 @@ const Toaster = ({ ...props }: ToasterProps) => {
           `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
         ) !== null,
       );
-      setOfferStands(section.querySelector("[data-offer-behind]") !== null);
+      setOfferHidden(
+        section.querySelector('[data-offer-behind="true"]') !== null,
+      );
     };
     sync();
     const observer = new MutationObserver(sync);
-    observer.observe(section, { childList: true, subtree: true });
+    observer.observe(section, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-offer-behind"],
+    });
     return () => {
       observer.disconnect();
     };

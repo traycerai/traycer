@@ -1027,6 +1027,7 @@ function firstPerWindowSnapshot(
     landingDraftOwnershipChange: _ownerChange,
     landingDraftLineageOnly: _lineageOnly,
     landingDraftsRestored: _restored,
+    landingSiblingSourceId: _siblingSource,
     landingDraftsRestoredIfMissing: _restoredIfMissing,
     landingDraftsRemoved: _removed,
     ...complete

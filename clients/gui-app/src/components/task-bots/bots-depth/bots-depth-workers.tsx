@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Archive, PanelRightClose } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
@@ -8,6 +9,7 @@ import {
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { RowWorkers } from "@/components/task-bots/task-panel/task-bots-model";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -22,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { displayTitle } from "@/lib/display-title";
+import { cn } from "@/lib/utils";
 import {
   filteredWorkers,
   sortedWorkers,
@@ -66,6 +69,7 @@ function isWorkerSort(value: string): value is WorkerSort {
  * live ones then archived ones until they pick another.
  */
 export function BotsDepthWorkers(props: {
+  readonly epicId: string;
   readonly rows: ReadonlyArray<DepthRow>;
   readonly selected: DepthRow;
   /** The selected row first, then the rows under it. */
@@ -186,6 +190,7 @@ export function BotsDepthWorkers(props: {
             {shown.slice(from, to).map((worker) => (
               <li key={worker.chat.id}>
                 <WorkerRow
+                  epicId={props.epicId}
                   worker={worker}
                   named={worker.row.id !== selected.id}
                   activity={props.activity}
@@ -292,6 +297,7 @@ function ThreadName(props: { readonly row: DepthRow }): ReactNode {
 
 /** One worker: its mark and name, the row it is under where that is not the selected one, when it was last active, and its state's mark. */
 function WorkerRow(props: {
+  readonly epicId: string;
   readonly worker: ListedWorker;
   /** Whether to name the thread it was started under. */
   readonly named: boolean;
@@ -300,14 +306,28 @@ function WorkerRow(props: {
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }): ReactNode {
   const { worker } = props;
+  const move = useChatRowMove(props.epicId, worker.chat.id);
+  const { setNodeRef, onPointerDown, cursorClass, isDragging } =
+    useTaskChatNameDrag({
+      chatId: worker.chat.id,
+      hostId: worker.chat.hostId,
+      jump: null,
+    });
   const state = worker.archived
     ? "archived"
-    : workerStateOf(worker.chat, props.activity, props.failures);
+    : (move?.state.activity ??
+      workerStateOf(worker.chat, props.activity, props.failures));
   return (
     <button
       type="button"
       data-testid="bots-depth-worker"
-      className="flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+      ref={setNodeRef}
+      className={cn(
+        "flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11",
+        cursorClass,
+        isDragging && "opacity-60",
+      )}
+      onPointerDown={onPointerDown}
       onClick={props.onOpen}
       onAuxClick={(event) => {
         if (event.button === 1) props.onOpen(event);
@@ -324,7 +344,7 @@ function WorkerRow(props: {
       {state === "working" ? (
         <>
           <WorkingDots />
-          <span className="sr-only">Working</span>
+          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
         </>
       ) : null}
       {state === "waiting" ? (

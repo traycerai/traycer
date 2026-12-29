@@ -29,7 +29,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
  * Waiting for such a row is a deadlock rather than a delay - the scroll drives
  * hydration and the scroll is what the unresolved jump is holding back - so the
  * host is asked where the row is and the answer feeds the same
- * `requestTranscriptOrdinal` channel every other cold target uses.
+ * jump-owned ordinal hold every other cold target uses.
  *
  * Disabled by passing `target: null`, which is the ordinary state: the query
  * exists only for the beat between an unresolved jump and the row landing.

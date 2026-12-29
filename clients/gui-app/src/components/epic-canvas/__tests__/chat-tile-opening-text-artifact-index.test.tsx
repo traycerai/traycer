@@ -127,7 +127,17 @@ it("releases the chat when the first visible child page exhausts its retry", asy
   withheld();
   act(() => refuseLatestWatch(lane));
   await settleLegendList();
-  expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+  expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
   expect(screen.queryByText("No artifacts yet.")).toBeNull();
   visible();
+});
+
+it("ends the first page wait on access loss even before the index disconnects", async () => {
+  const { stream } = await openSection(true, true);
+  await send(stream);
+  withheld();
+  expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+  act(() => task().store.setState({ accessLost: true }));
+  await settleLegendList();
+  expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
 });

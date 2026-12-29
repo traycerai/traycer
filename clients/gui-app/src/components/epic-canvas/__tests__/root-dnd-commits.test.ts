@@ -1,3 +1,5 @@
+import type { PlacedFocusTarget } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   commitHeaderStripDrop,
@@ -99,6 +101,12 @@ interface TestCanvasStore {
     node: unknown,
     options: { mode: unknown; index: number | null; source: unknown },
   ) => null;
+  placeTileInPaneFromSource: (
+    viewTabId: string,
+    groupId: string,
+    node: EpicCanvasTileRef,
+    options: { index: number | null },
+  ) => PlacedFocusTarget;
   moveTabOnTabStrip: (viewTabId: string, args: TabStripMoveArgs) => void;
   prepareMoveActiveTabOnTabStripFocusTarget: (
     viewTabId: string,
@@ -115,6 +123,12 @@ interface TestCanvasStore {
     position: string,
     node: unknown,
   ) => void;
+  placeSplitPaneWithNode: (
+    viewTabId: string,
+    groupId: string,
+    position: string,
+    args: { node: EpicCanvasTileRef },
+  ) => PlacedFocusTarget;
   prepareSplitPaneWithNodeFocusTarget: (
     viewTabId: string,
     groupId: string,
@@ -169,6 +183,24 @@ const testState = vi.hoisted(() => ({
         return null;
       },
     ),
+    placeTileInPaneFromSource: vi.fn(
+      (
+        viewTabId: string,
+        groupId: string,
+        node: EpicCanvasTileRef,
+        options: { index: number | null },
+      ): PlacedFocusTarget => ({
+        target: null,
+        placement: testState.canvasStore.insertNodeOnTabStrip(
+          viewTabId,
+          groupId,
+          options.index,
+          node,
+        )
+          ? { kind: "created", instanceId: node.instanceId }
+          : { kind: "not-placed" },
+      }),
+    ),
     moveTabOnTabStrip:
       vi.fn<(viewTabId: string, args: TabStripMoveArgs) => void>(),
     prepareMoveActiveTabOnTabStripFocusTarget: vi.fn(
@@ -179,6 +211,17 @@ const testState = vi.hoisted(() => ({
     ),
     prepareSetActiveTileTabFocusTarget: vi.fn(() => null),
     splitPaneWithNode: vi.fn(),
+    placeSplitPaneWithNode: vi.fn(
+      (viewTabId, groupId, position, { node }): PlacedFocusTarget => {
+        testState.canvasStore.splitPaneWithNode(
+          viewTabId,
+          groupId,
+          position,
+          node,
+        );
+        return { target: null, placement: { kind: "not-placed" } };
+      },
+    ),
     prepareSplitPaneWithNodeFocusTarget: vi.fn(
       (viewTabId, groupId, position, node) => {
         testState.canvasStore.splitPaneWithNode(
@@ -1358,6 +1401,7 @@ describe("root dnd commits - a dropped file's line", () => {
       testState.canvasStore.canvasByTabId = {
         [viewTabId]: canvasHolding(FILE_REF),
       };
+      return true;
     });
     testState.canvasStore.openTileInNewTab = vi.fn(() => {
       testState.canvasStore.canvasByTabId = {

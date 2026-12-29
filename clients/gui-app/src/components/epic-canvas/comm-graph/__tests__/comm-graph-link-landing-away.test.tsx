@@ -3,13 +3,13 @@ import {
   expectHighlighted,
   FIRST_ROW,
   follow,
+  highlightedIn,
   MESSAGE_LINK,
   mountGraphCanvas,
   offlineRow,
   received,
   shownIn,
   tileOf,
-  watchHighlights,
 } from "./comm-graph-link-landing-test-support";
 import { useGraph } from "./comm-graph-link-landing-graph";
 import {
@@ -156,7 +156,7 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
   });
 
   it.each(["a published copy", "no published copy"] as const)(
-    "keeps the link of a computer gone offline, opening the chat's tab with %s and scrolling nothing",
+    "keeps the link of a computer gone offline, opening the chat's tab with %s",
     async (published) => {
       graph.readTaskElsewhere();
       environments.pool = false;
@@ -179,7 +179,6 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
 
       graph.goOffline();
       const before = graph.canvasState();
-      const highlights = watchHighlights();
       await follow(MESSAGE_LINK);
 
       expect(graph.frontTile()).toMatchObject({
@@ -192,7 +191,11 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
         published === "a published copy" ? COPY_ROW.text : NEVER_PUBLISHED,
       );
       await settleLegendList();
-      expect(highlights).toEqual([]);
+      if (published === "a published copy") {
+        await expectHighlighted(graph.frontTab(), COPY_ROW.text);
+      }
+      for (const fork of forks)
+        expect(highlightedIn(fork.instanceId)).toBeNull();
       expectOneTabAdded(before);
     },
   );

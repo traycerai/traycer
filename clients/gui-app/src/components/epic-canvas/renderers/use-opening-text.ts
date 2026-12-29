@@ -5,11 +5,7 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpForTile,
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
@@ -27,7 +23,7 @@ import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-st
 interface OpeningTextInput {
   readonly tabId: string;
   readonly handle: ChatSessionStoreHandle;
-  readonly hostId: string;
+  readonly jumpInstanceId: string;
   readonly tileInstanceId: string;
   /** The view the chat shows, or `null` while that is not known. */
   readonly wanted: TranscriptIndex | null;
@@ -56,13 +52,10 @@ interface OpeningTextInput {
 export function useOpeningText(
   input: OpeningTextInput,
 ): ChatOpeningTranscript | null {
-  const { handle, hostId, tileInstanceId, drawn } = input;
+  const { handle, jumpInstanceId, tileInstanceId, drawn } = input;
   const text = useStore(handle.store, (state) => state.openingTranscript);
   const jumps = useChatTranscriptJumpStore((state) => {
-    const jump = chatTranscriptJumpForTile(
-      state.requestsByChatId[chatTranscriptJumpKey(hostId, handle.chatId)],
-      tileInstanceId,
-    );
+    const jump = state.requestsByTileId[jumpInstanceId];
     return jump !== undefined && jump.target.kind !== "end";
   });
   const keptOut = useBotServiceNeedsStore(({ byTask }) =>

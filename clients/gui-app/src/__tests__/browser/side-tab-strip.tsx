@@ -212,14 +212,20 @@ const DRAWER =
 /**
  * `?shell=touch`: the app column as the installed app's shell composes it, with
  * the phone header. `?shell=duo` is that on a screen that reports the open
- * iPhone Duo's landscape insets.
+ * iPhone Duo's insets.
  */
 const SHELL = new URLSearchParams(window.location.search).get("shell");
-/** `?column=left`: the Duo closed and on its side, with its column at the left. */
-const DUO_COLUMN =
-  new URLSearchParams(window.location.search).get("column") === "left"
-    ? "left"
-    : "right";
+/**
+ * `?column=left`: the Duo closed and on its side, with its column at the left.
+ * `?column=top`: open and upright, with a strip across the top instead.
+ */
+const DUO_INSETS: Readonly<Record<string, readonly [string, string]>> = {
+  left: ["left", "84px"],
+  top: ["top", "82px"],
+};
+const [DUO_EDGE, DUO_INSET] = DUO_INSETS[
+  new URLSearchParams(window.location.search).get("column") ?? ""
+] ?? ["right", "84px"];
 const TOUCH_SHELL = SHELL === "touch" || SHELL === "duo";
 
 /** `?viewer=1`: a signed-in person, whose list marks a team's or shared tasks with the people icon. */
@@ -301,8 +307,8 @@ function bootTouchShell(): void {
   setPhoneLayoutOnly(true);
   if (SHELL !== "duo") return;
   document.documentElement.style.setProperty(
-    `--safe-area-inset-${DUO_COLUMN}`,
-    "84px",
+    `--safe-area-inset-${DUO_EDGE}`,
+    DUO_INSET,
   );
   window.dispatchEvent(new Event("resize"));
 }

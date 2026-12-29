@@ -833,6 +833,7 @@ function presentationEquals(
       right.kind !== "failed" ||
       (left.successorPending === right.successorPending &&
         left.retryAtCapacity === right.retryAtCapacity &&
+        left.clientUpdate === right.clientUpdate &&
         left.unserved === right.unserved))
   );
 }
@@ -4078,7 +4079,23 @@ function createEpicSessionController(): EpicSessionController {
       if (computerRefusedLanes()) {
         endReturnWait();
         current?.handle.refreshDisplayedWriterAuthority?.();
-        if (!presentOnPool()) present(entry, "failed", targetHostId);
+        if (!presentOnPool()) {
+          // The displayed session still belongs to the previous computer.
+          // Only the candidate can say which app update would unblock it.
+          const refusal = nextHandle.store.getState().snapshotFetchError;
+          const guidance = refusal?.upgradeGuidance;
+          const clientUpdate =
+            refusal?.clientCompatibilityRequirement ??
+            (guidance?.clientShouldUpgrade && !guidance.hostShouldUpgrade
+              ? "no-floor"
+              : undefined);
+          publishPresentation(entry, {
+            kind: "failed",
+            targetHostId,
+            originalHostId: entry.originalHostId,
+            ...(clientUpdate === undefined ? {} : { clientUpdate }),
+          });
+        }
         return false;
       }
       if (lostComputer()) {

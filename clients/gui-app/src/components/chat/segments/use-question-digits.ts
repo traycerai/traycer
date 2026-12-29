@@ -48,7 +48,10 @@ function onScreen(node: Element, whole: boolean): boolean {
 
 // An edge of the card can be in view while every choice is still hidden.
 // Select one page first, then require the numbered row itself to be visible.
-function latestVisiblePage(chat: Element): Element | undefined {
+// The request the person went to comes before a later one: it is the marked one.
+function numberedPage(chat: Element): Element | undefined {
+  const current = chat.querySelector(`[data-current-request] ${PAGE}`);
+  if (current !== null && onScreen(current, false)) return current;
   let latest: Element | undefined;
   let time = -Infinity;
   for (const page of chat.querySelectorAll<HTMLElement>(PAGE)) {
@@ -82,7 +85,7 @@ function mayAnswer(
     active && chat.contains(active) && active.querySelector(PAGE)
       ? active
       : chat;
-  return card.contains(active) || latestVisiblePage(scope) === page;
+  return card.contains(active) || numberedPage(scope) === page;
 }
 
 function bareDigit(event: KeyboardEvent): boolean {
