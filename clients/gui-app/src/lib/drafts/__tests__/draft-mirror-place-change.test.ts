@@ -609,6 +609,66 @@ describe("two devices editing one Start draft", () => {
     },
   );
 
+  it.each(
+    ["rc1", "checked", "cloud"].flatMap((route) =>
+      ["between attempts", "before flush", "starting closed"].map((order) => ({
+        route,
+        order,
+      })),
+    ),
+  )(
+    "saves once per refused revision after peer tab changes on $route ($order)",
+    async ({ route, order }) => {
+      const host = startMirror(route);
+      const closed = order === "starting closed";
+      const version = (revision: number, isClosed: boolean) => {
+        const draft = startDraft(id, revision, "before", 10 * revision);
+        if (draft.kind !== "landing") throw new Error("expected a Start draft");
+        draft.portable.closed = isClosed;
+        return draft;
+      };
+      host.put(version(1, closed));
+      const session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().setDraftContent(id, typed("Q"), null);
+      host.put(version(2, !closed));
+      const last = version(3, closed);
+      const during = order === "between attempts";
+      if (!during) host.put(last);
+      else {
+        computer.beforeSave = () => {
+          if (computer.upsertRequests.length === 1) host.put(last);
+        };
+        cloud.handlers.save = (request) => {
+          if (cloud.saves.length === 2) host.put(last);
+          return cloud.serve.save(request);
+        };
+      }
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.remote()).toMatchObject({
+        draftId: id,
+        revision: 4,
+        portable: { content: typed("Q"), closed: false },
+      });
+      expect(state().drafts).toMatchObject([
+        { id, hostRevision: 4, closed: false, content: typed("Q") },
+      ]);
+      const revisions = during ? [1, 2, 3] : [1, 3];
+      if (route === "cloud")
+        expect(cloud.saves.map((r) => r.draft.revision)).toEqual(revisions);
+      else
+        expect(computer.upsertRequests).toMatchObject(
+          revisions.map((expectedRevision) => ({
+            expectedRevision,
+            storeId: computer.storeId,
+            draft: { draftId: id },
+          })),
+        );
+    },
+  );
+
   it.each(routes)(
     "preserves both edits when the retry races a new edit on $route (restart=$restart)",
     async ({ route, restart }) => {

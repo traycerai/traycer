@@ -170,8 +170,9 @@ function ownIncoming({ write, hostId, incoming }: LandingWriteFacts) {
     : undefined;
 }
 
-// A checked conflict can advance an editor's base only across a known
-// change of view. Never infer ancestry from the latest listing alone.
+// Retry once per newer stored revision with the same authored content.
+// A peer may have closed and reopened between saves. A further retry
+// requires another revision from the peer, even if its view is unchanged.
 function onlyViewAdvanced(
   { checked, local, proof, storeId, write, held }: LandingWriteFacts,
   row: LandingDocument,
@@ -192,7 +193,6 @@ function onlyViewAdvanced(
     proof.revision === write.revision &&
     row.revision > write.revision &&
     row.supersedes === null &&
-    row.portable.closed === !proof.closed &&
     completeLandingContent(row) &&
     landingAuthoredDigest(row) === proof.digest
   );
