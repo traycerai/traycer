@@ -95,7 +95,10 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  registerCommentEditor,
+} from "@/lib/comments/comment-editor-registry";
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
@@ -146,6 +149,14 @@ const navigateMock = vi.hoisted(() =>
   vi.fn(() => Promise.resolve() as Promise<unknown>),
 );
 
+const viewport = vi.hoisted(() => ({ twoTilesFit: false }));
+
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-mobile-layout-form")
+  >()),
+  readMobileTwoTilesFit: () => viewport.twoTilesFit,
+}));
 vi.mock("@/components/epic-canvas/epic-shell", () => ({
   EpicShell: ({ tabId }: { readonly tabId: string }) =>
     tabId === TAB_ID ? (
@@ -2470,6 +2481,81 @@ describe("where a task read through the index lane lands", () => {
       expect(reveal).not.toHaveBeenCalled();
       expect(active).not.toHaveBeenCalled();
     });
+  });
+
+  it("ends a waiting thread link once a phone's second side is given up, until a new tap", async () => {
+    const originalWidth = window.innerWidth;
+    const resetStores = () => {
+      useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+      useCommentThreadsStore.setState(
+        useCommentThreadsStore.getInitialState(),
+        true,
+      );
+      useMobileTaskPanelStore.setState(
+        useMobileTaskPanelStore.getInitialState(),
+        true,
+      );
+    };
+    resetStores();
+    onTestFinished(() => {
+      window.innerWidth = originalWidth;
+      viewport.twoTilesFit = false;
+      clearCommentEditorRegistryForTests();
+      resetStores();
+    });
+    window.innerWidth = 390;
+    viewport.twoTilesFit = true;
+    const ids = ["spec-second", "spec-third", "spec-front"];
+    rig.lane.upsert(ids.map((id) => entryOf(id, { title: id })));
+    rig.lane.mode = "queued";
+    // Restored tiles, held by pending creates so the record sweep leaves them.
+    useEpicCanvasStore.setState({ pendingCreateArtifactIds: new Set(ids) });
+    for (const id of ids) {
+      useEpicCanvasStore.getState().openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id,
+          instanceId: `${id}-instance`,
+          type: "spec",
+          name: id,
+          hostId: "host-test",
+        }),
+      );
+    }
+    const showSecond = (id: string) =>
+      act(() => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+          instanceId: `${id}-instance`,
+          transient: false,
+        });
+      });
+    const shown = () => ({
+      thread: useCommentThreadsStore.getState().activeByEpicId[EPIC_ID] ?? null,
+      drawer: useMobileTaskPanelStore.getState().openTabId,
+    });
+    const link = { focusArtifactId: "spec-second", focusThreadId: "thread-1" };
+    showSecond("spec-second");
+
+    const view = mount(link);
+    await settle(0);
+    expect(shown()).toEqual({ thread: null, drawer: null });
+    showSecond("spec-third");
+    showSecond("spec-second");
+    await act(async () => {
+      rig.lane.flush();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await settle(0);
+
+    expect(shown()).toEqual({ thread: null, drawer: null });
+
+    view.rerender(
+      <WhenSessionOpen intent={intent({ ...link, focusedAt: 2 })} />,
+    );
+    await settle(0);
+
+    expect(shown()).toEqual({ thread: "thread-1", drawer: TAB_ID });
+    expect(useMobileTaskPanelStore.getState().openedFrom).toBe("secondary");
   });
 
   describe.each(["html", "canvas", "spec"] as const)(

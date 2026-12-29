@@ -79,11 +79,7 @@ import {
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
 import type { RecordStreamFrame } from "@traycer-clients/shared/host-transport/chat-record-transfer";
-import {
-  createTurnSession,
-  cyclicTurnAnchors,
-  type TurnSession,
-} from "./turn-session";
+import { createTurnSession, type TurnSession } from "./turn-session";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   isPoolChatCopyFallbackClose,
@@ -241,6 +237,7 @@ import {
   applyIndexChange,
   applyRangeResponse,
   applySkeletonChunk,
+  isStaleRecordChunk,
   applyWindowedSnapshot,
   changedPrefixBodies,
   appendLiveRecords,
@@ -673,6 +670,7 @@ export type ChatStreamClientHandle = Pick<
     Pick<
       ChatStreamClient,
       | "requestTurn"
+      | "rejectRecordStream"
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
       | "spokenSendProtocolSupported"
@@ -8138,6 +8136,7 @@ function buildChatSessionStore(
     // `onWindowedSnapshot`) reconcile via `drainBufferedDeltasBeforeSeat`.
     // Keep the coordinator's paint boundary. Fold each predecessor into the
     // private window in FIFO order, then expose just the final selection.
+    let recordGeneration = 0;
     let recordBatch: Extract<RecordStreamFrame, { kind: "record" }>[] = [];
     let retryTurnRead: number | undefined;
     resetTurnReads = (discard) => {
@@ -8152,8 +8151,7 @@ function buildChatSessionStore(
       const frozen = session.disconnect(get().transcriptWindow);
       if (frozen) publishWindowedTranscript(frozen, null);
     };
-    // A bad replacement can itself contain a cycle. Reuse the existing
-    // recovery slot and its deadline until a valid baseline arrives.
+    // A malformed answer needs a new baseline before any more reads.
     let recordRecheckEpoch: number | null = null;
     function recheckRecords() {
       resetTurnReads(false);
@@ -15189,6 +15187,8 @@ function buildChatSessionStore(
           : before,
         {
           indexSuffix: snapshot.indexSuffix,
+          recordGeneration,
+          recordIndexRevision: snapshot.recordIndexRevision,
           epoch,
           rowCount,
           indexRevision,
@@ -17577,13 +17577,6 @@ function buildChatSessionStore(
 
     function beginWindowedSnapshot(frame: ChatWindowedSnapshotFrame) {
       const { focusedIndex } = frame.snapshot;
-      if (
-        taggedSnapshot(frame.snapshot) &&
-        cyclicTurnAnchors(frame.snapshot.turns)
-      ) {
-        recheckRecords();
-        return null;
-      }
       const tagged = taggedSnapshot(frame.snapshot);
       if (!tagged) adoptOpeningRows(frame.snapshot);
       const heldEpoch =
@@ -17988,7 +17981,6 @@ function buildChatSessionStore(
           case "turn": {
             if (!session) return;
             flushBlockDeltasOnRecords();
-            if (cyclicTurnAnchors(frame.turns)) return recheckRecords();
             const next = session.frame(get().transcriptWindow, frame);
             if (!next) return recheckRecords();
             publishSeatedRange(evictAroundReader(next));
@@ -18269,6 +18261,11 @@ function buildChatSessionStore(
           frame.chunk,
           frame.retainedRows,
         );
+        if (session && isStaleRecordChunk(before, chunk)) {
+          resetTurnReads(false);
+          streamClient?.rejectRecordStream?.();
+          return;
+        }
         const window = applySkeletonChunk(before, chunk);
         if (recovery.hasOpenRanges()) {
           const revised = restreamBodyObservations(before, chunk);
@@ -20437,8 +20434,11 @@ function buildChatSessionStore(
         onOpenStream: openTiming?.bind,
         // Mux can send SUBSCRIBE again while still reporting reconnecting.
         onSubscribeAttempt: guarded(() => {
+          // Freeze the old order before any index from a new host can land.
+          // Its epoch and revisions may start over, even on skeleton resume.
           endRecordRecheck();
           resetTurnReads(false);
+          recordGeneration++;
           awaitingRetryAfterRefusal = false;
         }),
         ...(requiredHandshake === undefined

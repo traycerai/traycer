@@ -6,7 +6,11 @@ import {
   chatRequestInputSchema,
   chatRequestSettlementSchema,
 } from "../persistence/epic/content-blocks";
-import { chatRequestSchema } from "./agent/gui/subscribe";
+import {
+  chatRequestSchemaV154,
+  permissionRequestAllowScopeSchema,
+  relayedApprovalFingerprintSchema,
+} from "./agent/gui/subscribe";
 
 const idSchema = lazySchema(() => z.string().min(1));
 
@@ -58,12 +62,12 @@ const waitingChatRequestSchema = lazySchema(() =>
         z
           .object({
             kind: z.literal("permission"),
-            content: chatRequestSchema.options[1].shape.payload,
+            content: chatRequestSchemaV154.options[1].shape.payload,
           })
           .and(actionStateSchema),
         z.object({
           kind: z.literal("secret"),
-          content: chatRequestSchema.options[2].shape.payload,
+          content: chatRequestSchemaV154.options[2].shape.payload,
           answerable: z.literal(false),
           reason: z.literal("secret"),
         }),
@@ -100,12 +104,20 @@ export const waitingRequestActionSchema = lazySchema(() =>
     z
       .object({
         kind: z.literal("answer"),
-        values: z.record(z.string(), chatRequestFieldValueSchema),
+        values: z.record(
+          z.string(),
+          z.union([chatRequestFieldValueSchema, z.string()]),
+        ),
       })
       .strict(),
     z.object({ kind: z.literal("skip") }).strict(),
     z.object({ kind: z.literal("deny"), note: z.string().nullable() }).strict(),
-    z.object({ kind: z.literal("allow") }).strict(),
+    z
+      .object({
+        kind: z.literal("allow"),
+        scope: permissionRequestAllowScopeSchema.optional(),
+      })
+      .strict(),
   ]),
 );
 export type WaitingRequestAction = z.infer<typeof waitingRequestActionSchema>;
@@ -118,6 +130,8 @@ const chatSettleWaitingRequestInputSchema = lazySchema(() =>
       requestId: idSchema,
       requestKey: z.string().min(1).max(256),
       action: waitingRequestActionSchema,
+      /** Set by the assistant's host after the person confirms this card. */
+      confirmedFingerprint: relayedApprovalFingerprintSchema.optional(),
     })
     .strict(),
 );
@@ -146,6 +160,8 @@ const chatSettleWaitingRequestResultSchema = lazySchema(() =>
         "on-screen-only",
         "wrong-kind",
         "allow-requires-confirmation",
+        "allow-on-screen",
+        "approval-changed",
       ]),
     }),
     z.object({

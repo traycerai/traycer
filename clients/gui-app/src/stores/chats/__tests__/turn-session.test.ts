@@ -208,7 +208,7 @@ function busyWindow() {
     sent,
     link,
     plan(fromOrdinal: number) {
-      adapter.plan(window, { fromOrdinal, toOrdinal: 9 }, null, []);
+      adapter.plan(window, { fromOrdinal, toOrdinal: 9 }, null, [0]);
     },
   };
 }
@@ -222,7 +222,7 @@ it("keeps at most eight reads open and never resends an open request", () => {
   ).toBe(8);
 });
 
-it("retries a refused release before sending the replacement and leaves the other seven requests alone", () => {
+it("retries a refused release of a margin row before replacing it and keeps the seven visible reads", () => {
   const h = busyWindow();
   h.plan(0);
   h.link.writable = false;

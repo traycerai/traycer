@@ -331,6 +331,7 @@ import { rememberClosedCourierPosition } from "@/stores/epics/canvas/store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
+import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 import {
   type ChatMessage as ChatMessageModel,
   isUnstoredLocalSend,
@@ -6311,6 +6312,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
+  const isPaneFocusedNow = usePaneFocusProbe();
   useLayoutEffect(() => {
     const tile = transcriptContainerRef.current?.closest(
       "[data-chat-keyboard-scroll-scope]",
@@ -6323,7 +6325,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         handleKeyDownCapture(event);
         return;
       }
-      if (tile.dataset.active !== "true") return;
+      // A chat behind another task's tab stays mounted, and stays the active
+      // tile of its own canvas. A key pressed on the page is not for it.
+      if (tile.dataset.active !== "true" || !isPaneFocusedNow()) return;
       if (!target.contains(tile) && !sharesCanvasPane(tile, target)) return;
       handleKeyDownCapture(event);
     };
@@ -6333,7 +6337,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         capture: true,
       });
     };
-  }, [handleKeyDownCapture]);
+  }, [handleKeyDownCapture, isPaneFocusedNow]);
 
   // --- Bookkeeping refs kept fresh post-render -------------------------------
 

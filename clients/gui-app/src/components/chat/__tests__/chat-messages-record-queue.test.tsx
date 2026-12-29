@@ -20,7 +20,7 @@ import {
   userMessage,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { ChatRecordTransfer } from "@traycer-clients/shared/host-transport/chat-record-transfer";
-import { openChatSubscribeWindowedServerFrameSchemaV182 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   TurnFrame,
   TurnManifest,
@@ -49,7 +49,7 @@ const message = {
   sender: prompt.sender,
   sessionAnchor: null,
 } as const;
-function group(id: string, ordinal: number | null): TurnManifest {
+function group(id: string, ordinal: number): TurnManifest {
   return {
     turnId: "m/" + id,
     state: "present",
@@ -57,8 +57,7 @@ function group(id: string, ordinal: number | null): TurnManifest {
     order: [{ kind: "message", id, tag: "v" }],
     placement: {
       epoch: 1,
-      indexRevision: null,
-      afterRowId: ordinal === null ? "first" : null,
+      indexRevision: ordinal + 1,
       rows: [{ rowId: id, ordinal, hidden: false, context: {} }],
     },
   };
@@ -66,7 +65,7 @@ function group(id: string, ordinal: number | null): TurnManifest {
 const turn: TurnFrame = {
   ...base,
   kind: "turn",
-  turns: [group("next", null)],
+  turns: [group("next", 1)],
   answer: null,
   bodies: {
     messages: [message],
@@ -88,10 +87,11 @@ function openBoth(first: "focused" | "detailed") {
     );
     connect(stream);
     const frame = inIndex(index, oneRow("first", 1));
-    const parsed = openChatSubscribeWindowedServerFrameSchemaV182.parse({
+    const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
       ...frame,
       snapshot: {
         ...frame.snapshot,
+        recordIndexRevision: 1,
         chatRole: { kind: "bot" },
         accessVerdict: { kind: "allowed" },
         publication: { kind: "published" },
@@ -233,7 +233,7 @@ it.each(["detailed", "focused"] as const)(
       const saved = { ...message, messageId };
       const frame: TurnFrame = {
         ...turn,
-        turns: [group(messageId, null)],
+        turns: [group(messageId, 1)],
         bodies: {
           ...turn.bodies,
           messages: [saved],

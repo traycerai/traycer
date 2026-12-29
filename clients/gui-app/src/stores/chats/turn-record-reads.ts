@@ -31,22 +31,43 @@ interface Retry {
 }
 
 type RequestFrame = ReadTurnFrame | ReleaseTurnFrame;
+type Demand =
+  | ReadonlySet<string>
+  | {
+      readonly visible: ReadonlySet<string>;
+      readonly all: ReadonlySet<string>;
+    };
 
 function key({ kind, id }: RecordKey): string {
   return heldRecordKey(kind, id);
 }
 
-function orderedDemand(
+function addGroups(
   state: TurnReduction,
   demand: ReadonlySet<string>,
-): Set<string> {
-  const ordered = new Set<string>();
+  ordered: Set<string>,
+): void {
   for (const id of demand) {
     if (ordered.has(id)) continue;
     ordered.add(id);
     for (const other of state.publication.linked.get(id) ?? [])
       ordered.add(other);
   }
+}
+
+function orderedDemand(
+  state: TurnReduction,
+  demand: Demand,
+  pending: ReadonlyMap<string, Pending>,
+): Set<string> {
+  const visible = new Set<string>();
+  addGroups(state, "visible" in demand ? demand.visible : demand, visible);
+  // A changing layout can reorder the same visible groups faster than a
+  // read completes. Give their open reads first claim on the bounded slots.
+  const ordered = new Set<string>();
+  for (const id of pending.keys()) if (visible.has(id)) ordered.add(id);
+  for (const id of visible) ordered.add(id);
+  if ("all" in demand) addGroups(state, demand.all, ordered);
   return ordered;
 }
 
@@ -61,7 +82,8 @@ function heldRecords(declaration: RangeDeclaration | null): RecordRef[] {
 
 /**
  * One planner per subscription. Pass plan() the union of all views' demand,
- * visible groups before prefetch, even when empty. Use release(ids) only
+ * even when empty. A set means all visible. Pass { visible, all } when
+ * demand also includes offscreen prefetch. Use release(ids) only
  * for shared window evictions. Send either batch synchronously in order.
  * On refusal call sendFailed(frame) for the refused and all skipped frames.
  * Never send reads past a failed release. Plan again on writable, call
@@ -71,6 +93,7 @@ export function createTurnReadPlanner(
   scope: Pick<ReadTurnFrame, "epicId" | "chatId">,
 ): TurnReadPlanner & {
   readonly pins: readonly RangeDeclaration[];
+  plan(state: TurnReduction, demand: Demand): readonly RequestFrame[];
   sendFailed(frame: RequestFrame): void;
 } {
   const address = {
@@ -156,11 +179,8 @@ export function createTurnReadPlanner(
     );
   }
 
-  function plan(
-    state: TurnReduction,
-    demand: ReadonlySet<string>,
-  ): RequestFrame[] {
-    const ordered = orderedDemand(state, demand);
+  function plan(state: TurnReduction, demand: Demand): RequestFrame[] {
+    const ordered = orderedDemand(state, demand, pending);
     for (const id of unavailable.keys())
       if (!ordered.has(id)) unavailable.delete(id);
     for (const id of retries.keys()) if (!ordered.has(id)) retries.delete(id);

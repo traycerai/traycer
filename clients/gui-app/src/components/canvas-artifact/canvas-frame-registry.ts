@@ -21,6 +21,11 @@ export interface CanvasSelectionFrame {
     readonly bridge: SandboxBridgeHost;
   } | null;
   readonly bridge: SandboxBridgeHost | null;
+  /**
+   * Which of the documents `bridge` served answers now, `null` while one loads
+   * and once it has stopped working.
+   */
+  readonly readyDocument: number | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
   /**
@@ -47,6 +52,7 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
   retype: null,
   bridge: null,
+  readyDocument: null,
   frame: null,
   sha256: null,
   adoptedText: null,

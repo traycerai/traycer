@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { openChatSubscribeWindowedServerFrameSchemaV182 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   RecordFrame,
   TurnManifest,
@@ -31,8 +31,7 @@ function group(tag: string): TurnManifest {
     order: [{ kind: "message", id: "x", tag }],
     placement: {
       epoch: 1,
-      indexRevision: null,
-      afterRowId: null,
+      indexRevision: 1,
       rows: [
         { rowId: "assistant:turn-1", ordinal: 0, hidden: false, context: {} },
       ],
@@ -48,10 +47,11 @@ function opening() {
     tailMessages: [assistantMessage("x", 1)],
     accumulatedFileChangeCount: 0,
   });
-  const frame = openChatSubscribeWindowedServerFrameSchemaV182.parse({
+  const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse({
     ...original,
     snapshot: {
       ...original.snapshot,
+      recordIndexRevision: 1,
       chatRole: { kind: "bot" },
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
@@ -474,59 +474,97 @@ it("uses a late range only as an offer for the named tag", () => {
   }
 });
 
-it.each(["snapshot", "turn"])(
-  "rejects an anchor cycle within one %s and asks again without painting it",
-  (kind) => {
-    const h = store();
-    try {
-      const left = group("b"),
-        right = group("v");
-      right.turnId = "t/second";
-      right.order = [{ kind: "message", id: "y", tag: "v" }];
-      left.placement.afterRowId = "assistant:second";
-      left.placement.rows[0].ordinal = null;
-      right.placement.afterRowId = "assistant:turn-1";
-      right.placement.rows = [
-        {
-          rowId: "assistant:second",
-          ordinal: null,
-          hidden: false,
-          context: {},
+function indexPart(revision: number, ids: string[]) {
+  return {
+    ...base,
+    kind: "skeletonChunk" as const,
+    chunk: {
+      epoch: 1,
+      recordIndexRevision: revision,
+      fromOrdinal: 0,
+      entries: ids.map((id) => ({
+        rowId: "assistant:" + id,
+        role: "assistant" as const,
+        createdAt: 1,
+        byteLength: 64,
+        bodyDigest: id,
+      })),
+      isFinal: true,
+    },
+  };
+}
+
+it("freezes both turns before a restarted index orders them at a lower revision", () => {
+  const { handle, callbacks, deliver } = store();
+  const window = () => handle.store.getState().transcriptWindow;
+  try {
+    const first = group("a");
+    first.placement.indexRevision = 90;
+    const second = group("b");
+    second.turnId = "t/second";
+    second.order = [{ kind: "message", id: "y", tag: "b" }];
+    second.placement.indexRevision = 90;
+    second.placement.rows = [
+      { rowId: "assistant:second", ordinal: 1, hidden: false, context: {} },
+    ];
+    const frame = opening();
+    deliver({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        rowCount: 2,
+        turns: [first, second],
+        recordIndexRevision: 90,
+        tail: {
+          fromOrdinal: 0,
+          messages: [
+            assistantMessage("x", 1),
+            assistantWithBlocks("y", 4, "second", []),
+          ],
+          events: [],
+          recordTags: { messages: { x: "a", y: "b" }, events: {} },
         },
-      ];
-      const turns = [left, right];
-      const first = opening();
-      const bodies = {
-        messages: [
-          assistantMessage("x", 2),
-          assistantWithBlocks("y", 3, "second", []),
-        ],
-        events: [],
-        recordTags: { messages: { x: "b", y: "v" }, events: {} },
-      };
-      const before = h.handle.store.getState().messages[0];
-      const bad =
-        kind === "turn"
-          ? { ...manifest(...turns), bodies }
-          : {
-              ...first,
-              snapshot: {
-                ...first.snapshot,
-                turns,
-                liveTurnIds: turns.map((t) => t.turnId),
-                tail: { ...bodies, fromOrdinal: 0 },
-              },
-            };
-      h.deliver(bad);
-      h.deliver(bad);
-      expect(h.resnapshotCount()).toBe(1);
-      expect(h.handle.store.getState().messages).toEqual([before]);
-      h.deliver(first);
-      expect(
-        h.handle.store.getState().transcriptWindow.turns?.frozen.size,
-      ).toBe(0);
-    } finally {
-      h.handle.dispose();
-    }
-  },
-);
+      },
+    });
+    callbacks.onSkeletonChunk(indexPart(90, ["turn-1", "second"]));
+    const generation = window().recordGeneration;
+    const order = () => window().turnLayout?.rows.map((row) => row.turnId);
+    expect(order()).toEqual([turnId, "t/second"]);
+    callbacks.onSubscribeAttempt?.();
+    expect(window().turns?.frozen.size).toBe(2);
+    deliver({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        rowCount: 2,
+        turns: [],
+        activeTurn: null,
+        runStatus: "idle",
+        liveTurnIds: [],
+        recordIndexRevision: 1,
+        tail: { ...empty, fromOrdinal: 2 },
+      },
+    });
+    expect(window().recordGeneration).not.toBe(generation);
+    expect(window().indexRevision).toBe(1);
+    callbacks.onSkeletonChunk(indexPart(2, ["second", "turn-1"]));
+    expect(window().recordParts?.at(-1)?.revision).toBe(2);
+    expect(order()).toEqual(["t/second", turnId]);
+  } finally {
+    handle.dispose();
+  }
+});
+
+it("freezes the picture and renews the subscription when an index part runs backwards", () => {
+  const { handle, callbacks, freshSubscriptions } = store();
+  try {
+    const before = handle.store.getState().messages[0];
+    callbacks.onSkeletonChunk(indexPart(0, ["turn-1"]));
+    expect(freshSubscriptions()).toBe(1);
+    const state = handle.store.getState();
+    expect(state.transcriptWindow.turns?.frozen.has(turnId)).toBe(true);
+    expect(state.messages[0]).toBe(before);
+  } finally {
+    handle.dispose();
+  }
+});

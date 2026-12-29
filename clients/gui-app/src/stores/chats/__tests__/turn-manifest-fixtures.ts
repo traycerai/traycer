@@ -21,7 +21,7 @@ export function manifest(turnId: string, ...order: RecordRef[]): TurnManifest {
   return {
     turnId,
     order,
-    placement: { epoch: 1, indexRevision: null, afterRowId: null, rows: [] },
+    placement: { epoch: 1, indexRevision: 4, rows: [] },
     terminal: false,
     state: order.length ? "present" : "removed",
   };

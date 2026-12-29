@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
+import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
@@ -197,6 +198,7 @@ export function GeneralSettingsPanel() {
           ) : null}
           <AskBeforeBotLeavesRow window="archive" />
           <AskBeforeBotLeavesRow window="delete" />
+          <CloseMigrationWindowRow />
         </SettingsGroup>
 
         <SettingsGroup

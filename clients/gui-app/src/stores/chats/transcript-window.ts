@@ -216,16 +216,18 @@ interface WindowPublication extends TurnPublication {
 }
 
 interface PublishedRow {
-  readonly anchor: string | null;
   readonly turnId: string;
   readonly rowId: string;
   readonly ordinal: number | null;
-  /** Insert immediately before this slot if the row has no ordinal yet. */
+  /** Insert before this slot while waiting for a current ordinal. */
   readonly at: number;
   readonly hidden: boolean;
 }
 
 interface TurnLayout {
+  readonly epoch: number;
+  readonly generation: number | undefined;
+  readonly unchecked: ReadonlySet<string>;
   readonly rows: readonly PublishedRow[];
   readonly messageOwners: ReadonlyMap<string, string>;
   readonly eventOwners: ReadonlyMap<string, string>;
@@ -238,115 +240,152 @@ interface TurnLayout {
   readonly touched: ReadonlyMap<string, number>;
 }
 
-function placedOrdinal(
+// Parts are read in order. Until delta replay catches up, only the final
+// run of parts has the newest revision. The old suffix is display-only.
+function indexedOrdinal(window: TranscriptWindow, rowId: string) {
+  const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+  if (
+    ordinal === undefined ||
+    ordinal < (window.recordParts?.at(-1)?.from ?? 0)
+  )
+    return null;
+  return window.skeletonComplete ||
+    ordinal < window.skeletonStreamCoveredThrough
+    ? ordinal
+    : null;
+}
+
+function placementRevision(window: TranscriptWindow) {
+  return window.recordParts?.at(-1)?.revision ?? window.indexRevision;
+}
+
+// An index transition re-seats the same publication. A new manifest may
+// arrive before that transition, so keep its epoch separate from the index.
+function placementEpoch(
   window: TranscriptWindow,
-  epoch: number,
-  row: Pick<PublishedRow, "rowId" | "ordinal">,
-): number | null {
-  return (
-    skeletonOrdinalByRowId(window.skeleton).get(row.rowId) ??
-    (epoch === window.epoch ? row.ordinal : null)
-  );
-}
-
-/**
- * Edit the screen list. A predecessor is an instruction in one publication,
- * never an ongoing dependency. In particular B once following A must not
- * move B when A is subsequently inserted after B.
- */
-function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
-  const previous = window.turnLayout?.rows ?? [];
-  const old = new Map(previous.map((row) => [row.rowId, row]));
-  const current = new Map<string, PublishedRow>();
-  const edits = new Map<string, PublishedRow>();
-  for (const [turnId, { manifest }] of publication.published) {
-    const { placement } = manifest;
-    let anchor = placement.afterRowId;
-    let moving = false;
-    for (const row of placement.rows) {
-      const { rowId, hidden } = row;
-      const prior = old.get(rowId);
-      if (prior && publication.frozen.has(turnId)) {
-        const indexed = window.skeletonComplete
-          ? skeletonOrdinalByRowId(window.skeleton).get(rowId)
-          : undefined;
-        current.set(
-          rowId,
-          indexed === undefined
-            ? prior
-            : { ...prior, ordinal: indexed, at: indexed },
-        );
-      } else {
-        const ordinal = placedOrdinal(window, placement.epoch, row);
-        const at = ordinal ?? prior?.at ?? window.rowCount;
-        const seat = { turnId, rowId, hidden, anchor, ordinal, at };
-        current.set(rowId, seat);
-        moving ||= !prior || prior.anchor !== anchor;
-        if (ordinal === null && moving) edits.set(rowId, seat);
-      }
-      anchor = rowId;
-    }
-  }
-  const rows = mergeIndexedSeats(previous, current);
-  applyPlacementEdits(rows, edits);
-  return rows;
-}
-
-// Replace the indexed positions in ordinal order. A row without an index
-// entry keeps its place among the surviving neighbours.
-function mergeIndexedSeats(
-  previous: readonly PublishedRow[],
-  current: Map<string, PublishedRow>,
+  publication: TurnPublication,
 ) {
-  const rows: PublishedRow[] = [];
-  for (const { rowId } of previous) {
-    const row = current.get(rowId);
-    if (row) rows.push(row);
-    current.delete(rowId);
-  }
-  for (const row of current.values()) if (row.ordinal !== null) rows.push(row);
-  const indexed = rows
-    .filter((row) => row.ordinal !== null)
-    .sort((a, b) => a.at - b.at);
-  let slot = 0;
-  for (let i = 0; i < rows.length; i++)
-    if (rows[i].ordinal !== null) rows[i] = indexed[slot++];
-  return rows;
-}
-
-function applyPlacementEdits(
-  rows: PublishedRow[],
-  edits: Map<string, PublishedRow>,
-) {
-  // Only these edits are new. Process an anchor before rows naming it.
-  // Reverse ties within one frame so adjacent splices preserve wire order.
-  const queue = [...edits.values()].reverse();
-  const waiting = new Map<string, PublishedRow[]>();
-  for (const row of queue) {
-    const { anchor, rowId } = row;
-    if (anchor !== null && edits.has(anchor)) {
-      const deferred = waiting.get(anchor) ?? [];
-      deferred.push(row);
-      waiting.set(anchor, deferred);
+  const prior = window.turnLayout;
+  if (window.turns === publication) return window.epoch;
+  for (const [id, { manifest }] of publication.published) {
+    if (
+      publication.frozen.has(id) ||
+      !manifest.placement.rows.some((row) => row.ordinal !== null)
+    )
       continue;
-    }
-    edits.delete(rowId);
-    const before = rows.findIndex((seat) => seat.rowId === rowId);
-    let position =
-      anchor === null ? 0 : rows.findIndex((seat) => seat.rowId === anchor) + 1;
-    if (anchor !== null && !position) {
-      if (before < 0) rows.push(row);
-    } else {
-      if (before >= 0) {
-        rows.splice(before, 1);
-        if (before < position) position--;
-      }
-      const previous = position > 0 ? rows[position - 1] : undefined;
-      const at = previous ? previous.at + Number(previous.ordinal !== null) : 0;
-      rows.splice(position, 0, { ...row, at });
-    }
-    for (const child of waiting.get(rowId) ?? []) queue.push(child);
+    const old = window.turns?.published.get(id)?.manifest.placement;
+    if (
+      !old ||
+      prior?.unchecked.has(id) ||
+      old.epoch !== manifest.placement.epoch ||
+      old.indexRevision !== manifest.placement.indexRevision
+    )
+      return manifest.placement.epoch;
   }
+  return prior?.epoch ?? window.epoch;
+}
+
+// The snapshot and the freeze can be installed in either order. No
+// selection carried over a subscription boundary proves its new position.
+function placementRevisions(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  const epoch = placementEpoch(window, publication);
+  const unchecked = new Set<string>();
+  const revisions = new Map<string, number>();
+  const index = window.epoch === epoch ? placementRevision(window) : null;
+  let newest = index ?? -1;
+  for (const [id, { manifest }] of publication.published) {
+    const { placement } = manifest;
+    if (
+      prior &&
+      (prior.generation !== window.recordGeneration ||
+        (prior.unchecked.has(id) &&
+          (window.turns === publication || publication.frozen.has(id))))
+    ) {
+      unchecked.add(id);
+    } else if (placement.epoch === epoch) {
+      revisions.set(id, placement.indexRevision);
+      newest = Math.max(newest, placement.indexRevision);
+    }
+  }
+  return { epoch, revisions, unchecked, newest, index };
+}
+
+function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
+  const { epoch, revisions, unchecked, newest, index } = placementRevisions(
+    window,
+    publication,
+  );
+  const rows: PublishedRow[] = [];
+  const waiting = new Map<string, PublishedRow>();
+  for (const [turnId, { manifest }] of publication.published) {
+    for (const row of manifest.placement.rows) {
+      if (row.ordinal === null) continue;
+      const { rowId, hidden } = row;
+      const indexed = index === newest ? indexedOrdinal(window, rowId) : null;
+      const ordinal =
+        indexed ?? (revisions.get(turnId) === newest ? row.ordinal : null);
+      const seat = { turnId, rowId, hidden, ordinal, at: ordinal ?? 0 };
+      if (ordinal === null) waiting.set(rowId, seat);
+      else rows.push(seat);
+    }
+  }
+  if (waiting.size)
+    retainNeighbours(rows, waiting, window.turnLayout?.rows ?? []);
+  rows.sort(
+    (a, b) =>
+      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
+  );
+  return { rows, epoch, unchecked, generation: window.recordGeneration };
+}
+
+// Each retained run follows its preceding row. Only a split extends that
+// position, and only at the last old row of the turn. Other turns can
+// already be interleaved between its slices.
+function retainNeighbours(
+  rows: PublishedRow[],
+  waiting: Map<string, PublishedRow>,
+  previous: readonly PublishedRow[],
+) {
+  const after = new Map<string, number>();
+  const groups = new Map<
+    string,
+    { before: number; now: number; end: number; last: string }
+  >();
+  for (const { turnId, rowId } of previous) {
+    const group = groups.get(turnId) ?? {
+      before: 0,
+      now: 0,
+      end: 0,
+      last: rowId,
+    };
+    group.before++;
+    group.last = rowId;
+    groups.set(turnId, group);
+  }
+  for (const row of rows) {
+    after.set(row.rowId, row.at + 1);
+    const group = groups.get(row.turnId);
+    if (!group) continue;
+    group.now++;
+    group.end = Math.max(group.end, row.at + 1);
+  }
+  for (const { before, now, end, last } of groups.values()) {
+    if (now > before) after.set(last, end);
+  }
+  let at = 0;
+  for (const { rowId } of previous) {
+    const row = waiting.get(rowId);
+    if (row) {
+      rows.push({ ...row, at });
+      waiting.delete(rowId);
+    }
+    at = after.get(rowId) ?? at;
+  }
+  rows.push(...waiting.values());
 }
 
 function publishedSpans(
@@ -385,7 +424,8 @@ function seatTurnPublication(
   window: TranscriptWindow,
   turns: WindowPublication,
 ): TranscriptWindow {
-  const rows = publishedRows(window, turns);
+  const placement = publishedRows(window, turns);
+  const { rows } = placement;
   const order = new Set(rows.map((row) => row.turnId));
   for (const id of turns.published.keys()) order.add(id);
   const messages: OpenMessage[] = [];
@@ -447,7 +487,7 @@ function seatTurnPublication(
     rowContext,
   });
   const turnLayout = {
-    rows,
+    ...placement,
     messageIndex,
     eventIndex,
     assistantIndices,
@@ -475,7 +515,7 @@ function seatTurnPublication(
 }
 
 /**
- * @1.82 only. The reducer owns proof and pins. Never walk a manifest on a
+ * @1.83 only. The reducer owns proof and pins. Never walk a manifest on a
  * single rewrite: the index is stable and the entry brings its own charge.
  */
 export function installTurnPublication(
@@ -684,8 +724,11 @@ function protectedTurns(
     const placement = turns.targets?.get(id)?.manifest.placement;
     if (!placement) continue;
     for (const row of placement.rows) {
-      if (needed(row.rowId, placedOrdinal(window, placement.epoch, row)))
-        held.add(id);
+      const indexed =
+        placement.indexRevision <= placementRevision(window)
+          ? indexedOrdinal(window, row.rowId)
+          : null;
+      if (needed(row.rowId, indexed ?? row.ordinal)) held.add(id);
     }
   }
   for (const id of held)
@@ -905,6 +948,11 @@ export interface TranscriptWindow {
   /** Present only on the manifest line. Published entries also own unplaced rows. */
   readonly turns?: WindowPublication;
   readonly turnLayout?: TurnLayout;
+  /** Coordinates for record placement, independent of the delta gap detector. */
+  readonly recordGeneration?: number | undefined;
+  readonly recordParts?:
+    | readonly { readonly from: number; readonly revision: number }[]
+    | undefined;
   /** Same rest token while only this assistant turn changes. */
   readonly messageUpdate?: {
     readonly turnId: string;
@@ -4163,6 +4211,8 @@ export function applyWindowedSnapshot(
      * compare. See the field's doc on the wire schema.
      */
     readonly indexRevision: number | null;
+    readonly recordGeneration?: number | undefined;
+    readonly recordIndexRevision?: number | undefined;
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
@@ -4218,6 +4268,17 @@ export function applyWindowedSnapshot(
 }
 
 type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
+function recordBaseline(input: SnapshotInput) {
+  if (input.recordIndexRevision === undefined || input.indexRevision !== null)
+    return {};
+  return {
+    recordGeneration: input.recordGeneration,
+    recordParts: undefined,
+    indexRevision: input.recordIndexRevision,
+    indexRevisionRebuilding: false,
+  };
+}
+
 type IndexSuffix = NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>;
 
 function rejectsIndexSuffix(
@@ -4534,6 +4595,7 @@ function seatWindowSnapshot(
         : { ...serve, retained: true, unavailable: new Map() },
     ),
     ...retainSiblingAuthorityAt(window, input),
+    ...recordBaseline(input),
     emptyPendingTail: emptyPendingTail(base, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
@@ -5382,13 +5444,25 @@ function seatIndexChanges(
   window: TranscriptWindow,
   skeleton: (RowSkeletonEntry | undefined)[],
   changes: readonly ChatIndexChange[],
-  appendBase: number,
+  {
+    appendBase,
+    ahead,
+  }: { appendBase: number; ahead: TranscriptWindow["recordParts"] },
 ): { readonly appendCursor: number; readonly namesNewRow: boolean } {
+  // Changes since the snapshot replay after the stream. A later part
+  // already contains the effect of every earlier change.
+  const replayEnd = ahead?.[0]?.from ?? Infinity;
+  const readAtLaterRevision = (ordinal: number) =>
+    ordinal >= replayEnd && ordinal < window.skeletonStreamCoveredThrough;
   let appendCursor = appendBase;
   let namesNewRow = false;
   for (const change of changes) {
     if (change.type === "appended") {
       for (const entry of change.entries) {
+        if (readAtLaterRevision(appendCursor)) {
+          appendCursor++;
+          continue;
+        }
         namesNewRow ||= namesDifferentRow(skeleton[appendCursor], entry);
         skeleton[appendCursor] = reuseEntry(
           window,
@@ -5402,12 +5476,27 @@ function seatIndexChanges(
     }
     if (change.type === "updated") {
       for (const { ordinal, entry } of change.entries) {
+        if (readAtLaterRevision(ordinal)) continue;
         namesNewRow ||= namesDifferentRow(skeleton[ordinal], entry);
         skeleton[ordinal] = reuseEntry(window, ordinal, entry, ordinal);
       }
     }
   }
   return { appendCursor, namesNewRow };
+}
+
+export function isStaleRecordChunk(
+  window: TranscriptWindow,
+  chunk: {
+    readonly epoch: number;
+    readonly recordIndexRevision?: number | undefined;
+  },
+): boolean {
+  return (
+    chunk.epoch === window.epoch &&
+    chunk.recordIndexRevision !== undefined &&
+    chunk.recordIndexRevision < placementRevision(window)
+  );
 }
 
 /**
@@ -5422,9 +5511,20 @@ function seatIndexChanges(
  */
 export function applySkeletonChunk(
   window: TranscriptWindow,
-  incoming: ChatSkeletonChunk,
+  incoming: ChatSkeletonChunk & {
+    readonly recordIndexRevision?: number | undefined;
+  },
 ): TranscriptWindow {
   if (incoming.epoch !== window.epoch) return window;
+  if (isStaleRecordChunk(window, incoming))
+    return { ...window, invalidated: true };
+  return seatSkeletonChunk(window, incoming);
+}
+
+function seatSkeletonChunk(
+  window: TranscriptWindow,
+  incoming: Parameters<typeof applySkeletonChunk>[1],
+): TranscriptWindow {
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
@@ -5484,7 +5584,11 @@ export function applySkeletonChunk(
     invalidated: window.invalidated || lost,
     clock: window.clock + 1,
   };
-  if (window.turns) return finishIndexTransition(window, next);
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      recordParts: recordParts(window, incoming),
+    });
   const toOrdinal = chunk.fromOrdinal + chunk.entries.length;
   const checked = checkRestreamedBodyDigests(
     next,
@@ -5543,6 +5647,20 @@ function withdrawSupersededPositionalAbsences(
     : updatePendingPositionalAbsences(window, (rowId, evidence) =>
         superseded.has(rowId) ? "superseded" : evidence,
       );
+}
+
+function pendingRecordParts(window: TranscriptWindow, revision: number) {
+  return window.recordParts?.filter((part) => part.revision > revision);
+}
+
+function recordParts(
+  window: TranscriptWindow,
+  chunk: Parameters<typeof applySkeletonChunk>[1],
+) {
+  const revision = chunk.recordIndexRevision;
+  if (revision === undefined || revision <= placementRevision(window))
+    return window.recordParts;
+  return [...(window.recordParts ?? []), { from: chunk.fromOrdinal, revision }];
 }
 
 /** An update from the live index wins over the in-progress snapshot's chunk. */
@@ -6408,6 +6526,8 @@ function finishIndexTransition(
     return seatTurnPublication(
       {
         ...next,
+        turns: previous.turns,
+        recordGeneration: next.recordGeneration ?? previous.recordGeneration,
         turnLayout: previous.turnLayout,
         screenScope: previous.screenScope,
       },
@@ -8108,11 +8228,12 @@ export function applyIndexChange(
   // reason: on the snapshot-ran-ahead interleave above it already counts the
   // rows this delta delivers, and seating from it would shift every entry one
   // past its real ordinal.
+  const ahead = pendingRecordParts(window, input.indexRevision);
   const { appendCursor, namesNewRow } = seatIndexChanges(
     window,
     skeleton,
     input.changes,
-    appendBase,
+    { appendBase, ahead },
   );
   if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   // How far the skeleton STREAM has contiguously reached once this frame is
@@ -8181,7 +8302,11 @@ export function applyIndexChange(
     skeletonStreamCoveredThrough: coveredThrough,
     clock: window.clock + 1,
   });
-  if (window.turns) return finishIndexTransition(window, next);
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      recordParts: ahead,
+    });
   // This delta is the first authority to name the ordinals it just appended, so
   // it owes them the identity resolution a skeleton chunk owes its own - and it
   // is the LAST authority that will ever reach them, because the skeleton

@@ -209,6 +209,7 @@ export interface WindowedHarness {
   readonly turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[];
   readonly rangeRequests: ChatLoadRangeRequest[];
   readonly resnapshotCount: () => number;
+  readonly freshSubscriptions: () => number;
   callbacks(): ChatStreamCallbacks;
   /**
    * The id a `range` frame must carry to be seated.
@@ -238,6 +239,7 @@ export function createHarnessWith(
   const turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;
+  let freshSubscriptions = 0;
   let providerAuthNudges = 0;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -265,6 +267,9 @@ export function createHarnessWith(
         requestTranscriptRange: (request) => {
           rangeRequests.push(request);
         },
+        rejectRecordStream: () => {
+          freshSubscriptions++;
+        },
         requestResnapshot: () => {
           resnapshots += 1;
         },
@@ -279,6 +284,7 @@ export function createHarnessWith(
     rangeRequests,
     turnRequests,
     resnapshotCount: () => resnapshots,
+    freshSubscriptions: () => freshSubscriptions,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;

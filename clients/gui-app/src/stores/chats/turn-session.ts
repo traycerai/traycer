@@ -18,7 +18,7 @@ import {
   type RangeDeclaration,
 } from "./range-record-cache";
 import { validateTurnRange } from "./range-answer-validation";
-import type { TurnInput, TurnReadPlanner, TurnReduction } from "./turn-records";
+import type { TurnInput, TurnReduction } from "./turn-records";
 
 type Opening = Pick<
   Extract<RecordStreamFrame, { kind: "snapshot" }>["snapshot"],
@@ -60,34 +60,6 @@ function intersects(range: OrdinalRange, ordinal: number): boolean {
   return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
 }
 
-/** Only anchors asserted together constrain one another. A retained row's
- * previous anchor is history once a later frame edits the order. */
-export function cyclicTurnAnchors(turns: TurnFrame["turns"]): boolean {
-  const edges = new Map<string, string>();
-  for (const { placement } of turns) {
-    let after = placement.afterRowId;
-    for (const { rowId } of placement.rows) {
-      if (after !== null) edges.set(rowId, after);
-      after = rowId;
-    }
-  }
-  // Each row has at most one predecessor. Consume each edge once, even for
-  // a long chain whose anchors appear after their dependants on the wire.
-  const path = new Set<string>();
-  for (const first of edges.keys()) {
-    path.clear();
-    let current: string | undefined = first;
-    while (current !== undefined && edges.has(current)) {
-      path.add(current);
-      const next: string | undefined = edges.get(current);
-      edges.delete(current);
-      if (next !== undefined && path.has(next)) return true;
-      current = next;
-    }
-  }
-  return false;
-}
-
 /** One reducer per subscription. Each install advances the window's incremental ledger.
  * Only the final window of a group of offers goes out to subscribers. */
 export function createTurnSession(
@@ -95,8 +67,7 @@ export function createTurnSession(
   send: (request: Request) => boolean,
 ): TurnSession {
   const reducer = createTurnReducer();
-  const reads: TurnReadPlanner & Pick<TurnSession, "pins"> =
-    createTurnReadPlanner(scope);
+  const reads = createTurnReadPlanner(scope);
 
   let state: TurnReduction | null = null;
   let reconnect = true;
@@ -160,6 +131,32 @@ export function createTurnSession(
     if (!state || reconnect) return null;
     return declareTurnRecords(state, groups(window, range));
   }
+  function readInterest(
+    window: TranscriptWindow,
+    screen: OrdinalRange,
+    required: readonly number[],
+    targets: TurnReduction["targets"],
+  ) {
+    const onScreen = groups(window, screen);
+    const demand = new Set(onScreen);
+    const mustLoad = new Set(required);
+    for (const row of window.turnLayout?.rows ?? []) {
+      if (row.ordinal !== null && mustLoad.has(row.ordinal))
+        demand.add(row.turnId);
+    }
+    for (const [id, target] of targets) {
+      for (const row of target.manifest.placement.rows) {
+        if (row.hidden || row.ordinal === null) continue;
+        if (intersects(screen, row.ordinal)) {
+          onScreen.add(id);
+          demand.add(id);
+          break;
+        }
+        if (mustLoad.has(row.ordinal)) demand.add(id);
+      }
+    }
+    return { visible: onScreen, all: demand };
+  }
   function plan(
     window: TranscriptWindow,
     visible: OrdinalRange | null,
@@ -171,27 +168,10 @@ export function createTurnSession(
       fromOrdinal: Math.max(0, window.rowCount - 1),
       toOrdinal: window.rowCount,
     };
-    const demand = groups(window, screen);
-    const mustLoad = new Set(required);
-    for (const row of window.turnLayout?.rows ?? []) {
-      if (row.ordinal !== null && mustLoad.has(row.ordinal))
-        demand.add(row.turnId);
-    }
-    for (const [id, target] of state.targets) {
-      if (
-        target.manifest.placement.rows.some(
-          (row) =>
-            !row.hidden &&
-            (row.ordinal === null
-              ? !visible || screen.toOrdinal >= window.rowCount
-              : intersects(screen, row.ordinal) || mustLoad.has(row.ordinal)),
-        )
-      )
-        demand.add(id);
-    }
+    const interest = readInterest(window, screen, required, state.targets);
     if (activeTurnId !== null && state.targets.has("t/" + activeTurnId))
-      demand.add("t/" + activeTurnId);
-    sendReads(reads.plan(state, demand));
+      interest.all.add("t/" + activeTurnId);
+    sendReads(reads.plan(state, interest));
     return reads.retryDelayMs;
   }
   // A refused release stops its dependent reads just as a thrown send does.

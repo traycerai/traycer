@@ -10,9 +10,9 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Plugin } from "vite";
+import { normalizePath, type Plugin } from "vite";
 
 interface ReactCompilerPluginInput {
   /** JSON data only: the options are part of every cache key. */
@@ -42,9 +42,9 @@ function removeIfPossible(file: string): void {
  * The React Compiler as a Babel transform, optionally keeping each module's
  * compiled output so a build compiles only the modules that changed.
  *
- * An entry is keyed on the module's code and path, the environment and module
- * type the hook is given, the compiler options, this file's own source and the
- * content of `keyFiles`.
+ * An entry is keyed on the module's code and path from the Vite root, the
+ * environment and module type the hook is given, the compiler options, this
+ * file's own source and the content of `keyFiles`.
  * Babel reads no configuration file here (`@rolldown/plugin-babel` passes
  * `babelrc: false` and `configFile: false`), and the compiler reads one module
  * at a time, so nothing else reaches the output. Only a compile that returns
@@ -65,6 +65,16 @@ export async function reactCompilerPlugin(
     return plugin;
   }
   mkdirSync(dir, { recursive: true });
+  let root = "";
+  const configResolved = plugin.configResolved;
+  plugin.configResolved = async function (config) {
+    root = config.root;
+    const handler =
+      typeof configResolved === "function"
+        ? configResolved
+        : configResolved?.handler;
+    await handler?.call(this, config);
+  };
   const salt = createHash("sha256").update(
     JSON.stringify(input.compilerOptions),
   );
@@ -78,7 +88,12 @@ export async function reactCompilerPlugin(
   transform.handler = async function (code, id, options) {
     const key = createHash("sha256")
       .update(
-        [saltHex, this.environment?.name, options?.moduleType, id].join("\0"),
+        [
+          saltHex,
+          this.environment?.name,
+          options?.moduleType,
+          normalizePath(relative(root, id)),
+        ].join("\0"),
       )
       .update("\0")
       .update(code)

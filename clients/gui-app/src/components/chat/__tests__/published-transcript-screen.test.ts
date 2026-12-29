@@ -60,11 +60,7 @@ import {
 import { heldPresentation } from "../drawn-transcript-screen";
 
 const identity = { epicId: "e", chatId: "c", tileInstanceId: "manifest-tile" };
-function group(
-  id: string,
-  afterRowId: string | null,
-  rows: [string, number | null][],
-): TurnSelection {
+function group(id: string, rows: [string, number][]): TurnSelection {
   const entry = {
     record: turnMessage(id, id),
     bytes: 100,
@@ -80,8 +76,7 @@ function group(
       order: [{ kind: "message", id, tag: entry.tag }],
       placement: {
         epoch: 0,
-        indexRevision: null,
-        afterRowId,
+        indexRevision: 0,
         rows: rows.map(([rowId, ordinal]) => ({
           rowId,
           ordinal,
@@ -115,8 +110,8 @@ function draw(
     oldHistory,
   });
 }
-const a = group("a", null, [["a", 0]]);
-const b = group("b", "a", [["b", 1]]);
+const a = group("a", [["a", 0]]);
+const b = group("b", [["b", 1]]);
 const pending = {
   ...model("pending"),
   role: "user" as const,
@@ -126,15 +121,15 @@ const pending = {
 afterEach(() => forgetChatScreens("e", "c"));
 
 describe("published transcript screen", () => {
-  it("seats unindexed slices at their anchor before pending sends and leaves them there when pending disappears", () => {
-    const split = group("split", "a", [
-      ["p0", null],
-      ["steer", null],
-      ["p1", null],
+  it("seats manifest slices in ordinal order before pending sends and leaves them there when pending disappears", () => {
+    const split = group("split", [
+      ["p0", 1],
+      ["steer", 2],
+      ["p1", 3],
     ]);
     const window = installTurnPublication(
-      { ...emptyTranscriptWindow(), rowCount: 2 },
-      publish([b, split, a], []),
+      { ...emptyTranscriptWindow(), rowCount: 5 },
+      publish([group("b", [["b", 4]]), split, a], []),
     );
     const models = ["a", "b", "p0", "steer", "p1"].map(model);
     const rows = draw(window, [pending, ...models], null);
@@ -153,14 +148,7 @@ describe("published transcript screen", () => {
       "p1",
       "b",
     ]);
-    expect(rows.map((row) => row.ordinal)).toEqual([
-      0,
-      null,
-      null,
-      null,
-      1,
-      null,
-    ]);
+    expect(rows.map((row) => row.ordinal)).toEqual([0, 1, 2, 3, 4, null]);
   });
 
   it("keeps the exact picture through final index and releases it on publication even when text is equal", () => {
@@ -220,7 +208,7 @@ describe("published transcript screen", () => {
     expect(
       project(indexed, { cut: { kind: "fold", before: 2000 }, open: false }),
     ).toBeNull();
-    const replacement = group("a", null, [["new", 0]]);
+    const replacement = group("a", [["new", 0]]);
     const done = installTurnPublication(indexed, publish([replacement, b], []));
     expect(project(done, null)).toBeNull();
     expect(
@@ -340,9 +328,7 @@ describe("mounted manifest timeline", () => {
         id: "assistant:" + String(i),
       }));
       const ids = messages.map((message) => message.id);
-      const groups = ids.map((id, i) =>
-        group(id, ids[i - 1] ?? null, [[id, i]]),
-      );
+      const groups = ids.map((id, i) => group(id, [[id, i]]));
       const start = frame(groups, ids);
       const mounted = mountChat(
         { ...scene(null, messages), courierSkin, transcriptWindow: start },
@@ -400,7 +386,7 @@ describe("mounted manifest timeline", () => {
         persistentMessageId: null,
         statusLabel: "Sending",
       };
-      const groups = [group(message.id, null, [[message.id, null]])];
+      const groups = [group(message.id, [[message.id, 0]])];
       const start = frame(groups, []);
       const mounted = mountChat(
         { ...scene(null, [message]), courierSkin, transcriptWindow: start },
@@ -428,7 +414,7 @@ describe("mounted manifest timeline", () => {
     async (before) => {
       const message = userRow(0, "upload", 1000);
       const id = message.id;
-      const groups = [group(id, null, [[id, 0]])];
+      const groups = [group(id, [[id, 0]])];
       const start = frame(groups, [id]);
       const onEdit = vi.fn();
       const actions = {
@@ -489,9 +475,7 @@ describe("mounted manifest timeline", () => {
         bubbleRow(i, "reply " + String(i), 1000 + i, false),
       );
       const ids = messages.map((message) => message.id);
-      const groups = ids.map((id, i) =>
-        group(id, ids[i - 1] ?? null, [[id, i]]),
-      );
+      const groups = ids.map((id, i) => group(id, [[id, i]]));
       const height = messages.length * ITEM_HEIGHT_PX + 80;
       setLegendListScrollContainerScrollHeightOverride(height);
       const start = installTurnPublication(
