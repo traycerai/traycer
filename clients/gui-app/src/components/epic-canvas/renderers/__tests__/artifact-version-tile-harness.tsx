@@ -11,7 +11,10 @@ import type {
   EpicListFileArtifactVersionsResponse,
   FileArtifactVersion,
 } from "@traycer/protocol/host/epic/file-artifact-versions";
-import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type {
+  EpicListHtmlArtifactVersionsResponse,
+  HtmlArtifactVersionSelection,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -300,6 +303,24 @@ export function versionTileHarness(state: VersionTileState) {
     writeTextFile(ARTIFACT_ID, object);
   }
 
+  /** Projects the artifact as an html page serving `page`'s files. */
+  function setHtmlPage(page: HtmlArtifactVersionSelection): void {
+    setArtifact({
+      kind: "html",
+      folderName: "report",
+      layout: "folder",
+      head: {
+        files: Object.fromEntries(
+          Object.entries(page.manifest.files).map(([path, file]) => [
+            path,
+            { ...file, status: "published" as const },
+          ]),
+        ),
+        capturedAt: page.manifest.capturedAt,
+      },
+    });
+  }
+
   function startHost(options: {
     readonly listFiles: (
       before: string | undefined,
@@ -370,6 +391,7 @@ export function versionTileHarness(state: VersionTileState) {
     mountTile,
     mountTileIn,
     setArtifact,
+    setHtmlPage,
     writeTextFile,
     setTextFile,
     startHost,
