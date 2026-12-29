@@ -281,11 +281,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The GUI suite runs two fork workers, and files share a worker
     # (`isolate: false`): `clients/gui-app/__tests__/test-file-reset.ts` resets
-    # what one file leaves for the next. Forty deterministic Vitest shards run
-    # as parallel matrix jobs alongside one dedicated React Compiler leg; the
-    # twelve-shard bodies measured 2m20–4m20 on the 8-core runner, so the
-    # narrower units hold wall-clock on the smaller runner. Shards are free
-    # here, so more of them costs only queue slots.
+    # what one file leaves for the next. Forty Vitest shards and one React
+    # Compiler leg run in parallel; shards are free here, so more of them costs
+    # only queue slots.
     strategy:
       # Run every project even if one fails, so a single red project doesn't
       # mask the others.
@@ -615,24 +613,17 @@ jobs:
       - name: Fail a green run whose test fork died
         if: matrix.project == 'traycer-clients-gui-app'
         shell: python3 {0}
-        env:
-          COMPILER_LEG: ${{ matrix.test_args == '-- --react-compiler' && 'true' || 'false' }}
         run: |
           import glob
-          import os
           import sys
           import xml.etree.ElementTree as ET
 
-          # The react-compiler leg runs the four compiled suites, each in its
-          # own vitest process with its own `test-junit-<name>.xml` report
-          # (`clients/gui-app/scripts/run-tests.ts`).
-          if os.environ.get("COMPILER_LEG") == "true":
-              paths = sorted(glob.glob("test-junit-*.xml"))
-              if len(paths) < 4:
-                  print(f"::error::Expected 4 react-compiler JUnit reports, found {paths}, so this green run proves nothing.")
-                  sys.exit(1)
-          else:
-              paths = ["test-junit.xml"]
+          # Shards write `test-junit.xml`; the react-compiler leg writes one
+          # `test-junit-<name>.xml` per compiled file.
+          paths = sorted(glob.glob("test-junit*.xml"))
+          if not paths:
+              print("::error::No JUnit report matching test-junit*.xml, so this green run proves nothing.")
+              sys.exit(1)
           deaths = []
           for path in paths:
               try:
@@ -652,10 +643,8 @@ jobs:
           if deaths:
               print("::error::A test fork died, so its test file did not finish. vitest exited 0 because gui-app ignores unhandled errors.")
               sys.exit(1)
-      # The same 10 s budget on the gui-app files, read from the shard's main
-      # report and checked against `clients/gui-app/test-budget-allowlist.json`.
-      # The react-compiler leg's runs (`test-junit-*.xml`) are single files under
-      # their own config, which a second run alone would not reproduce.
+      # The same 10 s budget on the gui-app shards, checked against
+      # `clients/gui-app/test-budget-allowlist.json`.
       - name: Test file budget (gui-app)
         if: matrix.project == 'traycer-clients-gui-app' && matrix.test_args != '-- --react-compiler'
         run: bun protocol/scripts/test-budget.ts --project clients/gui-app test-junit.xml

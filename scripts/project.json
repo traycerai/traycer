@@ -26,7 +26,6 @@
         "{workspaceRoot}/**/package.json",
         "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/clients/gui-app/scripts/lint-files.mjs",
-        "{workspaceRoot}/clients/gui-app/scripts/run-tests.ts",
         "{workspaceRoot}/protocol/scripts/generate-search-fold.mjs",
         "{workspaceRoot}/protocol/scripts/search-fold-*",
         "{workspaceRoot}/protocol/src/common/search-fold-*",

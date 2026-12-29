@@ -1,42 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 // The real-browser regressions are NOT run from here: they are Playwright
 // specs (`browser-tests/`, `bun run test:browser`) and CI runs them in their
 // own workflow (`.github/workflows/browser-regressions.yml`).
 
 const testArgs = process.argv.slice(2);
-
-export const REACT_COMPILER_FLAG = "--react-compiler";
-
-export interface GuiAppTestRun {
-  readonly configPath: string;
-  readonly filePath: string | undefined;
-}
-
-export const COMPILER_TEST_RUNS: readonly GuiAppTestRun[] = [
-  {
-    configPath: "vitest.hidden-screens.config.ts",
-    filePath: "src/__tests__/hidden-screens/hidden-screens.compiled.tsx",
-  },
-  {
-    configPath: "vitest.react-compiler.config.ts",
-    filePath:
-      "src/components/epic-canvas/comm-graph/__tests__/use-comm-graph-snapshot-cloud-authority.test.tsx",
-  },
-  {
-    configPath: "vitest.react-compiler.config.ts",
-    filePath:
-      "src/hooks/terminal/__tests__/use-epic-terminal-durable-create.test.tsx",
-  },
-  {
-    configPath: "vitest.react-compiler.config.ts",
-    filePath:
-      "src/components/canvas-artifact/__tests__/use-canvas-board-document.react-compiler.test.tsx",
-  },
-];
 
 /**
  * Vitest runs under **Node**, not under whichever runtime launched this
@@ -150,7 +120,7 @@ function runVitest(configPath: string, filePath: string | undefined): number {
   return result.status ?? 1;
 }
 
-function readShardValue(args: readonly string[]): string | undefined {
+function readShardValue(args: string[]): string | undefined {
   const equalsForm = args.find((arg) => arg.startsWith("--shard="));
   if (equalsForm !== undefined) {
     return equalsForm.slice("--shard=".length);
@@ -160,35 +130,45 @@ function readShardValue(args: readonly string[]): string | undefined {
   return flagIndex === -1 ? undefined : args[flagIndex + 1];
 }
 
-export function planGuiAppTestRuns(
-  args: readonly string[],
-): readonly GuiAppTestRun[] {
-  const compilerOnly = args.includes(REACT_COMPILER_FLAG);
-  const shard = readShardValue(args);
-  if (compilerOnly && shard !== undefined) {
-    throw new Error(`${REACT_COMPILER_FLAG} cannot be combined with --shard`);
-  }
-  if (compilerOnly) {
-    return COMPILER_TEST_RUNS;
-  }
-  const mainRun: GuiAppTestRun = {
-    configPath: "vitest.config.ts",
-    filePath: undefined,
-  };
-  return shard !== undefined ? [mainRun] : [mainRun, ...COMPILER_TEST_RUNS];
-}
+const shard = readShardValue(testArgs);
+const compilerOnly = testArgs.includes("--react-compiler");
 
 function firstFailure(current: number, next: number): number {
   return current !== 0 ? current : next;
 }
 
-if (
-  process.argv.length > 1 &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  let exitCode = 0;
-  for (const run of planGuiAppTestRuns(testArgs)) {
-    exitCode = firstFailure(exitCode, runVitest(run.configPath, run.filePath));
-  }
-  process.exit(exitCode);
+let exitCode = 0;
+if (!compilerOnly) {
+  exitCode = firstFailure(exitCode, runVitest("vitest.config.ts", undefined));
 }
+if (compilerOnly || shard === undefined) {
+  exitCode = firstFailure(
+    exitCode,
+    runVitest(
+      "vitest.hidden-screens.config.ts",
+      "src/__tests__/hidden-screens/hidden-screens.compiled.tsx",
+    ),
+  );
+  exitCode = firstFailure(
+    exitCode,
+    runVitest(
+      "vitest.react-compiler.config.ts",
+      "src/components/epic-canvas/comm-graph/__tests__/use-comm-graph-snapshot-cloud-authority.test.tsx",
+    ),
+  );
+  exitCode = firstFailure(
+    exitCode,
+    runVitest(
+      "vitest.react-compiler.config.ts",
+      "src/hooks/terminal/__tests__/use-epic-terminal-durable-create.test.tsx",
+    ),
+  );
+  exitCode = firstFailure(
+    exitCode,
+    runVitest(
+      "vitest.react-compiler.config.ts",
+      "src/components/canvas-artifact/__tests__/use-canvas-board-document.react-compiler.test.tsx",
+    ),
+  );
+}
+process.exit(exitCode);

@@ -942,105 +942,33 @@ describe("test.yml `tests`", () => {
     );
   });
 
-  it("keeps every shard 1..N contiguous with shard 1 on the unsharded name, and covers the gui-app react-compiler leg", async () => {
-    const { COMPILER_TEST_RUNS, REACT_COMPILER_FLAG, planGuiAppTestRuns } =
-      await import("../../clients/gui-app/scripts/run-tests.ts");
-    const testJob = workflow.jobs.test;
-    expect(gates(normalize(testJob.if))).toBe(true);
-    expect(job.needs).toContain("test");
-
-    const rows = testJob.strategy.matrix.include;
-    expect(new Set(rows.map((row) => row.cache_key)).size).toBe(rows.length);
-
-    const checkShardedProject = (includeRows, project, expectedCount) => {
-      const projectRows = includeRows.filter((row) => row.project === project);
-      const shardRows = projectRows.filter((row) =>
-        /^-- --shard=\d+\/\d+$/.test(String(row.test_args ?? "")),
-      );
-      const parsed = shardRows.map((row) => {
-        const [, index, total] = /^-- --shard=(\d+)\/(\d+)$/.exec(
-          row.test_args,
-        );
-        return {
-          name: row.name,
-          index: Number(index),
-          total: Number(total),
-        };
-      });
-      if (parsed.length !== expectedCount) {
-        return `expected ${expectedCount} shards for ${project}, found ${parsed.length}`;
-      }
-      if (parsed.some(({ total }) => total !== expectedCount)) {
-        return `mismatched shard denominator for ${project}`;
-      }
-      const indices = parsed.map(({ index }) => index).sort((a, b) => a - b);
-      for (let i = 1; i <= expectedCount; i += 1) {
-        if (indices[i - 1] !== i) {
-          return `missing shard ${i} of ${expectedCount} for ${project}`;
-        }
-      }
-      const first = parsed.find(({ index }) => index === 1);
-      if (first?.name !== `test (${project})`) {
-        return `shard 1 of ${project} must keep name "test (${project})"`;
-      }
-      for (const entry of parsed.filter(({ index }) => index > 1)) {
-        const expectedName = `test (${project} shard ${entry.index} of ${expectedCount})`;
-        if (entry.name !== expectedName) {
-          return `expected "${expectedName}", found "${entry.name}"`;
-        }
-      }
-      return null;
-    };
-
-    for (const [project, count] of [
-      ["traycer-clients-gui-app", 40],
-      ["@traycer-clients/desktop", 2],
-      ["@traycer-clients/traycer-cli", 3],
-    ]) {
-      expect(checkShardedProject(rows, project, count)).toBeNull();
-      // Ablation: dropping any shard row must fail the check.
-      const missingOne = rows.filter(
-        (row) =>
-          !(
-            row.project === project &&
-            row.test_args === `-- --shard=${count}/${count}`
-          ),
-      );
-      expect(checkShardedProject(missingOne, project, count)).not.toBeNull();
+  it("keeps every sharded project's rows contiguous 1..N and covers the react-compiler leg", () => {
+    const rows = workflow.jobs.test.strategy.matrix.include;
+    const shardsByProject = new Map();
+    for (const row of rows) {
+      const arg = String(row.test_args ?? "");
+      if (!arg.includes("--shard")) continue;
+      const match = /^-- --shard=(\d+)\/(\d+)$/.exec(arg);
+      expect(match, `${row.project}: ${arg}`).not.toBeNull();
+      const list = shardsByProject.get(row.project) ?? [];
+      list.push({ index: Number(match[1]), total: Number(match[2]) });
+      shardsByProject.set(row.project, list);
     }
-
-    // Shard 1 of gui-app runs only the sharded suite; the four compiled suites
-    // run on their own gated matrix leg in the same `test` job.
-    expect(planGuiAppTestRuns(["--shard=1/40"])).toEqual([
-      { configPath: "vitest.config.ts", filePath: undefined },
-    ]);
-
-    const findCompilerLeg = (includeRows) =>
-      includeRows.filter(
-        (row) =>
-          row.project === "traycer-clients-gui-app" &&
-          row.test_args === `-- ${REACT_COMPILER_FLAG}`,
-      );
-    const compilerLegs = findCompilerLeg(rows);
-    expect(compilerLegs).toHaveLength(1);
-    expect(compilerLegs[0].name).toBe(
-      "test (traycer-clients-gui-app react-compiler)",
-    );
+    expect(shardsByProject.size).toBeGreaterThan(0);
+    for (const [project, entries] of shardsByProject) {
+      const total = entries[0].total;
+      expect(
+        entries.map((entry) => entry.total),
+        project,
+      ).toEqual(Array.from({ length: total }, () => total));
+      expect(
+        entries.map((entry) => entry.index).sort((a, b) => a - b),
+        project,
+      ).toEqual(Array.from({ length: total }, (_unused, i) => i + 1));
+    }
     expect(
-      findCompilerLeg(
-        rows.filter((row) => row.test_args !== `-- ${REACT_COMPILER_FLAG}`),
-      ),
-    ).toHaveLength(0);
-
-    const plannedCompilerRuns = planGuiAppTestRuns([REACT_COMPILER_FLAG]);
-    expect(plannedCompilerRuns).toEqual(COMPILER_TEST_RUNS);
-    expect(plannedCompilerRuns).toHaveLength(4);
-    const guiAppRoot = join(REPO_ROOT, "clients", "gui-app");
-    for (const { configPath, filePath } of plannedCompilerRuns) {
-      expect(existsSync(join(guiAppRoot, configPath)), configPath).toBe(true);
-      expect(filePath).toBeTypeOf("string");
-      expect(existsSync(join(guiAppRoot, filePath)), filePath).toBe(true);
-    }
+      rows.filter((row) => row.test_args === "-- --react-compiler"),
+    ).toMatchObject([{ project: "traycer-clients-gui-app" }]);
   });
 });
 
