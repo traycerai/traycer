@@ -1,7 +1,15 @@
 import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
 import { use, useState } from "react";
 import { useRevokedSandboxQuery } from "@/hooks/sandboxes/use-revoked-sandbox-query";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionPresentationContext,
+  getOpenEpicRegistry,
+  isEpicSessionHandleDead,
+} from "@/lib/registries/epic-session-registry";
+import { useHostBinding } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -27,11 +35,29 @@ import {
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicStoreHandle,
+  SnapshotFetchError,
+} from "@/stores/epics/open-epic/store";
 
 interface SnapshotErrorBannerProps {
   readonly error: SnapshotFetchError;
   readonly className: string | undefined;
+}
+
+function stillRevoked(handle: OpenEpicStoreHandle): boolean {
+  const account = useAuthStore.getState();
+  const state = handle.store.getState();
+  return (
+    account.status === "signed-in" &&
+    account.contextMetadata?.userId === handle.userId &&
+    getOpenEpicRegistry().peek(handle.epicId) === handle &&
+    !isEpicSessionHandleDead(handle) &&
+    state.snapshotFetchError?.hostAccessRevoked === true &&
+    !state.accessLost &&
+    state.epicDeleted === null &&
+    !useEndedSandboxesStore.getState().hostIds.has(handle.hostId)
+  );
 }
 
 export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
@@ -41,7 +67,41 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const revokedHostId = props.error.hostAccessRevoked ? sessionHostId : null;
   const line = useConfirmedSandboxLine(revokedHostId);
   const presentation = use(EpicSessionPresentationContext);
+  const handle = use(EpicSessionContext);
+  const binding = useHostBinding();
   const check = useRevokedSandboxQuery(line === null ? revokedHostId : null);
+  const [checking, setChecking] = useState(false);
+
+  async function retry() {
+    if (!check.isEnabled || !binding) {
+      requestFreshSnapshot();
+      return;
+    }
+    // A fresh snapshot clears the revocation and unmounts the last observer
+    // of this check. Give it one short chance to confirm the handoff first.
+    const chosen = binding.auth.chosenSignIn();
+    const deadline = Promise.withResolvers<null>();
+    const timer = window.setTimeout(() => deadline.resolve(null), 2_000);
+    setChecking(true);
+    const result = await Promise.race([
+      check.refetch({ cancelRefetch: false }),
+      deadline.promise,
+    ]).catch(() => null);
+    window.clearTimeout(timer);
+    setChecking(false);
+    if (
+      result?.isSuccess &&
+      (result.data === "destroying" || result.data === "destroyed")
+    )
+      return;
+    if (
+      handle !== null &&
+      handle.userId === chosen.userId &&
+      binding.auth.signInCurrent(chosen) &&
+      stillRevoked(handle)
+    )
+      requestFreshSnapshot();
+  }
   if (line !== null)
     return (
       <div
@@ -126,10 +186,8 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
             size="sm"
             variant="outline"
             data-testid="snapshot-error-retry"
-            onClick={() => {
-              if (check.isEnabled) void check.refetch();
-              requestFreshSnapshot();
-            }}
+            disabled={checking}
+            onClick={() => void retry()}
           >
             Retry
           </Button>

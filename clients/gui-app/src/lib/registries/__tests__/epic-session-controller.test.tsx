@@ -30,6 +30,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
 import type {
   RendererBodyCutEvent,
@@ -51,7 +52,14 @@ import {
   shownBody,
   type HostCopyShape,
 } from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
+import { useEpicSnapshotFetchError } from "@/lib/epic-selectors";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
@@ -269,7 +277,11 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { recordListedEnd } from "@/stores/sandboxes/listed-sandbox-states-store";
+import {
+  forgetListedSandboxStates,
+  recordListedEnd,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -333,8 +345,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
+const sandboxBinding = vi.hoisted(() =>
+  vi.fn<() => FakeSandboxBinding | null>(() => null),
+);
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: sandboxBinding,
   useAuthService: () => authServiceStub,
 }));
 
@@ -4941,7 +4956,101 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       return { controller, streams, read, hide, source };
     }
 
-    it.each(["shown", "hidden", "waiting for a computer"] as const)(
+    function TaskError() {
+      const error = useEpicSnapshotFetchError();
+      return (
+        error && <SnapshotErrorBanner error={error} className={undefined} />
+      );
+    }
+
+    it.each([
+      "destroyed",
+      "destroying",
+      "awake",
+      "timeout",
+      "changed account",
+    ] as const)(
+      "preserves the revoked replica while Retry checks the sandbox (%s)",
+      async (answer) => {
+        const { streams, read, source } = await openTask("host-a");
+        await revoke(streams[0].statusCallbacks(), source);
+        const binding = createFakeSandboxBinding();
+        sandboxBinding.mockReturnValue(binding);
+        const client = new QueryClient();
+        onTestFinished(() => {
+          sandboxBinding.mockReset();
+          client.clear();
+          forgetListedSandboxStates();
+        });
+        recordListedSandboxStates([
+          sandboxSummaryFixture({ hostId: sandboxHost }),
+        ]);
+        render(
+          <QueryClientProvider client={client}>
+            <EpicSessionContext.Provider value={source}>
+              <TaskError />
+            </EpicSessionContext.Provider>
+          </QueryClientProvider>,
+        );
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        const delayed = Promise.withResolvers<SandboxFetchResult>();
+        binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
+        const timers = captureTimeouts([2_000], "snapshot-error-banner");
+        onTestFinished(timers.restore);
+        await userEvent
+          .setup()
+          .click(screen.getByTestId("snapshot-error-retry"));
+        expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+        expect(
+          source.store.getState().snapshotFetchError?.hostAccessRevoked,
+        ).toBe(true);
+        if (answer === "timeout") {
+          act(() => {
+            expect(timers.fire(2_000)).toBe(1);
+          });
+        } else {
+          if (answer === "changed account") binding.signIn.accountGeneration++;
+          await act(async () => {
+            delayed.resolve({
+              kind: "ok",
+              sandbox: sandboxSummaryFixture({
+                hostId: sandboxHost,
+                state: answer === "changed account" ? "awake" : answer,
+              }),
+            });
+            await delayed.promise;
+          });
+        }
+        if (answer === "timeout" || answer === "awake") {
+          await waitFor(() =>
+            expect(source.store.getState().snapshotFetchError).toBeNull(),
+          );
+          return;
+        }
+        if (answer !== "destroyed") {
+          expect(
+            source.store.getState().snapshotFetchError?.hostAccessRevoked,
+          ).toBe(true);
+          return;
+        }
+        await waitFor(() => expect(streams).toHaveLength(2));
+        act(() => serveTestLaneEpicTask(streams[1]));
+        await waitFor(() =>
+          expect(read()).toMatchObject({
+            sessionHostId: "host-a",
+            presentation: { kind: "ready" },
+          }),
+        );
+        expect(read().handle?.store.getState().snapshotLoaded).toBe(true);
+      },
+    );
+
+    it.each([
+      "shown",
+      "hidden",
+      "minimised",
+      "waiting for a computer",
+    ] as const)(
       "restores the same tab after confirmed destruction while %s",
       async (scenario) => {
         const waiting = scenario === "waiting for a computer";
@@ -4949,8 +5058,17 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           waiting ? null : "host-a",
         );
         if (scenario === "hidden") hide();
+        if (scenario === "minimised") {
+          onTestFinished(() => __setBrowserDocumentHiddenForTests(false));
+          act(() => __setBrowserDocumentHiddenForTests(true));
+        }
         await revoke(streams[0].statusCallbacks(), source);
         confirmEnd();
+        if (scenario === "minimised") {
+          expect(streams).toHaveLength(1);
+          expect(isEpicParked(epicId)).toBe(false);
+          act(() => __setBrowserDocumentHiddenForTests(false));
+        }
         if (scenario === "hidden") {
           expect(streams).toHaveLength(1);
           controller.attachSurface(epicId, tabId);

@@ -4878,7 +4878,9 @@ function createEpicSessionController(): EpicSessionController {
   function onWindowVisibilityChanged(): void {
     if (!isWindowOnScreen()) return;
     for (const entry of Array.from(entries.values())) {
-      if (!entry.suspended || surfaceCount(entry.epicId) === 0) continue;
+      // A sandbox can end while the pane is still attached, before parking.
+      if (!entry.suspended && !entry.seededCreateHost) continue;
+      if (surfaceCount(entry.epicId) === 0) continue;
       if (isEpicParked(entry.epicId)) continue;
       entry.suspended = false;
       requestReconcile(entry.epicId);
