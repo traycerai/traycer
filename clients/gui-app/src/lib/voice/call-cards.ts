@@ -80,7 +80,7 @@ export interface CallCardsDeps {
   readonly onRouting: (routing: boolean) => void;
   /** Words that are not for a card go to the bot, in the order they were said. */
   readonly toBot: (said: string) => void;
-  /** Whether a card is open, with "held" when the person can ask to hear it. */
+  /** Whether a card is open and whether it is held from the start of the call. */
   readonly onCardOpen: (presence: CallCardPresence) => void;
   /** The card being read or answered was settled on screen, or by someone else. */
   readonly onSettledElsewhere: () => void;
@@ -92,8 +92,7 @@ export type CallCardPresence = "none" | "open" | "held";
  * One call's side of its chat's cards. Cards already open stay held, even
  * if they disappear and return. The person can ask to hear them in a task
  * chat, and Tracy handles those requests in her own chat. New cards are
- * read when they arrive. A held reconnect asks the active card again. A
- * settlement on screen ends the card without a word.
+ * read when they arrive. A settlement on screen ends the card without a word.
  */
 export interface CallCards {
   /** Reads the cards of `store` from now on, in place of any before it. */
@@ -252,7 +251,6 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   /** The first look's cards that are open now and still waiting to be asked for. */
   let heldCards: ReadonlyArray<SpokenCard> | null = null;
   const heldKeys = new Set<string>();
-  let chatWasHeld = false;
   /** The cards not read yet, in the order they were raised. */
   let waiting: ReadonlyArray<SpokenCard> = [];
   /** Every card the call has taken up, so that none is read twice. */
@@ -497,7 +495,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   const reportCards = (open: boolean): void => {
     let now: CallCardPresence = open ? "open" : "none";
-    if (!deps.isAssistantChat && active === null && heldCards?.length) {
+    if (active === null && heldCards?.length) {
       now = "held";
     }
     if (now === presence) return;
@@ -520,15 +518,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     if (from === null || phase !== "live" || sending) return;
     const state = from.getState();
     // A held reconnect briefly hides requests without changing their epoch.
-    const fresh = showsNow(state);
-    const resumed = chatWasHeld;
-    chatWasHeld = fresh && state.connectionStatus === "reconnecting";
-    if (state.connectionStatus !== "open" || !fresh) return;
+    if (state.connectionStatus !== "open" || !showsNow(state)) return;
     const open = openCards(state);
-    const before = active;
-    if (before !== null) followActive(before, { store: from, state, open });
-    if (resumed && before !== null && active === before)
-      askOnNewSession(before);
+    if (active !== null) followActive(active, { store: from, state, open });
     if (heldCards === null) rememberHeld(state, open);
     const byKey = new Map(open.map((card) => [card.key, card]));
     const stillOpen = (key: string): ReadonlyArray<SpokenCard> => {

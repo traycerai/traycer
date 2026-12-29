@@ -381,7 +381,8 @@ export function CallController(): ReactNode {
   const waitsRef = useRef(new Set<CallWait>());
   /** An open card can block the reply while the bot waits for an answer. */
   const cardPresenceRef = useRef<CallCardPresence>("none");
-  const offeredHeldCardsRef = useRef(false);
+  const isAssistantChatRef = useRef(false);
+  const heldCardsHintRef = useRef<string | null>(null);
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
@@ -403,20 +404,28 @@ export function CallController(): ReactNode {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
-    if (holdItemRef.current !== null) {
-      speechRef.current?.withdraw(holdItemRef.current);
+    const holdItem = holdItemRef.current;
+    if (holdItem !== null) {
+      const withdrawal = speechRef.current?.withdraw(holdItem);
+      if (
+        withdrawal === "unappended" &&
+        heldCardsHintRef.current === holdItem
+      ) {
+        heldCardsHintRef.current = null;
+      }
     }
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
       const offerHeldCards =
-        !offeredHeldCardsRef.current &&
+        heldCardsHintRef.current === null &&
+        !isAssistantChatRef.current &&
         !waits.has("chat") &&
         !waits.has("card") &&
         cardPresenceRef.current === "held";
-      if (offerHeldCards) offeredHeldCardsRef.current = true;
       const line = offerHeldCards ? CALL_HELD_CARDS_LINE : CALL_HOLD_LINE;
       holdItemRef.current = sayLine("hold", line, null);
+      if (offerHeldCards) heldCardsHintRef.current = holdItemRef.current;
     }, CALL_HOLD_DELAY_MS);
   }, [sayLine]);
   /**
@@ -593,11 +602,13 @@ export function CallController(): ReactNode {
     });
     conversationRef.current = opened;
     setConversation(opened);
+    const isAssistantChat =
+      useVoiceSessionStore.getState().placedFrom?.epicId ===
+      readAssistantTaskId();
+    isAssistantChatRef.current = isAssistantChat;
     const openedCards = createCallCards({
       speech: ensureSpeech,
-      isAssistantChat:
-        useVoiceSessionStore.getState().placedFrom?.epicId ===
-        readAssistantTaskId(),
+      isAssistantChat,
       inputHeard: () => useVoiceSessionStore.getState().inputHeard,
       takesWords: opened.takesWords,
       route: routeCardAnswer,
@@ -824,7 +835,8 @@ export function CallController(): ReactNode {
     cardsRef.current = null;
     setCards(null);
     cardPresenceRef.current = "none";
-    offeredHeldCardsRef.current = false;
+    isAssistantChatRef.current = false;
+    heldCardsHintRef.current = null;
     speechRef.current?.reset();
     boundaryRef.current?.reset();
     outboxRef.current = [];

@@ -3,6 +3,11 @@ import {
   HOST_ID,
   USER_ID,
   callbacksOf,
+  focusedSnapshotOf,
+  runningTurn,
+  userRow,
+  botSays,
+  remoteSpeaking,
   events,
   endCall,
   endTurn,
@@ -82,6 +87,7 @@ it.each([
 });
 
 it.each([
+  "what do you need",
   "what are you waiting for",
   "I'm waiting on the build",
   "wait",
@@ -158,6 +164,38 @@ it("gives the waiting hint once per call and resets it on the next call", async 
   expect(await hear()).toBe(hint);
 });
 
+it("keeps a withdrawn queued hint available for the next slow reply", async () => {
+  const hint =
+    "Something is waiting for your answer. Say what's waiting to hear it.";
+  bot().pendingApprovals = [
+    MIGRATION,
+    toolCall("approval-2", "Run checks", "npm test"),
+  ];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("run the tests");
+  const first = sentMessages(bot())[0];
+  acceptSend(bot(), first);
+  startTurn(bot(), "turn-1", first);
+  remoteSpeaking(true);
+  voiceSays("Earlier speech is still playing.");
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).not.toContain(hint);
+  botSays(bot(), "reply-1", "The tests passed.");
+  await settle();
+  remoteSpeaking(false);
+  expect(await hear()).toBe("The tests passed.");
+  expect(appendedTexts()).not.toContain(hint);
+  endTurn(bot(), "turn-1", first.messageId, "stopped");
+  await settle();
+  await say("check the build");
+  const second = sentMessages(bot())[1];
+  acceptSend(bot(), second);
+  startTurn(bot(), "turn-2", second);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(await hear()).toBe(hint);
+});
+
 it("reads a new card while earlier cards stay held", async () => {
   await openHeld();
   holdRequests([question("r1"), question("r2"), question("r3")]);
@@ -215,12 +253,13 @@ it("keeps a held card after a screen answer is rejected", async () => {
   expect(await hear()).toBe(`Two things are waiting. ${questionReading("r1")}`);
 });
 
-it("repeats the active new card after a retained stream reconnect", async () => {
+it("takes the answer after a retained stream reconnect without reading again", async () => {
   await openHeld();
   holdRequests([question("r1"), question("r2"), question("r3")]);
   expect(await hear()).toBe(questionReading("r3"));
   retainStream();
-  expect(await hear()).toBe(questionReading("r3"));
+  await quiet();
+  expect(appendedTexts()).toEqual([questionReading("r3")]);
   await answer("number one", picked(["1"], null, true));
   expect(cardActions(bot())).toMatchObject([
     { kind: "requestAnswer", requestId: "r3" },
@@ -255,6 +294,7 @@ async function openTracy(requests: ReadonlyArray<ChatRequest>): Promise<void> {
       ...frame,
       snapshot: {
         ...frame.snapshot,
+        pendingApprovals: [...bot().pendingApprovals],
         chat: {
           ...frame.snapshot.chat,
           hostId: HOST_ID,
@@ -271,6 +311,48 @@ it("forwards a request for waiting cards to Tracy", async () => {
   await say("what's waiting");
   expect(sentTexts(bot())).toEqual(["what's waiting"]);
   expect(appendedTexts()).toEqual([]);
+});
+
+it("uses the ordinary hold line for Tracy with a held approval", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  await openTracy([]);
+  await say("run the tests");
+  const [frame] = sentMessages(bot());
+  const server = bot();
+  const callbacks = callbacksOf(server);
+  server.messages = [...server.messages, userRow(frame)];
+  server.activeTurn = runningTurn("turn-tracy", frame.messageId);
+  act(() => {
+    callbacks.onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: TRACY.epicId,
+      chatId: TRACY.chatId,
+      clientActionId: frame.clientActionId,
+      action: "send",
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    callbacks.onWindowedSnapshot({
+      ...focusedSnapshotOf(server),
+      epicId: TRACY.epicId,
+    });
+  });
+  const session = getChatSessionRegistry().peek(
+    TRACY.epicId,
+    TRACY.chatId,
+    TRACY.hostId,
+  );
+  if (session === null) throw new Error("Expected Tracy chat session");
+  expect(session.store.getState().pendingApprovals).toHaveLength(1);
+  expect(session.store.getState().activeTurn?.userMessageId).toBe(
+    frame.messageId,
+  );
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual(["Still working on it."]);
 });
 
 it.each(["what are my open questions", "what are my choices"])(
