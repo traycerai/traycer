@@ -1352,6 +1352,14 @@ describe("LegendList estimate recovery", () => {
       id: `fold-${index}`,
     }));
 
+    function writeScrollTop(scrollNode: HTMLElement) {
+      return (options: ScrollToOptions | number | undefined): void => {
+        if (typeof options === "object" && options.top !== undefined) {
+          scrollNode.scrollTop = options.top;
+        }
+      };
+    }
+
     async function mountRows(): Promise<{
       readonly list: LegendListRef;
       readonly give: (data: readonly Row[]) => void;
@@ -1418,6 +1426,35 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().end).toBe(46);
     });
 
+    it("goes to the new end when the rows after it are dropped", async () => {
+      const { list, give, scrollNode, held } = await mountUnderEndCommand();
+      held.mockImplementation(writeScrollTop(scrollNode));
+
+      give(rows(48));
+
+      // Row 47 stands where it stood, so nothing but the end moved.
+      const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
+      expect(list.getState().scroll).toBe(end);
+      expect(list.getState().end).toBe(47);
+    });
+
+    it("counts the size of a replaced last row once", async () => {
+      const { list, give, scrollNode, held } = await mountUnderEndCommand();
+      held.mockImplementation(writeScrollTop(scrollNode));
+      act(() => {
+        list.setItemSize("row-69", { height: ITEM_HEIGHT_PX + 28, width: 800 });
+      });
+      await advanceLegendListFrames(3);
+      const end = 70 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
+      expect(scrollNode.scrollTop).toBe(end + 28);
+
+      give([...rows(69), { id: "fresh" }]);
+      await advanceLegendListFrames(3);
+
+      expect(list.getState().contentLength).toBe(70 * ITEM_HEIGHT_PX);
+      expect(list.getState().scroll).toBe(end);
+    });
+
     it.each([
       { name: "as many rows", kept: rows(69) },
       { name: "fewer rows", kept: [...foldedRows, ...rows(69).slice(62)] },
@@ -1428,13 +1465,7 @@ describe("LegendList estimate recovery", () => {
       const end = data.length * ITEM_HEIGHT_PX - scrollNode.clientHeight;
       // jsdom has no layout, so the test clamps the scroller as a browser does.
       scrollNode.scrollTop = Math.min(scrollNode.scrollTop, end);
-      held.mockImplementation(
-        (options: ScrollToOptions | number | undefined) => {
-          if (typeof options === "object" && options.top !== undefined) {
-            scrollNode.scrollTop = options.top;
-          }
-        },
-      );
+      held.mockImplementation(writeScrollTop(scrollNode));
 
       act(() => {
         list.setItemSize("fresh", {
@@ -1461,7 +1492,9 @@ describe("LegendList estimate recovery", () => {
 
       expect(list.getState().contentLength).toBe(48 * ITEM_HEIGHT_PX);
       expect(list.getState().start).toBe(0);
-      expect(document.querySelector('[data-index="fold-0"]')).not.toBeNull();
+      // Drawn at its own place, with no part of the fold waiting to move it.
+      const first = document.querySelector('[data-index="fold-0"]');
+      expect(first?.parentElement?.style.top).toBe("0px");
     });
   });
 });
