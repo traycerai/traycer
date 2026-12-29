@@ -1,3 +1,4 @@
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -986,6 +987,7 @@ export class MobileRunnerHost implements IRunnerHost {
       stored.token,
       identity,
       credentialVersion,
+      "phone-fleet:reconcile",
     );
     if (result.kind !== "ok") {
       return null;
@@ -1021,7 +1023,10 @@ export class MobileRunnerHost implements IRunnerHost {
    * fleet adds a loopback host the registry does not list, so it keeps its
    * own discovery.
    */
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    trigger: ListRead | void,
+  ): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
     const read = this.startFleetRead();
@@ -1031,6 +1036,7 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       identity,
       credentialVersion,
+      trigger ?? "phone-directory:user-action",
     );
     if (result.kind === "ok" && this.fleetHostIds === null) {
       await this.adoptListing(
@@ -1068,10 +1074,12 @@ export class MobileRunnerHost implements IRunnerHost {
     bearerToken: string,
     identity: { identityKey: string | null; generation: number },
     credentialVersion: number,
+    read: ListRead,
   ): Promise<HostListFetchResult> {
     const result = await fetchRegisteredHostsUnpinned(
       this.authnBaseUrl,
       bearerToken,
+      read,
     );
     if (result.kind !== "ok") return result;
     let stored: StoredCredentials | null;
@@ -1439,11 +1447,15 @@ export class MobileRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  async listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+  async listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
     return listSandboxesViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
+      read ?? "phone-directory:user-action",
     );
   }
 

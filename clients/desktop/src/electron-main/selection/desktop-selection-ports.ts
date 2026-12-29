@@ -1,3 +1,7 @@
+import {
+  ListReadActivity,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 /**
  * Desktop composition of the selection authority's engine ports (P1.1).
  *
@@ -169,6 +173,7 @@ export interface DesktopHostFleetSourceOptions {
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
+    read: ListRead,
   ) => Promise<HostListFetchResult>;
   /**
    * Hands the FULL registry rows to whoever needs them for display, once per
@@ -201,6 +206,7 @@ export interface DesktopHostFleetSourceOptions {
    */
   readonly now: () => number;
   readonly log: AuthorityLog;
+  readonly reportListActivity?: (counts: Record<string, number>) => void;
 }
 
 export type VerificationFleetReadResult =
@@ -256,6 +262,9 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * `refresh()` like every other caller.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
+  private readonly activity = new ListReadActivity((counts) =>
+    this.options.reportListActivity?.(counts),
+  );
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
@@ -506,6 +515,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.pendingVerificationRead !== null &&
       this.pendingVerificationRead.session === session
     ) {
+      this.activity.count("desktop-verify:cold-start", "join", 1);
       this.pendingVerificationRead.joined = true;
       return this.pendingVerificationRead.promise;
     }
@@ -533,6 +543,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     ) {
       return null;
     }
+    this.activity.count("desktop-verify:cold-start", "cache", 1);
     return Promise.resolve(completed.result);
   }
 
@@ -617,10 +628,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * happened, for the one caller that acts on it (the renderer's directory,
    * through the `refreshFleet` invoke); a throw is `unavailable`.
    */
-  async refresh(): Promise<FleetRefreshOutcome> {
+  async refresh(trigger: ListRead | void): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null);
+      return await this.refreshWith(null, null, trigger);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -678,6 +689,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    trigger: ListRead | void,
   ): Promise<FleetRefreshOutcome> {
     if (pushed === null) {
       this.completedVerificationRead = null;
@@ -808,11 +820,17 @@ export class DesktopHostFleetSource implements HostFleetSource {
         isAuthorized() ? null : seq,
       );
     }
+    const read =
+      trigger ??
+      (verificationSink
+        ? "desktop-verify:cold-start"
+        : "desktop-fleet:reconcile");
     let result: HostListFetchResult;
     try {
       result = await this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
+        read,
       );
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
@@ -849,7 +867,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       return { kind: "unavailable" };
     }
-    await this.publishAndAdopt(
+    const adopted = await this.publishAndAdopt(
       identity,
       generation,
       seq,
@@ -862,6 +880,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       authSnapshot,
       verificationSink,
     );
+    if (!adopted) this.activity.count(read, "discard", 1);
     return this.fleetOutcome(
       generation,
       REGISTRY_SCOPES,
@@ -891,15 +910,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
     isAuthorized: () => boolean,
     authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (
       this.disposed ||
       generation !== this.options.identity.current().generation
     )
-      return;
+      return false;
     if (!isAuthorized()) {
       if (bearer) this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const isCurrent = (): boolean =>
       !this.disposed &&
@@ -923,7 +942,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     const personal =
       admitted.personal === null
@@ -934,7 +953,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const team =
       admitted.team === null
@@ -945,19 +964,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("personal")) personal?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("team")) team?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const stillCurrent = isCurrent();
     admitted = {
@@ -979,7 +998,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       ),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     if (stillCurrent) {
       admitted = {
@@ -993,7 +1012,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         }),
       };
       if (admitted.personal === null && admitted.team === null) {
-        return;
+        return false;
       }
     }
     const heldKeys = new Map<HostListItem, string | null>();
@@ -1020,7 +1039,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       if (!isCurrent()) {
         if (bearer && !isAuthorized())
           this.reissueIfInitialDiscoveryPending(generation);
-        return;
+        return false;
       }
       this.pruneUntrustedRows(heldKeys);
       admitted = {
@@ -1028,7 +1047,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
-      this.applyFetched(
+      const adopted = this.applyFetched(
         generation,
         seq,
         identitySeq,
@@ -1065,6 +1084,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
         });
       }
+      return adopted;
     } finally {
       stopObserving();
     }
@@ -1133,6 +1153,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   dispose(): void {
+    this.activity.close();
     this.disposed = true;
     const displaced = this.pendingVerificationRead;
     this.pendingVerificationRead = null;
@@ -1284,8 +1305,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
     observed: ScopedRows | null,
     bearer: boolean,
     heldKeys: Map<HostListItem, string | null> | null,
-  ): void {
-    if (this.disposed) return;
+  ): boolean {
+    if (this.disposed) return false;
     if (generation !== this.options.identity.current().generation) {
       // A late completion for a RETIRED identity. It is still published -
       // stamped with the generation it was fetched under, which is exactly
@@ -1301,7 +1322,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           this.options.now(),
         ),
       );
-      return;
+      return false;
     }
     // Same-identity ordering (see `refreshSeq`), per scope: a scope whose
     // newer completion was adopted while this one awaited is declined, so an
@@ -1315,7 +1336,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.options.log.debug("[selection-fleet] dropped a superseded refresh", {
         seq,
       });
-      return;
+      return false;
     }
     this.completedVerificationRead = null;
     // A device push is only a personal-scope observation, even when it is
@@ -1369,6 +1390,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
     }
     this.publishAt(generation, heldKeys);
+    return true;
   }
 
   /**

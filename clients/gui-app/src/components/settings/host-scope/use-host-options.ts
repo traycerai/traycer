@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useMemo } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -351,8 +352,12 @@ export function useHostOptions(): HostOptions {
     listsFailed: lists.failed || sandboxesUnread,
     retryLists: () => {
       void directoryQuery.refetch();
-      void registryQuery.refetch();
-      void sandboxListQuery.refetch();
+      void withListTrigger(queryClient, "registry-query:user-action", () =>
+        registryQuery.refetch(),
+      );
+      void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+        sandboxListQuery.refetch(),
+      );
     },
     nowMs,
     localHost: localHostReading(

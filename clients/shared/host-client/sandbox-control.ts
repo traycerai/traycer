@@ -1,3 +1,7 @@
+import {
+  LIST_READ_HEADER,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
@@ -270,6 +274,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly listRead?: ListRead;
   readonly candidateProof?: string | null;
   readonly method: string;
   readonly body: string | null;
@@ -324,6 +329,7 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
+  if (init.listRead) headers[LIST_READ_HEADER] = init.listRead;
   if (init.candidateProof != null)
     headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
@@ -440,12 +446,14 @@ export async function listSandboxesViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
   proxyToken: string | null,
+  read: ListRead | void,
 ): Promise<SandboxListFetchResult> {
   return listSandboxesViaHttpWithSignal(
     serverBaseUrl,
     bearerToken,
     proxyToken,
     null,
+    read,
   );
 }
 
@@ -454,10 +462,12 @@ export async function listSandboxesViaHttpWithSignal(
   bearerToken: string,
   proxyToken: string | null,
   signal: AbortSignal | null,
+  read: ListRead | void,
 ): Promise<SandboxListFetchResult> {
   const raw = await call(
     sandboxesUrl(serverBaseUrl, ""),
     {
+      listRead: read ?? "shared-client:user-action",
       method: "GET",
       body: null,
       timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,

@@ -15,6 +15,7 @@ import type { AuthEra } from "../../auth/request-context-provider";
 import {
   createRemoteHostFetcher,
   fetchRegisteredHostsViaHttp,
+  fetchRegisteredHostsUnpinned,
   hostListItemToDirectoryEntry,
   hostUnavailability,
   isConfirmedHostDeath,
@@ -25,6 +26,7 @@ import {
   RELAY_FUSE_MAX_CLOCK_SKEW_MS,
   type HostListFetchResult,
 } from "../remote-fetcher";
+import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
 
 const AUTHN = "https://authn.example.test";
 
@@ -99,6 +101,22 @@ describe("fetchRegisteredHostsViaHttp", () => {
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
+    );
+  });
+
+  it("sends caller and reason in the registry header without putting them in the URL", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, envelope()),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+    await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "desktop-fleet:timer");
+
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(new URL(String(url)).searchParams.has("caller")).toBe(false);
+    expect(new Headers(init?.headers).get(LIST_READ_HEADER)).toBe(
+      "desktop-fleet:timer",
     );
   });
 

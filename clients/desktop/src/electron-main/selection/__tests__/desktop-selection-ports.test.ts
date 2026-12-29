@@ -487,6 +487,7 @@ function buildFleetSource(overrides: {
     authnBaseUrl: string,
     bearerToken: string,
   ) => Promise<HostListFetchResult>;
+  reportListActivity?: (counts: Record<string, number>) => void;
 }): DesktopHostFleetSource {
   // A recording fake, not a no-op: `publishRegistryResponse` is a required
   // option (P4.1/F22), and callers that don't care what lands here still need
@@ -509,6 +510,7 @@ function buildFleetSource(overrides: {
     },
     now: () => currentNow,
     log: silentLog,
+    reportListActivity: overrides.reportListActivity,
   });
 }
 
@@ -1261,11 +1263,13 @@ describe("DesktopHostFleetSource", () => {
     host.identityEnrollmentFile = enrollmentFile;
 
     const registry = recordingRegistryFetch();
+    const activity: Array<Record<string, number>> = [];
     const fleet = buildFleetSource({
       identity,
       authSession,
       host,
       listRegisteredHosts: registry.fetch,
+      reportListActivity: (counts) => activity.push(counts),
     });
 
     // Two overlapping refreshes under ONE identity - the 60s poll racing a
@@ -1285,6 +1289,9 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("deregistered-host")] },
     });
     await first;
+    fleet.dispose();
+
+    expect(activity).toContainEqual({ "desktop-fleet:reconcile:discard": 1 });
 
     // Completion order must not become fleet order: the older rows are
     // declined, and the deregistered host stays out of the authority. The

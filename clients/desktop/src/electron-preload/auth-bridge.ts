@@ -1,3 +1,4 @@
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   type SandboxSetupBuildCalls,
@@ -160,7 +161,10 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -217,7 +221,10 @@ export interface AuthBridgeSurface {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -353,10 +360,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         token,
       ) as Promise<AuthIdentityValidationResult>,
 
-    listRegisteredHosts: (bearerToken) =>
+    listRegisteredHosts: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
+        read,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
@@ -493,10 +501,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         turnOnCount,
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
-    listSandboxes: (bearerToken) =>
+    listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
         bearerToken,
+        read,
       ) as Promise<SandboxListFetchResult>,
 
     listEnvironments: (bearerToken) =>

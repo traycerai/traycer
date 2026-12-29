@@ -2235,7 +2235,11 @@ describe("RunnerIpcBridge", () => {
       destroyAfterRestingMinutes: null,
     };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
-      [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
+      [
+        RunnerHostInvoke.listSandboxes,
+        listSandboxesViaHttpMock,
+        ["sandbox-page:user-action"],
+      ],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, [null]],
       [
         RunnerHostInvoke.getSandboxCost,
@@ -2292,6 +2296,9 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    expect(listSandboxesViaHttpMock.mock.calls[0]?.[3]).toBe(
+      "sandbox-page:user-action",
+    );
     bridge.dispose();
   });
 
