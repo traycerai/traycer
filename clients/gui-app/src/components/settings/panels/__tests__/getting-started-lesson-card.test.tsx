@@ -593,7 +593,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     host.queueRead(refresh.promise);
     const box = await screen.findByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     expect(box.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -621,7 +621,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -641,7 +641,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("false");
@@ -663,7 +663,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -672,7 +672,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("false");
@@ -692,7 +692,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -701,7 +701,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -719,7 +719,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     expect(box.getAttribute("aria-checked")).toBe("true");
 
@@ -752,7 +752,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     fireEvent.click(box);
     host.queueRead(answered(true, "off"));
@@ -786,7 +786,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     fireEvent.click(box);
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -835,7 +835,7 @@ describe("Getting started migration lesson card", () => {
       const card = screen.getByTestId("getting-started-card-lesson");
       fireEvent.click(card);
       let box = await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       });
       expect(box.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(box);
@@ -866,7 +866,7 @@ describe("Getting started migration lesson card", () => {
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         fireEvent.click(card);
         box = await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         });
         expect(box.getAttribute("aria-checked")).toBe("true");
       }
@@ -907,7 +907,7 @@ describe("Getting started migration lesson card", () => {
       const card = screen.getByTestId("getting-started-card-lesson");
       fireEvent.click(card);
       const firstBox = await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       });
       expect(firstBox.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(firstBox);
@@ -920,7 +920,7 @@ describe("Getting started migration lesson card", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       fireEvent.click(card);
       const secondBox = await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       });
       expect(secondBox.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1006,7 +1006,7 @@ describe("Getting started migration lesson card", () => {
       expect(
         (
           await screen.findByRole("checkbox", {
-            name: "Close when done in other tasks",
+            name: "Auto-close on done in the future",
           })
         ).getAttribute("aria-checked"),
       ).toBe("true");
@@ -1034,7 +1034,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     const toastError = vi.spyOn(toast, "error");
     fireEvent.click(box);
@@ -1062,7 +1062,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
@@ -1072,7 +1072,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -1108,7 +1108,7 @@ describe("Getting started migration lesson card", () => {
       const keyA = readKey(peers, "user-a", COMPUTER_HOST_ID);
       fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
       const firstBox = await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       });
       fireEvent.click(firstBox);
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1147,7 +1147,7 @@ describe("Getting started migration lesson card", () => {
       await peers.queryClient.invalidateQueries({ queryKey: keyA });
       fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
       const secondBox = await screen.findByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       });
       expect(secondBox.getAttribute("aria-checked")).toBe("false");
       fireEvent.click(secondBox);
@@ -1180,7 +1180,7 @@ describe("Getting started migration lesson card", () => {
       expect(
         (
           await screen.findByRole("checkbox", {
-            name: "Close when done in other tasks",
+            name: "Auto-close on done in the future",
           })
         ).getAttribute("aria-checked"),
       ).toBe("true");

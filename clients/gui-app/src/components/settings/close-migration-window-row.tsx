@@ -10,7 +10,7 @@ import {
 import { trackSettingChanged } from "@/lib/analytics";
 
 /**
- * "Close when done in other tasks" of the migration lesson, as a setting.
+ * "Auto-close on done in the future" of the migration lesson, as a setting.
  * Nothing for a person without a migrated task.
  */
 export function CloseMigrationWindowRow(): ReactNode {

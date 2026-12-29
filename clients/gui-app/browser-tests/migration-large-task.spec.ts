@@ -1973,7 +1973,7 @@ test("Tab skips the list to the checkbox and reaches Continue without rows", asy
   await expect(skip).toBeFocused();
   await page.keyboard.press("Enter");
   const box = dialog.getByRole("checkbox", {
-    name: "Close when done in other tasks",
+    name: "Auto-close on done in the future",
   });
   await expect(box).toBeFocused();
   await page.keyboard.press("Tab");

@@ -121,7 +121,7 @@ reads "n of m complete" over the cards that apply, and each card's label and
 copy come from `getting-started-settings.definitions.ts`, like any other
 searchable setting. A person with a migrated task has one more card, "What
 changed in old tasks", which opens an example of the lesson and holds the
-"Close when done in other tasks" tick, which is also a switch on General. It is
+"Auto-close on done in the future" tick, which is also a switch on General. It is
 no step, so it is in neither number. The page stays in the sidebar when every
 step is done, because it is also where the What's new tour is opened again.
 

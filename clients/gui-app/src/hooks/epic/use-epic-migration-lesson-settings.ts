@@ -17,7 +17,7 @@ const METHOD = "epic.migrationLessonSettings";
 const READ: MigrationLessonSettingsRequest = { action: "read" };
 const NOT_SAVED = "Couldn't save. Try again.";
 
-/** What is saved of "Close when done in other tasks", `unset` for never chosen. */
+/** What is saved of "Auto-close on done in the future", `unset` for never chosen. */
 export type MigrationLessonTick = "on" | "off" | "unset";
 
 /**

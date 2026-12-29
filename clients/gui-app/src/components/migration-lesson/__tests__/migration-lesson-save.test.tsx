@@ -117,7 +117,7 @@ describe("the box and the save of the migration lesson", () => {
 
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     const nowRows = within(screen.getByRole("group", { name: "Now" }));
@@ -137,7 +137,7 @@ describe("the box and the save of the migration lesson", () => {
     expect(
       within(lesson)
         .getByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
           hidden: true,
         })
         .getAttribute("data-state"),
@@ -228,7 +228,9 @@ describe("the box and the save of the migration lesson", () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 36, "unset");
     const toastError = vi.spyOn(toast, "error");
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Close when done in other tasks" }),
+      screen.getByRole("checkbox", {
+        name: "Auto-close on done in the future",
+      }),
     );
     const refused = deferred<CloseResponse>();
     task.setCloseAnswer(() => refused.promise);
@@ -240,7 +242,7 @@ describe("the box and the save of the migration lesson", () => {
     );
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     expect(boxState()).toBe("unchecked");
@@ -309,7 +311,7 @@ describe("the box and the save of the migration lesson", () => {
     expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     expect(boxState()).toBe("checked");
@@ -325,7 +327,7 @@ describe("the box and the save of the migration lesson", () => {
     expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     expect(boxState()).toBe("checked");
@@ -342,7 +344,7 @@ describe("the box and the save of the migration lesson", () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 3, "unset");
     const original = task.windowNode();
     const checkbox = screen.getByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     fireEvent.click(checkbox);
     expect(boxState()).toBe("checked");
@@ -361,7 +363,7 @@ describe("the box and the save of the migration lesson", () => {
     const original = task.windowNode();
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     expect(boxState()).toBe("checked");
@@ -403,7 +405,7 @@ describe("the box and the save of the migration lesson", () => {
     expect(boxState()).toBe("unchecked");
     fireEvent.click(
       screen.getByRole("checkbox", {
-        name: "Close when done in other tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     const chatRow = screen.getByRole("button", { name: /new chat/ });
@@ -424,7 +426,9 @@ describe("the box and the save of the migration lesson", () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 8, "unset");
     expect(boxState()).toBe("unchecked");
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Close when done in other tasks" }),
+      screen.getByRole("checkbox", {
+        name: "Auto-close on done in the future",
+      }),
     );
     await task.say(dueLesson(FIRST_MIGRATED_AT + 8, "off"), EPOCH_ONE);
     expect(boxState()).toBe("checked");
@@ -527,7 +531,7 @@ describe("the box and the save of the migration lesson", () => {
       if (ticks) {
         fireEvent.click(
           screen.getByRole("checkbox", {
-            name: "Close when done in other tasks",
+            name: "Auto-close on done in the future",
           }),
         );
       }
@@ -549,7 +553,7 @@ describe("the box and the save of the migration lesson", () => {
     task.setCloseAnswer(() => answer.promise);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const checkbox = screen.getByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     expect((checkbox as HTMLButtonElement).disabled).toBe(true);
     answer.resolve({ outcome: "refused", reason: "not-saved" });
@@ -612,7 +616,7 @@ describe("the box and the save of the migration lesson", () => {
     await task.say(dueLesson(FIRST_MIGRATED_AT + 14, "unset"), EPOCH_ONE);
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
     const checkbox = screen.getByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     });
     expect(boxState()).toBe("unchecked");
     fireEvent.click(checkbox);
@@ -674,7 +678,7 @@ describe("the box and the save of the migration lesson", () => {
       });
       fireEvent.click(
         screen.getByRole("checkbox", {
-          name: "Close when done in other tasks",
+          name: "Auto-close on done in the future",
         }),
       );
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));

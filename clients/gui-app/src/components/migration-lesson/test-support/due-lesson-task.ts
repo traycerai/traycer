@@ -68,7 +68,7 @@ export async function dueTask(
 export function boxState(): string | null {
   return screen
     .getByRole("checkbox", {
-      name: "Close when done in other tasks",
+      name: "Auto-close on done in the future",
     })
     .getAttribute("data-state");
 }

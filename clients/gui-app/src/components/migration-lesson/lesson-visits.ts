@@ -30,7 +30,7 @@ export interface LessonVisit {
   readonly migratedAt: number;
   /** The session of the task that shows it, `null` once it was closed. */
   readonly openIn: number | null;
-  /** The box "Close when done in other tasks". */
+  /** The box "Auto-close on done in the future". */
   readonly hideForOthers: boolean;
   readonly view: BeforeNowState;
   /** The press of Continue that is on its way, or how the last one ended. */

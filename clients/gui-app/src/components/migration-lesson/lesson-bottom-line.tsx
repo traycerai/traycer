@@ -76,7 +76,7 @@ export function LessonBottomLine(props: {
               props.onCheckedChange(checked === true);
             }}
           />
-          Close when done in other tasks
+          Auto-close on done in the future
         </Label>
         {props.failed ? (
           <p role="alert" className="text-destructive">
