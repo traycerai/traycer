@@ -14,15 +14,13 @@ The resource monitor shows how much CPU and memory Traycer's work is using on a 
 - Click the resource monitor in the status bar at the bottom of the window.
 - Or press ⇧Esc / Shift+Esc.
 
-To show it in the tab strip, open [Settings › Appearance](/settings/appearance#usage-and-resources) › **Layout** › **Usage and resources**, expand **Resource monitor**, and choose the tab strip under **Location**. There you can also choose its **Metrics**.
+To show it in the header instead, open [Settings › Layout](/settings/layout), set **Placement** to **Header**, and turn on **Show resource monitor in header**. Layout also chooses what the status bar segment shows: its **Scope** (**Host** or **Desktop app**) and its **Metrics** (**CPU**, **Memory**, **Processes** and **RAM share**).
 
 ## What It Shows
 
 - **Totals** for the host: **CPU**, memory and **RAM share**. The memory label depends on the platform, such as "Resident memory (RSS)" or "Proportional memory (PSS)".
 - **Agents and their work.** Expand an agent to see the shells and operating-system processes it started. The host's other processes, such as provider servers, are grouped under **Other**.
 - **Traycer Desktop.** The app's own **Main** and **Renderer** processes.
-
-CPU is shown as a share of the whole machine, so 100% means every processor core is busy. Hover a CPU reading to see the number of cores. A host that doesn't report its processor count, such as one running an older version, shows a dash instead.
 
 Use the host picker at the top to look at another host. Process lists come from the host itself, so they aren't available while that host is offline.
 
@@ -34,7 +32,7 @@ Hover a row to stop or kill it, then confirm. Press Enter to confirm or Esc to k
 
 | Action | Applies to | What happens |
 |---|---|---|
-| **Stop** | Shells and terminals | Nothing is destroyed. A shell stays listed and can be restarted. |
-| **Kill** | An agent's processes and other processes | The process is ended. |
+| **Stop** | Shells, terminals and agents on the Terminal interface | Nothing is destroyed. A shell stays listed and can be restarted; an agent goes to sleep and resumes on its next message. |
+| **Kill** | A Chat-interface agent's processes and other processes | The process is ended. |
 
-To act on several rows at once, click **Select processes to kill**, check the rows, and click the action button. Its label names both verbs when the selection mixes them, such as **Stop 1 · Kill 1** for one shell and one agent process. Read it before you click.
+To act on several rows at once, click **Select processes to kill**, check the rows, and click the action button. Its label names both verbs when the selection mixes them, such as **Stop 1 · Kill 1** for one shell and one Chat agent process. Read it before you click.

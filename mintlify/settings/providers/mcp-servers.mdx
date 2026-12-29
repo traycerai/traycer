@@ -9,7 +9,7 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 Open **Settings → Providers**, select a provider, and open its **MCP** tab. Each provider keeps its own MCP servers, in that provider's own configuration.
 
-Devin, Pi, Reasonix, Antigravity, and Command Code have no **MCP** tab. Hermes Agent's tab lists the servers in its configuration; add and remove them in Hermes itself.
+Devin, Pi, Reasonix, and Antigravity have no **MCP** tab. Hermes Agent's tab lists the servers in its configuration; add and remove them in Hermes itself.
 
 ## Choose Where Servers Live
 
@@ -62,12 +62,6 @@ Each server row has actions for that server:
 - **Refresh** checks the server again.
 - **Delete** removes it after you confirm.
 - An on/off switch, for providers that support one: OpenCode, Traycer Inference, OpenRouter, Hugging Face, Grok, Kiro, Droid, Kimi, Kilo Code, Oh My Pi, and Cursor (for workspace servers only). Claude Code, Codex, Copilot, Qwen Code, and Amp have no per-server switch; delete a server to stop using it.
-
-### Kilo Code
-
-Kilo Code supports global and project MCP servers. Add a local command or a remote HTTP or SSE server in its **MCP** tab. Remote servers can use no authentication, custom headers, or OAuth; use **Sign in** when offered. You can turn servers and individual tools on or off.
-
-Kilo Code reads these servers from its own configuration when an agent session starts or resumes. Traycer checks connectivity and discovers tools separately, so **Reachable** is not confirmation that a running Kilo Code session has connected.
 
 ## Tools
 

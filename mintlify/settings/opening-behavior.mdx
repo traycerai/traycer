@@ -7,8 +7,6 @@ description: "Choose whether links open in Traycer or your default browser, and 
 
 ## Links
 
-In the installed mobile app, web links always open in the phone's own browser. The **Links** group is hidden there; the choices below apply outside the installed mobile app.
-
 **Open links** sets where a link opens when you click it:
 
 | Option | What it does |
@@ -21,14 +19,18 @@ With **Per link type**, the rows are:
 
 | Link type | Covers |
 | --- | --- |
-| **Markdown** | Links in messages, artifacts, the communication graph and Markdown previews. |
+| **Markdown** | Links in chat, artifacts, the communication graph and Markdown previews. |
 | **Terminal** | URLs and hyperlinks a terminal prints. |
 | **GitHub** | Pull request rows and headers, commits, and worktree pull request chips. |
 | **Images** | Images opened from the image viewer. |
 
 ### Choose Where One Link Opens
 
-Right-click a web link in a message or other rendered Markdown to choose **Open in Browser** (Traycer's in-app browser), **Open in External Browser**, or **Copy Link**. These choices leave your **Open links** setting unchanged. **Open in Browser** is only offered where the link can open a browser tile.
+<Note>
+  The web-link right-click menu is coming in a future Desktop release; it is not included in Desktop 1.4.2.
+</Note>
+
+Right-click a web link in chat or other rendered Markdown to choose **Open in Browser** (Traycer's in-app browser), **Open in External Browser**, or **Copy Link**. These choices leave your **Open links** setting unchanged. **Open in Browser** is only offered where the link can open a browser tile.
 
 If a text selection extends beyond the link, the native menu stays available so you can copy the selected text. Touch devices keep their native long-press menu. File and email links also keep their native menu.
 
@@ -47,8 +49,8 @@ With **Per tile type**, the rows and their defaults are:
 | Tile type | Covers | Default |
 | --- | --- | --- |
 | **Files, diffs & artifacts** | Files, diffs, pull requests, artifacts, command output and the communication graph. | In this pane |
-| **Agents & terminals** | Agents and terminal sessions. | In this pane |
-| **Side conversations** | Asides started with `/btw` or `/side`, placed next to the original conversation. | In a new split |
+| **Agents & terminals** | Chats, agents and terminal sessions. | In this pane |
+| **Side chats** | Asides started with `/btw` or `/side`, placed next to the chat they were asked from. | In a new split |
 
 Browser tabs have their own placement, **Open browser tabs**, on the [Browser](/settings/browser#browser-placement) settings page.
 
@@ -56,7 +58,7 @@ Windows too narrow to show more than one tile open everything in the current pan
 
 ## Modifier Clicks
 
-Outside the installed mobile app, modifier keys override these settings for one click:
+Modifier keys override these settings for one click:
 
 | Click | What it does |
 | --- | --- |

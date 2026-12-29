@@ -1,7 +1,7 @@
 ---
 title: "Sync and offline"
 description: "What the sync indicator in a Task means, what happens to your changes when you go offline, and how agents on offline machines appear."
-keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private agent', 'change host', 'clone agent', 'cloud', 'saving changes']
+keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private agent', 'clone agent', 'cloud', 'saving changes']
 ---
 
 A Task's work is held by the [host](/concepts/hosts) that serves it, and synced to the cloud so that it reaches your other devices and the people you share the Task with. The sync indicator tells you where your latest changes are.
@@ -57,20 +57,24 @@ Closing a group of tabs waits for this answer before it closes any of them.
 
 ## Agents On Machines That Are Offline
 
-An agent runs on one host at a time. While that host is reachable, you can follow the agent live from any of your devices.
+An agent runs on one host and stays bound to it. While that host is reachable, you can follow the agent live from any of your devices.
 
-Traycer keeps a published copy of each agent using the Message interface in the cloud. When the agent's host is offline:
+Traycer keeps a published copy of each chat agent in the cloud. When the agent's host is offline:
 
+- Its row in the Agents panel says it lives on that host, which is offline, and opens read-only from the last published copy.
 - Opening it shows the last published copy, read-only. Sending resumes when the host is back.
-- Click **Change host** to continue the same agent on another computer that runs Personal, or a team's agent on another of the team's hosts. Its published messages move with it. Files and uncommitted changes stay on the offline machine. An agent with no published messages can't move.
+- To keep working now, **Clone agent** creates a new agent on the active host from it. The original stays bound to its own host. You need more than view-only access to the Task to clone.
 
-A collaborator's agent always opens from its last published copy, because it runs on their machine. Click **Clone** to continue from that copy in an agent of your own.
+A Terminal-interface agent can only run on its own machine. When it isn't running there, its tab says "This agent is not running on … right now, and it can only be started on that machine." The agent and its transcript are kept on that machine.
+
+A collaborator's agent always opens from its last published copy, because it runs on their machine.
 
 ## Private And Shared Agents
 
-In a Task you share, collaborators can view and clone the agents you share with the Task, but never act in them. A private agent is visible only to you.
+In a Task you share, collaborators can view and clone the agents you share with the Task, but never act in them. A private agent is visible only to you. Terminal-interface agents are never shared.
 
-The **Share my agents** switch in the [Sharing](/panels/sharing) panel shares or unshares every agent you have in the Task, including future ones.
+- **All your agents:** the **Share my agents** switch in the [Sharing](/panels/sharing) panel shares or unshares every agent you have in the Task, including future ones.
+- **One agent:** use **Share with task** or **Make private** in the agent's row menu in the [Agents](/panels/agents) panel.
 
 ## Working Offline
 

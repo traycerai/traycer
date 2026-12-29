@@ -13,10 +13,12 @@ For what each mode does in a conversation, see [Permissions](/panels/agents#perm
 
 **New conversations start in** sets the default mode for new conversations. It is marked **All machines** because it applies whichever host a conversation runs on. The default is **Full access**.
 
-A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits were removed; use **Auto** instead.
+A card for each mode lists what that mode runs without asking.
 
 | Mode                  | Runs without asking                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Supervised**        | Reads and searches. Every command and file change asks.                                                             |
+| **Auto-accept edits** | Reads, searches, and file edits. Commands still ask.                                                                |
 | **Auto**              | Reads, searches, edits, and the commands the judge approves. Risky commands still ask you.                          |
 | **Full access**       | Everything, unreviewed.                                                                                             |
 
@@ -47,7 +49,7 @@ This tab is where you see which judge is active and how it is billed. The Auto o
 
 Some providers can review their own commands. Claude Code can use its own classifier instead of Traycer's judge. It is faster and costs nothing extra, but your [rules](#rules) do not apply to it. For that provider's conversations, the built-in reviewer takes the place of the judge above.
 
-Choose **Traycer's judge** or the provider's classifier for each provider here, or on that provider's **Permissions** tab in [Providers](/settings/providers). If the provider's own auto mode is unavailable, for example because an administrator turned it off, Traycer's judge reviews that turn and you’ll see a notice in the conversation.
+Choose **Traycer's judge** or the provider's classifier for each provider here, or on that provider's **Permissions** tab in [Providers](/settings/providers). If the provider's own auto mode is unavailable, for example because an administrator turned it off, Traycer's judge reviews that turn and the chat says so.
 
 ## Rules
 
@@ -92,7 +94,3 @@ For a conversation reviewed by a provider's built-in classifier, Activity shows 
   Traycer on this machine**, and these tabs ask you to update the host. See
   [Overview](/settings/host).
 </Note>
-
-## Browser
-
-Control agent access to the in-app browser under **Settings → Browser → Agents**. See [Browser settings](/settings/browser#agents).

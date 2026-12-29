@@ -7,7 +7,9 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 **Settings › Host › Overview** is one page about one host: the host chosen in the [host picker](/settings#host-picker) at the top of the Host group. The same page describes a host on this computer and a host on another machine.
 
-The page has a header, a notices strip and five tabs: **Installation**, **Updates**, **Data**, **Ports** and **Mobile simulators**. It opens on **Installation**.
+Choosing a host in the picker only changes what Settings shows. When it isn't your active host, the sidebar says "Viewing — the active host is &lt;name&gt;." To make it the active host, click **Activate** in the header. See [Hosts](/concepts/hosts#the-active-host).
+
+The page has a header, a notices strip and four tabs: **Installation**, **Updates**, **Data** and **Ports**. It opens on **Installation**.
 
 ## Header
 
@@ -17,9 +19,10 @@ The header stays at the top on every tab.
 |---|---|
 | Name | The host's name. Click the pencil (**Edit name**) to rename it. |
 | **Local** / **Remote** | Whether the host runs on this computer or on another machine. |
+| **Activate** / **Active** | **Activate** makes this host the active host. Its tooltip reads "Switching changes where new work starts." Once it is the active host, the button becomes an **Active** tag. |
 | Health | A status word, such as **Online**, **Offline** or **Restarting…**, with a detail such as when the host was last seen. See [Host Status](/reference/troubleshooting#host-status). |
 | Platform and version | The host's operating system, architecture and version. |
-| Running work | What is running on the host, such as "2 agents · 1 terminal working", or **Idle**. Check it before you restart. |
+| Work chip | What is running on the host, such as "2 agents · 1 terminal working", or **Idle**. Check it before you restart. |
 
 The **⋯** menu holds **Restart**, **Run doctor**, **Reset name to default** (only when the host has a custom name) and **Copy host ID**.
 
@@ -70,7 +73,7 @@ When Traycer Desktop manages the service, these buttons aren't offered.
 
 If the background service is still registered afterwards, the row reads **Traycer removal incomplete** with **Try again**. If Traycer couldn't check, it reads **Traycer removal unverified**; run `traycer host service status` in a terminal to see what is left.
 
-**Remove from account** removes a host on another machine from your host list. Nothing on that machine changes: Traycer stays installed and no agents, history or credentials are deleted. The host won't rejoin on its own. Signing in again on that machine adds it back, with the same name and settings.
+**Remove from account** removes a host on another machine from your host list. Nothing on that machine changes: Traycer stays installed and no agents, history or credentials are deleted. The host won't rejoin on its own, and signing in again on that machine won't bring it back; you have to set it up again there. Its host ID is kept, so setting it up again restores the same name and settings.
 
 ## Updates
 
@@ -85,7 +88,7 @@ When there is something to act on, a card leads the tab:
 | **Update available** | A newer version can be installed. It shows the move, such as v1.4.0 → v1.5.1. Click **Update now** to install it. |
 | **Needs newer CLI tools** | The update needs a newer version of Traycer's command-line tools first. The card shows what to do. |
 | **Restart to finish** | An update is installed and the host needs a restart to use it. |
-| **Release candidate on another release line** | A newer release candidate exists on another release line, and this host won't move to it on its own. Pick it from the versions below to move. |
+| **Newer version on another release line** | A newer version exists, but this host follows its own release line. Pick it from the versions below to move. |
 | **Update unavailable for this host** | A newer version exists, but this host can't install it. |
 | **Update check failed** | The host couldn't check for updates. The card says why. |
 | **Updates aren't managed here** | This host's updates are handled outside this page, for example by whatever deploys it. |
@@ -93,8 +96,6 @@ When there is something to act on, a card leads the tab:
 To check again, click **Check now** next to **Pick a different version**.
 
 While an update is in progress, the update card above the tabs reports progress, and **Check now** is hidden until it finishes.
-
-**Traycer Desktop.** The app updates separately from the host. In the desktop app, the Updates tab of this machine's host also shows where the app stands: **Up to date**, a newer version with **Download**, the download's progress, or a downloaded version with **Restart**. See [Updates](/install#updates).
 
 **Needs newer CLI tools.** In place of **Update now**, the card gives the fix: a command to copy and run on that machine (**Copy command**), the steps to update Traycer Desktop, or **Show installation help**. While the page is open it checks again every 30 seconds, and **Update now** appears once the host accepts the update.
 
@@ -112,15 +113,11 @@ If you restart or update a host that is busy, a **Host is busy** dialog names th
 
 - Check **Include release candidates** to list release candidates too.
 - Click **Install** next to a version.
-- If a version is too old to open agent data on this device, **Install anyway** asks you to confirm. Affected agents will be unavailable until you install a version that can open them.
+- A version too old to open this device's chat stores shows **Install anyway**. It asks "Install v&lt;version&gt; and lose access to newer chats?", because those chats can't be opened until you update the host again.
 
 ## Data
 
 The Data tab covers what this host keeps on its disk. It needs a connection to the host.
-
-### Data Folder
-
-On Windows, you can choose a data folder on a fixed local NTFS drive or move an existing one with the [data-folder CLI commands](/cli/commands#data-folder). Quit Traycer and stop its Host before moving data; the commands explain any session impact and ask you to confirm it. This is separate from the **Data migration** row below, which moves Tasks to the cloud.
 
 ### Import & Migration
 
@@ -143,19 +140,13 @@ Version history keeps restorable versions of artifact edits made on this host. S
 
 **File edit snapshots** are the copies of files taken before an agent edits them, which [Undo a turn](/panels/agents/undo-a-turn) restores, plus cached long plan content. They stay on this host and are never synced. The row shows how much space they use.
 
-**Clear snapshots…** deletes them. Conversation history stays.
+**Clear snapshots…** deletes them. Conversation history stays, but Undo is disabled for past turns on that host.
 
 ## Ports
 
 The Ports tab lists the port forwards on this host. **Forwards on this host** lists forwards this host's agents created, with **Stop** or **Clear**. **Ports other machines hold here** lists ports that other machines' forwards use on this host, with **Cut**. **Refresh** reads the lists again.
 
 When anything is forwarded or held, the **Ports** tab shows a count. See [Port forwarding](/concepts/hosts/port-forwarding).
-
-## Mobile Simulators
-
-Turn on **Use mobile simulators** to run this host’s simulators in Traycer and let agents use them. **Platforms** shows missing prerequisites; **Check again** rechecks after you install them. **Running now** provides **Power off** and **Keep running**. Set **Power off when idle** for unused devices Traycer started.
-
-See [Mobile simulators](/panels/simulators) for setup and controls.
 
 ## Doctor
 

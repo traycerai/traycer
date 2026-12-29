@@ -5,7 +5,7 @@ keywords:
   [
     "artifacts",
     "skills",
-    "task brief",
+    "epic brief",
     "core flows",
     "tech plan",
     "tickets",
@@ -29,7 +29,7 @@ A **Task** is the container for a piece of work. It holds agents, files, the git
 
 Artifacts are written when something should outlive the conversation or be put in front of you. You can create them from the [Artifacts](/panels/artifacts) panel, and an agent can write one during a turn.
 
-An agent writes an artifact only when the work calls for one. If none is written, the coding work can still finish and the context stays in the conversation history. To be sure you get an artifact, ask for it, or run the skill that produces it.
+An agent writes an artifact only when the work calls for one. If none is written, the coding work can still finish and the context stays in the chat transcript. To be sure you get an artifact, ask for it, or run the skill that produces it.
 
 ## Built-In Skills
 
@@ -50,8 +50,8 @@ For a large feature, a typical order is brief, core flows, tech plan, tickets, e
 
 | Skill               | What it does                                                                                                                                                                                                                                                                     |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `traycer-execute`   | Orchestrates implementation of the tickets. It orders them into batches by dependency, starts one worker per ticket, and reviews each batch against the plan. Tickets that pass are marked done; small problems get a fix-up ticket; product drift stops the run and comes back to you. |
-| `traycer-implement` | Guides a worker that implements a ticket handed to it by another agent, such as `traycer-execute`: when to ask, when to decide, and what to report back. You rarely run it yourself. |
+| `traycer-execute`   | Orchestrates implementation of the tickets. It orders them into batches by dependency, starts one child agent per ticket, and reviews each batch against the plan. Tickets that pass are marked done; small problems get a fix-up ticket; product drift stops the run and comes back to you. |
+| `traycer-implement` | Guides an agent that implements a ticket handed to it by another agent, such as `traycer-execute`: when to ask, when to decide, and what to report back. You rarely run it yourself. |
 | `traycer-autobuild` | Runs a long, mostly hands-off build. The agent drafts a high-level spec, a grading rubric, and a way to verify the work, and asks you to approve them. Then a builder agent and a separate evaluator agent iterate on each sprint until it passes. |
 
 ### Review
@@ -82,7 +82,7 @@ Folders are relative to the Task's artifacts. See [Artifacts on Disk](/panels/ar
 
 ## Run a Skill
 
-In the composer, type `$` or `/` to open the picker; both open the same list. Pick a skill, then write your prompt after it. You can attach several skills to one prompt.
+In the chat composer, type `$` or `/` to open the picker; both open the same list. Pick a skill, then write your prompt after it. You can attach several skills to one prompt.
 
 ```text
 $traycer-epic-brief We want the mobile app to work offline. Frame the initiative.

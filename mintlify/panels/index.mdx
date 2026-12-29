@@ -13,24 +13,22 @@ You can use panels one at a time, stack them together, or rearrange them around 
 
 | Panel | What it shows |
 |---|---|
-| Bots | The Task's bots and their threads. |
+| [Agents](/panels/agents) | Every agent in the Task, on the Chat or Terminal interface. |
 | [Terminals](/panels/terminals) | Plain shell sessions. |
 | [Browsers](/panels/browsers) | Browser tabs open in the Task. |
-| [Mobile simulators](/panels/simulators) | iOS simulators and Android emulators you and your agents can use. |
-| [Artifacts](/panels/artifacts) | Documents, HTML pages, visual canvases and files. |
+| [Artifacts](/panels/artifacts) | Specs, tickets, stories, and reviews. |
 | [Git Diff](/panels/git-diff) | Changed files for a selected worktree. |
-| [Pull Requests](/panels/pull-requests) | Pull requests from agents in the Task. |
+| [Pull Requests](/panels/pull-requests) | Pull requests found in the Task's chats. |
 | [File Tree](/panels/file-tree) | Project files and folders. |
 | [Sharing](/panels/sharing) | People and teams with access to the Task. |
 | [Comments](/panels/comments) | Comment threads for the active artifact. |
 
-Three panels appear only when they have something to show:
+Two panels appear only when they have something to show:
 
-- **Mobile simulators** appears when this computer can run a simulator or the Task already has one on another machine.
-- **Pull Requests** appears once a pull request is from agents in the Task.
+- **Pull Requests** appears once a pull request is found in the Task's chats.
 - **Comments** appears when you start or open a comment on the active artifact, and stays while a commentable artifact is open.
 
-**File Tree** starts hidden. The other panels are always in the rail unless you hide them. You can turn on **File Tree**, or force any conditional panel to show, from the [rail's right-click menu](#the-rail).
+The other panels are always in the rail unless you hide them. You can force either conditional panel to show from the [rail's right-click menu](#the-rail).
 
 ## The Rail
 
@@ -46,12 +44,12 @@ Right-click the rail, on an icon or on empty space, to choose which panels it sh
 | Item | What it does |
 |---|---|
 | **Hide '&lt;Panel&gt;'** | Hide the panel you right-clicked. |
-| A checkbox for each panel | Check to show a panel, uncheck to hide it. Checking **Mobile simulators**, **Pull Requests** or **Comments** keeps it in the rail even when it has nothing to show; the menu explains what is missing. |
+| A checkbox for each panel | Check to show a panel, uncheck to hide it. Checking **Pull Requests** or **Comments** keeps it in the rail even when it has nothing to show; the menu then notes "No PRs yet" or "Needs an open artifact". |
 | **Reset panel visibility** | Return every panel to its default. Shown once you have changed something. |
 
 The last visible panel can't be hidden. Your choices apply to every Task.
 
-**Settings → Appearance → Layout → Sidebar → Panels** offers the same checkboxes, plus buttons and menus to reorder and group panels. See [Appearance](/settings/appearance#layout) › **Layout**.
+**Settings → Layout → Sidebar → Panels** offers the same checkboxes, plus buttons and menus to reorder and group panels. See [Layout](/settings/layout).
 
 ## Panel Headers
 
@@ -59,11 +57,10 @@ Each panel has a header. In a combined group, click a header to collapse or expa
 
 | Panel | Header actions |
 |---|---|
-| Bots | **Add a bot** and a filter menu with **Show archived**. |
+| Agents | **Add agent**, a filter menu, and **More agent actions**: **Search agents**, **Agent office**, **Collapse all**, and **Select agents**. |
 | Terminals | **New terminal**. |
 | Browsers | **Add browser** and **Search browsers**. |
-| Mobile simulators | **Add simulator**. |
-| Artifacts | **Add artifact**, **Sort artifacts**, and **More artifact actions**, which include **Search artifacts**, **Collapse all**, and **Select artifacts**. |
+| Artifacts | **Add artifact**, a filter menu, and **More artifact actions**, which include **Search artifacts**, **Collapse all**, and **Select artifacts**. |
 | Git Diff | **More Git Diff actions**. |
 | Comments | **Close comments**. |
 
@@ -77,7 +74,7 @@ You can drag a panel to:
 - move it below another panel
 - combine it with another panel group
 
-Combining panels keeps both panels visible in the same sidebar area. By default, **Bots** and **Artifacts** are combined, and so are **Browsers** and **Simulators**, and **Git Diff** and **Pull Requests**. Combine others when two views belong together for the work you are doing, such as **Terminals** and **Git Diff**.
+Combining panels keeps both panels visible in the same sidebar area. By default, **Agents** and **Artifacts** are combined. Combine others when two views belong together for the work you are doing, such as **Git Diff** and **File Tree**.
 
 When multiple panels are combined, resize handles let you adjust how much vertical space each panel gets.
 
@@ -103,9 +100,8 @@ Right-click a tab in the canvas for:
 | **Edit Title** | Rename an agent, terminal, or artifact tab. Shown when you can edit the Task. |
 | **Split Up**, **Split Down**, **Split Left**, **Split Right** | Move the tab into a new group on that side. |
 | **Copy File Path** | Copy the file's full path. File tabs only. |
-| **Reveal in Sidebar** | Show the tab's item in its sidebar panel. File tabs offer it while **File Tree** is in the rail. |
-| **Usage** | Show the agent's usage. Available on tabs using the Message interface, when the host supports it. |
-| **On a usage limit or error** | Follow device routing or keep this agent on its current account. See [Per-agent routing](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account). |
+| **Reveal in Sidebar** | Show the tab's item in its sidebar panel. |
+| **Usage** | Show the chat's usage. Chat tabs only, when the host supports it. |
 
 ### Pane Opener
 
@@ -118,27 +114,26 @@ Type in the "Open into pane…" box, or pick a category:
 | **Agents** | An agent from this Task. |
 | **Terminals** | A terminal from this Task. |
 | **Browser** | A browser tab. |
-| **Mobile simulators** | An available simulator or emulator. |
 | **Artifacts** | An artifact. |
 | **Files** | A file from a workspace folder. |
 | **Diff** | A changed-file diff. |
 | **Text search** | A search across the Task's artifacts or one workspace folder's code. It supports **Match case**, **Match whole word**, **Use regular expression**, and files to include or exclude. |
-| **Office** | The Task's office. See [Agent-to-agent](/concepts/agent-to-agent). |
+| **Agent office** | The Task's agent office. See [Agent-to-agent](/concepts/agent-to-agent). |
 | **Deleted artifacts** | Artifacts you can restore. Shown when the host supports it. |
 
 Press **Esc** or **Back** to leave a category.
 
 ### Find In A Tile
 
-Every tab has its own find bar. It works in conversations, artifacts, files, diffs, terminals (including their scrollback), browser tabs running on this computer, and the office. Find isn't available in a browser tab [streamed from another machine](/panels/browsers#tabs-on-another-machine), and while you control one, the find shortcut goes to the page.
+Every tab has its own find bar. It works in chats, artifacts, files, diffs, terminals (including their scrollback), browser tabs running on this computer, and the agent office. Find isn't available in a browser tab [streamed from another machine](/panels/browsers#tabs-on-another-machine), and while you control one, the find shortcut goes to the page.
 
-- Open it with <kbd>Cmd</kbd> + <kbd>F</kbd> on macOS, or <kbd>Ctrl</kbd> + <kbd>F</kbd> on Windows and Linux. A focused terminal keeps <kbd>Ctrl</kbd> + <kbd>F</kbd> there; use <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> instead.
+- Open it with <kbd>Cmd</kbd> + <kbd>F</kbd> on macOS, or <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> on Windows and Linux.
 - Type to search. Toggle **Match case**, and use **Previous match** and **Next match**, or <kbd>Enter</kbd> and <kbd>Shift</kbd> + <kbd>Enter</kbd>. Press **Esc** to close.
 - In an artifact you can edit, <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>F</kbd> / <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> opens the bar with the **Replace** row expanded, with **Replace current match** and **Replace all matches**.
 
 ## Window Split View
 
-A header tab can hold two views side by side, for example two Tasks, or a Task and History. Task, draft, History, and Settings tabs can be split.
+A header tab can hold two views side by side, for example two Tasks, or a Task and History. Task, draft, History, and Settings tabs can be split; the Home tab can't.
 
 Right-click a header tab for:
 
@@ -170,18 +165,22 @@ Right-click a Task's header tab for more actions:
 
 | Item | What it does |
 |---|---|
-| **Labels** | Add or remove the Task's labels, or create one. See [Labels](/concepts/history#labels). |
+| **Tab appearance** | Pick a color, a custom color, or an **Icon** of up to two characters. **Reset tab appearance** clears them. |
+| **Add tab to group** | Put the tab in a new or existing tab group. **Remove from group** takes it out. |
 | **Edit Title** | Rename the Task. |
-| **Pin** | Pin the Task to the top of the task list and History, or unpin it. |
+| **Pin Task in History** | Pin the Task in History, or unpin it. |
 | **Duplicate Tab** | Open a copy of the tab with its tiling layout. |
-| **Open in New Window** | Open the tab in a new window. |
-| **Close Tab** | Close this Task tab. |
+| **Open in New Window** | Open the tab in a new window. Available on every header tab except Home. |
 | **Close Other Tabs** | Close every other header tab. |
 | **Reopen Closed Tab** | Restore the last tab you closed. |
 
+Where a Task supports labels and groups, **Labels**, **Task appearance**, and **Add to group** replace **Tab appearance** and **Add tab to group**.
+
+A tab group shows as a chip in the header. Click the chip to collapse or expand the group. Right-click it to name the group ("Name this group"), change its color, or choose **New tab in group**, **Close group**, or **Ungroup**.
+
 When there are more tabs than fit, buttons at the ends of the strip list the hidden tabs, with a "Search hidden tabs…" box.
 
-**Settings → Appearance → Layout → Task tabs** has **Tab overflow** (**Scroll**, the default, or **Shrink to fit**). See [Appearance](/settings/appearance#layout) › **Layout**.
+**Settings → Layout** has **Task tab layout** (**Scroll**, the default, or **Shrink to fit**) and a **Home tab** switch, which is off by default. See [Layout](/settings/layout).
 
 For the command palette, Back and Forward, reopening tabs, and windows, see [Search and navigation](/concepts/search-and-navigation).
 
@@ -189,7 +188,7 @@ For the command palette, Back and Forward, reopening tabs, and windows, see [Sea
 
 The start page, where you begin a new Task, has a panel on its right side for terminals and browser tabs outside any Task.
 
-- The **New tab** chooser offers **Terminal** ("Shell in the selected folder") and **Browser** ("Open a browser tab").
+- The **New tab** chooser offers **Terminal** ("Shell in the selected folder") and **Browser** ("Signed-in browser on this device").
 - With several folders attached, **Create terminal in workspace** asks which folder to use.
 - The panel can be maximized, restored, and collapsed.
 - Right-click a tab for **Rename**, **Close**, and **Close All**.

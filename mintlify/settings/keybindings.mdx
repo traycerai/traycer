@@ -7,11 +7,10 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 Keybindings are local keyboard shortcuts. They are a UI preference stored on this device, not shared Task content.
 
-This page covers five kinds of shortcut:
+This page covers four kinds of shortcut:
 
 - [Shortcuts you can rebind](#default-shortcuts) in **Settings → Keybindings**.
 - [Number shortcuts](#number-shortcuts), which are fixed.
-- [List navigation](#list-navigation-on-macos) shortcuts on macOS.
 - The [global Summon shortcut](#global-shortcut), which works even when Traycer is in the background.
 - [Menu shortcuts](#menu-shortcuts), which belong to the app menu and are fixed.
 
@@ -54,10 +53,6 @@ Traycer checks each new chord as you capture it:
 On Windows and Linux, many <kbd>Ctrl</kbd> chords mean something to the shell. While a terminal tile has focus, these default shortcuts go to the terminal instead of Traycer: **New task**, **New tab**, **Close tab**, **Close other tabs**, **Next tab**, **Previous tab**, **Add current tab to new split view**, **Split group horizontally**, **Split group to the right**, **Focus active tab editor**, **Toggle left panel**, **Open history**, **Toggle terminal panel**, **Maximize terminal panel**, **Drafts**, and <kbd>Ctrl</kbd> + <kbd>K</kbd> for the command palette.
 
 Use <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> to open the command palette from a terminal. A shortcut you rebind yourself always goes to Traycer. On macOS, <kbd>Cmd</kbd> shortcuts always go to Traycer.
-
-## List Navigation On macOS
-
-In lists such as History, the model picker, and the composer’s `@`, `/`, and `$` suggestions, press <kbd>Control</kbd> + <kbd>N</kbd> or <kbd>Control</kbd> + <kbd>J</kbd> to move down, and <kbd>Control</kbd> + <kbd>P</kbd> or <kbd>Control</kbd> + <kbd>K</kbd> to move up. These work wherever those controls accept arrow keys. Keep focus in the composer while its suggestions are open. Other dropdowns and context menus may not support these shortcuts.
 
 ## Default Shortcuts
 
@@ -123,7 +118,7 @@ These act on a header tab split into two halves. See [Window Split View](/panels
 
 Use the tab strip's **Split group right** button to open a new group on the right, or Shift-click it to split down. Choose a surface in the new pane.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/tiling-split.mp4" label="Split a group and open a terminal beside an agent" />
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/tiling-split.mp4" label="Split a group and open a terminal beside a chat" />
 
 ### Navigation And Panels
 
@@ -132,19 +127,18 @@ Use the tab strip's **Split group right** button to open a new group on the righ
 | Open command palette | <kbd>Cmd</kbd> + <kbd>K</kbd>, or <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | <kbd>Ctrl</kbd> + <kbd>K</kbd>, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> | Search commands, navigation targets, and recent actions. Only the first chord can be rebound; the second is fixed. |
 | Go back | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>,</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>,</kbd> | Go back through the app's navigation history. |
 | Go forward | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>.</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>.</kbd> | Go forward through the app's navigation history. |
-| Search agents | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | Search agent titles and messages on the connected computer shown in History under **Messages**. |
-| Open history | <kbd>Cmd</kbd> + <kbd>Y</kbd> | <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Open Task history, or select the History tab if it is open. |
-| Open settings | <kbd>Cmd</kbd> + <kbd>,</kbd> | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open Settings, or select the Settings tab if it is open. |
+| Search chats | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | Search chat titles and messages on the active host, in this Task or across every Task. |
+| Go to Home | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd> | Show the Home tab. Listed only while **Home tab** is turned on in [Layout](/settings/layout) settings. |
+| Open history | <kbd>Cmd</kbd> + <kbd>Y</kbd> | <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Open Task history, or focus the History tab if it is open. |
+| Open settings | <kbd>Cmd</kbd> + <kbd>,</kbd> | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open Settings. |
 | Toggle left panel | <kbd>Cmd</kbd> + <kbd>B</kbd> | <kbd>Ctrl</kbd> + <kbd>B</kbd> | Show or hide the Task's sidebar panel; the rail stays visible. |
 | Toggle status bar | Unbound | Unbound | Move usage limits and the resource monitor between the header and the status bar. |
 | Open notifications | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> | Open the notification center; use the arrow keys to move between notifications. Press it again to close. |
 | Open usage limits | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>U</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>U</kbd> | Open the provider usage and rate-limit monitor. |
 | Open Resource Monitor | <kbd>Shift</kbd> + <kbd>Esc</kbd> | <kbd>Shift</kbd> + <kbd>Esc</kbd> | Open the Resource Monitor. Unbind it if you need <kbd>Shift</kbd> + <kbd>Esc</kbd> in a terminal. |
-| Find in active tile | <kbd>Cmd</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>F</kbd> | Open the active tile's [find bar](/panels#find-in-a-tile). A focused terminal keeps <kbd>Ctrl</kbd> + <kbd>F</kbd> on Windows and Linux. |
-| Find next in active tile | <kbd>Cmd</kbd> + <kbd>G</kbd> | <kbd>Ctrl</kbd> + <kbd>G</kbd> | Go to the next match in the active tile. A focused terminal keeps <kbd>Ctrl</kbd> + <kbd>G</kbd> on Windows and Linux. |
 | Find and replace in active tile | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> | Open the active tile's [find bar](/panels#find-in-a-tile), with the **Replace** row expanded where the tile supports it. |
 
-For the command palette, Search agents, Back and Forward, and reopening tabs, see [Search and navigation](/concepts/search-and-navigation).
+For the command palette, Search chats, Back and Forward, and reopening tabs, see [Search and navigation](/concepts/search-and-navigation).
 
 ### Start Page Panel
 
@@ -169,7 +163,7 @@ These act on the terminal and browser panel on the start page. See [Start Page P
 
 | Command | macOS | Windows / Linux | What it does |
 |---|---|---|---|
-| Voice input | <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Dictate into the composer. Tap to toggle, or hold to talk. |
+| Voice input | <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Dictate into the composer. Tap to toggle, or hold to talk. Speech is transcribed on-device. |
 | Drafts | <kbd>Cmd</kbd> + <kbd>S</kbd> | <kbd>Ctrl</kbd> + <kbd>S</kbd> | Open the drafts list. See [Composer](/panels/agents/composer). |
 | Toggle model picker | <kbd>Control</kbd> + <kbd>Opt</kbd> + <kbd>M</kbd> | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Open or close the model picker for the composer you're editing. |
 
@@ -208,18 +202,18 @@ The **Sub-leader** section of **Settings → Keybindings** lists the two number 
 
 ## Menu Shortcuts
 
-These belong to the app's menu and can't be changed in Settings. On macOS, rebinding or disabling a Find action in Settings leaves the menu's <kbd>Cmd</kbd> + <kbd>F</kbd> and <kbd>Cmd</kbd> + <kbd>G</kbd> shortcuts available.
+These belong to the app's menu and can't be changed in Settings.
 
 | Menu item | macOS | Windows / Linux |
 |---|---|---|
 | **File → New Window** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> |
 | **File → Open Task in New Window…** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>O</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>O</kbd> |
-| **Edit → Find** | <kbd>Cmd</kbd> + <kbd>F</kbd> | None |
+| **Edit → Find** | <kbd>Cmd</kbd> + <kbd>F</kbd> | Use <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> |
 | **Edit → Find Next** | <kbd>Cmd</kbd> + <kbd>G</kbd> | None |
 | **Edit → Find Previous** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> |
 | **Window → Minimize** | <kbd>Cmd</kbd> + <kbd>M</kbd> | None |
 
-On Windows and Linux, a focused terminal keeps <kbd>Ctrl</kbd> + <kbd>F</kbd> and <kbd>Ctrl</kbd> + <kbd>G</kbd>, and <kbd>Ctrl</kbd> + <kbd>M</kbd> is left to terminals. Inside an open find bar, <kbd>Enter</kbd> and <kbd>Shift</kbd> + <kbd>Enter</kbd> move to the next and previous match on every platform.
+On Windows and Linux, <kbd>Ctrl</kbd> + <kbd>F</kbd>, <kbd>Ctrl</kbd> + <kbd>G</kbd>, and <kbd>Ctrl</kbd> + <kbd>M</kbd> are left to terminals. Inside an open find bar, <kbd>Enter</kbd> and <kbd>Shift</kbd> + <kbd>Enter</kbd> move to the next and previous match on every platform.
 
 ## Command Palette
 

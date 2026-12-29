@@ -1,6 +1,6 @@
 ---
 title: "Browser"
-description: "Set the in-app browser's search engine, saved website sessions and importing sign-ins, and where browser tabs open."
+description: "Set the in-app browser's search engine, whether agents use it, saved website sessions and importing sign-ins, and where browser tabs open."
 ---
 
 **Browser** configures Traycer's [in-app browser](/panels/browsers). It sits in the **Application** group of [Settings](/settings).
@@ -9,27 +9,31 @@ description: "Set the in-app browser's search engine, saved website sessions and
 
 **Default search engine** is used when you type search terms instead of a website address in the address bar. Choose **Google** (the default), **DuckDuckGo**, **Bing** or **Kagi**.
 
-## Agents
+## Browser
 
-In **Permissions › Browser**, turn off **Let agents use the in-app browser** to let agents use their own browser tools. Running agents pick up the change on their next turn. Your tabs and saved website sessions stay the same.
+This group appears when there is something to show in it.
 
-Use [Agent-opened tabs](#agent-opened-tabs) to choose where tabs opened by agents appear.
+**Let agents use the in-app browser** is on by default. Agents get Traycer's browser as a tool and are told to use it for web pages. Turn it off to let them use their own browser tooling instead.
+
+- The row names the host it applies to: the active host of this window. The setting is stored on that host and covers every agent that runs there.
+- Running agents pick up a change on their next turn.
+- Turning it off doesn't affect your own browser tabs or saved website sessions.
 
 **Detected dev origins** lists the local sites you have opened from a terminal link, such as a dev server on `localhost` or on an explicit port. Click **Remove** next to one to forget it. The row appears once you have opened such a link.
 
 ## Website Sessions
 
-Website sessions can keep you signed in to sites in Traycer's browser. This group is in the desktop app and needs a connected host.
+Website sessions keep you signed in to sites in Traycer's browser. This group is in the desktop app and needs a connected host.
 
 | Setting | What it does |
 | --- | --- |
-| **Save website sessions on this computer** | Keeps session data from Traycer browser tabs so sites can stay signed in. On by default. |
-| **Saved website sessions** | Removing a site may sign you out here and on your personal computers and sandboxes. |
+| **Save website sessions on this computer** | Keeps session data from Traycer browser tabs so sites stay signed in. On by default. |
+| **Saved website sessions** | The sites you have sessions for. They are shared with your connected Traycer hosts, so removing a site may sign you out there too. |
 | **Bring in existing sessions** | **Choose source…** imports sign-ins from another browser or a cookie file. Needs **Save website sessions on this computer** turned on. |
 
 ### Stop Saving Sessions
 
-When you turn off **Save website sessions on this computer**, tabs on this desktop may reload signed out. Existing sessions stay saved.
+Turning **Save website sessions on this computer** off asks you to confirm. Open browser tabs reload signed out, and this computer stops saving new session data. Sessions you already saved stay available to manage until you remove them, and turning saving back on returns to them.
 
 ### Manage Saved Sessions
 
@@ -37,7 +41,7 @@ The row lists your first three sites. Click **Manage all …** (or **View all �
 
 - Search it by site.
 - Remove one site with the button next to it.
-- Click **Remove all…** to remove your saved sessions here. The confirmation says where else removal is requested. Tabs may reload and interrupt bots.
+- Click **Remove all…** to remove every saved session.
 
 Saved sessions are encrypted with your system keyring. If this computer has none, they stay locked and nothing new is saved.
 

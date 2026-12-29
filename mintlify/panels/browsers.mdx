@@ -15,28 +15,22 @@ The **Browsers** panel lists the browser tabs in the open Task.
 | **Browsers** panel | Click **Add browser** in the panel header, or in the empty panel. |
 | Pane opener | Press ⌘T / Ctrl+T, or click into an empty group. Choose **Browser**, then **New browser**. See [Pane opener](/panels#pane-opener). |
 | Pasting an address | Paste an address that starts with `http://` or `https://` into the pane opener, then choose **Open** followed by the address. |
-| Links | Links you click in messages, artifacts and terminals open in the in-app browser. To send them to your default browser instead, change **Open links** in [Opening behavior](/settings/opening-behavior). |
+| Links | Links you click in chats, artifacts and terminals open in the in-app browser. To send them to your default browser instead, change **Open links** in [Opening behavior](/settings/opening-behavior). |
 | Start page | ⌘⌥B / Ctrl+Alt+B opens a browser tab in the start page panel, or choose **Browser** in the panel's **New tab** chooser. See [Start page panel](/panels#start-page-panel). |
 
 A new tab starts on a blank page. Type in the address bar ("Search or enter a website address"). Search terms go to your **Default search engine**. Under **Local servers**, the page also lists dev servers that terminals have printed, so you can open one with a click.
 
 New tabs open in a new split by default. To open them in the current pane or in a floating picture-in-picture window, change **Open browser tabs** in [Browser settings](/settings/browser#browser-placement).
 
-### Choose Where A New Tab Runs
-
-When you click a link that opens in Traycer's browser, it uses the host selected under **Filter browsers → Open links on** in the Browsers panel. With **Follow task device**, it prefers this computer's host; if that host is unavailable, it falls back to the host of the tile you clicked in. An unavailable selected host also falls back to this computer's host first.
-
-The **Add browser** picker lets you choose the device explicitly. It suggests this computer's host when available, otherwise the Task's host. The **Open links on** selection doesn't change that suggestion.
-
 ## The Browsers Panel
 
-The panel groups the Task's browser tabs by device. Choosing **Open links on** doesn't filter the browser list.
+The panel lists the Task's browser tabs on one host. By default that is the Task's host.
 
 | Control | What it does |
 |---|---|
 | **Search browsers** | Filter the list by title or address. |
 | **Add browser** | Open a new browser tab. |
-| **Filter browsers** | Turn on **Show offline devices** to include unavailable devices. Under **Open links on**, choose **Follow task device** or a specific device for links you open. |
+| **Filter browsers by host** | Under **Show browsers from**, choose **Follow task host** or a specific host. |
 
 Click a row to preview the tab. Double-click it, or press Shift+Enter, to keep it open. You can also drag a row onto the canvas. The row's close button closes the browser tab.
 
@@ -44,13 +38,13 @@ A row can show one of these icons:
 
 | Icon | Meaning |
 |---|---|
-| Robot, "Driven by …" | An agent is using this tab. Click the icon to open that agent’s conversation. |
+| Robot, "Driven by …" | An agent is using this tab. Click the icon to open that agent's chat. |
 | Moon, "Browser asleep" | The tab isn't running. It keeps its address and starts again when you open it. |
 | Warning, "Browser failed. Open to recover." | Open the tab to recover it. |
 
 Browser tabs belong to the Task and are kept when the app or the host restarts.
 
-**Reveal in Sidebar** on a browser tab reveals its row without changing the **Open links on** selection.
+When the panel has nothing to show, it reads "No browsers yet." If the Task has browser tabs on another host, it reads "No browsers on this host." and offers a button for each of those hosts, such as "2 browsers on …". Click one to switch the panel to that host.
 
 ## The Tab Toolbar
 
@@ -65,22 +59,22 @@ Browser tabs belong to the Task and are kept when the app or the host restarts.
 | **Convert to picture-in-picture** | Move the tab into a small floating window over the canvas. |
 | **More browser controls** | **Zoom** the page, view **Site information**, **Clear cookies for** the current site, and **Open DevTools**. |
 
-**Clear cookies for** asks you to confirm. You may be signed out of that site. Other sites are untouched. Private sessions don't offer it.
+**Clear cookies for** a site asks you to confirm. You are signed out of that site in Traycer, everywhere your account is signed in. Other sites are untouched. Private sessions don't offer it.
 
 ### Annotate A Page
 
-Click **Annotate page**, then **Select** a part of the page or **Draw** on it. Describe the change you want, then click **Send to** or press Enter. The button names the chat it sends to, and its arrow lists the bots on this browser's computer with their threads. The annotation goes to that chat's composer, where you can add to it before you send. By default it goes to the chat that last used this browser, or, if that was a worker, to the bot behind it. Otherwise it goes to the composer you used last.
+Click **Annotate page**, then **Select** a part of the page or **Draw** on it. Describe the change you want, then click **Send to chat**. The annotation goes to an agent's composer, where you can add to it before you send. By default it goes to the agent that last used this browser. If no agent has, it goes to the composer you used last.
 
 Click the button again, now labeled **Stop annotating**, to finish.
 
 ## Website Sessions
 
-On a team computer, your tabs and shared bot work can use separate sign-ins.
+Browser tabs share one signed-in browser profile, so a site you sign in to stays signed in, including in the tabs agents use.
 
 In [Browser settings](/settings/browser#website-sessions) you can:
 
 - Stop saving website sessions on this computer.
-- Review and remove saved sessions. Saved sessions are shared with your personal computers and sandboxes.
+- Review and remove saved sessions. Saved sessions are shared with your connected Traycer hosts.
 - Bring in sign-ins from another browser or a cookie file, so you don't have to sign in again.
 
 The **Browser sign-ins** guide in [Getting started](/settings/getting-started) walks you through bringing in your sign-ins.
@@ -93,11 +87,11 @@ Agents open a private session when you ask them for privacy or isolation.
 
 ## Agents In The Browser
 
-When **Let agents use the in-app browser** is on in [Settings → Browser → Agents](/settings/browser#agents), agents get Traycer's browser as a tool. It is on by default, and it is set per host. When it's off, agents use their own browser tooling instead.
+When **Let agents use the in-app browser** is on in [Browser settings](/settings/browser), agents get Traycer's browser as a tool. It is on by default, and it is set per host. When it's off, agents use their own browser tooling instead.
 
-- **Watch an agent.** A tab an agent is using shows the robot icon in the Browsers panel, with the tooltip "Driven by" and the agent's name. Click the row to watch the tab, or click the icon to open the agent’s conversation.
+- **Watch an agent.** A tab an agent is using shows the robot icon in the Browsers panel, with the tooltip "Driven by" and the agent's name. Click the row to watch the tab, or click the icon to open the agent's chat.
 - **Where agent tabs go.** Tabs an agent opens stay in the Browsers panel without opening on the canvas. To open them like any other browser tab, set **Agent-opened tabs** to **Like any browser tile** in [Browser settings](/settings/browser#agent-opened-tabs).
-- **Risky actions.** Before an action that is visible to others, destructive, paid, or hard to reverse, such as posting a form publicly, sending a message, paying or deleting, an agent asks you to confirm. It waits until you confirm or cancel.
+- **Risky actions.** Before an action that is visible to others, destructive, paid, or hard to reverse, such as posting a form publicly, sending a message, paying or deleting, an agent asks you to confirm. It waits until you confirm or cancel. Agents on the Terminal interface can't ask, so these requests are refused for them.
 
 ## Tabs On Another Machine
 

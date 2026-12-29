@@ -9,17 +9,11 @@ The **File Tree** panel lets you browse a workspace folder.
 
 Use it to inspect files, open files in an external editor, or copy file paths. It is read-only: you can't create, rename, move, or delete files from the tree.
 
-**File Tree** starts hidden. To show it, right-click the sidebar rail and check **File Tree**. Then open it from its icon in the rail. Click a folder to expand it. Click a file to open it in a preview tab; double-click to keep the tab open.
+Open it from the **File Tree** icon in the sidebar rail. Click a folder to expand it. Click a file to open it in a preview tab; double-click to keep the tab open.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/file-tree-panel.mp4" label="Open File Tree, expand folders, and preview a file" />
 
 Drag a file or folder into the agent composer to insert an inline mention. This works when the file is on the same host as the composer. See the [file context demo](/panels/agents#attachments-and-voice). You can also drag a file onto the canvas to open it there.
-
-## Task Artifacts Are Separate
-
-File Tree browses files on a particular host. It does not turn repository files into shared Task deliverables. Use [Artifacts](/panels/artifacts) for documents, HTML pages, canvases, and [file artifacts](/panels/artifacts/file-artifacts) saved with the Task. Collaborators can access those published artifacts without access to browse your workspace.
-
-To give an agent context from a shared deliverable, type **@** and select it under **Artifacts** instead of using a workspace file path.
 
 ## Workspace Picker
 
@@ -37,7 +31,7 @@ Right-click a file or folder for:
 
 | Item | What it does |
 |---|---|
-| An editor name | Open the item in that editor. Traycer lists the editors it finds installed: VS Code, Cursor, Windsurf, Zed, VSCodium, and Code - OSS. |
+| An editor name | Open the item in that editor. Traycer lists the editors it finds installed: VS Code, Cursor, Windsurf, Zed, and VSCodium. |
 | **Finder** | Show the item in Finder. macOS only. |
 | **Copy Path** | Copy the full path. |
 | **Copy Relative Path** | Copy the path relative to the workspace folder. |

@@ -36,6 +36,7 @@
               "concepts/tasks-and-workspace-folders",
               "concepts/artifact-workflow",
               "concepts/agent-to-agent",
+              "concepts/terminal-agents-vs-terminals",
               {
                 "group": "Worktrees",
                 "pages": [
@@ -75,7 +76,6 @@
               },
               "panels/terminals",
               "panels/browsers",
-              "panels/simulators",
               {
                 "group": "Artifacts",
                 "pages": [
@@ -83,9 +83,6 @@
                   "panels/artifacts/editing",
                   "panels/artifacts/diagrams",
                   "panels/artifacts/wireframes",
-                  "panels/artifacts/html",
-                  "panels/artifacts/canvases",
-                  "panels/artifacts/file-artifacts",
                   "panels/artifacts/version-history",
                   "panels/artifacts/export"
                 ]
@@ -96,6 +93,10 @@
               "panels/sharing",
               "panels/comments"
             ]
+          },
+          {
+            "group": "Connectors",
+            "pages": ["connectors/pagerduty"]
           },
           {
             "group": "Agents & Models",
@@ -110,7 +111,6 @@
               "account/sign-in",
               "account/pricing",
               "account/teams",
-              "account/move-a-task",
               "account/mobile-app"
             ]
           },
@@ -133,9 +133,10 @@
                       "settings/appearance",
                       "settings/browser",
                       "settings/opening-behavior",
-                      "settings/alerts",
+                      "settings/sounds",
                       "settings/keybindings",
-                      "settings/diagnostics"
+                      "settings/diagnostics",
+                      "settings/layout"
                     ]
                   },
                   {
@@ -155,6 +156,7 @@
                         ]
                       },
                       "settings/worktrees",
+                      "settings/notifications",
                       "settings/permissions",
                       "settings/agents",
                       "settings/model-routing",
@@ -217,22 +219,6 @@
     ]
   },
   "redirects": [
-    {
-      "source": "/settings/layout",
-      "destination": "/settings/appearance#layout"
-    },
-    {
-      "source": "/concepts/terminal-agents-vs-terminals",
-      "destination": "/panels/terminals"
-    },
-    {
-      "source": "/settings/notifications",
-      "destination": "/settings/alerts"
-    },
-    {
-      "source": "/settings/sounds",
-      "destination": "/settings/alerts"
-    },
     {
       "source": "/panels/chats",
       "destination": "/panels/agents"
@@ -298,8 +284,8 @@
   "seo": {
     "indexing": "all",
     "metatags": {
-      "description": "Traycer docs for Tasks, agents, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
-      "keywords": "Traycer AI, Traycer, agents, coding agents, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
+      "description": "Traycer docs for Tasks, agents, Chat and Terminal interfaces, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
+      "keywords": "Traycer AI, Traycer, agents, Chat interface, Terminal interface, coding agents, chats, terminal agents, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
       "author": "Traycer AI",
       "og:site_name": "Traycer AI Documentation",
       "og:url": "https://docs.traycer.ai",

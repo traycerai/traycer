@@ -1,11 +1,11 @@
 ---
 title: "Editing artifacts"
-description: "Write and format artifacts, link and embed content, and send passages to a bot."
+description: "Write and format artifacts, link and embed content, and send passages to a chat."
 ---
 
-This page covers Markdown documents: specs, tickets, stories, and reviews. For other types, see [HTML artifacts](/panels/artifacts/html), [Canvases](/panels/artifacts/canvases), and [File artifacts](/panels/artifacts/file-artifacts).
+Open an artifact from the [Artifacts](/panels/artifacts) panel to edit it in a tile. Edits save as you type, and everyone with the Task open sees them live. Collaborators' cursors appear in the text while you co-edit.
 
-Open a document from the [Artifacts](/panels/artifacts) panel to edit it in a panel. Edits save as you type, and everyone with the Task open sees them live. Collaborators' cursors appear in the text while you co-edit.
+Editing needs the **Editor** or **Owner** role. Viewers can read, comment, and send passages to a chat. See [Roles](/panels/sharing#roles).
 
 ## Titles
 
@@ -27,9 +27,9 @@ Select text to show the formatting toolbar:
 Two actions sit beside the formatting buttons:
 
 - **Comment** (⌘⌥M / Ctrl+Alt+M) starts a comment thread on the selection. See [Comments](/panels/comments).
-- **Send to** adds the selection to a bot’s draft. See [Send to a Bot](#send-to-a-bot).
+- **Send to chat** hands the selection to an agent chat. See [Send to Chat](#send-to-chat).
 
-In a narrow panel the formatting buttons fold into one **Aa** button.
+In a narrow tile the formatting buttons fold into one **Aa** button. Viewers see only **Comment** and **Send to chat**.
 
 ## Links
 
@@ -55,16 +55,17 @@ Type a code fence named `mermaid` or `wireframe` and it turns into a live block 
 - **Nested artifacts.** When an artifact has children, a list of them appears under its body. Click a row to open that child.
 - **Table of contents.** An outline beside the body lists the artifact's level-1 and level-2 headings, so you can jump through a long document.
 - **Syncing.** If the connection to the host drops while an artifact is open, a thin bar moves along the edge of the artifact until it reconnects. If it takes a while, or with reduced motion turned on, the bar stays still. The text you see may be out of date until then.
-- **Drag onto the canvas.** Drag an artifact card from a message, a row of the nested list, or a spec or ticket reference onto the canvas to open that artifact in its own panel.
+- **Drag onto the canvas.** Drag an artifact card from a chat, a row of the nested list, or a spec or ticket reference chip onto the canvas to open that artifact in its own tile.
 
-<a id="send-to-chat" />
-<a id="send-to-agent" />
+## Send to Chat
 
-## Send to a Bot
+Select a passage and click **Send to chat** to quote it in an agent chat. The menu lists:
 
-Select a passage and click **Send to** to quote it in a message to a bot. The button names the bot it sends to: the one whose message box you used last, or else one open in this Task tab. Its arrow lists your bots in the order of the **Bots** panel, each with its threads under it, and **New bot** at the bottom.
+- **Open**: chats that already have a tile open in this Task tab.
+- **Other chats**: the rest of the Task's chats.
+- **New chat**: always at the bottom.
 
-The quote, followed by a reference to the artifact, appears in that bot’s or thread’s composer. Nothing is sent until you send the message. **New bot** opens the creation dialog with the quote already in place.
+The quote, followed by a reference to the artifact, is added to that chat's draft and the chat comes forward. Nothing is sent until you send the message. **New chat** opens the new-conversation dialog with the quote already in place.
 
 ## Related
 

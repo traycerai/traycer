@@ -10,7 +10,7 @@ Settings is where you change how Traycer behaves: for this app, for your account
 Press <kbd>Cmd</kbd> + <kbd>,</kbd> / <kbd>Ctrl</kbd> + <kbd>,</kbd>, choose **Settings...** from the app menu, or run **Open settings** from the command palette.
 
 - **As a dialog.** Settings opens over the app. Press <kbd>Esc</kbd> or click the close button to return to your work.
-- **As a tab.** Click the arrow button in the dialog's title bar (**Open Settings as a tab**) to move Settings into a tab. A **Settings** row appears at the top of the task list while the tab is open; close it like any other tab.
+- **As a tab.** Click the arrow button in the dialog's title bar (**Open Settings as a tab**) to move Settings into a tab in the header strip, where it stays open beside your Tasks. Close it like any other tab.
 - **In a narrow window.** When the window is narrower than 768 px, Settings opens as a full page instead: a list of sections first, then the section you tap, with a back button to return to the list.
 
 ## Search Settings
@@ -39,21 +39,23 @@ Every section, in sidebar order:
 | --- | --- | --- |
 | Guide | [Getting started](/settings/getting-started) | The initial tour and the setup guides. |
 | Application | [General](/settings/general) | Composer behavior, sleep while agents run, the branch prefix, experimental features, and resetting local app state. |
-| Application | [Appearance](/settings/appearance) | Themes, fonts, layout, the start page, terminal, and other display choices. |
-| Application | [Browser](/settings/browser) | The in-app browser: search engine, saved website sessions, and where browser tabs open. |
+| Application | [Appearance](/settings/appearance) | Themes, the start page, zoom, fonts, motion, the terminal, and icon colors. |
+| Application | [Browser](/settings/browser) | The in-app browser: search engine, agent access, saved website sessions, and where browser tabs open. |
 | Application | [Opening behavior](/settings/opening-behavior) | Where links and new tiles open. |
-| Application | [Alerts](/settings/alerts) | Which kinds of notification interrupt you, the chime for each, OS notifications, and push notifications on your phone. |
+| Application | [Sounds](/settings/sounds) | The chime for each kind of notification, and OS and phone notifications. |
 | Application | [Keybindings](/settings/keybindings) | Every keyboard shortcut, and how to rebind it. |
 | Application | [Diagnostics](/settings/diagnostics) | The app's own log level, memory capture, and recent logs. |
+| Application | [Layout](/settings/layout) | Presets, the status bar, tabs, the composer, chat, and the sidebar. |
 | Account | [Sessions](/settings/account#sessions) | Where your account is signed in. |
 | Account | [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
-| Account | [Usage](/settings/account#usage) | Token and cost usage across your agents, and sandbox charges. |
+| Account | [Usage](/settings/account#usage) | Token and cost usage across your agents. |
 | Host | [Overview](/settings/host) | The host's status, updates, ports, data, and installation. |
 | Host | [Providers](/settings/providers) | Coding agents, their accounts, models, and extensions. |
 | Host | [Worktrees](/settings/worktrees) | Traycer-created worktrees on the host, and automatic cleanup. |
+| Host | [Notifications](/settings/notifications) | Which events the host turns into notifications, and notification hooks. |
 | Host | [Permissions](/settings/permissions) | The default permission mode, the Auto mode judge, rules, and recent decisions. |
-| Host | [Agent selection](/settings/agents) | How Traycer picks a coding agent, model, and reasoning effort for the Traycer agents it creates. |
-| Host | [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or another provider problem interrupts an agent. |
+| Host | [Agent selection](/settings/agents) | How Traycer picks a coding agent, model, and reasoning effort for child agents. |
+| Host | [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or another provider problem interrupts a chat. |
 | Host | [Shell](/settings/shell) | The shell and environment the host uses for terminals and providers. |
 | Host | [Diagnostics](/settings/host-diagnostics) | The host's and CLI's log levels, and the host's recent logs. |
 
@@ -61,8 +63,10 @@ There are two **Diagnostics** sections. The one under **Application** is about t
 
 ## Host Picker
 
-Choose a [host](/concepts/hosts) at the top of the **Host** group to view or change its settings.
+One picker heads the **Host** group. It chooses which host every section below it shows and changes, so you can review or change settings on any of your hosts from one window.
 
+- By default the picker shows the [active host](/concepts/hosts).
+- Picking another host only changes what Settings shows. It never changes the window's active host. While you look at another host, a note under the picker reads "Viewing — the active host is …".
 - **Add host…** at the end of the list adds a new host.
 - **Permissions › Modes** is the one exception. The mode new conversations start in doesn't depend on the host you pick. The other Permissions tabs do.
 
@@ -81,13 +85,13 @@ Only the first ten sidebar entries have a number:
 | 3 | Appearance |
 | 4 | Browser |
 | 5 | Opening behavior |
-| 6 | Alerts |
+| 6 | Sounds |
 | 7 | Keybindings |
 | 8 | Diagnostics (Application) |
-| 9 | Sessions |
-| 0 | Link mobile app |
+| 9 | Layout |
+| 0 | Sessions |
 
-The remaining Account sections and the Host sections have no number. In builds that offer Sounds, it comes before Alerts and shifts the following digits by one. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
+**Link mobile app**, **Usage** and every Host section have no number. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
 
 ## In The Mobile App
 
@@ -95,5 +99,5 @@ Settings in the [mobile app](/account/mobile-app) has the same groups, with a fe
 
 - There is no **Keybindings** or **Link mobile app** section.
 - **Account** adds **Delete account**, which permanently deletes your Traycer account and its data.
-- Rows that need the desktop app are hidden, such as **Prevent sleep while running** in General and **Zoom** in Appearance.
+- Rows that need the desktop app are hidden, such as **Voice input** and **Prevent sleep while running** in General and **Zoom** in Appearance.
 - Settings opens as a full page: a list of sections, then the section you tap.

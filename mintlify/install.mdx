@@ -21,7 +21,7 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 
 ## Requirements
 
-- **macOS:** macOS 13 or newer, on Apple Silicon or Intel.
+- **macOS:** macOS 12 or newer, on Apple Silicon or Intel.
 - **Windows and Linux:** 64-bit x86 only. There are no ARM64 builds for Windows or Linux.
 
 ## Mobile App
@@ -101,15 +101,6 @@ brew install --cask traycerai/traycer/traycer-desktop
 
 On Linux (x86_64), the same cask installs the AppImage.
 
-## Install With Scoop on Windows
-
-If you use [Scoop](https://scoop.sh), add Traycer’s bucket and install Desktop:
-
-```powershell
-scoop bucket add traycer https://github.com/traycerai/scoop-traycer
-scoop install traycer/traycer-desktop
-```
-
 ## CLI
 
 The desktop app bundles the command-line tools it needs, so most people don't need to install the CLI separately.
@@ -128,12 +119,6 @@ brew install traycerai/traycer/traycer
 
 Both install the `traycer` command. Check it with `traycer --version`. See the [CLI reference](/cli/commands).
 
-### Choose a Data Folder on Windows
-
-Traycer uses `%USERPROFILE%\.traycer` by default. To use another fixed local NTFS drive on a new installation, install the CLI and run `traycer data init --to "D:\TraycerData"` before starting Traycer or installing the Host.
-
-For an existing installation, quit Desktop and use `traycer data migrate` rather than dragging the folder. See [data folder commands](/cli/commands#data-folder) for the preview, session-impact review, and cleanup steps. The app itself and its caches do not move.
-
 ## After Install
 
 <Steps>
@@ -145,7 +130,7 @@ For an existing installation, quit Desktop and use `traycer data migrate` rather
     On first launch, **Setting up Traycer** prepares this machine's host. It runs once.
   </Step>
   <Step title="Choose your agents">
-    Onboarding asks which coding agents to use and can import your existing Claude Code, Codex and OpenCode sessions. See [First run and importing](/first-run) and [Coding agents](/agents-and-models/coding-agents).
+    Onboarding asks which coding agents to use and can import your existing Claude Code, Codex and OpenCode chats. See [First run and importing](/first-run) and [Coding agents](/agents-and-models/coding-agents).
   </Step>
   <Step title="Run the Quickstart">
     Continue with the [Quickstart](/quickstart) to start your first Task.
@@ -186,15 +171,13 @@ Some host updates need a newer CLI first. The host's Overview then shows **Needs
 
 ## Uninstall
 
-Before removing the app or CLI, run `traycer data status` and record the data-folder location if you may want to delete your local data afterward.
-
 <Steps>
   <Step title="Remove Traycer's background host">
     In Traycer, open **Settings › Host › Overview** for this computer, go to **Installation**, and click **Remove Traycer** in the **Danger zone**. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
-    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
+    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**. The `.exe` installer's uninstaller also removes the task that starts the host at logon.
     - **Linux:** remove the package with `apt` or `dnf`, or delete the AppImage.
   </Step>
   <Step title="Remove the CLI, if you installed it">
@@ -202,6 +185,6 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
   </Step>
 </Steps>
 
-Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
+Your local data stays in `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). Delete that folder only if you also want to remove local chats, settings and credentials from this computer.
 
 **A host on another machine:** **Remove from account** on that host's Overview only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.

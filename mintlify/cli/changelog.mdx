@@ -5,54 +5,6 @@ description: "Track the latest updates and improvements to the Traycer CLI."
 rss: true
 ---
 
-<Update label="v2.0.0">
-Terminal agents are now chats, so the CLI no longer starts or follows them.
-
-* **Removed** — `traycer agent create --surface` and `traycer agent inbox`. `traycer monitor` no longer prints inbox messages. See [Agent commands](/cli/commands#agent-commands).
-</Update>
-
-<Update label="v1.5.4">
-Host crash reports also redact home-folder names and credential-bearing links from the details used to group them.
-
-See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v1.5.4).
-</Update>
-
-<Update label="v1.5.3">
-More detail when diagnosing a Host crash.
-
-* **Crash diagnostics** — Host crash reports now include a breakdown of memory use to help identify what grew before the crash.
-* **Previous exit** — the CLI records whether the Host ran out of memory, crashed, stopped, or exited cleanly, so a compatible Host can report how its predecessor ended.
-
-See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v1.5.3).
-</Update>
-
-<Update label="v1.5.2">
-Move your Windows data folder, start Tasks from the terminal, and recover more easily from setup and update problems.
-
-* **Windows data folder** - choose a folder for a new installation or move existing data to another fixed local NTFS drive. Preview the move, review its effect on sessions, and recover an interrupted move with [data folder commands](/cli/commands#data-folder).
-* **Tasks and agents** - start a Task with its first message using `traycer task create`, including an idempotency key for scheduled runs. Rename an agent with `traycer agent rename`.
-* **Host authorization** - `traycer login` also authorizes a Host already running on this machine, so CLI-only installations can recover cross-machine messaging without Desktop.
-* **Updates and diagnosis** - `host status` shows the last update result and any current update-lock holder. `host doctor` reports the running Host's checks and warns when a different CLI version comes first on PATH. A normal CLI upgrade never installs an older version.
-* **Setup and shutdown** - Windows service checks work on non-English systems, and denied launcher writes explain what to allow. Linux service commands explain when a systemd user session is missing; macOS stops give the Host time to finish saving.
-
-See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v1.5.2).
-</Update>
-
-<Update label="v1.5.1">
-Starting the Host recovers from an abandoned update download or preparation attempt once it is stale and no updater holds it. An update still being applied remains protected.
-
-See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v1.5.1).
-</Update>
-
-<Update label="v1.5.0">
-Manage provider profiles from the terminal, with clearer protection when rolling back the Host.
-
-* **Provider profiles** — `traycer profile` lists, adds, signs in, renames, enables, disables, and removes profiles for Claude Code, Codex, Grok, and Antigravity. See [profile commands](/cli/commands#provider-profile-commands).
-* **Host rollback** — before installing an older Host, the CLI also checks whether it can read the local task store. `--accept-store-format-loss` explicitly accepts that local tasks may be unavailable until a compatible Host is installed again; nothing in the task store is deleted.
-
-See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v1.5.0).
-</Update>
-
 <Update label="v1.4.2">
 Quieter crash reporting and fixes for sign-in cancellation and shell notifications.
 

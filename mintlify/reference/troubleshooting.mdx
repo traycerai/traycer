@@ -18,7 +18,7 @@ Each host shows a status word in the host picker and in its Overview header.
 | **Not installed** | No Traycer host is installed on this computer yet. |
 | **Update required** | The host runs an older version than this app supports. Click **Update host**. |
 | **Removed** | The host was removed from your account. |
-| **Reported reachable** | Your account heard from the host recently. This device hasn't confirmed it. |
+| **Reported reachable** | Your account heard from the host recently, but nothing on this device has connected to it yet. |
 | **Status unknown** | The host hasn't reported to your account yet, or its live status is unavailable right now. |
 | **You're offline** | This device has no connection, so it can't check the host. |
 
@@ -41,23 +41,32 @@ If startup needs your attention, a card explains why:
 
 Every card offers **Open settings**. **Retry** and **Report issue** appear once something has failed.
 
-### Windows blocks the host start script
+## Missing Home Activity
 
-If startup reports `EPERM` or `EACCES` for `host-start-hidden.vbs`, or says Windows denied permission to create Traycer's start script, security software may be blocking it.
+**Some activity may be missing** on the **Home** tab means Home can't see every running Task right now. When only some of your machines are affected, the notice sits under that machine's heading.
 
-Allow Traycer's data folder in your security software, then restart Traycer. The default folder is `%USERPROFILE%\.traycer`; if you moved Traycer's data, use that folder instead.
+A line under the notice names each affected machine and why, worst first:
 
-For Microsoft Defender, open **Windows Security › Virus & threat protection › Manage settings**. Under **Exclusions**, choose **Add or remove exclusions › Add an exclusion › Folder**, then select Traycer's data folder.
+| Line | What it means |
+|---|---|
+| Lost connection to _host_. Its tasks aren't shown. | This app's connection to that host is down, so that host's Tasks are left out until it reconnects. |
+| Reconnecting to _host_… | That connection is coming back. |
+| _host_ isn't connected to Traycer, so tasks from your other machines may be missing. | That host's own Tasks still show. Activity from your other machines reaches Home through the host's link to Traycer, and that link is down. |
+| _host_ is reconnecting to Traycer, so tasks from your other machines may be missing. | The same, while the link comes back. |
 
-Your security software then stops checking that folder. If startup still fails, remove the exclusion again.
+When no machine has reported yet, the line is about your sign-in instead:
 
-### The window stays black on Windows
+| Line | What to do |
+|---|---|
+| You're signed out, so running tasks can't be loaded. | Sign in. See [Sign In](/account/sign-in). |
+| Signing in… | Wait. |
+| Can't reach Traycer to confirm your sign-in, so running tasks may not load until it can. | Check your connection. Running Tasks load once Traycer can be reached. |
+| Your session has expired. Sign in again to see running tasks. | Sign in again. |
+| This account is no longer available, so running tasks can't be loaded. | Sign in with another account. |
+| This window's session was ended from another window, so running tasks can't be loaded here. | Sign in again in this window. |
+| Connecting to your machines… | Wait. |
 
-If Traycer opens to a black window that never loads, security software may be stopping the window from starting. This has been reported with Kaspersky.
-
-In Kaspersky, add `Traycer.exe` as a trusted application with **Do not monitor application activity** selected, then restart Traycer.
-
-Kaspersky then stops checking what Traycer does on your computer. If the window is still black, remove `Traycer.exe` from the trusted applications again.
+A Task missing from Home hasn't been deleted. To check a machine, see its [status](#host-status). To find a Task, use [History](/concepts/history).
 
 ## Updates
 
@@ -72,19 +81,6 @@ Kaspersky then stops checking what Traycer does on your computer. If the window 
 | "Update installed — restart host to finish" | Click **Restart** to start the new version. |
 
 If you restart or update a busy host, a **Host is busy** dialog names what is still running. Choose **Defer** to wait, or **Force restart** / **Force update** to end that work now.
-
-Run `traycer host status` to see the last update result and any process currently holding the update lock. If another updater is active, `traycer host update` identifies it and waits up to 30 seconds; let it finish before trying again. An `applied` result means the files were installed, not that the Host answered; check status or run `traycer host update` to verify it comes back.
-
-## Data Folder Recovery
-
-Run `traycer data status` if Traycer will not start during or after a data-folder move. It shows the selected folder, the move's state, and the recovery command.
-
-- **Interrupted move:** run `traycer data recover` to continue. Before the location switch takes effect, `traycer data recover --rollback` can return to the old folder. After the switch, finish recovery; returning to the old location requires a new move.
-- **Missing drive:** reconnect the selected drive. Traycer does not silently use the default folder instead.
-- **Agents held after a move:** check the session-impact report. Start a new agent to keep working if the original cannot resume. If the Host's relocation record cannot be read, run `traycer data status`.
-- **Old copy still using space:** after checking Traycer works from the new folder, use `traycer data cleanup <migration-id>`. It deletes the unused copy permanently and refuses if recorded content has changed.
-
-See [data folder commands](/cli/commands#data-folder). Do not delete or edit the move records in `~/.traycer-bootstrap` or launch an older Traycer version against the backup.
 
 ## Doctor
 
@@ -103,8 +99,7 @@ Common issues:
 | **Host stops at logout (lingering disabled)** | Linux only. Run `loginctl enable-linger <user>` so the host keeps running after you log out. |
 | **Host service is failing to start** | Linux only. The card gives a `journalctl` command that prints why the service failed. |
 | **Host rejected the stored credentials** | Run `traycer login`. |
-| **Host credential needs re-authorization** | While the host is running, run `traycer login` as the host's owner, or open Traycer Desktop signed in as the host's owner and let it connect. Either replaces the credential. |
-| **Another Traycer CLI comes first on PATH** | Follow the paths and versions in `traycer host doctor`: upgrade the package-manager copy or put the managed CLI first on PATH. If your shell runs an old CLI without this check, run the current managed CLI by its full path. |
+| **Host credential needs re-authorization** | Open Traycer Desktop, signed in as the host's owner, and let it connect. It replaces the credential on its own. Signing in again doesn't fix this. |
 | **Service managed by Traycer Desktop** | Not a problem. Traycer Desktop manages this host's startup on macOS. |
 
 ## Logs
@@ -140,7 +135,7 @@ Open **Report an issue** from **Help › Report Issue**, **Report issue** in the
     Answer the main question, such as "What were you trying to do, and what went wrong?" for a bug, and set **Where did this happen?** if the dialog asks. For a bug, also choose **How often?**: **Once**, **Sometimes**, **Every time** or **Not sure**. Paste or drop screenshots if they help; they stay private.
   </Step>
   <Step title="Choose what to attach">
-    **App log tail** and **Host log tail** attach the end of each log. They start on for a bug and off for other types; you can change either. **Other computers' log tails** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist.
+    **App log tail** and **Host log tail** attach the end of each log. They start on for a bug and off for other types; you can change either. **Browser diagnostics** appears when in-app browser logs exist.
   </Step>
   <Step title="Send it">
     Click **Send report**. The report goes privately to the Traycer team, and you get a report ID to copy. New reports get a first look within 1 business day.
@@ -155,15 +150,16 @@ Open **Report an issue** from **Help › Report Issue**, **Report issue** in the
 
 ## Host-Bound Tabs
 
-Terminals, files and diffs stay on the host where you opened them. An agent stays on its host until you move it. See [Tabs and their host](/concepts/hosts#tabs-and-their-host).
+Every tab belongs to the host it was opened on. See [Tabs and their host](/concepts/hosts#tabs-and-their-host).
 
 | Message | Meaning |
 |---|---|
 | `Host "{label}" is unreachable. This terminal is permanently closed.` | A terminal can't move to another host. Close the tab and open a new terminal. |
-| `Continue this agent on another computer while "{label}" is offline.` | Click **Change host** to move the agent and its published messages to another computer that runs Personal, or, for a team's agent, to another of the team's hosts. An agent with no published messages can't move. Or reconnect its host. |
-| `"{label}" is no longer available. Continue this agent on another computer.` | The agent's host was removed from your account or signed out. Click **Change host** to move the agent and its published messages, as for an offline host. An agent with no published messages can't move. |
+| `Host "{label}" is unreachable, so this agent is unavailable until that host is back.` | An agent on the Terminal interface stays on its host. The agent and its transcript are kept; closing the tab only removes it from the canvas. |
+| `This agent is not running on "{label}" right now, and it can only be started on that machine.` | An agent on the Terminal interface on another machine isn't running. Start it from that machine. |
+| `Bound host "{label}" is offline. Continuing here creates a new agent on the active host; this one stays bound to "{label}".` | An agent on the Chat interface. Continuing clones it onto the active host; the original stays where it was. With view-only access to the Task, it can't be cloned. |
 | `This agent lives on {host}, which is offline — showing the last published copy. Sending resumes when that host is back.` | You're reading a read-only copy. See [Sync and offline](/concepts/sync-and-offline). |
-| `This agent belongs to {collaborator}, and its history isn't available here.` | The tab may show the last published copy. Click **Clone** to create your own agent on the computer Traycer is connected to. |
+| `This agent belongs to another collaborator, and its history isn't available here.` | A shared agent whose live history isn't on this host. The tab may show its last published copy, and cloning creates your own agent on the active host. |
 | `This agent is no longer shared with you.` | Access was removed while the tab was open. |
 | `This file is on host "{label}", which is currently unreachable.` | The file preview loads once that host is back. |
 | `This diff is on host "{label}", which is currently unreachable.` | The diff loads once that host is back. |
@@ -189,7 +185,7 @@ This is different from a file Traycer can't preview, which still offers **Open E
 
 ## Worktree Setup
 
-When an agent runs in a new worktree, its conversation shows a setup card. See [Setup and teardown scripts](/concepts/worktrees/scripts).
+When an agent runs in a new worktree, its chat shows a setup card. See [Setup and teardown scripts](/concepts/worktrees/scripts).
 
 | State | Meaning |
 |---|---|
@@ -204,12 +200,6 @@ When an agent runs in a new worktree, its conversation shows a setup card. See [
 The agent's first message waits for setup, but still runs if setup fails. With several folders, the card reads "Setting up N worktrees", "N of M done" or "Worktree setup failed".
 
 If a workspace folder no longer exists or can't be reached, choose an available folder and try again.
-
-## Mobile Simulator Platform Still Unavailable
-
-If Traycer still reports a missing simulator platform after you install its tools, open [Settings › Host](/settings/host) for that machine, then **Mobile simulators**. Click **Check again** beside **Use mobile simulators** when simulators are off, or on the **Platforms** row when they are on.
-
-The button appears when a platform is unavailable. It asks that host to look again and is disabled while the check runs. An unavailable simulator tile also offers **Check again**.
 
 ## Provider Auth
 
@@ -235,21 +225,9 @@ For Cursor, add the Cursor API key in [Settings › Providers](/settings/provide
 
 If a provider is missing from the picker, it may not be installed or configured on that host.
 
-## Models Or Model Downloads Fail Behind Antivirus Or A Proxy
-
-If a provider's model list never loads or a model download fails, and a browser or `curl` reaches the same address fine, your antivirus or company proxy may be inspecting secure (HTTPS) connections with its own certificate. Traycer doesn't recognize that certificate, so it refuses the connection. The [host log](#logs) reports the model list or the download failing, and if the log names a certificate error such as `SELF_SIGNED_CERT_IN_CHAIN`, this is the cause.
-
-To fix it:
-
-1. Export the security software's root certificate as a PEM file (`.pem` or `.crt`). Your antivirus or IT team can tell you where it is.
-2. In [Settings › Shell](/settings/shell#host-environment), under **Host environment**, click **Add environment variable**, enter `NODE_EXTRA_CA_CERTS` as the **Name**, choose **Set**, and enter the full path of the file on the machine the host runs on.
-3. Restart the host: **⋯ › Restart** in [Settings › Host](/settings/host). For a remote host this is the route to use, because **Help › Restart Host** and the tray menu's **Restart Host** restart only this computer's host. If the host is busy, a dialog names the running work and lets you defer the restart.
-
-Traycer keeps trusting its normal certificates. Traycer, and the agents it runs, then also trust every site that certificate's authority vouches for.
-
 ## App Menus
 
-**Help menu:** **Documentation**, **What's New**, **Release Notes**, **Report Issue**, **Open Logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
+**Help menu:** **Documentation**, **Release Notes**, **Report Issue**, **Open Logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
 
 **Tray menu:** **Open Traycer**, your recent Tasks, **Settings…**, **Update to &lt;version&gt;** (when a host update is available), **Check for Updates**, **Restart Host**, **Open Logs**, your account with **Sign In** or **Sign Out**, and **Quit Traycer**.
 
