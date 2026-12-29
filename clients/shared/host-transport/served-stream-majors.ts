@@ -1,6 +1,7 @@
 import {
   offeredStreamVersion,
-  type ServedMajorsByMethod,
+  type ServedStreamVersionsByMethod,
+  type ServedStreamLines,
 } from "@traycer/protocol/framework/capability-manifest";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
@@ -30,9 +31,10 @@ import {
  * default: the overwhelmingly common case is one client implementation
  * covering the whole line.
  */
-export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
-  /** Whole-list tasks use `@1`. Paged tasks pair `@2` with the artifact index. */
-  "epic.state.subscribe": [1, 2],
+export const CLIENT_SERVED_STREAM_MAJORS: ServedStreamVersionsByMethod = {
+  /** This client reads the released state/index pair, through status 1.6. */
+  "epic.state.subscribe": { latestMinorByMajor: { 1: 9, 2: 0 } },
+  "epic.status.subscribe": { latestMinorByMajor: { 1: 6 } },
   /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`
    * because the host keeps serving it, so without these an endpoint that
@@ -47,7 +49,9 @@ export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
   // would look the renamed method up as absent, and the restriction this
   // file exists for would silently lift - every installed major advertised.
 } satisfies Partial<
-  Readonly<Record<keyof HostStreamRpcRegistry, readonly number[]>>
+  Readonly<
+    Record<keyof HostStreamRpcRegistry, readonly number[] | ServedStreamLines>
+  >
 >;
 
 const stateStreamOffer = buildStreamManifest(
