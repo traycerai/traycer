@@ -585,7 +585,9 @@ export function createLaneWriteOverlay(
       move?.kind !== "reparent" ||
       ((move.baseline === null ||
         allCopiesCover(move.baseline, committedSeq)) &&
-        (move.parentId === null || allCopiesCover(move.parentId, committedSeq)))
+        (move.parentId === null ||
+          allCopiesCover(move.parentId, committedSeq)) &&
+        sources.destinationLags?.(move.parentId, committedSeq) !== true)
     );
   }
 

@@ -1079,3 +1079,36 @@ it("clears an offscreen create when its level publishes with an older page still
   await t.settle();
   expect(s.row(artifact.id)?.title).toBe(artifact.title);
 });
+
+it("draws an acknowledged move as soon as its cached destination is reopened", async () => {
+  const t = task([
+    { id: "folder" },
+    { id: "existing", parentId: "folder" },
+    { id: "moved" },
+  ]);
+  const before = await sidebar(t, ["folder"]);
+  expect(before.row("existing")?.parent).toBe("folder");
+  before.unmount();
+  const closed = await sidebar(t, []);
+
+  const sequence = await t.change("moved", {
+    kind: "reparent-artifact",
+    parentId: "folder",
+  });
+  await t.publish(sequence);
+  await t.settle();
+  expect(t.accepted).toBe(sequence);
+  expect(closed.row("folder")?.children).toBe(2);
+  closed.unmount();
+
+  const reopened = mountSidebar(t, ["folder"]);
+  expect(reopened.row("moved")?.parent).toBe("folder");
+  await reopened.window(0, 30);
+  await t.settle();
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toEqual([
+    expect.objectContaining({ parent: "folder" }),
+  ]);
+  expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+    0,
+  );
+});
