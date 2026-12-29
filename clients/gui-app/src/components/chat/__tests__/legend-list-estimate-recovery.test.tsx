@@ -1365,6 +1365,14 @@ describe("LegendList estimate recovery", () => {
       };
     }
 
+    /** What the browser does when 48 rows are left and the view is below them. */
+    function reportEndClamp(scrollNode: HTMLElement): void {
+      act(() => {
+        scrollNode.scrollTop = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
+        fireEvent.scroll(scrollNode);
+      });
+    }
+
     async function mountRows(): Promise<{
       readonly list: LegendListRef;
       readonly give: (data: readonly Row[]) => void;
@@ -1438,8 +1446,8 @@ describe("LegendList estimate recovery", () => {
       const fresh = ["fresh-0", "fresh-1", "fresh-2"].map((id) => ({ id }));
       give([...foldedRows.slice(0, 38), ...rows(69).slice(62), ...fresh]);
 
-      const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
-      expect(list.getState().scroll).toBe(end);
+      expect(list.getState().end).toBe(47);
+      reportEndClamp(scrollNode);
       expect(list.getState().end).toBe(47);
     });
 
@@ -1521,9 +1529,8 @@ describe("LegendList estimate recovery", () => {
 
       give(rows(48));
 
-      // Row 47 stands where it stood, so nothing but the end moved.
-      const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
-      expect(list.getState().scroll).toBe(end);
+      expect(list.getState().end).toBe(47);
+      reportEndClamp(scrollNode);
       expect(list.getState().end).toBe(47);
     });
 
@@ -1551,8 +1558,8 @@ describe("LegendList estimate recovery", () => {
 
       give([...foldedRows, ...rows(70).slice(62)]);
 
-      const end = 48 * ITEM_HEIGHT_PX - list.getScrollableNode().clientHeight;
-      expect(list.getState().scroll).toBe(end);
+      expect(list.getState().end).toBe(47);
+      reportEndClamp(list.getScrollableNode());
       expect(list.getState().end).toBe(47);
     });
 
@@ -1621,6 +1628,17 @@ describe("LegendList estimate recovery", () => {
         expect(scrollNode.scrollTop).toBe(0);
       },
     );
+
+    it("leaves such a reader there when a row between them and the end is dropped next", async () => {
+      const { list, give } = await mountUnderRowCommand();
+      const scrollNode = list.getScrollableNode();
+      scrollNode.scrollTop = 0;
+
+      give(rows(48));
+      give([...rows(20), ...rows(48).slice(21)]);
+
+      expect(scrollNode.scrollTop).toBe(0);
+    });
 
     it("draws the new last rows at once when an animated command is on its way", async () => {
       const { list, give } = await mountRows();
