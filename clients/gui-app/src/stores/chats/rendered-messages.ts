@@ -3999,13 +3999,6 @@ function addAssistantMessageToAccumulator(
 ): void {
   const turnKey = assistantTurnKey(message);
   const existing = turnAccumulator.get(turnKey);
-  const images: RecordImages = {
-    messageId: message.messageId,
-    resolutions: assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
-  };
   if (existing !== undefined) {
     // Every send to the person not mapped yet came from the record folded last:
     // the earlier ones were mapped at their own merge.
@@ -4023,7 +4016,15 @@ function addAssistantMessageToAccumulator(
     existing.sendRecordIds = sendRecordIds;
     existing.sendRecordIndexedBlocks = existing.blocks.length;
     ownedTurnBlocks(existing).push(...message.blocks);
-    addAssistantImageProjection(existing, message.blocks, images, positions);
+    addAssistantImageProjection(
+      existing,
+      message.blocks,
+      assistantImageResolutions(message).map((entry) => ({
+        messageId: message.messageId,
+        entry,
+      })),
+      positions,
+    );
     existing.signatureParts.push(assistantRecordSignature(message));
     // A turn split across multiple AssistantMessage records (subagent flows,
     // legacy/migrated snapshots) must merge timestamps, not keep the FIRST
@@ -4092,34 +4093,31 @@ function addAssistantMessageToAccumulator(
     generatedImageBlockIdByHash: new Map(),
   };
   mergeBotRowFields(created, message);
-  addAssistantImageProjection(created, message.blocks, images, positions);
+  addAssistantImageProjection(
+    created,
+    message.blocks,
+    assistantImageResolutions(message).map((entry) => ({
+      messageId: message.messageId,
+      entry,
+    })),
+    positions,
+  );
   turnAccumulator.set(turnKey, created);
-}
-
-// A record owns its text even before its first image resolves. Its texts
-// share one projection, which also keys the generated-image target cache.
-interface RecordImages {
-  readonly messageId: string | null;
-  readonly resolutions: readonly AssistantMarkdownImageResolution[];
-  merged?: readonly AssistantMarkdownImageResolution[];
 }
 
 function addAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  images: RecordImages,
+  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
   positions: LivePositions | undefined,
 ): void {
   const offset = acc.blocks.length - blocks.length;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
-    if (match) {
-      match.index = match.index === undefined ? offset + i : null;
-      if (block.type === "text") match.images = images;
-    }
+    if (match) match.index = match.index === undefined ? offset + i : null;
     if (block.type === "text") {
-      acc.imageResolutionsByBlockId.set(block.blockId, images.resolutions);
+      acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
       continue;
     }
     if (block.type !== "tool_call" || block.toolName !== "image_generation") {
@@ -4149,7 +4147,6 @@ function minNullable(a: number | null, b: number | null): number | null {
 interface LivePosition {
   // Unseen until the first match. A second match makes the position ambiguous.
   index: number | undefined | null;
-  images?: RecordImages;
 }
 type LivePositions = Partial<
   Record<OpenContentBlock["type"], Map<string, LivePosition>>
@@ -4176,21 +4173,14 @@ function appendLiveAssistantBlocks(
   const acc = turnAccumulator.get(liveAssistant.turnId);
   if (acc === undefined) return;
   const stored = ownedTurnBlocks(acc);
-  const updates = addLiveAssistantImageProjection(acc, liveAssistant);
   for (const block of liveAssistant.blocks) {
     const match = positions?.[block.type]?.get(block.blockId);
     if (match && typeof match.index === "number") {
       const once = sharedDisplayBlock(stored[match.index], block);
-      if (once) {
+      // For equal or prefix-related text, the longer copy contains both
+      // inputs. An image can have different owners even for identical text.
+      if (once && (once.type !== "text" || !mayContainImage(once.text))) {
         stored[match.index] = once;
-        const images = match.images;
-        if (images && images.messageId !== null) {
-          images.merged ??= sharedTextImages(
-            images.resolutions,
-            updates.get(images.messageId),
-          );
-          acc.imageResolutionsByBlockId.set(block.blockId, images.merged);
-        }
         continue;
       }
     }
@@ -4201,21 +4191,15 @@ function appendLiveAssistantBlocks(
   acc.signatureParts.push(
     `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
+  addLiveAssistantImageProjection(acc, liveAssistant);
 }
 
-// Image updates arrive independently. Keep stored sources a live update
-// omits, without borrowing resolutions from a different record.
-function sharedTextImages(
-  images: readonly AssistantMarkdownImageResolution[],
-  updates: readonly AssistantMarkdownImageResolution[] | undefined,
-) {
-  if (!updates?.length) return images;
-  if (!images.length) return updates;
-  const sources = new Set(updates.map(({ entry }) => entry.canonicalSource));
-  return [
-    ...updates,
-    ...images.filter(({ entry }) => !sources.has(entry.canonicalSource)),
-  ];
+// Inline, reference and incomplete Markdown images all start with ![.
+// The raw HTML parser also accepts <image> as an alias for <img>.
+function mayContainImage(text: string): boolean {
+  return (
+    text.includes("![") || (text.includes("<") && /<im(?:g|age)/i.test(text))
+  );
 }
 
 // Live and stored versions count different writes. Only collapse copies
@@ -4269,30 +4253,32 @@ function longerContent(
 function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
-) {
-  const updates = Map.groupBy(
-    liveAssistant.imageResolutions,
-    (item) => item.messageId,
+): void {
+  const liveResolutionMessageIds = new Set(
+    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
   );
-  // Text without a stored match needs this fallback. A stored match has its own owner.
-  let owner = liveAssistant.imageResolutionOwnerMessageId;
-  if (owner === undefined) {
-    owner = acc.messageId;
-    if (isTransientLiveAssistantMessageId(owner)) {
-      const [only] = updates.keys();
-      owner = updates.size === 1 ? only : null;
-    }
+  let ownerMessageId: string | null =
+    liveAssistant.imageResolutionOwnerMessageId ?? null;
+  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
+    ownerMessageId = acc.messageId;
+  }
+  if (
+    liveAssistant.imageResolutionOwnerMessageId === undefined &&
+    isTransientLiveAssistantMessageId(acc.messageId)
+  ) {
+    const [onlyMessageId] = liveResolutionMessageIds;
+    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
   }
   addAssistantImageProjection(
     acc,
     liveAssistant.blocks,
-    {
-      messageId: owner,
-      resolutions: owner === null ? [] : (updates.get(owner) ?? []),
-    },
+    ownerMessageId === null
+      ? []
+      : liveAssistant.imageResolutions.filter(
+          (resolution) => resolution.messageId === ownerMessageId,
+        ),
     undefined,
   );
-  return updates;
 }
 
 /**

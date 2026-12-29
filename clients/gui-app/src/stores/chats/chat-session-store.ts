@@ -7133,7 +7133,6 @@ function buildChatSessionStore(
     }
     interface BufferedBlockDelta {
       readonly event: OpenRuntimeEvent;
-      readonly imageRefreshed?: boolean;
       readonly turnId: string | null;
       readonly writeMark: number;
     }
@@ -7401,7 +7400,6 @@ function buildChatSessionStore(
 
     const applyBufferedDeltaBatch = (
       batch: ReadonlyArray<BufferedBlockDelta>,
-      applyToRecord: (entry: BufferedBlockDelta) => boolean,
     ): void => {
       if (batch.length === 0 || disposed) return;
       set((state) => {
@@ -7411,28 +7409,7 @@ function buildChatSessionStore(
         // object on a no-op; skip both to keep the result reference stable
         // when nothing changed (zustand then fires no listeners).
         let merged: ChatSessionState = state;
-        for (let entry of batch) {
-          // The stream orders updates for a source even when a deferred
-          // snapshot withholds the record or a range covers its write.
-          if (
-            entry.event.type === "image_resolution.updated" &&
-            !entry.imageRefreshed
-          ) {
-            const live = merged.liveAssistantMessage;
-            if (live !== null && live.turnId === entry.event.turnId) {
-              const patch = liveImageResolutionPatch(
-                live,
-                entry.event,
-                "refresh",
-              );
-              if (patch.liveAssistantMessage) {
-                merged = { ...merged, ...patch };
-                // A deferred record can remain in the queue for another seat.
-                entry = { ...entry, imageRefreshed: true };
-              }
-            }
-          }
-          if (!applyToRecord(entry)) continue;
+        for (const entry of batch) {
           const partial = applyBlockDelta(
             merged,
             entry.event,
@@ -7481,7 +7458,7 @@ function buildChatSessionStore(
       if (bufferedDeltas.length === 0) return;
       const batch = bufferedDeltas;
       bufferedDeltas = [];
-      applyBufferedDeltaBatch(batch, () => true);
+      applyBufferedDeltaBatch(batch);
     };
 
     const noteDroppedColdDelta = (
@@ -7557,25 +7534,29 @@ function buildChatSessionStore(
           incomingAssistantTurnIds.add(message.turnId);
         }
       }
+      const toApply: BufferedBlockDelta[] = [];
       const retained: BufferedBlockDelta[] = [];
       const incoming = {
         messages: incomingMessages,
         assistantTurnIds: incomingAssistantTurnIds,
         messageIds: incomingMessageIds,
       };
-      const batch = bufferedDeltas;
-      bufferedDeltas = retained;
-      applyBufferedDeltaBatch(batch, (entry) => {
+      for (const entry of bufferedDeltas) {
         const disposition = deferredSeatDeltaDisposition(
           state,
           entry,
           incoming,
         );
-        if (disposition === "apply") return true;
-        if (disposition === "retain") retained.push(entry);
-        else noteDroppedColdDelta(entry, incomingMessages);
-        return false;
-      });
+        if (disposition === "apply") {
+          toApply.push(entry);
+        } else if (disposition === "retain") {
+          retained.push(entry);
+        } else {
+          noteDroppedColdDelta(entry, incomingMessages);
+        }
+      }
+      bufferedDeltas = retained;
+      applyBufferedDeltaBatch(toApply);
     };
 
     const drainBufferedDeltasBeforeWindowedSnapshot = (
@@ -25657,38 +25638,6 @@ function applyBlockDelta(
     : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
-function liveImageResolutionPatch(
-  live: LiveAssistantMessage,
-  event: Extract<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
-  mode: "buffer" | "refresh",
-): Partial<ChatSessionState> {
-  const index = live.imageResolutions.findIndex(
-    (resolution) =>
-      resolution.messageId === event.messageId &&
-      resolution.entry.canonicalSource === event.entry.canonicalSource,
-  );
-  // Only a first write can take ownership of the live text. The batch
-  // already refreshed any matching entry before routing the record write.
-  if (mode === "refresh" ? index < 0 : index >= 0) return {};
-  const resolution = { messageId: event.messageId, entry: event.entry };
-  return {
-    liveAssistantMessage: {
-      ...live,
-      ...(mode === "buffer"
-        ? {
-            imageResolutionOwnerMessageId: event.messageId,
-            timestamp: event.timestamp,
-          }
-        : {}),
-      imageResolutions:
-        index < 0
-          ? [...live.imageResolutions, resolution]
-          : live.imageResolutions.with(index, resolution),
-      imageResolutionsVersion: live.imageResolutionsVersion + 1,
-    },
-  };
-}
-
 function applyImageResolutionDelta(
   state: ChatSessionState,
   event: Extract<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25716,7 +25665,34 @@ function applyImageResolutionDelta(
       state.liveAssistantMessage,
       activeTurn,
     );
-    return liveImageResolutionPatch(liveAssistant, event, "buffer");
+    const resolutionIndex = liveAssistant.imageResolutions.findIndex(
+      (resolution) =>
+        resolution.messageId === event.messageId &&
+        resolution.entry.canonicalSource === event.entry.canonicalSource,
+    );
+    const imageResolutions =
+      resolutionIndex < 0
+        ? [
+            ...liveAssistant.imageResolutions,
+            {
+              messageId: event.messageId,
+              entry: event.entry,
+            },
+          ]
+        : liveAssistant.imageResolutions.map((resolution, index) =>
+            index === resolutionIndex
+              ? { ...resolution, entry: event.entry }
+              : resolution,
+          );
+    return {
+      liveAssistantMessage: {
+        ...liveAssistant,
+        imageResolutionOwnerMessageId: event.messageId,
+        imageResolutions,
+        imageResolutionsVersion: liveAssistant.imageResolutionsVersion + 1,
+        timestamp: event.timestamp,
+      },
+    };
   }
   const message = state.messages[messageIndex];
   if (message.role !== "assistant") return {};

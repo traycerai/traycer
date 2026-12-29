@@ -72,61 +72,22 @@ function chart(hash: string): ImageResolutionEntry {
   };
 }
 
-const missingChart: ImageResolutionEntry = {
-  ...chartSource,
-  state: "not-found",
-  attachmentHash: null,
-  mediaType: null,
-};
-
-const imageCases = [
+const transcriptRepairCases = [
   ...["Focused", "Detailed", "worker"].map((viewKind) => ({
-    name: "keeps image owners and one answer during repair",
     viewKind,
-    timing: "repair",
-    initial: chart("b"),
-    served: {
-      ...chartSource,
-      state: "consent-required" as const,
-      attachmentHash: null,
-      mediaType: null,
-    },
+    images: false,
+    name: "shows one answer and one copy of plain text",
   })),
-  ...["before snapshot", "before index", "after request", "older range"].map(
-    (name) => ({
-      name: `keeps the watcher update (${name})`,
-      viewKind: "Detailed",
-      timing: name === "older range" ? "after request" : name,
-      initial: chart("f"),
-      served: name === "older range" ? chart("f") : chart("b"),
-    }),
-  ),
-  {
-    name: "refreshes a buffered image after a file change",
-    viewKind: "Detailed",
-    timing: "seated",
-    served: chart("b"),
-    initial: chart("f"),
-  },
-  {
-    name: "shows a previously missing buffered image",
-    viewKind: "Detailed",
-    timing: "seated",
-    served: chart("b"),
-    initial: missingChart,
-  },
-  {
-    name: "leaves unbuffered images out of the live copy",
-    viewKind: "Detailed",
-    timing: "seated",
-    served: chart("b"),
-    initial: null,
-  },
+  ...["Detailed", "worker"].map((viewKind) => ({
+    viewKind,
+    images: true,
+    name: "keeps split image rows after a lost watcher update",
+  })),
 ];
 
-it.each(imageCases)(
+it.each(transcriptRepairCases)(
   "$name in $viewKind",
-  async ({ viewKind, timing, initial, served }) => {
+  async ({ viewKind, images }) => {
     const focused = viewKind === "Focused";
     const h = createWindowedHarness();
     onTestFinished(() => h.handle.dispose());
@@ -157,71 +118,49 @@ it.each(imageCases)(
     }
     c.onConnectionStatus("open", null, null, null);
     publish(1, null);
+    const first = {
+      rowId: "m-1",
+      role: "user" as const,
+      createdAt: 2,
+      byteLength: 64,
+      bodyDigest: "user",
+      preview: "hi",
+    };
     c.onSkeletonChunk({
       ...address,
       kind: "skeletonChunk",
-      chunk: {
-        epoch: 1,
-        fromOrdinal: 0,
-        entries: [
-          {
-            rowId: "m-1",
-            role: "user",
-            createdAt: 2,
-            byteLength: 64,
-            bodyDigest: "user",
-            preview: "hi",
-          },
-        ],
-        isFinal: true,
-      },
+      chunk: { epoch: 1, fromOrdinal: 0, entries: [first], isFinal: true },
     });
     raiseActiveTurn(c, "t");
-    function updateImage(
-      id: string,
-      entry: ImageResolutionEntry,
-      timestamp: number,
-    ) {
+    function textDelta(blockId: string, delta: string) {
       c.onBlockDelta({
         ...address,
         kind: "blockDelta",
-        event: {
-          type: "image_resolution.updated",
-          turnId: "t",
-          blockId: id,
-          messageId: id,
-          timestamp,
-          entry,
-        },
+        event: { type: "text.delta", blockId, timestamp: 4, delta },
       });
     }
-    // Three records mention the same path. C is always the last buffered owner.
-    for (const id of ["a", "b", "c"]) {
-      c.onBlockDelta({
-        ...address,
-        kind: "blockDelta",
-        event: {
-          type: "text.delta",
-          blockId: "chart-" + id,
-          timestamp: 4,
-          delta:
-            `![${id}](/chart.png)` +
-            (id === "c" && !initial ? " ![other](/other.png)" : ""),
-        },
-      });
-      if (id === "b" && initial) updateImage(id, initial, 4);
-      if (id === "c") updateImage(id, chart("c"), 4);
-    }
-    c.onBlockDelta({
-      ...address,
-      kind: "blockDelta",
-      event: {
-        type: "text.delta",
-        blockId: "text",
-        timestamp: 4,
-        delta: "Thinking.",
-      },
-    });
+    if (images) {
+      // The host drops queued deltas under pressure. B's new hash reaches
+      // this client only by range. C is the last live owner of the same path.
+      for (const id of ["b", "c"]) {
+        textDelta(
+          "chart-" + id,
+          `![${id}](/chart.png)\n\n` + id.repeat(id === "b" ? 190000 : 110000),
+        );
+        c.onBlockDelta({
+          ...address,
+          kind: "blockDelta",
+          event: {
+            type: "image_resolution.updated",
+            turnId: "t",
+            blockId: id,
+            messageId: id,
+            timestamp: 4,
+            entry: chart(id === "b" ? "f" : "b"),
+          },
+        });
+      }
+    } else textDelta("text", "Thinking.");
     c.onBlockDelta({
       ...address,
       kind: "blockDelta",
@@ -241,14 +180,7 @@ it.each(imageCases)(
     });
     const live = get().liveAssistantMessage;
     if (!live) throw new Error("Expected a live question");
-    // The host can omit a large running record. Keep the text short in the fixture.
-    // With just the index append, watcher deltas apply immediately.
-    function publishTail() {
-      if (timing === "before snapshot") updateImage("b", chart("b"), 5);
-      if (timing !== "seated") publish(2, 0);
-      if (timing === "before index") updateImage("b", chart("b"), 5);
-    }
-    publishTail();
+    publish(2, images ? null : 0);
     const entry = {
       rowId: "assistant:t",
       role: "assistant" as const,
@@ -257,14 +189,26 @@ it.each(imageCases)(
       bodyDigest: "body",
       focusedClass: "drawn" as const,
     };
-    c.onIndexChanged({
-      ...address,
-      kind: "indexChanged",
-      epoch: 1,
-      rowCount: 2,
-      indexRevision: 1,
-      changes: [{ type: "appended", entries: [entry] }],
-    });
+    if (images)
+      c.onSkeletonChunk({
+        ...address,
+        kind: "skeletonChunk",
+        chunk: {
+          epoch: 1,
+          fromOrdinal: 0,
+          isFinal: true,
+          entries: [first, entry],
+        },
+      });
+    else
+      c.onIndexChanged({
+        ...address,
+        kind: "indexChanged",
+        epoch: 1,
+        rowCount: 2,
+        indexRevision: 1,
+        changes: [{ type: "appended", entries: [entry] }],
+      });
     function draw() {
       const state = get();
       return renderHook(() =>
@@ -274,6 +218,8 @@ it.each(imageCases)(
               state.messages.map((m) => messageSchema.parse(m)),
               state,
             ),
+            epicId: EPIC_ID,
+            ownerId: CHAT_ID,
             liveAssistantMessage: state.liveAssistantMessage,
             pendingInterviews: state.pendingInterviews,
             skeleton: state.transcriptWindow.skeleton,
@@ -298,25 +244,35 @@ it.each(imageCases)(
         view.update({ messages, transcriptWindow: get().transcriptWindow }),
       );
       await settle();
-      if (!focused)
-        expect.soft(screen.queryAllByText("Thinking."), step).toHaveLength(1);
       const segments = messages.flatMap((m) => m.segments);
-      if (step !== "live") {
-        const expected = step === "range" ? initial : chart("b");
-        const charts = segments
+      if (images) {
+        expect(
+          messages.map((m) => m.id),
+          step,
+        ).toEqual(["m-1", "assistant:t"]);
+        const charts = messages[1].segments
           .filter((s) => s.kind === "text")
           .filter((s) => s.id.startsWith("chart-"));
-        expect
-          .soft(
-            charts.map((s) => [s.id, s.assistantImageContext?.resolutions]),
-            step,
-          )
-          .toEqual([
-            ["chart-a", []],
-            ["chart-b", expected ? [{ messageId: "b", entry: expected }] : []],
-            ["chart-c", [{ messageId: "c", entry: chart("c") }]],
-          ]);
-      }
+        // Main appends both live image blocks during the overlap. The
+        // live owner supplies both contexts until the repair retires it.
+        const expected = ["chart-b", "chart-c"];
+        if (step === "range") expected.push("chart-b", "chart-c");
+        expect(
+          charts.map((s) => s.id),
+          step,
+        ).toEqual(expected);
+        for (const segment of charts) {
+          const messageId =
+            step === "repair" && segment.id === "chart-b" ? "b" : "c";
+          expect(segment.assistantImageContext, step).toEqual({
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            resolutions: [{ messageId, entry: chart("b") }],
+            deduplicatedTargetsBySource: new Map(),
+          });
+        }
+      } else if (!focused)
+        expect.soft(screen.queryAllByText("Thinking."), step).toHaveLength(1);
       const cards = segments.filter((s) => s.kind === "interview");
       expect
         .soft(
@@ -338,7 +294,6 @@ it.each(imageCases)(
       fromOrdinal: 1,
       toOrdinal: 1,
     });
-    if (timing === "after request") updateImage("b", chart("b"), 5);
     c.onInterviewAnswered({
       ...address,
       kind: "interviewAnswered",
@@ -363,10 +318,7 @@ it.each(imageCases)(
     if (!current) throw new Error("Expected an answer");
     await check("live");
 
-    function respond(
-      copy: NonNullable<typeof live>,
-      middle: ImageResolutionEntry | null,
-    ) {
+    function respond(copy: NonNullable<typeof live>) {
       const request = h.rangeRequests.at(-1);
       if (!request) throw new Error("Expected a range request");
       const { fromOrdinal, requestId } = request;
@@ -383,26 +335,24 @@ it.each(imageCases)(
           incompleteRowIds: [],
           messages: [
             userMessage("m-1", 2),
-            {
-              ...record,
-              messageId: "a",
-              blocks: record.blocks.slice(0, 1),
-              blocksVersion: 1,
-            },
-            {
-              ...record,
-              messageId: "b",
-              blocks: record.blocks.slice(1, 2),
-              blocksVersion: 1,
-              imageResolutions: middle ? [middle] : [],
-            },
-            {
-              ...record,
-              messageId: "c",
-              blocks: record.blocks.slice(2),
-              blocksVersion: copy.blocksVersion - 2,
-              imageResolutions: [chart("c")],
-            },
+            ...(images
+              ? [
+                  {
+                    ...record,
+                    messageId: "b",
+                    blocks: record.blocks.slice(0, 1),
+                    blocksVersion: 1,
+                    imageResolutions: [chart("b")],
+                  },
+                  {
+                    ...record,
+                    messageId: "c",
+                    blocks: record.blocks.slice(1),
+                    blocksVersion: copy.blocksVersion - 1,
+                    imageResolutions: [chart("b")],
+                  },
+                ]
+              : [{ ...record, blocksVersion: copy.blocksVersion }]),
           ].slice(fromOrdinal),
           events: [],
           rowContext: {},
@@ -412,59 +362,24 @@ it.each(imageCases)(
       });
     }
 
-    if (timing === "seated") {
-      respond(live, initial);
-      await check("range");
-      const before = get().liveAssistantMessage;
-      if (!before) throw new Error("Expected overlapping live text");
-      updateImage("b", served, 8);
+    respond(live);
+    if (images) {
       expect(get().messages.find((m) => m.messageId === "b")).toMatchObject({
         imageResolutions: [chart("b")],
       });
-      await check("watcher");
-      const after = get().liveAssistantMessage;
-      if (initial) {
-        expect(after).toMatchObject({
-          imageResolutionOwnerMessageId: "c",
-          imageResolutionsVersion: before.imageResolutionsVersion + 1,
-          imageResolutions: [
-            { messageId: "b", entry: chart("b") },
-            { messageId: "c", entry: chart("c") },
-          ],
-        });
-      } else {
-        expect(after).toBe(before);
-        // Same owner as a buffered image, but a different source.
-        const other = {
-          ...chart("d"),
-          source: "/other.png",
-          canonicalSource: "/other.png",
-        };
-        updateImage("c", other, 9);
-        expect(get().messages.find((m) => m.messageId === "c")).toMatchObject({
-          imageResolutions: [chart("c"), other],
-        });
-        expect(get().liveAssistantMessage).toBe(before);
-      }
-      return;
+      expect(get().liveAssistantMessage?.imageResolutions).toContainEqual({
+        messageId: "b",
+        entry: chart("f"),
+      });
     }
-    // The first read predates the answer. Its repair covers the later text too.
-    respond(live, served);
-    expect(get().messages.find((m) => m.messageId === "b")).toMatchObject({
-      imageResolutions: [served],
-    });
-    await check("overlap");
-    expect(get().liveAssistantMessage).toMatchObject({
-      imageResolutionOwnerMessageId: "c",
-      imageResolutionsVersion:
-        live.imageResolutionsVersion + (timing === "repair" ? 0 : 1),
-    });
+    await check("range");
+    expect(get().liveAssistantMessage).not.toBeNull();
     expect(h.lastRangeRequestId()).not.toBe(requestId);
     const latest = accumulateTurnContent(
       { blocks: [...current.blocks], blocksVersion: current.blocksVersion },
       { type: "text.delta", blockId: "more", timestamp: 7, delta: "Checking." },
     );
-    respond({ ...current, ...latest }, chart("b"));
+    respond({ ...current, ...latest });
     await check("repair");
     expect(draw().flatMap((m) => m.segments)).toContainEqual(
       expect.objectContaining({
@@ -586,6 +501,25 @@ it.each(["live", "stored"])(
     });
   },
 );
+
+it.each([
+  ["inline", "![chart](/chart.png)"],
+  ["reference", "![chart][ref]\n\n[ref]: /chart.png"],
+  ["HTML", '<IMG src="/chart.png">'],
+  ["HTML alias", '<image src="/chart.png">'],
+])("keeps %s images separate even before resolution", (_, markup) => {
+  const image = { ...full, text: full.text + markup };
+  for (const [stored, live] of [
+    [image, image],
+    [full, image],
+    [image, full],
+  ]) {
+    expect(joinedSegments([stored], [live]).map((s) => s.id)).toEqual([
+      "body",
+      "body",
+    ]);
+  }
+});
 
 it("keeps the completion when the live text is still streaming", () => {
   const segments = joinedSegments(

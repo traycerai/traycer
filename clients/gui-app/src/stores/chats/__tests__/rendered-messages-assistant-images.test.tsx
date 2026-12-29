@@ -501,58 +501,6 @@ describe("useRenderedMessages image resolution stable-row identity", () => {
     });
   });
 
-  it.each(["no update", "updated first", "updated last"])(
-    "shares image resolutions across texts in the first record (%s)",
-    (mode) => {
-      const source = "/chart.png";
-      const first = textBlock("a", 2, "![one](/chart.png)");
-      const second = textBlock("b", 3, "![two](/chart.png)");
-      const third = textBlock("c", 4, "![three](/chart.png)");
-      const a = { messageId: "first", entry: resolvedEntry(source, "a", {}) };
-      const b = { messageId: "second", entry: resolvedEntry(source, "b", {}) };
-      const extra = resolvedEntry("/other.png", "other", {});
-      const updated = mode !== "no update";
-      const updates = updated ? [a, b] : [b];
-      if (mode === "updated last") updates.reverse();
-      const { result } = renderRenderedMessages({
-        messages: [
-          {
-            ...assistantMessage("t", 1),
-            messageId: "first",
-            blocks: [first, second],
-            imageResolutions: updated ? [consentEntry(source), extra] : [],
-          },
-          {
-            ...assistantMessage("t", 4),
-            messageId: "second",
-            blocks: [third],
-            imageResolutions: [b.entry],
-          },
-        ],
-        liveAssistantMessage: {
-          ...assistantMessage("t", 1),
-          turnId: "t",
-          startedAt: 1,
-          blocksVersion: 4,
-          blocks: [third, second, first],
-          imageResolutionOwnerMessageId: updates.at(-1)?.messageId ?? null,
-          imageResolutions: updates,
-          imageResolutionsVersion: 2,
-        },
-        runStatus: "running",
-      });
-      const contexts = textSegmentContexts(
-        result.current.flatMap((row) => row.segments),
-      );
-      expect(contexts).toHaveLength(3);
-      expect(contexts[0].resolutions).toEqual(
-        updated ? [a, { messageId: "first", entry: extra }] : [],
-      );
-      expect(contexts[1].resolutions).toBe(contexts[0].resolutions);
-      expect(contexts[2].resolutions).toEqual([b]);
-    },
-  );
-
   it("threads buffered resolutions onto an ordinary standalone live row", () => {
     const source = "C:%5Cwork%5Cchart.png";
     const entry = resolvedEntry(source, "hash-live", {
