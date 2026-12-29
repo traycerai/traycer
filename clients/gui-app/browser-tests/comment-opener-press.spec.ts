@@ -5,6 +5,7 @@ import {
   expectPointing,
   IN_VIEW,
   lineSays,
+  NO_BOX,
   NOT_SHOWN,
   PAGE_CHANGED,
   recordBox,
@@ -628,8 +629,11 @@ for (const from of [
     await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
     await expect.poll(() => offUnder(page, "#far")).toBeLessThanOrEqual(1);
     await expect(draftText(page)).toBeFocused();
-    // A page still loading does not say that it has lost the element.
-    expect(await stop()).not.toContain("Not found");
+    // A page still loading does not say that it has lost the element, and does
+    // not take the box away.
+    const said = await stop();
+    expect(said).not.toContain("Not found");
+    expect(said).not.toContain(NO_BOX);
   });
 
 // The line waits for the other page to come up and then brings the element into
@@ -860,7 +864,10 @@ test("never says its page changed as a first comment is saved", async ({
     "data-tid",
     /./,
   );
-  expect(await stop()).not.toContain("Page changed");
+  // Up to the frame that the saved comment takes the box away in.
+  const said = await stop();
+  const last = said.findLastIndex((says) => says !== NO_BOX);
+  expect(said.slice(0, last + 1).filter((says) => says !== "")).toEqual([]);
 });
 
 // A page says where a text is again each time it lays out, which is no new

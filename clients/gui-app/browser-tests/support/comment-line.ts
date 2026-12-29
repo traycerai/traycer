@@ -65,11 +65,14 @@ export async function expectPointing(box: Locator, way: number): Promise<void> {
     .toBeLessThan(30);
 }
 
+/** What is recorded as the notice of a painted frame without a comment's box. */
+export const NO_BOX = "No comment box";
+
 /** What one painted frame has of a comment's box. */
 export interface PaintedBox {
   readonly x: number;
   readonly y: number;
-  /** The notice its line shows, "" for none. */
+  /** The notice its line shows, "" for none, or `NO_BOX`. */
   readonly notice: string;
 }
 
@@ -80,24 +83,26 @@ interface FrameWindow extends Window {
 
 /**
  * Records a comment's box after each frame the browser paints until the answer
- * is called. It resolves with two frames recorded.
+ * is called. It resolves with two frames of the box recorded. A frame without
+ * the box is recorded too: left out, a box that was gone for a while would pass
+ * for one that was there and said nothing.
  */
 export async function recordBox(
   page: Page,
 ): Promise<() => Promise<readonly PaintedBox[]>> {
-  await page.evaluate((notice) => {
-    const frames: PaintedBox[] = [];
-    let stopped = false;
-    const channel = new MessageChannel();
-    const frame = (): void => channel.port2.postMessage(null);
-    channel.port1.onmessage = () => {
-      const box = document.querySelector(
-        '[data-slot="anchored-draft-popover"]',
-      );
-      if (box !== null) {
+  await page.evaluate(
+    ([notice, noBox]) => {
+      const frames: PaintedBox[] = [];
+      let stopped = false;
+      const read = (): PaintedBox => {
+        const box = document.querySelector(
+          '[data-slot="anchored-draft-popover"]',
+        );
+        if (box === null)
+          return { x: Number.NaN, y: Number.NaN, notice: noBox };
         const { x, y } = box.getBoundingClientRect();
         const spans = box.querySelectorAll(":scope > button span");
-        frames.push({
+        return {
           x,
           y,
           notice: Array.from(spans)
@@ -108,19 +113,26 @@ export async function recordBox(
             )
             .map((span) => span.textContent.replace(" ·", ""))
             .join(", "),
-        });
-      }
-      if (!stopped) requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-    Object.assign(window, {
-      __paintedSoFar: () => frames.length,
-      __stopPainted: () => {
-        stopped = true;
-        return frames;
-      },
-    });
-  }, NOTICE.source);
+        };
+      };
+      const channel = new MessageChannel();
+      const frame = (): void => channel.port2.postMessage(null);
+      channel.port1.onmessage = () => {
+        frames.push(read());
+        if (!stopped) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      Object.assign(window, {
+        __paintedSoFar: () =>
+          frames.filter((painted) => painted.notice !== noBox).length,
+        __stopPainted: () => {
+          stopped = true;
+          return frames;
+        },
+      });
+    },
+    [NOTICE.source, NO_BOX] as const,
+  );
   await page.waitForFunction(
     () => ((window as FrameWindow).__paintedSoFar?.() ?? 0) >= 2,
   );

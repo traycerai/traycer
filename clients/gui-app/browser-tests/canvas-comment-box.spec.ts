@@ -241,7 +241,10 @@ interface FrameWindow extends Window {
   __stopFrames?: () => readonly Frame[];
 }
 
-/** Records from now until the answer is called. */
+/**
+ * Records from now until the answer is called, which fails if a frame lacked
+ * either: that ends the recording, and the frames before it prove nothing.
+ */
 async function recordFrames(
   page: Page,
   beside: string,
@@ -250,9 +253,13 @@ async function recordFrames(
     ([boxSelector, onSelector]) => {
       const frames: Frame[] = [];
       let stopped = false;
+      let missing: string | null = null;
       const rect = (selector: string): DOMRect => {
         const found = document.querySelector(selector);
-        if (found === null) throw new Error(`nothing at ${selector}`);
+        if (found === null) {
+          missing = selector;
+          throw new Error(`nothing at ${selector}`);
+        }
         return found.getBoundingClientRect();
       };
       const read = (): void => {
@@ -266,6 +273,7 @@ async function recordFrames(
       };
       requestAnimationFrame(read);
       (window as FrameWindow).__stopFrames = () => {
+        if (missing !== null) throw new Error(`a frame lacked ${missing}`);
         stopped = true;
         return frames;
       };
