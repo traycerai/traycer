@@ -246,7 +246,19 @@ function RequestBody(props: {
   );
 }
 
-function reopenLayout(settled: RequestSettledHead) {
+/** What a narrow card moves to a line of its own under the row. */
+function narrowLayout(settled: RequestSettledHead, paged: boolean) {
+  // Beside a pager the time would push the chevron out of the bubble. Its
+  // line lets a click beside it through to the row.
+  if (paged) {
+    return {
+      row: "@max-md:flex-wrap",
+      toggle: "",
+      verdict: "",
+      action:
+        "@max-md:pointer-events-none @max-md:order-last @max-md:w-full @max-md:justify-end @max-md:*:pointer-events-auto",
+    };
+  }
   if (settled.verdict !== "Dismissed" || settled.answerLink === null)
     return { row: "", toggle: "", verdict: "", action: "" };
   return {
@@ -277,7 +289,8 @@ function SettledShell(props: {
   const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
-  const layout = reopenLayout(settled);
+  const paged = open && props.aside !== null;
+  const layout = narrowLayout(settled, paged);
   const trigger = props.kind === "Trigger" || props.kind === "Resume trigger";
   return (
     <section
@@ -353,7 +366,7 @@ function SettledShell(props: {
             </span>
           )}
         </button>
-        {open && props.aside !== null ? (
+        {paged ? (
           <span className="relative z-10 flex shrink-0 items-center gap-2 text-ui-xs text-muted-foreground">
             {props.aside}
           </span>
@@ -362,6 +375,7 @@ function SettledShell(props: {
           answerLink={settled.answerLink}
           at={settled.at}
           actionClass={layout.action}
+          onToggle={() => setOpen(!open)}
         />
         <ChevronDown
           aria-hidden
@@ -392,20 +406,25 @@ function SettledShell(props: {
   );
 }
 
-/** The row's end: the link to the answer, else the time. */
+/**
+ * The row's end: the link to the answer, else the time. It sits above the
+ * row's hit area so the time can be pointed at.
+ */
 function SettledEnd(props: {
   readonly actionClass: string;
   readonly answerLink: ReactNode;
   readonly at: number | null;
+  readonly onToggle: () => void;
 }): ReactNode {
-  if (props.answerLink !== null) {
-    return (
-      <span className={cn("relative z-10 flex shrink-0", props.actionClass)}>
-        {props.answerLink}
-      </span>
-    );
-  }
-  return props.at === null ? null : <SettledTime at={props.at} />;
+  if (props.answerLink === null && props.at === null) return null;
+  return (
+    <span className={cn("relative z-10 flex shrink-0", props.actionClass)}>
+      {props.answerLink}
+      {props.answerLink !== null || props.at === null ? null : (
+        <SettledTime at={props.at} onToggle={props.onToggle} />
+      )}
+    </span>
+  );
 }
 
 /** When a request was settled, written as the messages around it write theirs. */
@@ -415,8 +434,40 @@ function useSettledTimeLabel(at: number): string {
   return bubbleTime ?? messageTime;
 }
 
-function SettledTime(props: { readonly at: number }): ReactNode {
-  return <TimeStamp at={props.at} label={useSettledTimeLabel(props.at)} />;
+/** The full date and time, on hover, over what shows the short one. */
+function SettledTimeTitle(props: {
+  readonly at: number;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={formatFullTimestamp(props.at)}
+      side="top"
+      align="end"
+      sideOffset={undefined}
+    >
+      {props.children}
+    </TooltipWrapper>
+  );
+}
+
+function SettledTime(props: {
+  readonly at: number;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const label = useSettledTimeLabel(props.at);
+  return (
+    <SettledTimeTitle at={props.at}>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- it lies over the row's toggle, which is the keyboard's way to the same. */}
+      <time
+        dateTime={new Date(props.at).toISOString()}
+        onClick={props.onToggle}
+        className={TIME_CLASS}
+      >
+        {label}
+      </time>
+    </SettledTimeTitle>
+  );
 }
 
 /**
@@ -430,12 +481,7 @@ export function RequestAnswerDownLink(props: {
 }): ReactNode {
   const label = useSettledTimeLabel(props.at);
   return (
-    <TooltipWrapper
-      label={formatFullTimestamp(props.at)}
-      side="top"
-      align="end"
-      sideOffset={undefined}
-    >
+    <SettledTimeTitle at={props.at}>
       <button
         type="button"
         onClick={props.onJump}
@@ -444,7 +490,7 @@ export function RequestAnswerDownLink(props: {
         <span className="sr-only">{props.verb}</span> {label}
         <ArrowDown className="size-3" aria-hidden />
       </button>
-    </TooltipWrapper>
+    </SettledTimeTitle>
   );
 }
 
@@ -475,22 +521,19 @@ export function RequestWhy(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function RequestTime(props: { readonly at: number }): ReactNode {
-  return <TimeStamp at={props.at} label={useMessageTime(props.at)} />;
-}
+const TIME_CLASS =
+  "shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums";
 
-function TimeStamp(props: {
-  readonly at: number;
-  readonly label: string;
-}): ReactNode {
+function RequestTime(props: { readonly at: number }): ReactNode {
+  const label = useMessageTime(props.at);
   return (
     <time
       // Not part of any line's find text.
       data-find-skip=""
       dateTime={new Date(props.at).toISOString()}
-      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className={TIME_CLASS}
     >
-      {props.label}
+      {label}
     </time>
   );
 }
