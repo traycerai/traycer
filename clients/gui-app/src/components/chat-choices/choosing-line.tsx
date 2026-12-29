@@ -6,7 +6,8 @@ import {
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { pressToUndo } from "@/lib/chat-choices/chat-choices-store";
+import { isRefused, pressToUndo } from "@/lib/chat-choices/chat-choices-store";
+import { choicesOf } from "@/lib/chat-choices/chat-places";
 import { chosenWords, type ChosenWords } from "@/lib/chat-choices/choice-words";
 import type { ChoosingMoment } from "@/lib/chat-choices/choosing-moment";
 
@@ -46,12 +47,20 @@ function lineOf(moment: ChoosingMoment, isPhone: boolean): string {
     : "Press Change to… on a chat";
 }
 
-/** What the last press made, `null` too while no choice is drawn. */
+/**
+ * What the last press made, `null` too while no choice is drawn, or when the
+ * computer refused it since.
+ */
 function lastMade({ chats, task }: ChoosingInWindow): ChosenWords | null {
   const { last, newest } = task;
-  return chats === null || last === null || newest?.kind !== "choices"
-    ? null
-    : chosenWords(last, chats);
+  if (chats === null || last === null || newest?.kind !== "choices")
+    return null;
+  const made = choicesOf(last.made);
+  const wasRefused = last.chatIds.some((chatId) => {
+    const place = made.get(chatId);
+    return place !== undefined && isRefused(task, chatId, place);
+  });
+  return wasRefused ? null : chosenWords(last, chats);
 }
 
 /** Only the names in it are cut. With little room it takes more lines first. */

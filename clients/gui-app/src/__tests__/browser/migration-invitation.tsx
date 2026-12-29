@@ -21,6 +21,7 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
@@ -105,7 +106,8 @@ useAuthStore
     [],
   );
 useOnboardingStore.setState({ completedAt: 1, moveInvitationAnswered: false });
-useSettingsStore.setState({ theme: "dark" });
+// A text size that puts the footer on a whole pixel, as the notice is.
+useSettingsStore.setState({ theme: "dark", uiFontSize: 16 });
 useWhatsNewStore.getState().close();
 
 // The migration wait and its lesson use the same task window. Give Close a
@@ -226,6 +228,8 @@ mountFixturePage(() => (
     runnerHost={runnerHost}
     messengerFactory={messengerFactory}
   >
-    <MigrationInvitation />
+    <ThemeProvider>
+      <MigrationInvitation />
+    </ThemeProvider>
   </FixtureProviders>
 ));

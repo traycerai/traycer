@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Bot } from "lucide-react";
+import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import { ListSheet } from "@/components/chat-role-change/change-to";
 import {
@@ -41,6 +42,13 @@ const NONE: WaitingChats = new Map();
 
 const HALVES = { agent: "A worker of", thread: "A thread of" } as const;
 type Half = keyof typeof HALVES;
+
+function halfOf(place: ChatChoicePlace | null): Half {
+  return place?.kind === "thread" ? "thread" : "agent";
+}
+
+/** Of the entry with the tick: what is "selected" is only where Enter acts. */
+const PLACE_IS_SPOKEN = "What it will be";
 
 /** The start of the sentence that an entry of the list ends. */
 export function ChangeThisTo(props: {
@@ -85,14 +93,18 @@ export function ChooseList(props: {
 }): ReactNode {
   const { chat } = props;
   const { chatId } = chat;
-  const { task, choose, ...around } = useChoosingAround();
+  const { task, onListChange, ...around } = useChoosingAround();
   const chats = around.chats ?? NONE;
   const order = useTaskBotOrder(useOpenEpicHandle().epicId);
   const choices = choicesOf(task.newest);
   const place = placeOf(chatId, chats, choices);
-  const [half, setHalf] = useState<Half>(
-    place?.kind === "thread" ? "thread" : "agent",
-  );
+  const [half, setHalf] = useState(halfOf(place));
+  // Another device can choose too: the open list goes to the half of its tick.
+  const [lastPlace, setLastPlace] = useState(place);
+  if (!samePlace(place, lastPlace)) {
+    setLastPlace(place);
+    setHalf(halfOf(place));
+  }
   const [search, setSearch] = useState("");
   const bots = botsToChoose([chatId], chats, choices, order);
   const hasSearch = bots.length > BOTS_WITHOUT_SEARCH;
@@ -100,6 +112,11 @@ export function ChooseList(props: {
   const found = bots.filter((bot) =>
     waitingName(bot).toLowerCase().includes(wanted),
   );
+  const choose = (to: ChatChoicePlace): void => {
+    if (samePlace(place, to)) onListChange(null);
+    else around.choose(chatId, to);
+  };
+  const isBot = place?.kind === "bot";
   return (
     <>
       <Command
@@ -112,11 +129,12 @@ export function ChooseList(props: {
           <CommandGroup>
             <CommandItem
               value="own"
-              data-checked={place?.kind === "bot"}
+              data-checked={isBot}
+              aria-description={isBot ? PLACE_IS_SPOKEN : undefined}
               // What Enter takes in a search is a bot that was found.
               disabled={wanted !== ""}
               onSelect={() => {
-                choose(chatId, { kind: "bot" });
+                choose({ kind: "bot" });
               }}
             >
               <Bot aria-hidden className="text-muted-foreground" />A bot of its
@@ -168,7 +186,7 @@ export function ChooseList(props: {
                         botChatId: bot.chatId,
                       })}
                       onSelect={() => {
-                        choose(chatId, { kind: half, botChatId: bot.chatId });
+                        choose({ kind: half, botChatId: bot.chatId });
                       }}
                     />
                   ))}
@@ -187,7 +205,7 @@ export function ChooseList(props: {
           onTakeBack={
             canTakeBack(chatId, chats, choices)
               ? () => {
-                  choose(chatId, null);
+                  around.choose(chatId, null);
                 }
               : null
           }
@@ -243,6 +261,7 @@ function BotEntry(props: {
     <CommandItem
       value={`bot:${bot.chatId}`}
       data-checked={isPlace}
+      aria-description={isPlace ? PLACE_IS_SPOKEN : undefined}
       onSelect={onSelect}
     >
       <BotMascot

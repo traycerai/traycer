@@ -4,7 +4,7 @@ import type {
   ChatChoicesResponse,
 } from "@traycer/protocol/host/epic/chat-choices";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import type { Choices } from "@/lib/chat-choices/chat-places";
+import { samePlace, type Choices } from "@/lib/chat-choices/chat-places";
 import type { RefusalCause } from "@/lib/chat-role-change/role-change-store";
 
 /** The app's own reason: the computer had begun to give the chats their roles. */
@@ -49,7 +49,7 @@ export interface TaskChoices {
   readonly last: LastPress | null;
 }
 
-const NOTHING_KNOWN: TaskChoices = {
+export const NOTHING_KNOWN: TaskChoices = {
   newest: null,
   onTheWay: new Set(),
   notChosen: new Map(),
@@ -95,6 +95,23 @@ export function forgetTaskChoices(key: string): void {
 export function useTaskChoices(epicId: string, hostId: string): TaskChoices {
   const key = taskChoicesKey(useCloudChatViewerId(), epicId, hostId);
   return useChatChoicesStore((state) => state.tasks.get(key) ?? NOTHING_KNOWN);
+}
+
+/**
+ * Whether the computer refused `place` where it is chosen already, such as a
+ * worker of a bot that was archived since. Its list has it until the next press.
+ */
+export function isRefused(
+  { notChosen }: Pick<TaskChoices, "notChosen">,
+  chatId: string,
+  place: ChatChoicePlace,
+): boolean {
+  const word = notChosen.get(chatId);
+  return (
+    word !== undefined &&
+    samePlace(word.wanted, place) &&
+    samePlace(word.stood, place)
+  );
 }
 
 /** The last press if it can be undone now. */

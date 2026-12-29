@@ -12,6 +12,7 @@ import {
   CAME_LATE,
   changeTaskChoices,
   forgetTaskChoices,
+  isRefused,
   NO_ANSWER,
   OTHER_REFUSED,
   pressToUndo,
@@ -105,17 +106,10 @@ export async function chooseChats(
   await press({ ...way, key, chats, wanted, start, before, after });
 }
 
-/**
- * The list without what the computer refused where it stands, such as a worker
- * of a bot that was archived since. With it every press would be refused.
- */
-function withoutRefused(choices: Choices, { notChosen }: TaskChoices): Choices {
+/** The list without what was refused in it. With it every press would be. */
+function withoutRefused(choices: Choices, task: TaskChoices): Choices {
   return new Map(
-    [...choices].filter(([chatId, place]) => {
-      const word = notChosen.get(chatId);
-      const isRefused = samePlace(word?.wanted ?? null, place);
-      return !isRefused || !samePlace(word?.stood ?? null, place);
-    }),
+    [...choices].filter(([chatId, place]) => !isRefused(task, chatId, place)),
   );
 }
 

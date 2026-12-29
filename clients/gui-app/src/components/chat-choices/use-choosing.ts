@@ -6,6 +6,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
+  NOTHING_KNOWN,
   useTaskChoices,
   type TaskChoices,
 } from "@/lib/chat-choices/chat-choices-store";
@@ -27,24 +28,30 @@ export interface Choosing {
   readonly moment: ChoosingMoment;
   /** Their computer has a list of choices to ask for. */
   readonly keepsChoices: boolean;
-  /** `null` without a computer to ask. */
+  /** `null` without a computer to ask, or when it keeps no choices. */
   readonly way: ChoicesWay | null;
   /** The chats as they are drawn, `null` while their roles do not count. */
   readonly chats: WaitingChats | null;
   readonly task: TaskChoices;
 }
 
-/** `none` for a computer that does not name them. */
+/**
+ * `none` for a computer that does not name them. One that keeps no choices has
+ * none, also when it had some before it came back on an older version.
+ */
 export function useChoosing(chats: WaitingChats | "none" | null): Choosing {
   const { epicId } = useOpenEpicHandle();
   const hostId = useEpicSessionHostId();
   const client = useEpicSessionHostClient();
   const keepsChoices = useHostSupportsMethod(hostId, CHOICES_METHOD);
-  const task = useTaskChoices(epicId, hostId ?? "");
+  const known = useTaskChoices(epicId, hostId ?? "");
+  const task = keepsChoices ? known : NOTHING_KNOWN;
   const way = useMemo(
     () =>
-      client === null || hostId === null ? null : { epicId, hostId, client },
-    [client, epicId, hostId],
+      client === null || hostId === null || !keepsChoices
+        ? null
+        : { epicId, hostId, client },
+    [client, epicId, hostId, keepsChoices],
   );
   const moment = choosingMoment({
     keepsChoices,

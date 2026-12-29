@@ -1,7 +1,8 @@
 import { choicesOf, type WaitingChats } from "@/lib/chat-choices/chat-places";
-import type {
-  LastPress,
-  TaskChoices,
+import {
+  isRefused,
+  type LastPress,
+  type TaskChoices,
 } from "@/lib/chat-choices/chat-choices-store";
 import { displayTitle } from "@/lib/display-title";
 
@@ -45,7 +46,7 @@ export function chosenWords(
 
 /**
  * What the bottom line says of the choices that are kept, `null` while there are
- * none or they are not drawn.
+ * none or they are not drawn. One that was refused is no promise.
  */
 export function keptWords(
   {
@@ -53,11 +54,14 @@ export function keptWords(
     task,
   }: {
     readonly chats: WaitingChats | null;
-    readonly task: Pick<TaskChoices, "newest">;
+    readonly task: Pick<TaskChoices, "newest" | "notChosen">;
   },
   hasFailed: boolean,
 ): string | null {
-  const count = chats === null ? 0 : choicesOf(task.newest).size;
+  const kept = [...choicesOf(task.newest)].filter(
+    ([chatId, place]) => !isRefused(task, chatId, place),
+  );
+  const count = chats === null ? 0 : kept.length;
   if (count === 0) return null;
   const what =
     count === 1 ? "Your change is" : `Your ${String(count)} changes are`;

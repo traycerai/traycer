@@ -1,4 +1,10 @@
-import { useEffect, useImperativeHandle, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useRef,
+  type ReactNode,
+} from "react";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   ChangeThisTo,
@@ -43,13 +49,17 @@ export function ChooseRowEnd(props: {
 }): ReactNode {
   const { chatId, phone } = props;
   const choosing = useChoosingAround();
-  const { sought, task, way } = choosing;
+  const { listOf, sought, task, way } = choosing;
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (sought?.chatId === chatId && hasNoFocus())
-      end.current?.focus({ preventScroll: true });
-  }, [chatId, sought]);
   const isOnItsWay = task.onTheWay.has(chatId);
+  const takeFocus = useEffectEvent(() => {
+    // An open list has it, also where its row stands anew.
+    if (listOf !== chatId && hasNoFocus())
+      end.current?.focus({ preventScroll: true });
+  });
+  useEffect(() => {
+    if (isOnItsWay || sought?.chatId === chatId) takeFocus();
+  }, [chatId, isOnItsWay, sought]);
   const notChosen = task.notChosen.get(chatId) ?? null;
   const chat = isOnItsWay ? null : chatToChoose(choosing, chatId);
   if (!isOnItsWay && notChosen === null && chat === null) return null;
@@ -67,11 +77,16 @@ export function ChooseRowEnd(props: {
   );
 }
 
-/** The button that was pressed went with it. The window has it then, or nothing. */
+/**
+ * What was pressed took it along, or cannot be used any more. The window has it
+ * then, or nothing.
+ */
 function hasNoFocus(): boolean {
   const at = document.activeElement;
   return (
-    at === null || at === document.body || at.getAttribute("role") === "dialog"
+    at === null ||
+    at === document.body ||
+    at.matches("[role=dialog], :disabled")
   );
 }
 

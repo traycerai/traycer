@@ -85,7 +85,7 @@ export function withChoices(
   computer: WaitingChats,
   answer: ChatChoicesResponse | null,
 ): readonly BeforeNowChat[] {
-  if (answer?.kind !== "choices") return chats;
+  if (answer?.kind !== "choices" || answer.choices.length === 0) return chats;
   const choices = choicesOf(answer);
   const chosen = new Map(answer.choices.map((each) => [each.chatId, each]));
   const goesAway = (chatId: string): boolean =>
