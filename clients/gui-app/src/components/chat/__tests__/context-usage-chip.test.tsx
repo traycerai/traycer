@@ -357,6 +357,10 @@ describe("ContextUsageChip", () => {
       { contextUsedPercent: 11.2, sessionCredits: 0.75 },
       "11.2% context used · 0.75 session credits",
     ],
+    [
+      { contextUsedPercent: 18.078, sessionCredits: 1.2339593428855722 },
+      "18.1% context used · 1.23 session credits",
+    ],
     [{ contextUsedPercent: 0 }, "0% context used"],
     [{ sessionCredits: 0 }, "0 session credits"],
     [{ sessionCredits: 1 }, "1 session credit"],
@@ -369,6 +373,25 @@ describe("ContextUsageChip", () => {
       );
     },
   );
+
+  it("draws a provider's ring from the exact reading, not the shown one", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "ring" });
+    render(
+      <ContextUsageChip
+        usage={null}
+        providerUsage={{ contextUsedPercent: 99.54 }}
+      />,
+    );
+    const chip = screen.getByTestId("context-usage-chip");
+    expect(chip.getAttribute("aria-label")).toBe("99.5% context used");
+    expect(
+      chip
+        .querySelector("[data-percent-left]")
+        ?.getAttribute("data-percent-left"),
+    ).toBe("0");
+  });
 
   it("renders nothing when usage is null", () => {
     const { container } = render(<ContextUsageChip usage={null} />);
