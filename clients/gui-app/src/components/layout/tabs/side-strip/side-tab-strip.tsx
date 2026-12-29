@@ -217,7 +217,7 @@ export function SideTabStrip(props: {
             aria-hidden
             data-testid="side-strip-drag-spacer"
             className={cn(
-              "min-h-0 flex-1 group-has-[[data-task-list-stacked]]/strip:flex-none",
+              "min-h-0 flex-1 [[data-task-list-stacked]~&]:flex-none",
               dragClass,
             )}
           />
