@@ -91,7 +91,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
     // `@1.5` through `@1.8` (point anchors, markdown heads, the cancelled
     // status and the drawn item a comment is on), `@1.9` (who removed an
-    // artifact) and `@1.10` (the words beside a reader's quote),
+    // artifact), `@1.10` (the words beside a reader's quote) and `@1.11` (the
+    // spot of a board that a comment is on),
     // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
@@ -100,7 +101,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // client placed again, `@1.9` for the artifact identity guard and `@1.10`
     // for records that could not be read.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 10],
+      ["epic.state.subscribe", 11],
       ["epic.status.subscribe", 7],
       ["artifact.subscribe", 10],
     ] as const) {
@@ -1933,7 +1934,7 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
   it("stays installed at minor 4, below the head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
@@ -2179,7 +2180,7 @@ describe("epic.state.subscribe@1.9: tombstone removal attribution and takeover p
   it("registers @1.9 below the head while keeping @1.8 frozen", () => {
     expect(epicStateSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[9].contract).toBe(epicStateSubscribeV19);
     expect(line.versions[8].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV18,

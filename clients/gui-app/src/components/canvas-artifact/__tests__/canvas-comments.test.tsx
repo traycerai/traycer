@@ -159,6 +159,7 @@ function viewOf(
     sourceForBoard: () => null,
     revealBoard,
     notePages: new Map(),
+    placedBoards: new Map(),
     placedNotesOn: () => new Map(),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
@@ -354,9 +355,11 @@ describe("<CanvasCommentPointPins />", () => {
       <QueryClientProvider client={createAppQueryClient()}>
         <CanvasCommentPointPins
           scope={scope}
+          registry={registry}
           page={page}
           viewport={VIEWPORT}
           notes={new Map()}
+          boards={new Map()}
         />
       </QueryClientProvider>
     );
@@ -425,6 +428,8 @@ describe("<CanvasCommentPointPins />", () => {
         <QueryClientProvider client={client}>
           <CanvasCommentPointPins
             scope={scope}
+            registry={registry}
+            boards={new Map()}
             page="flow"
             viewport={{ x: 0, y: 0, zoom: 1 }}
             notes={
@@ -476,6 +481,143 @@ describe("<CanvasCommentPointPins />", () => {
       "point-1",
     );
   });
+});
+
+/** A comment on the spot (20, 30) of `BOARD`, clicked at (100, 50). */
+const BOARD_SPOT_THREAD: CommentThreadWire = {
+  ...boardThread,
+  threadId: "spot",
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "canvas-point",
+    page: "flow",
+    x: 100,
+    y: 50,
+    board: BOARD,
+    boardX: 20,
+    boardY: 30,
+  },
+};
+
+type BoardPlaces = CanvasCommentView["placedBoards"];
+
+function boardAt(x: number, y: number, page: string, w: number): BoardPlaces {
+  return new Map([[BOARD, { page, frame: { x, y, w, h: 100 } }]]);
+}
+
+describe("<CanvasCommentPointPins /> on a spot of a board", () => {
+  const client = createAppQueryClient();
+  const pinsTree = (boards: BoardPlaces) => (
+    <QueryClientProvider client={client}>
+      <CanvasCommentPointPins
+        scope={scope}
+        registry={registry}
+        page="flow"
+        viewport={{ x: 30, y: 10, zoom: 2 }}
+        notes={new Map()}
+        boards={boards}
+      />
+    </QueryClientProvider>
+  );
+  const pins = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>("[data-comment-pin]"),
+      (pin) => [pin.dataset.commentPin, pin.style.left, pin.style.top],
+    );
+
+  beforeEach(() => {
+    mocks.threads = [BOARD_SPOT_THREAD];
+  });
+
+  it("stands at the board's place plus the offset, and goes where the board goes", () => {
+    const view = render(pinsTree(boardAt(500, 300, "flow", 200)));
+    expect(pins()).toEqual([["spot", "1070px", "670px"]]);
+
+    view.rerender(pinsTree(boardAt(-40, 70, "flow", 200)));
+    expect(pins()).toEqual([["spot", "-10px", "210px"]]);
+  });
+
+  it.each([
+    { why: "on another page", boards: boardAt(500, 300, "other", 200) },
+    { why: "gone", boards: new Map<never, never>() },
+    { why: "too small now", boards: boardAt(500, 300, "flow", 10) },
+  ])("has no pin while its board is $why", ({ boards }) => {
+    render(pinsTree(boards));
+
+    expect(pins()).toEqual([]);
+  });
+
+  it("waits for comment mode while its board is tried out, and no other pin does", () => {
+    mocks.threads = [
+      BOARD_SPOT_THREAD,
+      {
+        ...BOARD_SPOT_THREAD,
+        threadId: "other-board",
+        data: { ...BOARD_SPOT_THREAD.data, board: "boards/b.html" },
+      },
+    ];
+    const boards = new Map(boardAt(500, 300, "flow", 200)).set(
+      "boards/b.html",
+      {
+        page: "flow",
+        frame: { x: 0, y: 0, w: 200, h: 100 },
+      },
+    );
+    const tryingOut = (commenting: boolean) =>
+      act(() =>
+        registry.setView(
+          viewOf(() => true, commenting, { playedBoard: BOARD }),
+        ),
+      );
+    const shown = () =>
+      pins()
+        .map(([threadId]) => threadId)
+        .sort();
+
+    tryingOut(false);
+    render(pinsTree(boards));
+    expect(shown()).toEqual(["other-board"]);
+
+    tryingOut(true);
+    expect(shown()).toEqual(["other-board", "spot"]);
+  });
+});
+
+describe("<CanvasCommentIndex /> opening a comment on a spot of a board", () => {
+  it.each([
+    { playing: "no board", playedBoard: null, turnedOn: [] },
+    { playing: "its board", playedBoard: BOARD, turnedOn: [[true]] },
+    { playing: "another board", playedBoard: "boards/b.html", turnedOn: [] },
+  ])(
+    "goes to the spot where the board is now, with $playing tried out",
+    ({ playedBoard, turnedOn }) => {
+      mocks.threads = [BOARD_SPOT_THREAD];
+      const setCommenting = vi.fn<(commenting: boolean) => void>();
+      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+        () => true,
+      );
+      act(() =>
+        registry.setView(
+          viewOf(() => true, false, {
+            playedBoard,
+            setCommenting,
+            revealCanvasPin,
+            placedBoards: boardAt(500, 300, "details", 200),
+          }),
+        ),
+      );
+      render(tree(registry));
+
+      expect(revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, "spot")).toBe(
+        true,
+      );
+      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+        "details",
+        expect.objectContaining({ box: { x: 520, y: 330 } }),
+      );
+      expect(setCommenting.mock.calls).toEqual(turnedOn);
+    },
+  );
 });
 
 describe("<CanvasCommentPins /> comment mode", () => {
