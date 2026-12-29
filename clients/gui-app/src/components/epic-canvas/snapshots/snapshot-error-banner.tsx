@@ -1,5 +1,7 @@
 import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
-import { useState } from "react";
+import { use, useState } from "react";
+import { useRevokedSandboxQuery } from "@/hooks/sandboxes/use-revoked-sandbox-query";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -36,12 +38,15 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
-  const line = useConfirmedSandboxLine(sessionHostId);
-  if (props.error.hostAccessRevoked && line !== null)
+  const revokedHostId = props.error.hostAccessRevoked ? sessionHostId : null;
+  const line = useConfirmedSandboxLine(revokedHostId);
+  const presentation = use(EpicSessionPresentationContext);
+  const check = useRevokedSandboxQuery(line === null ? revokedHostId : null);
+  if (line !== null)
     return (
       <div
         className={cn(
-          "flex h-full min-h-0 w-full items-center justify-center p-4",
+          "flex h-full min-h-0 w-full flex-col items-center justify-center gap-2 p-4",
           props.className,
         )}
       >
@@ -52,6 +57,14 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           <Box className="size-6 text-muted-foreground" aria-hidden />
           <p className="font-medium">{line}</p>
         </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={presentation?.retry ?? requestFreshSnapshot}
+        >
+          Retry
+        </Button>
       </div>
     );
   // A clock running FAST outranks whatever fatal code got recorded, because
@@ -113,7 +126,10 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
             size="sm"
             variant="outline"
             data-testid="snapshot-error-retry"
-            onClick={() => requestFreshSnapshot()}
+            onClick={() => {
+              if (check.isEnabled) void check.refetch();
+              requestFreshSnapshot();
+            }}
           >
             Retry
           </Button>
