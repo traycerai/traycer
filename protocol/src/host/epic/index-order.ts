@@ -19,7 +19,7 @@
  * `postMessage` between threads unchanged.
  */
 import type { EpicIndexActivity } from "./index-questions";
-import type { EpicIndexArtifact, EpicIndexSort } from "./index-subscribe";
+import type { EpicIndexArtifact, EpicIndexSort } from "./index-shapes";
 
 function byCodeUnit(a: string, b: string): number {
   if (a === b) return 0;

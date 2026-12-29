@@ -128,7 +128,7 @@ async function typePrompt(page: Page, lines: readonly string[]): Promise<void> {
   await page.getByRole("textbox").click();
   for (const [index, line] of lines.entries()) {
     if (index > 0) await page.keyboard.press("Shift+Enter");
-    await page.keyboard.type(line);
+    await page.keyboard.insertText(line);
   }
 }
 
@@ -351,12 +351,18 @@ for (const c of CASES) {
     await host(page, { kind: "turnStarted", messageId });
     await nextFrames(page, 20);
     await mark(page, "stream");
-    await page.evaluate((reply) => {
-      if (reply === "rich")
-        window.__followDriver?.host.streamRich("reply", 2, 20);
-      else window.__followDriver?.host.streamReply(100, 40);
-    }, c.reply);
-    await streamRuns(page, c.reply === "rich" ? 60 : 30);
+    // The slowest cases send while an earlier reply streams. The cases before
+    // them follow a full rich reply, so half of one is enough here.
+    const rounds = c.earlierStreaming ? 1 : 2;
+    await page.evaluate(
+      ({ reply, richRounds }) => {
+        if (reply === "rich")
+          window.__followDriver?.host.streamRich("reply", richRounds, 20);
+        else window.__followDriver?.host.streamReply(100, 40);
+      },
+      { reply: c.reply, richRounds: rounds },
+    );
+    await streamRuns(page, c.reply === "rich" ? 30 * rounds : 30);
     await mark(page, "after");
     await page.evaluate(() => {
       window.__followDriver?.host.stopReply();

@@ -1358,7 +1358,7 @@ describe("<SideTabStrip />", () => {
           phoneForm: "hidden",
           phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
         },
-        "300px",
+        "100%",
         [],
       ],
       ["on a desktop", LEFT_STRIP, "240px", ["side-tab-strip-resize-handle"]],

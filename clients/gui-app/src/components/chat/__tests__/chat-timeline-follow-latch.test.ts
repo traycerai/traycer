@@ -5709,6 +5709,62 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
+    // The card settled a pixel lower while the field had the caret, and a reply
+    // comes in below. The field is close enough to be left alone.
+    it.each([
+      {
+        zoom: "at full size",
+        ratio: 1,
+        rowTop: 1350,
+        settledPx: 1,
+        fromPlacePx: 0.5,
+      },
+      {
+        zoom: "zoomed out",
+        ratio: 0.8,
+        rowTop: 1350.28125,
+        settledPx: 1.25,
+        fromPlacePx: 0,
+      },
+    ])(
+      "takes the anchor from where a focused answer is kept $zoom",
+      ({ ratio, rowTop, settledPx, fromPlacePx }) => {
+        vi.stubGlobal("devicePixelRatio", ratio);
+        const { node, listRef, result } = mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const row = content.appendChild(document.createElement("div"));
+        const field = row.appendChild(document.createElement("textarea"));
+        place(row, { offset: 1350, height: 150 });
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        const base = listRef.current.getState();
+        vi.spyOn(listRef.current, "getState").mockImplementation(() => ({
+          ...base,
+          contentLength: node.scrollHeight,
+          data: [{ kind: "hydrated", key: "a", model: { id: "a" } }],
+          startBuffered: 0,
+          endBuffered: 0,
+          elementAtIndex: () => row,
+        }));
+        field.focus();
+        const settled = 1000 + settledPx;
+        place(row, { offset: rowTop, height: 150 });
+        place(field, { offset: rowTop + 50, height: 40 });
+        fireAnnouncedListAdjust(node, {
+          scrollTop: settled,
+          scrollHeight: 1500 + settledPx,
+        });
+
+        shim.setGeometry(node, { scrollHeight: 2247 });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(settled);
+        expect(
+          result.current.readerAnchor.getSnapshot().capture?.rows[0].screenTop,
+        ).toBe(rowTop - settled + fromPlacePx);
+      },
+    );
+
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
      *  answer of its last row: 150 px of it, and nothing below. The list places
      *  its rows from the foot of its header. */

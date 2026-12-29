@@ -557,7 +557,7 @@ function RenderFrameCommentDraft(props: {
 }) {
   const events = useContext(CanvasFrameEventsContext);
   props.onEvents?.(events);
-  return events?.renderCommentDraft?.() ?? null;
+  return events?.renderCommentDraft?.(null) ?? null;
 }
 
 function FrameRouteSurface(props: {

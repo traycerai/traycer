@@ -4,7 +4,10 @@ import {
   getNegotiatedHostMethods,
   getNegotiatedHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { installedLandingBase } from "@/lib/drafts/landing-save-evidence";
+import {
+  installedLandingBase,
+  supersededLandingView,
+} from "@/lib/drafts/landing-save-evidence";
 import {
   landingAuthoredDigest,
   localLandingAuthoredDigest,
@@ -6236,6 +6239,12 @@ function planLandingViewConflict(
     return null;
   const decision = decideLandingWrite({
     phase: "install",
+    supersededView: supersededLandingView(
+      existing,
+      document.ownerHostId,
+      document.mirrorStoreId,
+      document.revision,
+    ),
     local: existing,
     incoming: document,
   });

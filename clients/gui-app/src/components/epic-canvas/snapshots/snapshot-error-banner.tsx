@@ -1,5 +1,15 @@
 import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
-import { useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
+import { useRevokedSandboxQuery } from "@/hooks/sandboxes/use-revoked-sandbox-query";
+import {
+  EpicSessionContext,
+  EpicSessionPresentationContext,
+  getOpenEpicRegistry,
+  isEpicSessionHandleDead,
+} from "@/lib/registries/epic-session-registry";
+import { useHostBinding } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -25,23 +35,84 @@ import {
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicStoreHandle,
+  SnapshotFetchError,
+} from "@/stores/epics/open-epic/store";
 
 interface SnapshotErrorBannerProps {
   readonly error: SnapshotFetchError;
   readonly className: string | undefined;
 }
 
+function stillRevoked(handle: OpenEpicStoreHandle): boolean {
+  const account = useAuthStore.getState();
+  const state = handle.store.getState();
+  return (
+    account.status === "signed-in" &&
+    account.contextMetadata?.userId === handle.userId &&
+    getOpenEpicRegistry().peek(handle.epicId) === handle &&
+    !isEpicSessionHandleDead(handle) &&
+    state.snapshotFetchError?.hostAccessRevoked === true &&
+    !state.accessLost &&
+    state.epicDeleted === null &&
+    !useEndedSandboxesStore.getState().hostIds.has(handle.hostId)
+  );
+}
+
 export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
-  const line = useConfirmedSandboxLine(sessionHostId);
-  if (props.error.hostAccessRevoked && line !== null)
+  const revokedHostId = props.error.hostAccessRevoked ? sessionHostId : null;
+  const line = useConfirmedSandboxLine(revokedHostId);
+  const presentation = use(EpicSessionPresentationContext);
+  const handle = use(EpicSessionContext);
+  const binding = useHostBinding();
+  const check = useRevokedSandboxQuery(line === null ? revokedHostId : null);
+  const [checking, setChecking] = useState(false);
+  const latestPress = useRef(0);
+  const retryTimer = useRef<number | undefined>(undefined);
+  // When the last observer leaves, cancellation can return the cached row.
+  // That row cannot authorize a reset on behalf of a dismissed banner.
+  useEffect(
+    () => () => {
+      latestPress.current++;
+      window.clearTimeout(retryTimer.current);
+    },
+    [],
+  );
+
+  async function retry() {
+    if (!check.isEnabled || !binding) {
+      requestFreshSnapshot();
+      return;
+    }
+    // A fresh snapshot clears the revocation. Give the button back while a
+    // slow check runs, but let only the latest press decide about the reset.
+    const chosen = binding.auth.chosenSignIn();
+    const press = ++latestPress.current;
+    setChecking(true);
+    retryTimer.current = window.setTimeout(() => setChecking(false), 2_000);
+    const result = await check.refetch();
+    if (latestPress.current !== press) return;
+    window.clearTimeout(retryTimer.current);
+    setChecking(false);
+    // A failed refetch retains the last successful row.
+    if (result.data === "destroying" || result.data === "destroyed") return;
+    if (
+      handle !== null &&
+      handle.userId === chosen.userId &&
+      binding.auth.signInCurrent(chosen) &&
+      stillRevoked(handle)
+    )
+      requestFreshSnapshot();
+  }
+  if (line !== null)
     return (
       <div
         className={cn(
-          "flex h-full min-h-0 w-full items-center justify-center p-4",
+          "flex h-full min-h-0 w-full flex-col items-center justify-center gap-2 p-4",
           props.className,
         )}
       >
@@ -52,6 +123,14 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           <Box className="size-6 text-muted-foreground" aria-hidden />
           <p className="font-medium">{line}</p>
         </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={presentation?.retry ?? requestFreshSnapshot}
+        >
+          Retry
+        </Button>
       </div>
     );
   // A clock running FAST outranks whatever fatal code got recorded, because
@@ -113,7 +192,8 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
             size="sm"
             variant="outline"
             data-testid="snapshot-error-retry"
-            onClick={() => requestFreshSnapshot()}
+            disabled={checking}
+            onClick={() => void retry()}
           >
             Retry
           </Button>

@@ -1472,17 +1472,20 @@ const TASK_LIST_SPLIT_GROUP_ID = "task-list-sections";
 /** A section's header (`h-9`) and one task row under it. */
 const TASK_LIST_SECTION_MIN_PX = 72;
 
+// `overflow-x-hidden`, here and on a section's own scroller: a vertical
+// scroller is a sideways one too unless told, so any row wider than the
+// sidebar would let a trackpad push the list under its header.
 function taskListContainerClass(stacked: boolean, empty: boolean): string {
   if (stacked) {
-    return "no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
+    return "no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
   }
   if (empty) {
     return cn(
       SIDE_STRIP_LIST_CLASS.expanded,
-      "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+      "no-scrollbar min-h-0 flex-[0_1_auto] overflow-x-hidden overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
     );
   }
-  return "no-scrollbar relative flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
+  return "no-scrollbar relative flex min-h-0 flex-[0_1_auto] flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
 }
 
 function sectionBlockFlexClass(stacked: boolean, folded: boolean): string {
@@ -1690,7 +1693,7 @@ function TaskListSectionBlock(props: {
           className={cn(
             "flex flex-col gap-0.5 px-2 pt-0.5 pb-2",
             stacked &&
-              "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
+              "no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain",
           )}
         >
           <SectionRows section={section} context={context} />

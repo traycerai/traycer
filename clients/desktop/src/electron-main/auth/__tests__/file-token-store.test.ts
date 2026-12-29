@@ -143,10 +143,30 @@ const diskWriteFault = vi.hoisted(() => ({
     | null,
 }));
 
+// These tests check what the store reads, writes and announces, not whether it
+// survives a power cut. One of them flushes up to 44 times, and on a busy CI
+// disk a flush can take a few hundred milliseconds, so none reaches the disk.
+// The protocol package's credentials tests keep the real flushes.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    fsync: (_fd: number, done: (error: Error | null) => void) => {
+      setImmediate(done, null);
+    },
+    fsyncSync: () => undefined,
+  };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      handle.sync = () => Promise.resolve();
+      return handle;
+    },
     readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
       diskWriteFault.beforeRead?.(String(args[0]));
       try {
@@ -166,7 +186,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return actual.rename(...args);
     }),
     writeFile: vi.fn((...args: Parameters<typeof actual.writeFile>) => {
-      const target = String(args[0]);
+      const [file, data, options] = args;
+      const target = String(file);
       if (
         diskWriteFault.blockedWalPrefix !== null &&
         target.startsWith(diskWriteFault.blockedWalPrefix)
@@ -195,7 +216,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           }),
         );
       }
-      return actual.writeFile(...args);
+      return actual.writeFile(
+        file,
+        data,
+        typeof options === "object" ? { ...options, flush: false } : options,
+      );
     }),
   };
 });

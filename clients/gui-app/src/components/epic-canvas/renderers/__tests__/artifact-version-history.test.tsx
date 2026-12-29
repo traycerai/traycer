@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -52,6 +54,8 @@ interface MutationConfig {
   readonly invalidateMethods: ReadonlyArray<string>;
   readonly onSuccess?: (
     response: ArtifactVersionsListResponse | ArtifactVersionsRestoreResponse,
+    variables: Readonly<Record<string, unknown>>,
+    hostId: string,
   ) => void;
 }
 
@@ -104,12 +108,17 @@ const state = vi.hoisted(() => ({
     currentHash: "b".repeat(64),
   } satisfies ArtifactVersionsRestoreResponse,
   preflightError: false,
-  restoreExecute: null as ArtifactVersionsRestoreResponse | null,
+  restoreExecute: null as
+    | ArtifactVersionsRestoreResponse
+    | Promise<ArtifactVersionsRestoreResponse>
+    | null,
   permissionRole: "owner" as PermissionRole | null,
+  /** The host the tab is on. */
+  hostId: "host-a",
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-a",
+  useTabHostId: () => state.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -236,8 +245,13 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
         options: MutationOptions | undefined,
       ) => {
         state.mutationCalls.push({ method: config.method, variables });
+        const hostId = state.hostId;
         if (config.method === "epic.artifactVersions.list") {
-          config.onSuccess?.({ entries: state.olderEntries, nextCursor: null });
+          config.onSuccess?.(
+            { entries: state.olderEntries, nextCursor: null },
+            variables,
+            hostId,
+          );
           return;
         }
         if (
@@ -248,15 +262,22 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
             options?.onError?.();
             return;
           }
+          config.onSuccess?.(state.restorePreflight, variables, hostId);
           options?.onSuccess?.(state.restorePreflight);
           return;
         }
+        const reply = state.restoreExecute;
         if (
           config.method === "epic.artifactVersions.restore" &&
           variables.mode === "execute" &&
-          state.restoreExecute !== null
+          reply !== null
         ) {
-          options?.onSuccess?.(state.restoreExecute);
+          const finish = (response: ArtifactVersionsRestoreResponse) => {
+            config.onSuccess?.(response, variables, hostId);
+            options?.onSuccess?.(response);
+          };
+          if (reply instanceof Promise) void reply.then(finish);
+          else finish(reply);
         }
       },
     };
@@ -418,6 +439,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.preflightError = false;
     state.restoreExecute = null;
     state.permissionRole = "owner";
+    state.hostId = "host-a";
   });
 
   afterEach(() => {
@@ -492,6 +514,72 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     ).toBe(false);
   });
 
+  /** Opens history on version A alone and asks to restore what it shows. */
+  function askToRestoreOnlyVersion(): {
+    readonly result: RenderResult;
+    readonly older: ArtifactVersionObservationEntry;
+    readonly newer: ArtifactVersionObservationEntry;
+  } {
+    const older = observation("observation-a", "Version A");
+    const newer = {
+      ...observation("observation-b", "Version B"),
+      contentHash: HASH_B,
+      localSeq: 2,
+      capturedAt: older.capturedAt + 60_000,
+    };
+    state.historyEntries = [older];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "body A",
+    });
+    state.blobByObservationId.set("observation-b", {
+      contentHash: HASH_B,
+      markdown: "body B",
+    });
+    const result = openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    return { result, older, newer };
+  }
+
+  it("keeps showing and restoring the default version when a newer one is listed above it", () => {
+    const { result, older, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer, older];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    const shown = screen.getByTestId("diff-content").textContent;
+    expect(shown).toContain("body A");
+    expect(shown).not.toContain("body B");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)?.variables).toMatchObject({
+      mode: "execute",
+      targetObservationId: "observation-a",
+    });
+  });
+
+  it("closes the confirmation, restoring nothing, when the version asked about can no longer be shown", () => {
+    const { result, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    expect(
+      screen.queryByRole("button", { name: "Restore as new version" }),
+    ).toBeNull();
+    expect(
+      screen.getByText("This version is no longer in history."),
+    ).toBeTruthy();
+    expect(
+      state.mutationCalls.filter((call) => call.variables.mode === "execute"),
+    ).toEqual([]);
+  });
+
   it("loads older versions and drops accumulated pages after a first-page refetch", () => {
     state.historyEntries = [observation("observation-new", "Newest")];
     state.historyNextCursor = "older-cursor";
@@ -522,6 +610,79 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Refetched")).toBeTruthy();
     expect(screen.queryByText("Older")).toBeNull();
   });
+
+  it.each([
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 1,
+      copy: "1 older version is unavailable from this computer.",
+    },
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 3,
+      copy: "3 older versions are unavailable from this computer.",
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 1,
+      copy: null,
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 3,
+      copy: null,
+    },
+  ])(
+    "counts $unavailable unavailable versions on $server only where it names a computer",
+    ({ hostId, unavailable, copy }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        observation("observation-kept", "Kept"),
+        ...Array.from({ length: unavailable }, (_, at) => ({
+          ...observation(`observation-gone-${at}`, `Gone ${at}`),
+          available: false,
+        })),
+      ];
+
+      openHistory();
+
+      expect(
+        screen.getByTestId("artifact-version-observation-observation-kept"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(/older versions? (is|are) unavailable/)
+          ?.textContent ?? null,
+      ).toBe(copy);
+    },
+  );
+
+  it.each([
+    { server: "a computer", hostId: "host-a" },
+    { server: "Traycer cloud", hostId: POOL_HOST_ID },
+  ])(
+    "keeps the history panel on $server when no listed version is available",
+    ({ hostId }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        { ...observation("observation-gone", "Gone"), available: false },
+      ];
+
+      openHistory();
+
+      expect(screen.getByTestId("artifact-version-history-panel")).toBeTruthy();
+      expect(screen.getByTestId("artifact-version-history-close")).toBeTruthy();
+      expect(
+        screen.queryByTestId("artifact-version-observation-observation-gone"),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Restore this version" }),
+      ).toBeNull();
+    },
+  );
 
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;
@@ -1262,6 +1423,44 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Restored as a new version.")).toBeTruthy();
     expect(screen.getByText("Restored")).toBeTruthy();
     expect(state.queryInvalidationCalls).toHaveLength(1);
+  });
+
+  it("refreshes history when a sent restore succeeds after Cancel", async () => {
+    const reply = Promise.withResolvers<ArtifactVersionsRestoreResponse>();
+    state.restoreExecute = reply.promise;
+    state.historyEntries = [observation("observation-a", null)];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "original body",
+    });
+    openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)).toMatchObject({
+      method: "epic.artifactVersions.restore",
+      variables: { mode: "execute", targetObservationId: "observation-a" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(state.queryInvalidationCalls).toEqual([]);
+
+    await act(async () => {
+      reply.resolve({
+        kind: "outcome",
+        status: "clean",
+        newObservationId: "observation-restored",
+      });
+      await reply.promise;
+    });
+
+    expect(state.queryInvalidationCalls).toEqual([
+      { queryKey: ["host", "host-a", "epic.artifactVersions.list"] },
+    ]);
+    expect(screen.queryByText("Restored as a new version.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("keeps a restore outcome banner scoped to its restored observation", () => {

@@ -1012,6 +1012,10 @@ function projectRow(
             failed: 0,
             failedPeers: [],
             messageId: row.id,
+            receiptPeer: {
+              agentId: row.agentSenderInfo.agentId,
+              direction: "received",
+            },
           },
         );
   }
@@ -1320,6 +1324,14 @@ function projectToolSegment(
                 failed: failed ? 1 : 0,
                 failedPeers: failed ? [peer] : [],
                 messageId: segment.agentMessageReceipt?.messageId ?? null,
+                ...(segment.agentMessageReceipt === null
+                  ? {}
+                  : {
+                      receiptPeer: {
+                        agentId: segment.agentMessageReceipt.receiverAgentId,
+                        direction: "sent" as const,
+                      },
+                    }),
               },
             ),
             segment.startedAt,

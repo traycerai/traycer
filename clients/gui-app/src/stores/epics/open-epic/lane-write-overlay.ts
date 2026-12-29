@@ -480,6 +480,49 @@ export function createLaneWriteOverlay(
     for (const [commandId] of chainOf(key)) drop(commandId);
   }
 
+  function holdsOlderPageValue(
+    chain: readonly (readonly [string, LaneWrite])[],
+    first: LaneWrite,
+    copies: readonly EpicIndexArtifact[],
+  ): boolean {
+    if (copies.length === 0) return false;
+    const kind = mutationKindOf(first.intent);
+    const writes = chain.flatMap(([, write]) =>
+      write.mutation === null
+        ? []
+        : [{ mutation: write.mutation, confirmed: write.anchors }],
+    );
+    const identity = first.identity;
+    return (
+      identity !== null &&
+      copies.some(
+        (row) =>
+          sameLaneIdentity(identity, identityOf(row)) &&
+          judgeValue(writes, kind, row.id, fieldOf(kind, row)) === null,
+      )
+    );
+  }
+
+  function keepsEchoOverOlderPages(
+    key: string,
+    chain: readonly (readonly [string, LaneWrite])[],
+    write: LaneWrite,
+  ): boolean {
+    // The pin may first show the same target at an earlier point in the
+    // chain. Until the older pages catch up, they still need this last value.
+    if (
+      echoed.get(key)?.value !== targetOf(write.intent) ||
+      records.authorityEpoch() !== write.authorityEpoch ||
+      chain.some(([, other]) => other.unknownOutcome)
+    )
+      return false;
+    return holdsOlderPageValue(
+      chain,
+      write,
+      records.laggingCopies?.(write.intent.artifactId) ?? [],
+    );
+  }
+
   /**
    * The chain's last-stamped write expires the whole chain, once nothing in
    * it is unanswered; any other write's timer waits a further bound.
@@ -494,7 +537,8 @@ export function createLaneWriteOverlay(
       const isTail = chain.at(-1)?.[0] === commandId;
       if (
         !isTail ||
-        chain.some(([, other]) => other.mutation?.landed !== true)
+        chain.some(([, other]) => other.mutation?.landed !== true) ||
+        keepsEchoOverOlderPages(key, chain, write)
       ) {
         armExpiry(commandId, write);
         return;
@@ -565,8 +609,7 @@ export function createLaneWriteOverlay(
    * The chain's writes made on another artifact than the pin shows, dropped:
    * `true` when one was.
    */
-  function dropReplaced(key: string, pinned: EpicIndexPinnedRow): boolean {
-    const identity = identityOf(pinned.artifact);
+  function dropReplaced(key: string, identity: LaneArtifactIdentity): boolean {
     const replaced = chainOf(key).filter(
       ([, write]) =>
         write.identity !== null && !sameLaneIdentity(write.identity, identity),
@@ -613,38 +656,51 @@ export function createLaneWriteOverlay(
     if (
       first === undefined ||
       first.authorityEpoch !== records.authorityEpoch()
-    ) {
+    )
       return false;
-    }
     const { artifactId } = first.intent;
     if (isDeleted(artifactId)) {
       dropChain(key);
       return true;
     }
-    const pinned = records.pinnedRow(artifactId);
-    if (pinned === null) return false;
-    const replaced = dropReplaced(key, pinned);
-    // Emptied, it has nothing to judge, and no first answer to keep.
-    if (chainOf(key).length === 0) return replaced;
+    const copies = records.laggingCopies?.(artifactId) ?? null;
+    const current =
+      records.pinnedRow(artifactId)?.artifact ??
+      (copies === null ? null : records.listedArtifact(artifactId));
+    if (current === null) return false;
+    const identity = identityOf(current);
+    const replaced = dropReplaced(key, identity);
+    const chain = chainOf(key);
+    if (chain.length === 0) return replaced;
     const kind = mutationKindOf(first.intent);
-    const sighting: PinSighting = {
-      key,
-      chain: chainOf(key),
-      value: fieldOf(kind, pinned.artifact),
-      identity: identityOf(pinned.artifact),
-    };
+    return (
+      judgeDrawnChain(
+        { key, chain, value: fieldOf(kind, current), identity },
+        kind,
+        artifactId,
+        copies,
+      ) || replaced
+    );
+  }
+
+  function judgeDrawnChain(
+    sighting: PinSighting,
+    kind: LaneMutation["kind"],
+    artifactId: string,
+    copies: readonly EpicIndexArtifact[] | null,
+  ): boolean {
     const move = pinMove(sighting);
+    const { key, chain, value } = sighting;
     if (move === "off") {
       dropChain(key);
       return true;
     }
-    const { chain, value } = sighting;
     const unanswered = chain.findIndex(
       ([, write]) => write.mutation?.landed !== true,
     );
     // The pin advancing along the chain's own landed writes while a later
-    // one is in flight. Once every write has landed, only the last one's
-    // target is an echo: an intermediate value is a peer's.
+    // one is in flight. Once every write has landed, only the last target
+    // is an echo.
     if (move === "moved" && unanswered > 0) advanceEcho(sighting, unanswered);
     anchorPastEcho(key, chain);
     const drawn = chain.flatMap(([, write]) =>
@@ -652,17 +708,27 @@ export function createLaneWriteOverlay(
         ? []
         : [{ mutation: write.mutation, confirmed: write.anchors }],
     );
-    if (drawn.length === 0) return replaced;
+    if (drawn.length === 0) return false;
     const verdict = judgeValue(drawn, kind, artifactId, value);
     if (verdict === "peer") {
       dropChain(key);
       return true;
     }
-    if (verdict === "echo" && move === "moved") {
+    if (verdict !== "echo") return false;
+    if (move === "moved") {
       advanceEcho(sighting, chain.length);
       anchorPastEcho(key, chain);
     }
-    return replaced;
+    const first = chain[0][1];
+    if (
+      copies === null ||
+      unanswered >= 0 ||
+      chain.some(([, write]) => write.unknownOutcome) ||
+      holdsOlderPageValue(chain, first, copies)
+    )
+      return false;
+    dropChain(key);
+    return true;
   }
 
   /**
@@ -840,6 +906,12 @@ export function createLaneWriteOverlay(
     );
   }
 
+  function movePin(write: LaneWrite): EpicIndexPinnedRow | null {
+    if (write.intent.kind !== "reparent-artifact") return null;
+    const id = write.intent.artifactId;
+    return records.pinnedRow(id) ?? records.drawnPin?.(id) ?? null;
+  }
+
   function republish(): void {
     if (disposed) return;
     const overlay = new Map<string, LaneMutation>();
@@ -860,8 +932,7 @@ export function createLaneWriteOverlay(
       overlay.set(commandId, write.mutation);
       if (write.anchors.length > 0) confirmed.set(commandId, write.anchors);
       identities.set(commandId, write.identity);
-      if (write.intent.kind !== "reparent-artifact") continue;
-      const pinned = records.pinnedRow(write.intent.artifactId);
+      const pinned = movePin(write);
       if (pinned !== null) pinnedRows.set(write.intent.artifactId, pinned);
     }
     const deltas = childDeltas();
@@ -985,13 +1056,13 @@ export function createLaneWriteOverlay(
           if (baseline !== null) {
             retireContradicted(intent, baseline, authorityEpoch);
           }
-          if (pinned !== null) {
+          const first = pinned?.artifact ?? from;
+          if (first !== null)
             seedAnswer(
               chainKeyOf(intent, authorityEpoch),
-              pinned.artifact,
+              first,
               mutationKindOf(intent),
             );
-          }
           held.set(commandId, {
             intent,
             authorityEpoch,

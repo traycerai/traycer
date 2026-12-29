@@ -27,6 +27,11 @@ export interface SavedChatTabScrollState {
     readonly part: string;
     readonly cards: boolean;
   };
+  /** Only conversation tabs page by graph position. */
+  readonly conversationPosition?: {
+    readonly capturedAt: number;
+    readonly eventId: string;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -123,6 +128,30 @@ function validReaderAnchorReading(value: unknown): boolean {
   );
 }
 
+function validConversationPosition(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isRecord(value) &&
+    typeof value.capturedAt === "number" &&
+    Number.isSafeInteger(value.capturedAt) &&
+    value.capturedAt >= 0 &&
+    typeof value.eventId === "string"
+  );
+}
+
+function validSavedRowCoordinates(value: Record<string, unknown>): boolean {
+  const { anchorRowKey, anchorIndex, offset } = value;
+  return (
+    (anchorRowKey === undefined ||
+      anchorRowKey === null ||
+      typeof anchorRowKey === "string") &&
+    (anchorIndex === null ||
+      (typeof anchorIndex === "number" && Number.isFinite(anchorIndex))) &&
+    typeof offset === "number" &&
+    Number.isFinite(offset)
+  );
+}
+
 function isSavedChatTabScrollState(
   value: unknown,
 ): value is SavedChatTabScrollState {
@@ -131,13 +160,8 @@ function isSavedChatTabScrollState(
     (value.mode === "following-end" || value.mode === "free-scrolling") &&
     (typeof value.anchorMessageId === "string" ||
       value.anchorMessageId === null) &&
-    (value.anchorRowKey === undefined ||
-      value.anchorRowKey === null ||
-      typeof value.anchorRowKey === "string") &&
-    (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
-    (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
-    typeof value.offset === "number" &&
-    Number.isFinite(value.offset) &&
+    validSavedRowCoordinates(value) &&
+    validConversationPosition(value.conversationPosition) &&
     validOtherRows(value) &&
     validReaderAnchorReading(value.readerAnchorReading)
   );

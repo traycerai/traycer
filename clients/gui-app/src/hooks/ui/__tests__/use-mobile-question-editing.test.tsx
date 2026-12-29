@@ -116,6 +116,7 @@ const duo = vi.hoisted<{ column: StatusColumn | null }>(() => ({
 vi.mock("@/lib/layout/status-column", () => ({
   readStatusColumn: () => duo.column,
   useStatusColumn: () => duo.column,
+  useClockReach: () => undefined,
 }));
 vi.mock("@/components/layout/status-bar/app-status-bar", () => ({
   AppStatusBar: () => <div data-testid="app-status-bar" />,

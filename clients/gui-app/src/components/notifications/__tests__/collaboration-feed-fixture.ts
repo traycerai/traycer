@@ -5,19 +5,26 @@ import type {
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-export function commentEntry({
-  id,
-  updatedAt,
-  epicId,
-  artifactId,
-  threadId,
-}: {
+interface CommentEntryInput {
   readonly id: string;
   readonly updatedAt: number;
   readonly epicId: string;
   readonly artifactId: string;
   readonly threadId: string;
-}): HostNotificationsCloudFeedRowV112 {
+}
+
+/** A reply to a comment on a ticket. */
+export function commentEntry(
+  input: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
+  return commentEntryOn("ticket", input);
+}
+
+/** `artifactType` is a string so that it can name a kind this app has not. */
+export function commentEntryOn(
+  artifactType: string,
+  { id, updatedAt, epicId, artifactId, threadId }: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
   return {
     entryId: id,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -38,7 +45,7 @@ export function commentEntry({
         epicId,
         artifactId,
         threadId,
-        artifactType: "ticket",
+        artifactType,
         actorName: "Alice",
       },
     },

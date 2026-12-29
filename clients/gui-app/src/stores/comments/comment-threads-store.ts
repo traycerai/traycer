@@ -9,6 +9,8 @@ import type { CreateCommentThreadVariables } from "@/hooks/comments/use-comment-
  *   - `hoverThreadId`   - anchor under the cursor (for the hover popover)
  *   - `flashThread`     - transient visual ping when navigation reveals an
  *                          anchor without selecting text
+ *   - `openedThread`    - the thread that navigation opened last, which stays
+ *                          once its flash is over
  *   - `draftRange`      - saved selection range + owning tile/artifact while
  *                          the draft popover is open (so the user can
  *                          interact with the composer without losing the
@@ -68,6 +70,7 @@ export interface CommentThreadsStore {
   readonly activeByEpicId: Readonly<Record<string, string | null>>;
   readonly hoverByEpicId: Readonly<Record<string, string | null>>;
   readonly flashByEpicId: Readonly<Record<string, FlashThread | null>>;
+  readonly openedByEpicId: Readonly<Record<string, FlashThread | undefined>>;
   readonly draftByEpicId: Readonly<Record<string, DraftRange | null>>;
   readonly artifactByEpicId: Readonly<Record<string, string | null>>;
 
@@ -115,6 +118,7 @@ export const useCommentThreadsStore = create<CommentThreadsStore>((set) => ({
   activeByEpicId: {},
   hoverByEpicId: {},
   flashByEpicId: {},
+  openedByEpicId: {},
   draftByEpicId: {},
   artifactByEpicId: {},
 
@@ -133,15 +137,11 @@ export const useCommentThreadsStore = create<CommentThreadsStore>((set) => ({
   },
 
   setFlashThread: (epicId, threadId) => {
-    set((state) => {
-      const next = patchById(
-        state.flashByEpicId,
-        epicId,
-        { threadId, nonce: ++flashNonce },
-        null,
-      );
-      return next === null ? {} : { flashByEpicId: next };
-    });
+    const opened = { threadId, nonce: ++flashNonce };
+    set((state) => ({
+      flashByEpicId: { ...state.flashByEpicId, [epicId]: opened },
+      openedByEpicId: { ...state.openedByEpicId, [epicId]: opened },
+    }));
   },
 
   clearFlashThread: (epicId, nonce) => {
@@ -197,6 +197,21 @@ export function useHoverThreadId(epicId: string): string | null {
 
 export function useFlashThread(epicId: string): FlashThread | null {
   return useCommentThreadsStore((s) => s.flashByEpicId[epicId] ?? null);
+}
+
+export function useOpenedThread(epicId: string): FlashThread | undefined {
+  return useCommentThreadsStore((s) => s.openedByEpicId[epicId]);
+}
+
+/** Changes each time that thread is opened, `null` while another was last. */
+export function useOpenedNonce(
+  epicId: string,
+  threadId: string,
+): number | null {
+  return useCommentThreadsStore((s) => {
+    const opened = s.openedByEpicId[epicId];
+    return opened?.threadId === threadId ? opened.nonce : null;
+  });
 }
 
 export function useDraftRange(epicId: string): DraftRange | null {
