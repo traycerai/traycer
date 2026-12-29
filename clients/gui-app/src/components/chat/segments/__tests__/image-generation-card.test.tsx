@@ -1,4 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { ChatRowSendRecordContext } from "../../chat-row-turn-context";
+import { ChatAttachmentScopeContext } from "../../chat-attachment-scope-context";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -108,6 +110,50 @@ afterEach(() => {
 });
 
 describe("<ImageGenerationCard /> lifecycle states", () => {
+  it("keeps a temporary result through replacement and an open zoom when saved", () => {
+    const client = new QueryClient();
+    const scope = {
+      hostId: "h",
+      servingHostId: "h",
+      epicId: "e",
+      chatId: "c",
+      computerOutOfReach: false,
+      hostVersion: null,
+      imageWaitsFor: null,
+      client: { requestWithSignal: vi.fn(), requestWithOptions: vi.fn() },
+    };
+    function card(record: string | null, hash: string) {
+      return (
+        <QueryClientProvider client={client}>
+          <ChatAttachmentScopeContext value={scope}>
+            <ChatRowSendRecordContext value={() => record}>
+              <ImageGenerationCard
+                id="tool"
+                inputSummary="plot"
+                inputDetail={null}
+                error={null}
+                isStreaming={false}
+                endState={null}
+                stopped={false}
+                imageResults={[
+                  imageResult({ attachmentHash: hash, alt: "chart" }),
+                ]}
+              />
+            </ChatRowSendRecordContext>
+          </ChatAttachmentScopeContext>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(card(null, "first"));
+    const image = screen.getByAltText("chart");
+    fireEvent.load(image);
+    view.rerender(card(null, "second"));
+    expect(image.isConnected).toBe(true);
+    view.rerender(card(null, "first"));
+    fireEvent.click(screen.getByRole("button", { name: "Open chart" }));
+    view.rerender(card("saved", "first"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
   it("maps a streaming zero-result call to the capped generating state", () => {
     renderCard({ isStreaming: true, imageResults: [] });
 

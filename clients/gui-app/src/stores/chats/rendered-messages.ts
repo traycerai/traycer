@@ -34,6 +34,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   BotSendReceipt,
+  ImageGenerationResult,
   ChatRequestStamp,
   ExternalReplyStamp,
   ToolCallPersonReaction,
@@ -3105,6 +3106,7 @@ interface AssistantTurnAccumulator {
    * `ChatMessage.sendRecordIds`.
    */
   sendRecordIds: Map<string, string> | null;
+  imageRecordIds?: Map<readonly ImageGenerationResult[], string>;
   /**
    * How many of `blocks` are already mapped in `sendRecordIds`: each merge
    * maps only the blocks the previous record brought, so a turn of many
@@ -3973,12 +3975,9 @@ function mergeBotRowFields(
   existing.repliesTo = existing.repliesTo ?? message.repliesTo ?? null;
 }
 
-/** Tools whose UI needs the original record even when several messages share a row. */
-function needsRecordId(block: OpenContentBlock): boolean {
-  return (
-    block.type === "tool_call" &&
-    (block.toolName === "image_generation" || personMessageOf(block) !== null)
-  );
+/** A tool block that is one of the bot's messages to the person. */
+function isPersonSendBlock(block: OpenContentBlock): boolean {
+  return block.type === "tool_call" && personMessageOf(block) !== null;
 }
 
 function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
@@ -4012,7 +4011,15 @@ function addAssistantMessageToAccumulator(
       index += 1
     ) {
       const block = existing.blocks[index];
-      if (needsRecordId(block) && !sendRecordIds.has(block.blockId)) {
+      // Tool ids can collide with a reaction target in another message.
+      // Each result array belongs to the record that supplied it.
+      if (block.type === "tool_call" && block.imageResults.length) {
+        (existing.imageRecordIds ??= new Map()).set(
+          block.imageResults,
+          existing.messageId,
+        );
+      }
+      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
         sendRecordIds.set(block.blockId, existing.messageId);
       }
     }
@@ -5088,6 +5095,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.imageRecordIds && {
+      imageRecordIds: input.acc.imageRecordIds,
+    }),
     ...(input.acc.sendRecordIds === null
       ? {}
       : { sendRecordIds: input.acc.sendRecordIds }),

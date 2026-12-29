@@ -1,4 +1,3 @@
-import { useChatRowSendRecord } from "../chat-row-turn-context";
 import { type CSSProperties, type ReactNode } from "react";
 import type {
   ImageGenerationResult,
@@ -6,7 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { SegmentEndState } from "@/stores/composer/chat-store";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
-import { ChatPicture } from "./chat-picture";
+import { ToolPictures } from "./chat-picture";
 import { CHAT_IMAGE_MAX_EDGE } from "./chat-image-size";
 import { AttachmentImageFailure } from "./attachment-image";
 import { useSanitizedSvg } from "./use-sanitized-svg";
@@ -39,7 +38,6 @@ interface GenerationPresentation {
 export function ImageGenerationCard(
   props: ImageGenerationCardProps,
 ): ReactNode {
-  const messageId = useChatRowSendRecord()?.(props.id);
   const presentation = generationPresentation(
     props.inputSummary,
     props.inputDetail,
@@ -51,7 +49,14 @@ export function ImageGenerationCard(
     endState: props.endState,
     stopped: props.stopped,
   });
-  const resultKeyCounts = new Map<string, number>();
+  const cell = (result: ImageGenerationResult | null) => (
+    <GenerationCell
+      result={result}
+      status={status}
+      prompt={result?.revisedPrompt ?? presentation.prompt}
+      fallbackAspectRatio={presentation.aspectRatio}
+    />
+  );
 
   return (
     <section
@@ -60,31 +65,12 @@ export function ImageGenerationCard(
       className="w-full max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label="Image generation"
     >
-      {(props.imageResults.length === 0 ? [null] : props.imageResults).map(
-        (result) => {
-          const baseKey =
-            messageId && result
-              ? JSON.stringify([messageId, props.id, result.filePath])
-              : `${props.id}-${result?.attachmentHash ?? "pending"}`;
-          const occurrence = resultKeyCounts.get(baseKey) ?? 0;
-          resultKeyCounts.set(baseKey, occurrence + 1);
-          const key = `${baseKey}-${occurrence}`;
-          const cell = (
-            <GenerationCell
-              key={key}
-              result={result}
-              status={status}
-              prompt={result?.revisedPrompt ?? presentation.prompt}
-              fallbackAspectRatio={presentation.aspectRatio}
-            />
-          );
-          if (!messageId || !result) return cell;
-          return (
-            <ChatPicture key={key} hash={result.attachmentHash}>
-              {cell}
-            </ChatPicture>
-          );
-        },
+      {props.imageResults.length === 0 ? (
+        cell(null)
+      ) : (
+        <ToolPictures id={props.id} results={props.imageResults}>
+          {cell}
+        </ToolPictures>
       )}
     </section>
   );

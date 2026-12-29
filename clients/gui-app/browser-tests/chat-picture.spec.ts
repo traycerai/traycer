@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { savedToolCall } from "../src/__tests__/browser/saved-conversation-messages";
 import { fixture, nextFrames } from "./support/fixtures";
@@ -23,8 +24,15 @@ async function draw(
   page: Page,
   color: string,
   width: number,
-  card: boolean,
-): Promise<void> {
+  card:
+    | boolean
+    | {
+        tool: string;
+        path: string | null;
+        keep?: ImageGenerationResult;
+        alt?: string;
+      },
+): Promise<ImageGenerationResult> {
   const height = width / 2;
   const bytes = await page.evaluate(
     ({ color, width, height }) => {
@@ -48,6 +56,13 @@ async function draw(
     attachmentHash: hash,
   };
   const source = "chart.png";
+  const result: ImageGenerationResult = {
+    ...image,
+    byteLength: png.length,
+    alt: typeof card === "object" ? (card.alt ?? "chart") : "chart",
+    revisedPrompt: null,
+    filePath: typeof card === "object" ? card.path : source,
+  };
   const record: object = {
     role: "assistant",
     messageId: "m",
@@ -68,20 +83,20 @@ async function draw(
     },
     blocks: card
       ? [
-          savedToolCall("plot", "image_generation", 2, {
-            detail: "Chart",
-            stamps: {
-              imageResults: [
-                {
-                  ...image,
-                  byteLength: png.length,
-                  alt: "chart",
-                  revisedPrompt: null,
-                  filePath: source,
-                },
-              ],
+          savedToolCall(
+            "plot",
+            typeof card === "object" ? card.tool : "image_generation",
+            2,
+            {
+              detail: "Chart",
+              stamps: {
+                imageResults:
+                  typeof card === "object" && card.keep
+                    ? [card.keep, result]
+                    : [result],
+              },
             },
-          }),
+          ),
         ]
       : [
           {
@@ -103,6 +118,7 @@ async function draw(
     { record, hash, bytes },
   );
   await nextFrames(page, 4);
+  return result;
 }
 
 async function release(page: Page): Promise<void> {
@@ -169,6 +185,67 @@ for (const view of ["bots", "detailed", "worker"]) {
           document.querySelector("[data-chat-transcript]"),
       );
     });
+    if (view === "detailed") {
+      test("keeps the generic tool picture while its replacement loads", async ({
+        page,
+      }) => {
+        const tool = { tool: "plot_chart", path: "chart.png" };
+        await draw(page, "red", 96, tool);
+        await release(page);
+        await observe(page);
+        await draw(page, "blue", 96, tool);
+        await release(page);
+        const colors = await page.evaluate(() =>
+          window.picturePaints.map((f) => f.pixels.join()),
+        );
+        expect(colors.filter((c, i) => c !== colors[i - 1])).toEqual([
+          "255,0,0,255",
+          "0,0,255,255",
+        ]);
+      });
+      test("moves surviving hashes without duplicating them or closing zoom", async ({
+        page,
+      }) => {
+        const tool = { tool: "image_generation", path: null };
+        const first = await draw(page, "red", 192, tool);
+        await release(page);
+        const second = await draw(page, "blue", 192, { ...tool, keep: first });
+        await release(page);
+        await observe(page);
+        await draw(page, "lime", 192, { ...tool, keep: second });
+        await release(page);
+        const frames = await page.evaluate(() =>
+          window.picturePaints.map((f) => f.pixels.join("|")),
+        );
+        const red = "255,0,0,255",
+          blue = "0,0,255,255",
+          green = "0,255,0,255";
+        expect(frames.filter((c, i) => c !== frames[i - 1])).toEqual([
+          red + "|" + blue,
+          blue + "|" + red,
+          blue + "|" + green,
+        ]);
+        await page.getByRole("button", { name: "Open chart" }).last().click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        await draw(page, "lime", 192, tool);
+        await expect(dialog).toBeVisible();
+        await draw(page, "lime", 192, { ...tool, path: "renamed.png" });
+        await expect(dialog).toBeVisible();
+      });
+      test("keeps the current caption during a slow replacement", async ({
+        page,
+      }) => {
+        const tool = { tool: "image_generation", path: "chart.png" };
+        await draw(page, "red", 96, tool);
+        await release(page);
+        await draw(page, "red", 96, { ...tool, alt: "renamed" });
+        await draw(page, "blue", 96, tool);
+        await expect(page.locator('img[alt="renamed"]:visible')).toHaveCount(1);
+        await release(page);
+        await expect(page.locator('img[alt="chart"]:visible')).toHaveCount(1);
+      });
+    }
     for (const card of view === "bots" ? [false] : [false, true]) {
       test(
         "holds the decoded " +
