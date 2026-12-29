@@ -48,12 +48,14 @@ export interface HeldComposerDraft {
   readonly replacements: number;
 }
 
-type HeldText = Omit<HeldEntry, "replacements" | "stored">;
+type HeldText = Omit<HeldEntry, "replacements" | "stored" | "sources">;
 
 interface HeldEntry extends HeldComposerDraft {
   readonly heldAt: number;
   /** Whether storage took the entry as it is here. */
   readonly stored: boolean;
+  /** Exact copies already merged here but still needed until a save succeeds. */
+  readonly sources: ReadonlyMap<string, string> | null;
 }
 
 /** This window's texts, by the key prefix of the chat for the account. */
@@ -119,7 +121,7 @@ function parseJson(raw: string): unknown {
   }
 }
 
-function parseEntry(raw: string | null): HeldEntry | null {
+function parseEntry(raw: string | null): HeldText | null {
   const value = raw === null ? null : parseJson(raw);
   if (!isRecord(value) || typeof value.heldAt !== "number") return null;
   if (!isJsonContent(value.content, 0) || !isJsonContent(value.from, 0))
@@ -129,9 +131,16 @@ function parseEntry(raw: string | null): HeldEntry | null {
     selection: isSelection(value.selection) ? value.selection : null,
     from: value.from,
     heldAt: value.heldAt,
-    replacements: 0,
-    stored: true,
   };
+}
+
+function removeSources(sources: ReadonlyMap<string, string> | null): void {
+  if (!sources) return;
+  for (const [key, raw] of sources) {
+    withStorage("write", undefined, (storage) => {
+      if (storage.getItem(key) === raw) storage.removeItem(key);
+    });
+  }
 }
 
 /** Keeps `entry` for this window, here and in storage. */
@@ -148,7 +157,12 @@ function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
     );
     return true;
   });
-  entries.set(prefix, { ...entry, stored });
+  entries.set(prefix, {
+    ...entry,
+    stored,
+    sources: stored ? null : entry.sources,
+  });
+  if (stored) removeSources(entry.sources);
   publish();
 }
 
@@ -251,17 +265,21 @@ export function openHeldComposerDraft(
 ): HeldComposerDraft | null {
   const prefix = prefixOf(address);
   if (prefix === null) return null;
-  const left = withStorage<readonly HeldEntry[]>("read", [], (storage) =>
+  const own = entries.get(prefix);
+  const sources = new Map(own?.sources);
+  const left = withStorage<readonly HeldText[]>("read", [], (storage) =>
     storageKeys(storage)
       .filter((key) => key.startsWith(prefix) && key !== ownKey(prefix))
       .flatMap((key) => {
-        const entry = parseEntry(storage.getItem(key));
-        storage.removeItem(key);
-        return entry === null ? [] : [entry];
+        const raw = storage.getItem(key);
+        if (raw === null || sources.get(key) === raw) return [];
+        const entry = parseEntry(raw);
+        if (entry === null) return [];
+        sources.set(key, raw);
+        return [entry];
       }),
   );
   if (left.length > 0) {
-    const own = entries.get(prefix);
     // This window's own text went on in the window that took it over, which
     // may have changed or erased it since.
     const texts: readonly HeldText[] =
@@ -274,6 +292,7 @@ export function openHeldComposerDraft(
       selection,
       from,
       heldAt,
+      sources,
       replacements: (own?.replacements ?? 0) + 1,
     });
   }
@@ -307,6 +326,7 @@ function hold(
     from: before === undefined ? shown : startOfWriting(prefix, before),
     replacements: (before?.replacements ?? 0) + replacements,
     heldAt: Date.now(),
+    sources: before?.sources ?? null,
   });
 }
 
@@ -362,12 +382,13 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const elsewhere = takenOver(prefix, held);
-  forget(prefix);
   const stored =
-    !elsewhere &&
+    !takenOver(prefix, held) &&
     !sameDraftHostContent(held.content, held.from) &&
     storeAsDraft(address, hostId, held);
+  // A join returns false to refresh the box. Only a throw failed to store it.
+  removeSources(held.sources);
+  forget(prefix);
   publish();
   return stored;
 }
