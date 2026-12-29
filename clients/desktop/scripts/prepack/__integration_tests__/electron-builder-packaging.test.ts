@@ -237,7 +237,11 @@ describe.skipIf(process.platform !== "darwin")(
           {
             cwd: DESKTOP_ROOT,
             stdio: "inherit",
-            env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" },
+            env: {
+              ...process.env,
+              CSC_IDENTITY_AUTO_DISCOVERY: "false",
+              NODE_ENV: "production",
+            },
           },
         );
       } catch (error) {
