@@ -41,10 +41,15 @@ import { usePendingCommentStore } from "@/stores/comments/pending-comment-store"
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import type {
+  CanvasBoard,
   CanvasLayoutSnapshot,
   CanvasNote,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
+import {
+  FakePeer,
+  openOn,
+} from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -54,8 +59,6 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
-import { FakePeer } from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
-import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import type { CanvasRemoteDrag } from "@/components/canvas-artifact/canvas-layout-store";
 import {
   HostRuntimeProvider,
@@ -240,6 +243,14 @@ interface PlayProbe {
   readonly removeBoardAEntry: () => void;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /**
+   * With `?teammate`, someone else changes these of the boards named, and the
+   * reading order.
+   */
+  readonly changeAsTeammate: (change: {
+    readonly boards: Readonly<Record<string, Partial<CanvasBoard>>>;
+    readonly order: readonly string[];
+  }) => void;
   /** A comment, on a drawn item or board A's element, with no answer yet. */
   readonly addSavingComment: (
     threadId: string,
@@ -449,20 +460,23 @@ const canvasLayout: CanvasLayoutSnapshot = {
 };
 
 // `?teammate` opens the canvas on a peer the probe speaks for, so that a spec
-// can have someone else drag an item.
-const teammate = query.has("teammate") ? new FakePeer(1, "teammate") : null;
-
-function openOnPeer(peer: FakePeer): RecordsCanvasLayoutStore {
-  const store = new RecordsCanvasLayoutStore("canvas-proof", ARTIFACT_ID);
-  store.setPeer(peer);
-  peer.last.snapshot(canvasLayout, 1, 0);
-  return store;
-}
+// can have someone else drag an item. `?threeBoards` does too: its cases go on
+// to have the boards reordered.
+const teammate =
+  query.has("teammate") || THREE_BOARDS ? new FakePeer(1, "teammate") : null;
+/** The canvas as the teammate has last sent it, and how often they have. */
+let teammateLayout = canvasLayout;
+let teammatePosition = 1;
 
 const canvasStore =
   teammate === null
     ? openProofCanvas(ARTIFACT_ID, canvasLayout)
-    : openOnPeer(teammate);
+    : openOn(teammate, {
+        epicId: "canvas-proof",
+        artifactId: ARTIFACT_ID,
+        first: canvasLayout,
+        position: teammatePosition,
+      });
 
 useAuthStore
   .getState()
@@ -925,6 +939,20 @@ probeWindow.__playProbe = {
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  changeAsTeammate: ({ boards, order }) => {
+    teammateLayout = {
+      ...teammateLayout,
+      boards: Object.fromEntries(
+        Object.entries(teammateLayout.boards).map(([path, board]) => [
+          path,
+          { ...board, ...boards[path] },
+        ]),
+      ),
+      order: [...order],
+    };
+    teammatePosition += 1;
+    teammate?.last.snapshot(teammateLayout, teammatePosition, 0);
+  },
   removeNote: (noteId) => canvasStore.removeNotes([noteId]),
   removeBoardAFile: () =>
     epicHandle.store.setState({
