@@ -6,26 +6,15 @@ import {
   CURRENT,
   LIST,
   PANE,
-  firstChoice,
   jumpEnded,
   next,
   openWindow,
   selectRequestFromList,
-  waitForCurrentInPane,
   wheelConversation,
 } from "./support/need-you-window.ts";
 
 test.setTimeout(90_000);
 test.use({ timezoneId: middayTimeZone(new Date()) });
-
-async function expectNoPickedChoice(page: Page): Promise<void> {
-  await nextFrames(page, 2);
-  expect(
-    await page
-      .locator(`${PANE} button[aria-keyshortcuts][aria-pressed="true"]`)
-      .count(),
-  ).toBe(0);
-}
 
 interface QuestionGeometry {
   readonly paneTop: number;
@@ -33,6 +22,8 @@ interface QuestionGeometry {
   readonly numberTop: number;
   readonly numberBottom: number;
   readonly questionTop: number;
+  /** The current request, or `null` when none is. */
+  readonly current: string | null;
 }
 
 async function questionGeometry(
@@ -69,6 +60,11 @@ async function questionGeometry(
         numberTop: number.top,
         numberBottom: number.bottom,
         questionTop: question.getBoundingClientRect().top,
+        current:
+          document
+            .querySelector("[data-current-request]")
+            ?.getAttribute("data-block-id")
+            ?.replace("block-", "") ?? null,
       };
     },
     { questionNumber: question, choiceNumber: number },
@@ -105,20 +101,77 @@ async function scrollEdgeToDock(
     .toBeLessThanOrEqual(1);
 }
 
-/** Waits until the number stands, or does not stand, between the pane's top and
- *  the dock's: being inside the window is not enough. */
-async function expectNumberInSight(
+/** What decides, beside focus, whether a number key answers a question. */
+interface NumberState {
+  /** The number stands whole between the pane's top and the dock's. */
+  readonly inSight: boolean;
+  /** The current request, or `null` when none is. */
+  readonly current: string | null;
+}
+
+async function numberState(
   page: Page,
   question: number,
   number: number,
-  inSight: boolean,
+): Promise<NumberState> {
+  const at = await questionGeometry(page, question, number);
+  return {
+    inSight: at.numberTop >= at.paneTop && at.numberBottom <= at.overlayTop,
+    current: at.current,
+  };
+}
+
+/**
+ * Waits until question `question` stands as `state` says. The app reads the
+ * same at the key press (`use-question-digits.ts`): a number answers while it
+ * is in sight and, from the arrows and the chip, its question is the current
+ * one. A mark alone is too early: it is set as the jump starts.
+ */
+async function readyToPress(
+  page: Page,
+  question: number,
+  number: number,
+  state: NumberState,
 ): Promise<void> {
-  await expect
-    .poll(async () => {
-      const at = await questionGeometry(page, question, number);
-      return at.numberTop >= at.paneTop && at.numberBottom <= at.overlayTop;
-    })
-    .toBe(inSight);
+  // Not `expect.poll`: a card far up is not drawn yet, which throws.
+  await expect(async () => {
+    expect(await numberState(page, question, number)).toEqual(state);
+  }).toPass({ timeout: 10_000 });
+}
+
+async function pressToAnswer(
+  page: Page,
+  question: number,
+  number: number,
+  current: string | null,
+): Promise<void> {
+  await readyToPress(page, question, number, { inSight: true, current });
+  await page.keyboard.press(String(number));
+  await expect(
+    page.locator(
+      `[data-block-id="block-question-${String(question)}"] button[aria-keyshortcuts="${String(number)}"]`,
+    ),
+  ).toHaveAttribute("aria-busy", "true");
+}
+
+/** Presses `number` and expects no choice picked. `state` holds before and
+ *  after, so nothing on its way in or out decided the press. */
+async function pressForNothing(
+  page: Page,
+  question: number,
+  number: number,
+  state: NumberState,
+): Promise<void> {
+  await readyToPress(page, question, number, state);
+  await page.keyboard.press(String(number));
+  await nextFrames(page, 2);
+  // Read once: a choice picked and dropped again counts as picked.
+  expect(
+    await page
+      .locator(`${PANE} button[aria-keyshortcuts][aria-pressed="true"]`)
+      .count(),
+  ).toBe(0);
+  expect(await numberState(page, question, number)).toEqual(state);
 }
 
 /** Leaves question 2 the current one, with its third number under the dock and
@@ -127,23 +180,12 @@ async function coverThirdChoice(page: Page): Promise<void> {
   // A wheel measured before the jump's last move would carry the card away.
   await jumpEnded(page);
   await scrollEdgeToDock(page, 2, (at) => at.numberBottom, 30);
-  await expect(page.locator(CURRENT)).toHaveAttribute(
-    "data-block-id",
-    "block-question-2",
-  );
-  await expectNumberInSight(page, 2, 3, false);
-  await expectNumberInSight(page, 2, 1, true);
+  await readyToPress(page, 2, 1, { inSight: true, current: "question-2" });
 }
 
 async function answerUncoveredThirdChoice(page: Page): Promise<void> {
   await scrollEdgeToDock(page, 2, (at) => at.numberBottom, -30);
-  await expectNumberInSight(page, 2, 3, true);
-  await page.keyboard.press("3");
-  await expect(
-    page.locator(
-      '[data-block-id="block-question-2"] button[aria-keyshortcuts="3"]',
-    ),
-  ).toHaveAttribute("aria-pressed", "true");
+  await pressToAnswer(page, 2, 3, "question-2");
 }
 
 test.describe("number keys and the open requests", () => {
@@ -156,9 +198,7 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
-    const choice = firstChoice(page, 1);
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number answers a list-picked request while focus stays on the chip", async ({
@@ -168,9 +208,7 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     await selectRequestFromList(page, "question-2");
     await expect(page.locator(CHIP)).toBeFocused();
-    const choice = firstChoice(page, 2);
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 2, 1, "question-2");
   });
 
   test("a number answers nothing when Next stands on a permission", async ({
@@ -179,43 +217,30 @@ test.describe("number keys and the open requests", () => {
     await page.setViewportSize({ width: 1440, height: 1400 });
     await openWindow(page, 5, "held");
     for (let index = 0; index < 5; index += 1) await next(page);
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-worker-restore",
-    );
     await expect(
       page.getByRole("button", { name: "Next request" }),
     ).toBeFocused();
-    const choice = firstChoice(page, 4);
-    await expectNumberInSight(page, 4, 1, true);
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 4, 1, {
+      inSight: true,
+      current: "worker-restore",
+    });
     await page.getByRole("button", { name: "Previous request" }).click();
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-4",
-    );
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 4, 1, "question-4");
   });
 
   test("a number waits until the request list is closed", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1400 });
     await openWindow(page, 5, "held");
     for (let index = 0; index < 4; index += 1) await next(page);
-    const choice = firstChoice(page, 4);
     const chip = page.locator(CHIP);
     await chip.click();
     await expect(page.locator(LIST)).toBeVisible();
     await expect(chip).toBeFocused();
-    await expectNumberInSight(page, 4, 1, true);
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 4, 1, { inSight: true, current: "question-4" });
     await chip.click();
     await expect(page.locator(LIST)).toHaveCount(0);
     await expect(chip).toBeFocused();
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 4, 1, "question-4");
   });
 
   test("a number stays in the message box when it has focus", async ({
@@ -226,23 +251,17 @@ test.describe("number keys and the open requests", () => {
     const message = page
       .locator('[data-composer-shell] [contenteditable="true"]')
       .first();
-    const choice = firstChoice(page, 1);
-    await expectNumberInSight(page, 1, 1, true);
     await message.click();
     await expect(message).toBeFocused();
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 1, 1, { inSight: true, current: "question-1" });
     await expect(message).toHaveText("1");
     await page.getByRole("button", { name: "Next request" }).focus();
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number ignores another chat's request controls", async ({ page }) => {
     await openWindow(page, 5, "held");
     await next(page);
-    const choice = firstChoice(page, 1);
-    await expectNumberInSight(page, 1, 1, true);
     await page.evaluate(() => {
       const request = document.querySelector(
         '[data-block-id="block-question-1"]',
@@ -263,11 +282,9 @@ test.describe("number keys and the open requests", () => {
     await expect(
       page.getByRole("button", { name: "Other chat requests" }),
     ).toBeFocused();
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 1, 1, { inSight: true, current: "question-1" });
     await page.getByRole("button", { name: "Next request" }).focus();
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number waits for a dialog to close while the arrow stays focused", async ({
@@ -276,8 +293,6 @@ test.describe("number keys and the open requests", () => {
     await openWindow(page, 5, "held");
     await next(page);
     const arrow = page.getByRole("button", { name: "Next request" });
-    const choice = firstChoice(page, 1);
-    await expectNumberInSight(page, 1, 1, true);
     await page.evaluate(() => {
       const dialog = document.createElement("div");
       dialog.setAttribute("role", "dialog");
@@ -296,13 +311,11 @@ test.describe("number keys and the open requests", () => {
     const dialog = page.locator('[role="dialog"]');
     await expect(dialog).toBeVisible();
     await expect(arrow).toBeFocused();
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 1, 1, { inSight: true, current: "question-1" });
     await page.evaluate(() =>
       document.querySelector('[role="dialog"]')?.remove(),
     );
-    await page.keyboard.press("1");
-    await expect(choice).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number does not answer a teammate-settled request until Next picks another", async ({
@@ -311,19 +324,11 @@ test.describe("number keys and the open requests", () => {
     await openWindow(page, 5, "held");
     await next(page);
     await page.evaluate(() => window.__needYou.settleElsewhere("question-1"));
-    await expect(page.locator(CURRENT)).toHaveCount(0);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
-    await expectNumberInSight(page, 2, 1, true);
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 2, 1, { inSight: true, current: null });
     await next(page);
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-2",
-    );
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 2)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 2, 1, "question-2");
   });
 
   test("a number does not answer after Escape clears the request", async ({
@@ -333,19 +338,11 @@ test.describe("number keys and the open requests", () => {
     await openWindow(page, 5, "held");
     await next(page);
     await page.keyboard.press("Escape");
-    await expect(page.locator(CURRENT)).toHaveCount(0);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
-    await expectNumberInSight(page, 2, 1, true);
-    await page.keyboard.press("1");
-    await expectNoPickedChoice(page);
+    await pressForNothing(page, 2, 1, { inSight: true, current: null });
     await next(page);
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-1",
-    );
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 1)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number does not pick a covered choice while Next has focus", async ({
@@ -355,9 +352,10 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     await next(page);
     await coverThirdChoice(page);
-    await page.keyboard.press("3");
-    await expectNoPickedChoice(page);
-
+    await pressForNothing(page, 2, 3, {
+      inSight: false,
+      current: "question-2",
+    });
     await answerUncoveredThirdChoice(page);
   });
 
@@ -369,9 +367,10 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     await coverThirdChoice(page);
     await focusPage(page);
-    await page.keyboard.press("3");
-    await expectNoPickedChoice(page);
-
+    await pressForNothing(page, 2, 3, {
+      inSight: false,
+      current: "question-2",
+    });
     await answerUncoveredThirdChoice(page);
   });
 
@@ -403,9 +402,10 @@ test.describe("number keys and the open requests", () => {
     });
     await coverThirdChoice(page);
     await focusPage(page);
-    await page.keyboard.press("3");
-    await expectNoPickedChoice(page);
-
+    await pressForNothing(page, 2, 3, {
+      inSight: false,
+      current: "question-2",
+    });
     await answerUncoveredThirdChoice(page);
   });
 
@@ -422,9 +422,7 @@ test.describe("number keys and the open requests", () => {
     const hidden = await questionGeometry(page, 3, 1);
     expect(hidden.questionTop).toBeGreaterThan(hidden.overlayTop);
     expect(hidden.numberBottom).toBeLessThan(1400);
-    await expectNumberInSight(page, 2, 1, true);
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 2)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 2, 1, null);
   });
 
   test("a number answers question 1 after a keyboard step", async ({
@@ -434,14 +432,8 @@ test.describe("number keys and the open requests", () => {
     const arrow = page.getByRole("button", { name: "Next request" });
     await arrow.focus();
     await page.keyboard.press("Enter");
-    await waitForCurrentInPane(page);
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-1",
-    );
     await expect(arrow).toBeFocused();
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 1)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
   });
 
   test("a number answers question 2 after the automatic jump", async ({
@@ -451,8 +443,7 @@ test.describe("number keys and the open requests", () => {
     await next(page);
     const arrow = page.getByRole("button", { name: "Next request" });
     await expect(arrow).toBeFocused();
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 1)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 1, 1, "question-1");
     await page.evaluate(() => window.__needYou.settleSent());
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
@@ -460,7 +451,6 @@ test.describe("number keys and the open requests", () => {
       { timeout: 2_500 },
     );
     await expect(arrow).toBeFocused();
-    await page.keyboard.press("1");
-    await expect(firstChoice(page, 2)).toHaveAttribute("aria-busy", "true");
+    await pressToAnswer(page, 2, 1, "question-2");
   });
 });

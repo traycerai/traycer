@@ -38,7 +38,7 @@ export async function next(page: Page): Promise<void> {
   await waitForCurrentInPane(page);
 }
 
-export async function waitForCurrentInPane(page: Page): Promise<void> {
+async function waitForCurrentInPane(page: Page): Promise<void> {
   await page.waitForFunction(
     () => {
       const current = document.querySelectorAll("[data-current-request]");
