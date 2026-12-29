@@ -102,6 +102,7 @@ function show(surface: Surface, epicId: string, tile: EpicCanvasTileRef): void {
           tile={tile}
           inHeader={surface === "header"}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />
       ) : (

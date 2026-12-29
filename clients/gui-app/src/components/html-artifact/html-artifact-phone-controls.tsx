@@ -2,7 +2,12 @@ import { use, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, House, Minus, MoreHorizontal, Plus } from "lucide-react";
 import { ArtifactTileRow } from "@/components/artifacts/artifact-tile-row";
-import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
+import {
+  TileBarLeadingSlotContext,
+  TileBarSlotContext,
+  TileSlotContext,
+} from "@/components/epic-canvas/mobile/tile-bar-slot-context";
+import { useHistoryBackStep } from "@/lib/history-navigation/use-history-back-step";
 import { ActualSizeGlyph } from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { Button } from "@/components/ui/button";
@@ -44,34 +49,48 @@ interface PhoneControlsProps {
  */
 export function HtmlArtifactPhoneControls(props: PhoneControlsProps) {
   const barSlot = use(TileBarSlotContext);
-  const paneFocused = usePaneFocused();
-  // The phone's Back goes back a page before it leaves the artifact.
-  useSystemBackClaim(
-    paneFocused && props.pages?.canGoBack === true,
-    props.onBack,
+  const barLeadingSlot = use(TileBarLeadingSlotContext);
+  // A secondary-slot tile writes no route, so global Back would navigate the
+  // primary tile away while this artifact stays on screen.
+  const onHistoryBack = useHistoryBackStep(
+    use(TileSlotContext) !== "secondary",
   );
+  const paneFocused = usePaneFocused();
+  const canGoBackPage = props.pages?.canGoBack === true;
+  // The phone's Back goes back a page before it leaves the artifact.
+  useSystemBackClaim(paneFocused && canGoBackPage, props.onBack);
+  const backAction = canGoBackPage ? props.onBack : onHistoryBack;
+  const backButton =
+    backAction === null ? null : (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Back"
+        onClick={backAction}
+      >
+        <ArrowLeft />
+      </Button>
+    );
   const controls = (
     <>
       {props.toolbarControls}
       <PhoneMoreActions {...props} />
     </>
   );
-  if (props.pages === null && barSlot !== null)
-    return createPortal(controls, barSlot);
+  if (props.pages === null && barSlot !== null) {
+    return (
+      <>
+        {barLeadingSlot === null
+          ? null
+          : createPortal(backButton, barLeadingSlot)}
+        {createPortal(controls, barSlot)}
+      </>
+    );
+  }
   return (
     <ArtifactTileRow label="HTML artifact controls">
-      {props.pages === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Back"
-          disabled={!props.pages.canGoBack}
-          onClick={props.onBack}
-        >
-          <ArrowLeft />
-        </Button>
-      )}
+      {backButton}
       <span className="min-w-0 flex-1 truncate px-1 text-ui-sm">
         {props.pageName}
       </span>

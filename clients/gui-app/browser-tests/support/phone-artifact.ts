@@ -33,10 +33,8 @@ interface PhoneArtifactWindow extends Window {
   };
 }
 
-export async function openPhoneArtifact(
-  page: Page,
-  artifact: Artifact,
-): Promise<void> {
+/** Answers the artifact frames' requests from the fixture's own files. */
+async function serveArtifactFiles(page: Page): Promise<void> {
   await page.route(
     /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
     async (route) => {
@@ -56,7 +54,20 @@ export async function openPhoneArtifact(
       });
     },
   );
+}
+
+export async function openPhoneArtifact(
+  page: Page,
+  artifact: Artifact,
+): Promise<void> {
+  await serveArtifactFiles(page);
   await page.goto(`${fixture("phone-artifact-tile")}?artifact=${artifact}`);
+}
+
+/** The task on a chat, with no artifact open yet. */
+export async function openPhoneChat(page: Page): Promise<void> {
+  await serveArtifactFiles(page);
+  await page.goto(`${fixture("phone-artifact-tile")}?from=chat`);
 }
 
 export async function raiseKeyboard(

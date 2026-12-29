@@ -83,13 +83,16 @@ test("the row names the page on screen, and its Back goes to the page before", a
   await openPhoneArtifact(page, "pages");
   const back = row(page).getByRole("button", { name: "Back" });
   await expect(row(page)).toContainText(FIRST_PAGE);
-  await expect(back).toBeDisabled();
+  // Nothing behind in history, so the first page has nowhere to go back to.
+  await expect(back).toHaveCount(0);
 
   // The page's own title, which neither its link nor its file is called.
   await followLink(page, "Whole system");
   await expect(row(page)).toContainText("Voice layer: the whole system");
+  await expect(back).toBeEnabled();
   await back.tap();
   await expect(row(page)).toContainText(FIRST_PAGE);
+  await expect(back).toHaveCount(0);
 });
 
 test("the phone's Back goes to the page before, and is the app's again on the first page", async ({

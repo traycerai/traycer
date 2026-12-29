@@ -305,6 +305,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         inHeader={false}
         tile={SPEC_TILE}
         onSwitch={null}
+        onLeadingSlotElement={undefined}
         trailing={null}
       />,
     );
@@ -387,6 +388,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
             inHeader={false}
             tile={CHAT_TILE}
             onSwitch={onSwitch}
+            onLeadingSlotElement={undefined}
             trailing={null}
           />,
         );
@@ -449,6 +451,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={CHAT_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -473,6 +476,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -502,6 +506,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={CHAT_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -516,6 +521,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={SPEC_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -534,6 +540,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
             inHeader={false}
             tile={CHAT_TILE}
             onSwitch={null}
+            onLeadingSlotElement={undefined}
             trailing={null}
           />,
         );
@@ -585,6 +592,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={SPEC_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -601,6 +609,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={SPEC_TILE}
           onSwitch={onSwitch}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -632,6 +641,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader
           tile={tile}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -739,6 +749,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         inHeader={false}
         tile={CHAT_TILE}
         onSwitch={null}
+        onLeadingSlotElement={undefined}
         trailing={null}
       />,
     );
@@ -769,6 +780,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -788,6 +800,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -809,6 +822,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -828,6 +842,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -854,6 +869,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
             inHeader={false}
             tile={TERMINAL_TILE}
             onSwitch={null}
+            onLeadingSlotElement={undefined}
             trailing={null}
           />
         </PersonMembersContext.Provider>,
@@ -890,6 +906,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
 
           tile={input.tile}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -988,6 +1005,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           inHeader={false}
           tile={CHAT_TILE}
           onSwitch={null}
+          onLeadingSlotElement={undefined}
           trailing={null}
         />,
       );
@@ -1017,6 +1035,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
             inHeader={false}
             tile={aTile}
             onSwitch={null}
+            onLeadingSlotElement={undefined}
             trailing={null}
           />,
         );
@@ -1034,6 +1053,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
             inHeader={false}
             tile={bTile}
             onSwitch={null}
+            onLeadingSlotElement={undefined}
             trailing={null}
           />,
         );

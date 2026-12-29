@@ -379,6 +379,7 @@ function FrontTab(): ReactNode {
         tile={front.ref}
         inHeader={false}
         onSwitch={null}
+        onLeadingSlotElement={undefined}
         trailing={null}
       />
     );
