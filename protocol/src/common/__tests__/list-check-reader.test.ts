@@ -534,6 +534,43 @@ describe("ListCheckReader races", () => {
   );
 });
 
+describe("ListCheckReader reversed entry", () => {
+  it.each<[string, ListCheckResponse, typeof HELD]>([
+    ["unchanged", unchanged(HELD), HELD],
+    ["patch", patch(HELD, LATER, [LATER.hosts[0]]), LATER],
+    ["malformed patch", patch(HELD, LATER, [1]), LATER],
+  ])(
+    "installs a later-ordered %s that entered before an older read published",
+    async (kind, reply, value) => {
+      const reader = await seeded();
+      const pending = held();
+      // Only the malformed reply reaches the recovery step.
+      const wire = transport(pending.step, () => ordinary(LATER));
+      const later = reader.read({ ...options(HOSTS, wire.send), order: 3 });
+      await pending.sent;
+      const earlier = await reader.read({
+        ...options(
+          HOSTS,
+          transport(() => patch(HELD, NEXT, [NEXT.hosts[0]])).send,
+        ),
+        order: 2,
+      });
+      expect(earlier?.commit()).toBe(true);
+
+      pending.reply(reply);
+      const result = await later;
+      expect(wire.attempts.map((attempt) => attempt.kind)).toEqual(
+        kind === "malformed patch"
+          ? ["conditional", "ordinary"]
+          : ["conditional"],
+      );
+      expect(result?.value).toEqual(value);
+      expect(result?.commit()).toBe(true);
+      expect(await nextAttempt(reader, HOSTS)).toEqual(conditional(value));
+    },
+  );
+});
+
 describe("ListCheckReader retained bases", () => {
   it("replaces a held snapshot without losing support", async () => {
     const reader = await seeded();
