@@ -412,18 +412,19 @@ export function CallController(): ReactNode {
    */
   const followHold = useCallback((): void => {
     const waits = waitsRef.current;
+    const canOfferHint = (): boolean =>
+      heldCardsHintRef.current !== "said" &&
+      !isAssistantChatRef.current &&
+      !waits.has("chat") &&
+      !waits.has("card") &&
+      cardPresenceRef.current === "held";
     const waiting =
       waits.has("chat") ||
       waits.has("card") ||
       (waits.has("reply") && cardPresenceRef.current !== "open");
     if (waiting === isWaitingRef.current) {
-      if (
-        waiting &&
-        cardPresenceRef.current !== "held" &&
-        withdrawHold(true) &&
-        waits.has("reply")
-      ) {
-        // The delay has already elapsed for this reply.
+      if (waiting && !canOfferHint() && withdrawHold(true)) {
+        // This wait has already run past the delay.
         holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
       }
       return;
@@ -437,13 +438,7 @@ export function CallController(): ReactNode {
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
-      const offerHeldCards =
-        heldCardsHintRef.current === null &&
-        !isAssistantChatRef.current &&
-        !waits.has("chat") &&
-        !waits.has("card") &&
-        cardPresenceRef.current === "held";
-      if (offerHeldCards) {
+      if (heldCardsHintRef.current === null && canOfferHint()) {
         const id = sayLine("hold", CALL_HELD_CARDS_LINE, (delivered) => {
           const current = heldCardsHintRef.current;
           if (current !== "said" && current?.id === id) {

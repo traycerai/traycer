@@ -8,6 +8,8 @@ import {
   userRow,
   botSays,
   remoteSpeaking,
+  speak,
+  utteranceCloses,
   publish,
   refuseLastLine,
   events,
@@ -216,6 +218,30 @@ it("replaces a queued hint with the ordinary hold line when the held approval se
   remoteSpeaking(false);
   await advance(1_000);
   expect(appendedTexts()).toEqual(["Still working on it."]);
+});
+
+it("replaces the queued hint when the chat goes away as the caller speaks", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("run the tests");
+  const [frame] = sentMessages(bot());
+  acceptSend(bot(), frame);
+  startTurn(bot(), "turn-1", frame);
+  remoteSpeaking(true);
+  voiceSays("Earlier speech is still playing.");
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual([]);
+  speak("check the build");
+  act(() =>
+    callbacksOf(bot()).onConnectionStatus("reconnecting", null, null, "held"),
+  );
+  voiceSays("Okay.");
+  await utteranceCloses();
+  remoteSpeaking(false);
+  await advance(1_000);
+  expect(appendedTexts()).toEqual(["Still working on it."]);
+  expect(sentTexts(bot())).toEqual(["run the tests"]);
 });
 
 it("offers the hint again after the voice refuses it", async () => {
