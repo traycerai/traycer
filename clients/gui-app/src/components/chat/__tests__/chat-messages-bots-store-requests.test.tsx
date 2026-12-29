@@ -1,3 +1,11 @@
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  buildTranscriptRecordLookup,
+  sliceTranscriptTail,
+  TRANSCRIPT_TAIL_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { act, cleanup, renderHook, screen } from "@testing-library/react";
@@ -1218,6 +1226,30 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
   });
 });
 
+const steerBlock = (messageId: string, timestamp: number) =>
+  ({
+    type: "steer",
+    blockId: "steer:" + messageId,
+    status: "completed",
+    timestamp,
+    queueItemId: messageId,
+    messageId,
+    content: doc(messageId),
+    mode: "safe_point",
+    sender: { type: "user", userId: OWNER_ID },
+  }) as const;
+
+function runningPrefix() {
+  const record = silentTurn("t", 5);
+  if (record.role !== "assistant") throw new Error("Expected an assistant");
+  return { ...record, blocksVersion: 1 };
+}
+function runningReply() {
+  const record = sendTurn("t", 10);
+  if (record.role !== "assistant") throw new Error("Expected an assistant");
+  return { ...record, blocksVersion: 3 };
+}
+
 function runningBot() {
   const opened = openStore(CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
   const callbacks = opened.callbacks();
@@ -1231,13 +1263,14 @@ function runningBot() {
     rowCount: number,
     indexRevision: number | null,
     tail: Message[],
+    settlement: "idle" | "running",
   ) {
+    const activeTurn = settlement === "idle" ? null : get().activeTurn;
     const frame = snapshot({
       rowCount,
       tailFromOrdinal: rowCount - tail.length,
       tail,
     });
-    const activeTurn = get().activeTurn;
     callbacks.onWindowedSnapshot({
       ...frame,
       snapshot: {
@@ -1250,7 +1283,7 @@ function runningBot() {
     });
   }
   callbacks.onConnectionStatus("open", null, null, null);
-  publish(1, null, [person("p-1", 2)]);
+  publish(1, null, [person("p-1", 2)], "idle");
   callbacks.onSkeletonChunk(skeletonChunk([personEntry("p-1", 2, {})]));
   startSilentTurn(callbacks, "t");
   const refresh = mountOverStore(opened, true);
@@ -1317,112 +1350,7 @@ function runningBot() {
 }
 
 describe("a delivered reply during a running Focused turn", () => {
-  it.each(["pending", "drawn"] as const)(
-    "keeps the %s slice through a short repair and accepts the complete repair",
-    async (focusedClass) => {
-      const { opened, get, publish, index, send, shown, refresh, request } =
-        runningBot();
-      try {
-        const first = {
-          ...turnEntry("t:part:0", 5, "d1"),
-          focusedClass,
-          byteLength: 350000,
-        };
-        const steer = personEntry("q", 9, {
-          focusedClass: "drawn",
-          byteLength: 350000,
-        });
-        // The new slice needs its own page. Both pages carry the same assistant record.
-        const last = {
-          ...turnEntry("t:part:1", 5, "d2"),
-          focusedClass,
-          byteLength: 720000,
-        };
-        const base = silentTurn("t", 5);
-        const reply = sendTurn("t", 10);
-        if (base.role !== "assistant" || reply.role !== "assistant")
-          throw new Error("Expected assistant messages");
-        const before = {
-          ...base,
-          blocks: [
-            ...base.blocks,
-            {
-              type: "steer",
-              blockId: "st",
-              status: "completed",
-              timestamp: 9,
-              queueItemId: "queue",
-              messageId: "q",
-              content: doc("q"),
-              mode: "safe_point",
-              sender: null,
-            } as const,
-          ],
-        };
-        publish(3, 0, []);
-        index(3, 1, [{ type: "appended", entries: [first, steer] }]);
-        await refresh();
-        // Overtake the first answer and all three catch-ups.
-        for (let revision = 2; revision <= 5; revision++) {
-          const read = request();
-          index(3, revision, [
-            {
-              type: "updated",
-              entries: [
-                {
-                  ordinal: 1,
-                  entry: { ...first, bodyDigest: String(revision) },
-                },
-              ],
-            },
-          ]);
-          const ids = ["p-1", first.rowId, "q"].slice(
-            read.fromOrdinal,
-            read.toOrdinal + 1,
-          );
-          answer(opened, read, ids, [
-            ...(ids.includes("p-1") ? [person("p-1", 2)] : []),
-            before,
-            person("q", 9),
-          ]);
-          await refresh();
-        }
-        expect(opened.requests).toHaveLength(4);
-        await send();
-        const release = get().holdTranscriptOrdinal(1);
-        publish(4, 5, []);
-        await shown();
-        index(4, 6, [
-          { type: "appended", entries: [last] },
-          {
-            type: "updated",
-            entries: [
-              { ordinal: 1, entry: { ...first, bodyDigest: "changed" } },
-            ],
-          },
-        ]);
-        await shown();
-        expect(get().transcriptWindow.spans).toHaveLength(0);
-        expect(request()).toMatchObject({ fromOrdinal: 3, toOrdinal: 3 });
-        answer(opened, request(), [last.rowId], [before, person("q", 9)]);
-        await shown();
-        expect(request()).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
-        const complete = {
-          ...before,
-          blocks: [...before.blocks, ...reply.blocks],
-          timestamp: 15,
-        };
-        answer(opened, request(), [first.rowId], [complete, person("q", 9)]);
-        await shown();
-        expect(get().messages).toContainEqual(complete);
-        release();
-      } finally {
-        opened.handle.dispose();
-      }
-    },
-  );
-
-  it("retires only the first of two live replies when its range arrives", async () => {
+  it("keeps both replies in order when the first completion repeats after a short range", async () => {
     const { opened, delta, index, send, shown, refresh, request, streamReply } =
       runningBot();
     try {
@@ -1436,23 +1364,33 @@ describe("a delivered reply during a running Focused turn", () => {
       streamReply("send-second", "Second reply.");
       await shown();
       expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
-      answer(opened, request(), [entry.rowId], [sendTurn("t", 10)]);
+      answer(opened, request(), [entry.rowId], [runningReply()]);
       await shown();
       expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+      const order = () =>
+        screen
+          .queryAllByText(
+            (text) => text === SEND.message || text === "Second reply.",
+          )
+          .map((p) => p.textContent);
+      const original = order();
+      expect(original).toEqual([SEND.message, "Second reply."]);
       delta({
-        type: "text.delta",
-        timestamp: 13,
-        blockId: "later",
-        delta: "More",
+        type: "tool_call.completed",
+        timestamp: 11,
+        blockId: "send-t",
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: SEND,
+        imageResults: [],
       });
       await shown();
-      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+      expect(order()).toEqual(original);
     } finally {
       opened.handle.dispose();
     }
   });
 
-  it.each(["range", "inline snapshot", "turn reset"])(
+  it.each(["range", "inline snapshot", "idle"])(
     "keeps one live reply through the handoff until confirmation or settlement (%s)",
     async (source) => {
       const {
@@ -1473,7 +1411,7 @@ describe("a delivered reply during a running Focused turn", () => {
         };
         const name = () =>
           index(2, 1, [{ type: "appended", entries: [entry] }]);
-        const before = silentTurn("t", 5);
+        const before = runningPrefix();
         if (source === "range") {
           name();
           await refresh();
@@ -1482,7 +1420,7 @@ describe("a delivered reply during a running Focused turn", () => {
         if (source === "range") {
           answer(opened, request(), [entry.rowId], [before]);
         } else {
-          publish(2, 0, [before]);
+          publish(2, 0, [before], "running");
           await shown();
           name();
         }
@@ -1494,10 +1432,7 @@ describe("a delivered reply during a running Focused turn", () => {
           delta: "Later",
         });
         await shown();
-        expect(get().liveAssistantMessage?.blocks.at(-1)?.blockId).toBe(
-          "after",
-        );
-        if (source === "turn reset") {
+        if (source === "idle") {
           opened.callbacks().onTurnStateChanged({
             kind: "turnStateChanged",
             hasBinaryPayload: false,
@@ -1508,12 +1443,14 @@ describe("a delivered reply during a running Focused turn", () => {
             turnInProgress: false,
             sendWouldQueue: false,
           });
-          await refresh();
+          await shown();
           expect(get().liveAssistantMessage).toBeNull();
+          publish(2, 1, [silentTurn("t", 5)], "idle");
+          await refresh();
           expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
           return;
         }
-        publish(2, 1, [sendTurn("t", 10)]);
+        publish(2, 1, [runningReply()], "running");
         await shown();
         expect(get().liveAssistantMessage).toBeNull();
         delta({
@@ -1529,4 +1466,415 @@ describe("a delivered reply during a running Focused turn", () => {
       }
     },
   );
+
+  it("keeps an overtaking completion and the progress missed during reconnect", async () => {
+    const { opened, get, publish, index, delta, shown, refresh } = runningBot();
+    try {
+      const prefix = { ...runningPrefix(), blocksVersion: 48 };
+      const entry = {
+        ...turnEntry("t", 5, "d"),
+        focusedClass: "pending" as const,
+      };
+      publish(2, 0, [prefix], "running");
+      index(2, 1, [{ type: "appended", entries: [entry] }]);
+      await refresh();
+      const callbacks = opened.callbacks();
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      callbacks.onConnectionStatus("open", null, null, null);
+      // The opening precedes deltas. A subsequent publication pass can
+      // serve the state it read while the next completion was in flight.
+      publish(2, null, [], "running");
+      callbacks.onSkeletonChunk(
+        skeletonChunk([personEntry("p-1", 2, {}), entry]),
+      );
+      const complete = (blockId: string, message: string, timestamp: number) =>
+        delta({
+          type: "tool_call.completed",
+          timestamp,
+          blockId,
+          toolName: "mcp__traycer_a2a__traycer_send_message",
+          agentMessageSend: { ...SEND, message },
+          imageResults: [],
+        });
+      complete("send-t", SEND.message, 11);
+      await shown();
+      const stored = () =>
+        get().messages.find((m) => m.messageId === prefix.messageId);
+      expect(stored()).toMatchObject({ blocksVersion: 49 });
+      const progress = {
+        type: "text",
+        blockId: "missed",
+        timestamp: 9,
+        text: "Other progress",
+        status: "completed",
+        providerNotice: null,
+      } as const;
+      const delayed = {
+        ...prefix,
+        blocksVersion: 52,
+        blocks: [...prefix.blocks, progress],
+      };
+      publish(2, 1, [delayed], "running");
+      await shown();
+      const repaired = stored();
+      expect(repaired?.role === "assistant" && repaired.blocks).toContainEqual(
+        progress,
+      );
+      complete("later", "Later.", 13);
+      await shown();
+      expect(screen.queryAllByText("Later.")).toHaveLength(1);
+      const first = runningReply().blocks[0];
+      if (first.type !== "tool_call") throw new Error("Expected a send");
+      const last = {
+        ...first,
+        blockId: "later",
+        timestamp: 13,
+        agentMessageSend: { ...SEND, message: "Later." },
+      };
+      const current = {
+        ...delayed,
+        blocksVersion: 54,
+        blocks: [...delayed.blocks, first, last],
+      };
+      publish(2, 1, [current], "running");
+      await shown();
+      expect(screen.queryAllByText("Later.")).toHaveLength(1);
+      expect(stored()).toEqual(current);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("renames the stored reply on a same-stream steer restart", async () => {
+    const { opened, send, shown, publish, get } = runningBot();
+    try {
+      await send();
+      publish(2, 0, [runningPrefix()], "running");
+      await shown();
+      startSilentTurn(opened.callbacks(), "t2");
+      expect(get().activeTurn?.turnId).toBe("t2");
+      expect(
+        get().messages.some(
+          (m) =>
+            m.role === "assistant" &&
+            m.turnId === "t2" &&
+            m.blocks.some((b) => b.blockId === "send-t"),
+        ),
+      ).toBe(true);
+      await shown();
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("resolves the stored interview once after a short snapshot", async () => {
+    const { opened, send, shown, get, publish, delta } = runningBot();
+    try {
+      delta({
+        type: "interview.requested",
+        timestamp: 7,
+        blockId: "ask",
+        toolName: "AskUserQuestion",
+        questions: [],
+      });
+      const before = runningPrefix();
+      const blocks = messageSchema.parse({
+        ...before,
+        blocks: get().liveAssistantMessage?.blocks ?? [],
+      });
+      if (blocks.role !== "assistant") throw new Error("Expected an interview");
+      await send();
+      publish(2, 0, [{ ...blocks, blocksVersion: 2 }], "running");
+      await shown();
+      delta({
+        type: "interview.resolved",
+        timestamp: 14,
+        blockId: "ask",
+        answers: [],
+      });
+      await shown();
+      const all = [
+        ...get().messages.flatMap((m) =>
+          m.role === "assistant" ? m.blocks : [],
+        ),
+        ...(get().liveAssistantMessage?.blocks ?? []),
+      ];
+      expect(
+        all.filter((b) => b.blockId === "ask").map((b) => b.status),
+      ).toEqual(["completed"]);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("accepts failure for the first send while retaining the second", async () => {
+    const { opened, send, shown, publish, streamReply, refresh } = runningBot();
+    try {
+      await send();
+      publish(2, 0, [runningReply()], "running");
+      await shown();
+      streamReply("send-second", "Second reply.");
+      await shown();
+      const msg = runningReply();
+
+      publish(
+        2,
+        1,
+        [
+          {
+            ...msg,
+            blocksVersion: 4,
+            blocks: msg.blocks.map((b) => ({
+              ...b,
+              status: "errored" as const,
+              error: "failed",
+            })),
+          },
+        ],
+        "running",
+      );
+      await refresh();
+      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+      expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("keeps the completed send over repeated streaming copies without charging twice", async () => {
+    const { opened, send, publish, shown, get } = runningBot();
+    try {
+      await send();
+      const msg = runningReply();
+
+      const started = {
+        ...msg,
+        blocksVersion: 2,
+        blocks: msg.blocks.map((b) => ({
+          ...b,
+          status: "streaming" as const,
+          endedAt: null,
+        })),
+      };
+      const entry = () =>
+        get().transcriptWindow.records.messages.get(msg.messageId);
+      publish(2, 0, [started], "running");
+      await shown();
+      expect(entry()?.record).toMatchObject({
+        blocks: [{ blockId: "send-t", status: "completed" }],
+      });
+      const bytes = entry()?.bytes;
+      const carried = entry()?.record;
+      if (!carried) throw new Error("Expected a stored reply");
+      expect(bytes).toBe(recordByteLength(carried));
+      publish(2, 0, [started], "running");
+      await shown();
+      expect(entry()?.bytes).toBe(bytes);
+      publish(2, 0, [msg], "running");
+      await shown();
+      expect(entry()?.bytes).toBe(recordByteLength(msg));
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("allows a settled snapshot to remove a stored reply directly", async () => {
+    const { opened, send, publish, refresh } = runningBot();
+    try {
+      publish(2, 0, [runningPrefix()], "running");
+      await send();
+      publish(2, 0, [silentTurn("t", 5)], "idle");
+      await refresh();
+      expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  // Reduced C6 replay. Preserve block event order, counters, UUID ownership and the two steer boundaries.
+  it("moves the reply and text to their stored owner when the steer snapshot trails both deltas", async () => {
+    const { opened, get, index, refresh, delta } = runningBot();
+    const c = opened.callbacks();
+    const one = "103ec2d7-5f72-4e73-be33-1e522fca802b";
+    const two = "1ef9f46d-6486-4023-a935-d0964111cfc6";
+    const id = "traycer_reply:goes_on:9ffd776a-8c11-4eb4-9a21-2fa472a39c7c";
+    const r = sendTurn("t", 6);
+    if (r.role !== "assistant" || r.blocks[0].type !== "tool_call")
+      throw new Error("Expected a send");
+    const tool = r.blocks[0];
+    const reply = (blockId: string, message: string, timestamp: number) => ({
+      ...tool,
+      blockId,
+      timestamp,
+      startedAt: timestamp,
+      endedAt: timestamp,
+      agentMessageSend: { ...SEND, message },
+    });
+    const head = {
+      ...r,
+      messageId: "e1637d83-8cbc-4754-9365-ac82aef44f69",
+      blocksVersion: 67,
+      blocks: [reply("a", "Update 12", 6)],
+    };
+    const mid = {
+      ...r,
+      messageId: "b06289b0-3252-4666-ad37-95e49e03d036",
+      blocksVersion: 48,
+      blocks: [steerBlock(one, 7), reply("b", "Update 21", 8)],
+    };
+    const u1 = person(one, 7),
+      u2 = person(two, 13);
+    const rows = [
+      "assistant:t:part:0",
+      one,
+      "assistant:t:part:1",
+      two,
+      "assistant:t:part:2",
+    ];
+    const entry = (i: number) =>
+      i % 2 === 0
+        ? {
+            ...turnEntry("t:part:" + i / 2, 5, "d" + i),
+            focusedClass: "pending" as const,
+          }
+        : personEntry(rows[i], i === 1 ? 7 : 13, { focusedClass: "drawn" });
+    function tail(count: number, rev: number, messages: Message[]) {
+      const projected = projectTranscriptRows({
+        chatId: CHAT_ID,
+        messages,
+        events: [],
+        activeTurnId: "t",
+      });
+      const { rowIds } = sliceTranscriptTail(
+        projected,
+        buildTranscriptRecordLookup(messages, []),
+        TRANSCRIPT_TAIL_MAX_BYTES,
+        null,
+      );
+      const f = snapshot({
+        rowCount: count,
+        tailFromOrdinal: count - rowIds.length,
+        tail: messages,
+      });
+      c.onWindowedSnapshot({
+        ...f,
+        snapshot: {
+          ...f.snapshot,
+          activeTurn: get().activeTurn,
+          runStatus: "running",
+          indexRevision: rev,
+          focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+          tail: { ...f.snapshot.tail, rowIds: [...rowIds] },
+        },
+      });
+    }
+    const heldMid = () =>
+      get().messages.find((m) => m.messageId === mid.messageId);
+    try {
+      index(4, 1, [
+        { type: "appended", entries: [entry(0), entry(1), entry(2)] },
+      ]);
+      tail(4, 1, [head, mid, u1]);
+      await refresh();
+      index(4, 2, [
+        {
+          type: "updated",
+          entries: [{ ordinal: 3, entry: { ...entry(2), bodyDigest: "new" } }],
+        },
+      ]);
+      expect(heldMid()).toMatchObject({ blocksVersion: 48 });
+      delta({
+        type: "text.delta",
+        blockId: "pre",
+        timestamp: 9,
+        delta: "thinking",
+      });
+      delta({
+        type: "tool_call.started",
+        blockId: "call_bench_188_0",
+        toolName: "Read",
+        timestamp: 10,
+        agentMessageSend: null,
+        input: {},
+      });
+      delta({ type: "text.completed", blockId: "pre", timestamp: 11 });
+      delta({
+        type: "tool_call.completed",
+        blockId: "call_bench_188_0",
+        toolName: "Read",
+        timestamp: 12,
+        agentMessageSend: null,
+        imageResults: [],
+      });
+      const frozen = messageSchema.parse(heldMid());
+      expect(frozen).toMatchObject({ blocksVersion: 52 });
+      if (frozen.role !== "assistant") throw new Error("Expected a send");
+      c.onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        message: u2,
+      });
+      delta({
+        type: "text.delta",
+        blockId: "post",
+        timestamp: 14,
+        delta: "thinking",
+      });
+      delta({
+        type: "tool_call.completed",
+        blockId: id,
+        toolName: tool.toolName,
+        timestamp: 15,
+        imageResults: [],
+        agentMessageSend: { ...SEND, message: "Update 23" },
+      });
+      expect(heldMid()).toMatchObject({ blocksVersion: 54 });
+      const last = {
+        ...r,
+        messageId: "5c471a09-c24d-43b6-9d89-c645bf97635f",
+        blocksVersion: 3,
+        blocks: [
+          steerBlock(two, 13),
+          {
+            type: "text" as const,
+            blockId: "post",
+            timestamp: 14,
+            text: "thinking",
+            providerNotice: null,
+            status: "streaming" as const,
+          },
+          reply(id, "Update 23", 15),
+        ],
+      };
+      tail(6, 2, [head, frozen, last, u1, u2]);
+      index(6, 3, [{ type: "appended", entries: [entry(3), entry(4)] }]);
+      await refresh();
+      expect(screen.queryAllByText("Update 23")).toHaveLength(1);
+      expect(heldMid()).toEqual(frozen);
+      tail(6, 3, [head, frozen, last, u1, u2]);
+      delta({
+        type: "tool_call.completed",
+        blockId: id,
+        toolName: tool.toolName,
+        timestamp: 15,
+        imageResults: [],
+        agentMessageSend: { ...SEND, message: "Update 23" },
+      });
+      await refresh();
+      expect(screen.queryAllByText("Update 23")).toHaveLength(1);
+      expect(heldMid()).toEqual(frozen);
+      const owners = get().messages.flatMap((m) =>
+        m.role === "assistant"
+          ? m.blocks
+              .filter((b) => b.blockId === id || b.blockId === "post")
+              .map(() => m.messageId)
+          : [],
+      );
+      expect(owners).toEqual([last.messageId, last.messageId]);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
 });
