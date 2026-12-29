@@ -1,3 +1,13 @@
+import {
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/index";
+import { CancelAccountWaitContext } from "./composer-send-notice-context";
+import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import {
+  isProviderAmbientAuthenticated,
+  usableNamedProfileId,
+} from "@traycer-clients/shared/providers/provider-ambient-auth";
 import type { SentStartPage } from "@/hooks/sandboxes/use-start-page-opening";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
@@ -165,7 +175,10 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
-import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  stagedWorktreeIntentRevision,
+  useWorktreeIntentStagingStore,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useOnAutomaticHostMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
@@ -238,6 +251,7 @@ import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   ACCOUNTS_LOADING_HINT,
+  ACCOUNT_PROBE_WAIT_MS,
   accountPrestartHostId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -522,6 +536,31 @@ interface DraftSettingsEdit {
 // The runtime and its in-place fork keep the exact edited document across
 // a remount. A restored or mirrored copy has no pending save in this window.
 const draftSettingsEdits = new WeakMap<JsonContent, DraftSettingsEdit>();
+
+// The ordinary gate can open on probe expiry. A deferred press also needs
+// a positive answer for the account that ordinary Send actually selected.
+function confirmedGuestAccount(
+  state: ComposerToolbarState,
+  providers: ProvidersListResponse | undefined,
+) {
+  const { selection, defaultAccount, catalog } = state;
+  const provider = providers?.providers.find(
+    (entry) =>
+      entry.providerId === providerCliIdForHarness(selection.harnessId),
+  );
+  if (
+    !provider?.enabled ||
+    !defaultAccount ||
+    defaultAccount.hostId !== catalog.hostId ||
+    defaultAccount.harnessId !== selection.harnessId ||
+    defaultAccount.profileId !== selection.profileId
+  )
+    return false;
+  return selection.profileId === null
+    ? isProviderAmbientAuthenticated(provider)
+    : usableNamedProfileId(provider, selection.profileId) ===
+        selection.profileId;
+}
 
 function confirmedDraftModel(
   state: ComposerToolbarState,
@@ -914,6 +953,8 @@ function useLandingStagedHandoffReadiness(input: {
   /** The picked sign-in is switched off, or is being switched on. */
   readonly profileDisabled: boolean;
 }): {
+  readonly guestProviders: ProvidersListResponse | undefined;
+  readonly providerError: boolean;
   readonly chatLaunch: StagedChatLaunch | null;
   readonly model: string | null;
   readonly profileId: string | null;
@@ -973,8 +1014,9 @@ function useLandingStagedHandoffReadiness(input: {
     )
       toolbarStore.setState({ handoffLabel: null });
   }, [catalog, guest, hostId, settled, toolbarStore]);
-  const catalogSettled = useStore(toolbarStore, (state) =>
-    catalogSettledFor(state, hostId),
+  const catalogSettled = useStore(
+    toolbarStore,
+    (state) => input.defaultAccountReady && catalogSettledFor(state, hostId),
   );
   const chat = useStagedLandingChatReadiness({
     launch: chatLaunch,
@@ -988,6 +1030,8 @@ function useLandingStagedHandoffReadiness(input: {
   });
 
   return {
+    guestProviders: providers.data,
+    providerError: providers.isError,
     chatLaunch,
     model: chat.model,
     profileId: chat.profileId,
@@ -1339,6 +1383,51 @@ function useDraftSendAvailable(
 ) {
   const held = useLandingSiblingPending(draftId);
   return !held && !ownerReadPending;
+}
+
+function pressStillAuthorized(press: ManualSendAuthority) {
+  return press.current() && press.draftCurrent?.() && press.issueCurrent();
+}
+
+function useFirstAccountPress(
+  toolbarStore: ComposerToolbarStore,
+  gate: ComposerToolbarState["handoffLabel"] | "ready",
+  pressAllowed: boolean,
+  providerError: boolean,
+) {
+  const pressRef = useRef<ManualSendAuthority | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const cancelWait = useCallback(() => {
+    pressRef.current = null;
+    setWaiting(false);
+  }, []);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(cancelWait, ACCOUNT_PROBE_WAIT_MS);
+    const check = () => {
+      if (pressRef.current && !pressRef.current.current()) cancelWait();
+    };
+    const disconnect = subscribeRemoteSessionReadiness(check);
+    const folders = useWorktreeIntentStagingStore.subscribe(check);
+    const picks = toolbarStore.subscribe(check);
+    return () => {
+      window.clearTimeout(timer);
+      disconnect();
+      folders();
+      picks();
+    };
+  }, [waiting, cancelWait, toolbarStore]);
+
+  const heldPick =
+    pressAllowed && !providerError && gate !== "ready" ? gate : null;
+  return {
+    pressRef,
+    setWaiting,
+    heldPick,
+    cancel: waiting ? cancelWait : null,
+    canSubmit: pressAllowed && gate === "ready",
+    enabled: pressAllowed && (gate === "ready" || heldPick !== null),
+  };
 }
 
 function ComputerLandingComposer(
@@ -2011,6 +2100,13 @@ function ComputerLandingComposer(
     stagedSignInCheck.check,
   );
   const sendRefusal = landingSendRefusal(stagedNow, stagedSignInCheck.check);
+  const accountGate = useStore(toolbarStore, (state) => {
+    if (defaultAccountReady) return "ready" as const;
+    if (stagedNow || !hostClient || !followsDefault || !runtime) return null;
+    return state.handoffLabel?.hostId === resolvedHostId
+      ? state.handoffLabel
+      : null;
+  });
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
     hostStarting: readinessController.startPageAwaitingHost,
     workspaceDisabledHint: workspaceGate.disabledHint,
@@ -2022,7 +2118,7 @@ function ComputerLandingComposer(
     stagedAhead: workspaceGate.stagedAhead,
     cataloguePending: stagedCatalogueNotice !== null,
     sendPending: capturedChatSendPending(stagedNow, stagedOwnerId),
-    defaultAccountReady,
+    defaultAccountReady: accountGate !== null,
   });
   const sendAvailable = useDraftSendAvailable(
     draftId,
@@ -2036,7 +2132,7 @@ function ComputerLandingComposer(
     poolUnavailable: props.poolUnavailable,
     hasSubmittableContent,
   });
-  const canSubmit = canSubmitCaptured && !submitBlocked;
+  const pressAllowed = canSubmitCaptured && !submitBlocked;
 
   // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
   // draft's workspace to the new host's, which starts empty, then resubmits it
@@ -2097,6 +2193,8 @@ function ComputerLandingComposer(
     [],
   );
   const {
+    guestProviders,
+    providerError,
     chatLaunch: stagedChatLaunch,
     model: stagedModel,
     profileId: stagedProfileId,
@@ -2111,10 +2209,17 @@ function ComputerLandingComposer(
     hostId: resolvedHostId,
     client: hostClient,
     toolbarStore,
-    canSubmit,
+    canSubmit: pressAllowed,
     canSubmitCaptured,
     profileDisabled: profileEligibility.disabled,
   });
+  const { pressRef, setWaiting, heldPick, cancel, enabled, canSubmit } =
+    useFirstAccountPress(
+      toolbarStore,
+      accountGate,
+      pressAllowed,
+      providerError,
+    );
   const watchStagedOwner = useMemo(
     () => watchLandingStageOwner(composerSurfaceKey, stagedOwnerId),
     [composerSurfaceKey, stagedOwnerId],
@@ -3190,14 +3295,9 @@ function ComputerLandingComposer(
     },
     [admitThenSend, raiseHostNotice, submitDraft, takeStagedWritePress],
   );
-  /** Whether the submit went ahead. */
-  const handleSubmit = useCallback((): boolean | Promise<boolean> => {
-    if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
-    if (landingSiblingPending(currentDraftId.current)) return false;
-    takeDraftStart();
-    const authority = captureManualAuthority(true);
-    const stage = readStagedSandbox(composerSurfaceKey);
-    if (stage === null && resolvedHostId !== null) {
+  const sendBoundDraft = useCallback(
+    (authority: ManualSendAuthority) => {
+      if (resolvedHostId === null) return false;
       const source =
         runtime ??
         draftRuntimeRegistry.getOrHydrate(createdUnboundDraftIdRef.current);
@@ -3222,7 +3322,63 @@ function ComputerLandingComposer(
           release();
         });
       }
+      return sendWithDeadline(null, true, authority);
+    },
+    [
+      actions,
+      pickerStore,
+      resolvedHostId,
+      runtime,
+      sendWithDeadline,
+      toolbarStore,
+    ],
+  );
+
+  const handleSubmit = useCallback((): boolean | Promise<boolean> => {
+    if (
+      pressRef.current ||
+      !enabled ||
+      stagedHandoffRetryBusy(composerSurfaceKey)
+    )
+      return false;
+    if (landingSiblingPending(currentDraftId.current)) return false;
+    takeDraftStart();
+    const authority = captureManualAuthority(true);
+    const stage = readStagedSandbox(composerSurfaceKey);
+    if (heldPick) {
+      if (stage || !runtime || !editorRef.current) return false;
+      const slot = {
+        surface: "landing",
+        draftId: runtime.draftId,
+        hostId: heldPick.hostId,
+      } as const;
+      const revision = stagedWorktreeIntentRevision(slot);
+      const { values } = toolbarStore.getState();
+      const { contentRevision } = runtime.store.getState();
+      const editor = editorRef.current.getEditorIncarnation();
+      const expires = Date.now() + ACCOUNT_PROBE_WAIT_MS;
+      const current = () => {
+        const state = toolbarStore.getState();
+        return (
+          Date.now() < expires &&
+          authority.current() &&
+          hasReadyRemoteSession(slot.hostId) &&
+          stagedWorktreeIntentRevision(slot) === revision &&
+          editorRef.current?.getEditorIncarnation() === editor &&
+          runtime.store.getState().contentRevision === contentRevision &&
+          findLandingDraft(runtime.draftId)?.workspace === draftWorkspace &&
+          !state.accountChosen &&
+          state.values === values &&
+          state.selection.harnessId === heldPick.harnessId &&
+          state.selection.modelSlug === heldPick.modelSlug
+        );
+      };
+      pressRef.current = { ...authority, current };
+      setWaiting(true);
+      return false;
     }
+    if (stage === null && resolvedHostId !== null)
+      return sendBoundDraft(authority);
     if (stage === null || stage.phase === "handoff")
       return sendWithDeadline(null, true, authority);
     const early = preparingDraft(stage)
@@ -3263,19 +3419,55 @@ function ComputerLandingComposer(
   }, [
     raiseHostNotice,
     stagedOwnerId,
-    actions,
+    enabled,
+    heldPick,
+    setWaiting,
+    pressRef,
+    draftWorkspace,
+    sendBoundDraft,
     admitThenSend,
-    canSubmit,
     captureManualAuthority,
     takeDraftStart,
     composerSurfaceKey,
-    pickerStore,
     sendWithDeadline,
     submitDraft,
     resolvedHostId,
     runtime,
     toolbarStore,
   ]);
+
+  useLayoutEffect(() => {
+    const press = pressRef.current;
+    if (!cancel) return;
+    if (!press) return;
+    if (
+      !pressStillAuthorized(press) ||
+      !hostClient ||
+      placementTarget.namedHostDead ||
+      !activityEnabled ||
+      providerError ||
+      !canSubmitCaptured
+    )
+      return cancel();
+    if (!defaultAccountReady) return;
+    const state = toolbarStore.getState();
+    if (!canSubmit || !confirmedGuestAccount(state, guestProviders))
+      return cancel();
+    const { catalog, selection } = state;
+    if (
+      !catalog.guestModelsAnswered ||
+      !catalogMatchesSelection(catalog, selection)
+    )
+      return;
+    cancel();
+    if (confirmedDraftModel(state, resolvedHostId))
+      void sendBoundDraft({
+        ...press,
+        current: () =>
+          press.current() &&
+          toolbarStore.getState().selection.profileId === selection.profileId,
+      });
+  });
 
   useSendOnceReady({
     draftId,
@@ -3411,7 +3603,7 @@ function ComputerLandingComposer(
       ) : null}
     </>
   );
-  return (
+  const page = (
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={composerSurfaceKey}
       sandboxPicker={sandboxPicker}
@@ -3435,7 +3627,7 @@ function ComputerLandingComposer(
             editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
             initialContent={initialContent}
             initialSelection={initialSelection}
-            canSubmit={canSubmit}
+            canSubmit={enabled}
             isSubmitting={isSubmitting}
             editorReadOnly={false}
             attachmentPending={attachmentPending}
@@ -3496,6 +3688,9 @@ function ComputerLandingComposer(
         {sandboxChoice}
       </LandingComposerPlace>
     </ComposerStagedSurfaceKeyProvider>
+  );
+  return (
+    <CancelAccountWaitContext value={cancel}>{page}</CancelAccountWaitContext>
   );
 }
 

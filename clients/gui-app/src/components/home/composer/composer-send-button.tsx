@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CancelAccountWaitContext,
   ComposerSendNoticeContext,
   type ComposerSendNotice,
 } from "@/components/home/composer/composer-send-notice-context";
@@ -132,16 +133,21 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   );
   const touchSlop = phone && activeTurnStatus !== null;
 
+  const cancelWait = use(CancelAccountWaitContext);
+  const submit = () => {
+    onSubmit();
+    if (phone) holdStopAfterSend(chatId);
+  };
+  const action = cancelWait
+    ? { canSubmit: true, onPress: cancelWait, disabledHint: null }
+    : { canSubmit, onPress: submit, disabledHint };
   const button =
     activeTurnStatus === null || sendsMidTurn ? (
       <SendButton
-        canSubmit={canSubmit}
+        key={String(cancelWait !== null)}
+        waiting={cancelWait !== null}
+        {...action}
         attachmentPending={attachmentPending}
-        onPress={() => {
-          onSubmit();
-          if (phone) holdStopAfterSend(chatId);
-        }}
-        disabledHint={disabledHint}
         queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
         touchSlop={touchSlop}
       />
@@ -294,6 +300,7 @@ function SendOffTooltip(props: {
 }
 
 interface SendButtonProps {
+  readonly waiting: boolean;
   canSubmit: boolean;
   attachmentPending: boolean;
   onPress: () => void;
@@ -319,7 +326,9 @@ function SendButton(props: SendButtonProps) {
   // `title` is suppressed on a disabled <button>). Other disabled states keep
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
-  const label = queueing ? "Queue" : "Send";
+  const { waiting } = props;
+  const action = queueing ? "Queue" : "Send";
+  const label = waiting ? "Waiting for accounts" : action;
   const press = usePressGuard(hintActive ? false : canSubmit, onPress);
   const joined = use(ComposerSendNoticeContext);
 
@@ -344,14 +353,14 @@ function SendButton(props: SendButtonProps) {
           onClick={hintActive ? off?.onPress : press.onClick}
           onKeyDown={off?.onKeyDown}
           disabled={hintActive ? false : !canSubmit}
-          aria-busy={attachmentPending || undefined}
+          aria-busy={waiting || attachmentPending || undefined}
           aria-disabled={hintActive || undefined}
           aria-describedby={off?.reasonId}
-          aria-label={label}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-label={waiting ? label + ". Press to cancel" : label}
+          aria-keyshortcuts={waiting ? undefined : "Meta+Enter Control+Enter"}
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
         >
-          {sendButtonIcon(attachmentPending)}
+          {sendButtonIcon(attachmentPending, waiting)}
         </Button>
       </span>
     </TooltipWrapper>
@@ -424,12 +433,17 @@ function StopButton(props: StopButtonProps) {
   );
 }
 
-function sendButtonIcon(attachmentPending: boolean): ReactNode {
-  if (attachmentPending) {
+function sendButtonIcon(
+  attachmentPending: boolean,
+  waiting: boolean,
+): ReactNode {
+  if (attachmentPending || waiting) {
     return (
       <AgentSpinningDots
         className={undefined}
-        testId="composer-attachment-pending"
+        testId={
+          waiting ? "composer-account-pending" : "composer-attachment-pending"
+        }
         variant={undefined}
       />
     );
