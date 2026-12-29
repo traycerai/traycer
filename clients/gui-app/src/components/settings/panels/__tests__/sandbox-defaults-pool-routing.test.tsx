@@ -13,7 +13,10 @@ import {
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItem,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   EnvironmentMembersResponseV12,
   EnvironmentDescriptorV11,
@@ -293,13 +296,11 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     });
   });
 
-  it.each(["saved", "failed"])(
-    "locks fields through a save and releases them after the %s result",
+  it.each(["saved", "failed", "conflict"])(
+    "locks fields during save and shows the resulting defaults after %s",
     async (outcome) => {
-      const write = Promise.withResolvers<{
-        outcome: "saved";
-        revision: number;
-      }>();
+      const write =
+        Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
       catalogueInUse = autoSizingCatalogue();
       const savedRead = Promise.withResolvers<{
         items: EnvironmentConfigurationItem[];
@@ -375,6 +376,20 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
         }
       };
       locked();
+      if (outcome === "conflict") {
+        write.resolve({
+          outcome: "conflict",
+          current: { revision: 7, changedBy: "Grace", changedAt: 2 },
+        });
+        const warning = "Changed by Grace a moment ago";
+        await screen.findByText(warning);
+        savedRead.resolve({ items: [defaults(7, 55)] });
+        await waitFor(() =>
+          expect(screen.getByTestId(input)).toHaveProperty("value", "55"),
+        );
+        expect(screen.getByText(warning)).toBeTruthy();
+        return;
+      }
       if (outcome === "failed") {
         write.reject(new Error("Save failed"));
         await waitFor(() =>

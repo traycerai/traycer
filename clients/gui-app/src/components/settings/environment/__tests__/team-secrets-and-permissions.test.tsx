@@ -798,14 +798,14 @@ describe("EnvironmentPolicy", () => {
     expect(harness.paramsOf("environment.configuration.policy.put")).toEqual([
       { environmentId: "env-a", body: "", policyVersion: "3" },
     ]);
-    expect(
-      await screen.findByText("Changed by another member a moment ago"),
-    ).toBeTruthy();
     await waitFor(() => {
       expect(
         screen.getByRole("textbox", { name: "Approval policy" }).textContent,
       ).toContain("Ask before writes");
     });
+    expect(
+      screen.getByText("Changed by another member a moment ago"),
+    ).toBeTruthy();
   });
 
   it("shows the policy-specific permission line when authn answers 403", async () => {
