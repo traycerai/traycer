@@ -99,6 +99,7 @@ import {
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 interface ToolSegmentProps {
+  imageCardId?: string;
   id: string;
   toolName: string;
   // The shell a `traycer_run_shell` call created, stamped on the block at
@@ -400,6 +401,7 @@ export function ToolSegment(props: ToolSegmentProps) {
     return (
       <ImageGenerationCard
         id={props.id}
+        imageCardId={props.imageCardId}
         inputSummary={props.inputSummary}
         inputDetail={props.inputDetail}
         error={props.error}

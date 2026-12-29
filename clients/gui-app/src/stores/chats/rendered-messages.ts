@@ -3,6 +3,7 @@ import {
   type TurnDraft,
   type TurnMessageUpdate,
 } from "@/components/courier/use-focused-live-message";
+import { imageCardId } from "./segment-block-ids";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
@@ -4263,36 +4264,31 @@ function addAssistantImageProjection(
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
     if (match) match.index = match.index === undefined ? offset + i : null;
-    if (block.type === "text") {
-      if (acc.blockOwners) {
-        // Shared immutable blocks can occur in two different records.
-        let occurrence = block;
-        if (acc.blockOwners.has(block)) {
-          occurrence = { ...block };
-          ownedTurnBlocks(acc)[offset + i] = occurrence;
-        }
-        acc.blockOwners.set(occurrence, owner);
-      } else acc.imageResolutions.set(block.blockId, resolutions);
-      continue;
-    }
-    if (block.type === "tool_call" && block.toolName === "image_generation")
-      addGeneratedImageCard(acc, block, offset + i);
+    const generated =
+      block.type === "tool_call" && block.toolName === "image_generation";
+    if (block.type !== "text" && !generated) continue;
+    if (acc.blockOwners) {
+      // Shared immutable blocks can occur in two different records.
+      let occurrence = block;
+      if (acc.blockOwners.has(block)) {
+        occurrence = { ...block };
+        ownedTurnBlocks(acc)[offset + i] = occurrence;
+      }
+      acc.blockOwners.set(occurrence, owner);
+    } else if (block.type === "text")
+      acc.imageResolutions.set(block.blockId, resolutions);
+    if (generated) addGeneratedImageCard(acc, block);
   }
 }
 
 function addGeneratedImageCard(
   acc: AssistantTurnAccumulator,
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
-  index: number,
 ): void {
   const owner = acc.messageId;
-  // Both mounted cards and jumps to virtualized parts use the segment id.
-  // Give the projection a stable id per owner without editing the record.
-  let cardId = block.blockId;
-  if (acc.blockOwners) {
-    cardId = `image:${JSON.stringify([owner, block.blockId])}`;
-    ownedTurnBlocks(acc)[index] = { ...block, blockId: cardId };
-  }
+  const cardId = acc.blockOwners
+    ? imageCardId(owner, block.blockId)
+    : block.blockId;
   for (const { attachmentHash } of block.imageResults) {
     let cards = acc.imageCardsByHash.get(attachmentHash);
     if (!cards) {
@@ -4724,7 +4720,7 @@ function renderAssistantTurnRows(
     plan,
     homedSlices,
     blocks,
-    input.turnKey,
+    input,
   );
 
   const outsideInputs = activityInputs(
@@ -5155,7 +5151,7 @@ function assistantRowIdsByBlockId(
   plan: AssistantTurnRowPlan,
   homedSlices: ReadonlyMap<number, ReadonlyArray<number>>,
   blocks: ReadonlyArray<OpenContentBlock>,
-  turnKey: string,
+  { turnKey, acc }: AssistantTurnRenderInput,
 ): ReadonlyMap<string, string> {
   const rowIdByBlockId = new Map<string, string>();
   for (const entry of plan.entries) {
@@ -5163,7 +5159,13 @@ function assistantRowIdsByBlockId(
     const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, plan.split);
     const indices = homedSlices.get(entry.chunkIndex) ?? entry.blockIndices;
     for (const index of indices) {
-      rowIdByBlockId.set(blocks[index].blockId, rowId);
+      const block = blocks[index];
+      const owner = acc.blockOwners?.get(block);
+      const id =
+        owner !== undefined && block.type === "tool_call"
+          ? imageCardId(owner, block.blockId)
+          : block.blockId;
+      rowIdByBlockId.set(id, rowId);
     }
   }
   return rowIdByBlockId;
@@ -6429,6 +6431,9 @@ function buildAssistantSegments(
     const segment = blockToSegment(block);
     if (segment === null) continue;
     if (segment.kind !== "text") {
+      const owner = imageProjection.blockOwners?.get(block);
+      if (segment.kind === "tool" && owner !== undefined)
+        segment.imageCardId = imageCardId(owner, segment.id);
       flat.push(segment);
       continue;
     }
@@ -7290,12 +7295,13 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   // it draws once, as its stamped copy, else as its later (live) one.
   // Keyed by kind too: a Codex approval can share its command's id.
   const chosen = new Map<string, MessageSegment>();
-  const keyOf = (segment: MessageSegment): string | null =>
-    segment.kind === "file_change" ||
-    segment.kind === "approval" ||
-    segment.kind === "tool"
-      ? `${segment.kind}:${segment.id}`
-      : null;
+  const keyOf = (segment: MessageSegment): string | null => {
+    if (segment.kind === "tool")
+      return `tool:${segment.imageCardId ?? segment.id}`;
+    if (segment.kind === "file_change" || segment.kind === "approval")
+      return `${segment.kind}:${segment.id}`;
+    return null;
+  };
   const isStamped = (segment: MessageSegment): boolean =>
     (segment.kind === "file_change" ||
       segment.kind === "approval" ||

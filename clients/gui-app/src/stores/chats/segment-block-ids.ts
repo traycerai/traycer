@@ -1,4 +1,19 @@
+import type { TranscriptWindow } from "./transcript-window";
 import type { MessageSegment } from "@/stores/composer/chat-store";
+
+/** Local address for one generated card. Protocol and saved ids stay bare. */
+export function imageCardId(messageId: string, blockId: string): string {
+  return `image:${JSON.stringify([messageId, blockId])}`;
+}
+
+/** A local card has no collapsible state or host locator. Keep it out of
+ * both even if its row was evicted between the click and the scroll. */
+export function isLocalImageCard(
+  window: (TranscriptWindow & { readonly turns?: unknown }) | null,
+  blockId: string,
+): boolean {
+  return window?.turns !== undefined && blockId.startsWith('image:["');
+}
 
 /**
  * Whether a rendered segment holds a given protocol block id, at any depth.
@@ -53,6 +68,7 @@ export function segmentContainsBlockId(
   blockId: string,
 ): boolean {
   if (segment.id === blockId) return true;
+  if ("imageCardId" in segment && segment.imageCardId === blockId) return true;
   return segmentBlockChildren(segment).some((child) =>
     segmentContainsBlockId(child, blockId),
   );
