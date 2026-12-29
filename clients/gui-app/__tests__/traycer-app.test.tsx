@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   installAuthValidationFetch,
   installMockLocalStorage,
@@ -40,6 +41,21 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import * as launchRouterModule from "@/components/host/launch-router";
+import {
+  FirstTaskChatGuide,
+  FirstTaskLandingGuide,
+} from "@/components/onboarding/first-task-guide";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { moveInvitationIsOutstanding } from "@/lib/toast/onboarding-reminder-toast";
+import {
+  profile,
+  provider,
+} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { epicCanvasKey } from "@/lib/persist";
 import {
   CARET_REST_DELAY_MS,
@@ -670,6 +686,99 @@ describe("<TraycerApp />", () => {
     expect(queryClient.getQueryData(key)).toEqual(staged);
     expect(management.getHostControllerStatus).toHaveBeenCalledTimes(1);
   });
+
+  it(
+    "shows the move invitation after late local host readiness while a task is open",
+    async () => {
+      const host = buildHostWithLocalHost();
+      host.tokenStoreEntries.set("traycer.token", {
+        token: "dev-runner-token",
+        refreshToken: "dev-runner-token-refresh",
+        savedAt: "2024-01-01T00:00:00.000Z",
+        user: {
+          id: "user-1",
+          email: "test@example.com",
+          name: "Test User",
+        },
+      });
+
+      const messengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
+        new MockHostMessenger<HostRpcRegistry>({
+          registry: args.registry,
+          requestId: () => "move-toast-req",
+          handlers: {
+            "host.status": () => hostStatusResponse(),
+            "environment.status": () =>
+              environmentStatusFixture({
+                principal: null,
+                planes: { records: "local", broker: "local", room: "local" },
+              }),
+            "providers.list": () => ({
+              native: null,
+              providers: [provider("codex", [profile("ambient", "ambient")])],
+            }),
+          },
+        });
+
+      // Keep the app and its hosts mounted across a switch from the task to Start.
+      const launchSpy = vi.spyOn(launchRouterModule, "LaunchRouter");
+      launchSpy.mockImplementation(function TaskAndStart() {
+        const [onStart, setOnStart] = useState(false);
+        return (
+          <main>
+            <FirstTaskChatGuide
+              enabled={!onStart}
+              rootRef={{ current: null }}
+              hostId="remote"
+              chatId="open-chat"
+            />
+            <FirstTaskLandingGuide
+              enabled={onStart}
+              rootRef={{ current: null }}
+              workspaceFolders={null}
+            />
+            {onStart ? null : (
+              <button type="button" onClick={() => setOnStart(true)}>
+                Start
+              </button>
+            )}
+          </main>
+        );
+      });
+      onTestFinished(() => launchSpy.mockRestore());
+
+      onTestFinished(resetNegotiatedManifests);
+      recordNegotiatedHostManifest(localSnapshot.hostId, {});
+      render(
+        <TraycerApp
+          runnerHost={host}
+          registry={hostRpcRegistry}
+          remoteFetcher={null}
+          messengerFactory={messengerFactory}
+        />,
+      );
+      const start = await screen.findByRole("button", { name: "Start" });
+      await waitFor(() =>
+        expect(useAuthStore.getState().status).toBe("signed-in"),
+      );
+      act(() => host.setLocalHost(null));
+      const invitation = { name: "Move to Personal" };
+      expect(screen.queryByRole("button", invitation)).toBeNull();
+      act(() => {
+        host.setLocalHost({ ...localSnapshot, version: "2.0.1" });
+        recordNegotiatedHostManifest(localSnapshot.hostId, {
+          "environment.status": { major: 1, minor: 1 },
+        });
+      });
+      const onTask = await screen.findByRole("button", invitation);
+      act(() => host.setLocalHost(null));
+      expect(moveInvitationIsOutstanding()).toBe(true);
+      act(() => host.setLocalHost({ ...localSnapshot, version: "2.0.1" }));
+      fireEvent.click(start);
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
+    },
+    TRAYCER_APP_TEST_TIMEOUT_MS,
+  );
 
   // "routes a custom remoteFetcher through the mounted host picker" is
   // deleted: its subject, the header `HostPicker` dialog (`host-picker`

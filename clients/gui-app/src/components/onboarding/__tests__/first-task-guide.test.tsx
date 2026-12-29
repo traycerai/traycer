@@ -35,18 +35,30 @@ import {
   profile,
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   ONBOARDING_REMINDER_TOAST_ID,
   moveInvitationIsOutstanding,
   retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
-import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import {
+  FirstTaskLandingGuide,
+  MoveInvitationToastController,
+} from "@/components/onboarding/first-task-guide";
+import { OpenDialogSurface } from "@/components/ui/__tests__/open-dialog-surface";
+import {
+  useOnboardingStore,
+  ONBOARDING_PERSIST_VERSION,
+} from "@/stores/onboarding/onboarding-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  hostUpdateAttempt,
+  parkedHostStatus,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -68,7 +80,6 @@ interface ToastOptions {
   readonly action: ToastButton | undefined;
   readonly cancel: ToastButton | null | undefined;
   readonly onDismiss: (() => void) | undefined;
-  readonly onAutoClose: (() => void) | undefined;
 }
 
 const MOVE_INVITATION_TOAST_ID = "traycer-move-invitation";
@@ -262,6 +273,7 @@ function mountGuide(): {
   const harness = mountAuthn();
   const view = render(
     <harness.Wrapper>
+      <MoveInvitationToastController />
       <FirstTaskLandingGuide
         enabled
         rootRef={{ current: null }}
@@ -275,6 +287,7 @@ function mountGuide(): {
 function mountGuideWithLifecycleBridge(): {
   readonly view: RenderResult;
   readonly hideGuide: () => void;
+  readonly showGuide: () => void;
 } {
   let setGuideVisible: (visible: boolean) => void = () => undefined;
   function LifecycleGuide(): ReactNode {
@@ -282,6 +295,7 @@ function mountGuideWithLifecycleBridge(): {
     setGuideVisible = setVisible;
     return (
       <EpicSessionLifecycleBridge>
+        <MoveInvitationToastController />
         {visible ? (
           <FirstTaskLandingGuide
             enabled
@@ -299,7 +313,11 @@ function mountGuideWithLifecycleBridge(): {
       <LifecycleGuide />
     </harness.Wrapper>,
   );
-  return { view, hideGuide: () => setGuideVisible(false) };
+  return {
+    view,
+    hideGuide: () => setGuideVisible(false),
+    showGuide: () => setGuideVisible(true),
+  };
 }
 
 /** This computer, with a fake host answering `environment.status` with `status`. */
@@ -366,12 +384,19 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       moveInvitationAnswered: false,
       setupProgress: { agents: -1, appearance: -1, cookies: -1 },
     });
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "user-1",
+        userName: "person@example.test",
+        email: "person@example.test",
+      },
+      contextMetadata: { userId: "user-1", username: "person@example.test" },
+    });
   });
 
   afterEach(() => {
     cleanup();
-    // The app's own teardown: it is what clears an outstanding invitation,
-    // which outlives any one mount by design.
     retireOnboardingReminder();
     resetNegotiatedManifests();
     resetTeamPageHarness();
@@ -491,10 +516,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     renderGuide();
 
     const options = await expectMoveInvitation();
-    expect(toastState).not.toHaveBeenCalledWith(
-      "Getting started",
-      expect.anything(),
-    );
+    expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
     expect(
       toastState.renderMessage(MOVE_INVITATION_TOAST_ID).textContent,
     ).toContain(
@@ -531,10 +553,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     renderGuide();
 
     await expectMoveInvitation();
-    expect(toastState).not.toHaveBeenCalledWith(
-      "Getting started",
-      expect.anything(),
-    );
+    expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
   });
 
   it("asks for the sign-in before the move", async () => {
@@ -569,10 +588,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         expect.anything(),
       ),
     );
-    expect(toastState).not.toHaveBeenCalledWith(
-      "Move this computer to Personal",
-      expect.anything(),
-    );
+    expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
   });
 
   it("invites an existing user whose setup reminder was already dismissed", async () => {
@@ -596,10 +612,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         expect.anything(),
       ),
     );
-    expect(toastState).not.toHaveBeenCalledWith(
-      "Move this computer to Personal",
-      expect.anything(),
-    );
+    expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
   });
 
   describe("on a phone on its side", () => {
@@ -618,44 +631,16 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         }),
       );
     };
-    const moveStatus = () =>
-      environmentStatusFixture({
-        planes: { records: "local", broker: "local", room: "local" },
-        consent: null,
-        pendingUploads: [],
-      });
-
     beforeEach(() => {
       setPhoneLayoutOnly(true);
+      setMobileApp(true);
     });
 
     afterEach(() => {
       setPhoneLayoutOnly(false);
+      setMobileApp(false);
       vi.unstubAllGlobals();
     });
-
-    it("keeps the move invitation waiting in a short window on the desktop layout", async () => {
-      setPhoneLayoutOnly(false);
-      stubShortLandscape(true);
-      computerWithStatus(moveStatus());
-      renderGuide();
-      const options = await expectMoveInvitation();
-      expect(options.duration).toBe(Infinity);
-    });
-
-    it.each([
-      { shortLandscape: true, duration: 8000 },
-      { shortLandscape: false, duration: Infinity },
-    ])(
-      "gives the move invitation a duration of $duration when short landscape is $shortLandscape",
-      async ({ shortLandscape, duration }) => {
-        stubShortLandscape(shortLandscape);
-        computerWithStatus(moveStatus());
-        renderGuide();
-        const options = await expectMoveInvitation();
-        expect(options.duration).toBe(duration);
-      },
-    );
 
     it.each([
       { shortLandscape: true, duration: 8000 },
@@ -664,7 +649,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       "gives the setup reminder a duration of $duration when short landscape is $shortLandscape",
       async ({ shortLandscape, duration }) => {
         stubShortLandscape(shortLandscape);
-        computerWithStatus(environmentStatusFixture({}));
         renderGuide();
 
         await waitFor(() =>
@@ -673,24 +657,12 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
             expect.objectContaining({ duration }),
           ),
         );
+        expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+        expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(
+          false,
+        );
       },
     );
-
-    it("stops an expired invitation holding the reminder back, and records no answer", async () => {
-      stubShortLandscape(true);
-      computerWithStatus(moveStatus());
-      renderGuide();
-      await expectMoveInvitation();
-      expect(moveInvitationIsOutstanding()).toBe(true);
-      const [, options] =
-        toastState.mock.calls[toastState.mock.calls.length - 1];
-
-      act(() => options.onAutoClose?.());
-
-      expect(moveInvitationIsOutstanding()).toBe(false);
-      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
-      expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
-    });
   });
 
   it("keeps the setup reminder once this computer's settings are in Personal", async () => {
@@ -703,17 +675,10 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         expect.anything(),
       ),
     );
-    expect(toastState).not.toHaveBeenCalledWith(
-      "Move this computer to Personal",
-      expect.anything(),
-    );
+    expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
   });
 
   describe("the move toast", () => {
-    // The two toasts the Start page shows, each under its own id: the
-    // invitation is not the setup reminder's other wording.
-    const SETUP_REMINDER_TOAST_ID = "traycer-getting-started";
-
     function computerWhoseStatusChanges(
       answer: () => EnvironmentStatusResponseV14,
     ): void {
@@ -730,46 +695,48 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       thisComputer.current = { hostId: "old", hostName: "Old laptop", client };
     }
 
-    it("carries its own id, so the setup reminder never stands in its place", async () => {
-      computerWithStatus(NOT_MOVED_STATUS);
-      mountGuide();
-
+    it("contacts this computer when no handshake has advertised environment.status", async () => {
+      const { client } = buildEnvironmentClient({
+        hostId: "old",
+        handlers: {
+          "host.status": () => {
+            recordNegotiatedHostManifest("old", {
+              "environment.status": { major: 1, minor: 1 },
+            });
+            return parkedHostStatus(hostUpdateAttempt({}), false, 0);
+          },
+          "environment.status": () => NOT_MOVED_STATUS,
+          "providers.list": providersAnswer,
+        },
+      });
+      thisComputer.current = { hostId: "old", hostName: "Old laptop", client };
+      const harness = mountAuthn();
+      render(<MoveInvitationToastController />, { wrapper: harness.Wrapper });
       await expectMoveInvitation();
-
-      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).not.toBeNull();
-      expect(toastState.optionsFor(SETUP_REMINDER_TOAST_ID)).toBeNull();
     });
 
-    it("stays up when the status stops naming a move to make, pressed or × only", async () => {
+    it("withdraws the invitation when the move finishes", async () => {
       let answer = NOT_MOVED_STATUS;
       computerWhoseStatusChanges(() => answer);
       const { queryClient } = mountGuide();
       await expectMoveInvitation();
       toastState.dismiss.mockClear();
 
-      // The read stops naming a move: an accepted move, a host swap, a
-      // version without the planes. The invitation is nobody's to withdraw.
       answer = environmentStatusFixture({});
       await act(async () => {
         await queryClient.refetchQueries();
       });
 
-      expect(toastState.dismiss).not.toHaveBeenCalledWith(
-        MOVE_INVITATION_TOAST_ID,
+      await waitFor(() =>
+        expect(toastState.dismiss).toHaveBeenCalledWith(
+          MOVE_INVITATION_TOAST_ID,
+        ),
       );
-      expect(toastState).not.toHaveBeenCalledWith(
-        "Getting started",
-        expect.anything(),
-      );
-      // Its action still opens the move dialog it named.
-      act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
-      expect(useOnePlanMoveStore.getState().request).toEqual({
-        hostId: "old",
-        from: "local",
-        to: { kind: "personal" },
-        picked: null,
-        opening: 1,
-      });
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
+      expect(
+        toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID),
+      ).not.toBeNull();
     });
 
     it("records its dismissal when Later is pressed", async () => {
@@ -781,44 +748,58 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
       expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
-      expect(toastState).not.toHaveBeenCalledWith(
-        "Getting started",
-        expect.anything(),
-      );
+      expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
     });
 
-    it("is still the thing being asked when the Start page is left and comes back", async () => {
-      // The invitation outlives this surface: the person leaves Start, the
-      // move is accepted from the Getting started card or another window, and
-      // they come back. The toast is still up, unanswered, so no reminder may
-      // take its turn beside it.
-      let answer = NOT_MOVED_STATUS;
-      computerWhoseStatusChanges(() => answer);
-      const first = mountGuide();
+    it("holds both a new and a visible invitation behind dialogs without answering", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      const first = render(<OpenDialogSurface />);
+      mountGuide();
+      const invitation = await expectMoveInvitation();
+      const card = toastState.renderMessage(MOVE_INVITATION_TOAST_ID);
+      const hidden = () => card.querySelector('[data-offer-behind="true"]');
+      expect(hidden()).not.toBeNull();
+      first.unmount();
+      expect(hidden()).toBeNull();
+
+      const second = render(<OpenDialogSurface />);
+      expect(hidden()).not.toBeNull();
+      second.unmount();
+      expect(hidden()).toBeNull();
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
+    });
+
+    it("withdraws an outstanding toast when another window answers", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      mountGuide();
       await expectMoveInvitation();
 
-      first.view.unmount();
-      answer = environmentStatusFixture({});
-      const second = mountGuide();
-
-      // The second mount publishes nothing of its own - the invitation is
-      // already up and the reminder is held back - so there is no toast to
-      // wait on. Await a successful status refetch and flush its committed
-      // effects before checking that a regressed reminder did not run here.
-      await act(async () => {
-        await second.queryClient.refetchQueries({}, { throwOnError: true });
+      const key = persistKey(STORE_KEYS.onboarding);
+      const newValue = JSON.stringify({
+        version: ONBOARDING_PERSIST_VERSION,
+        state: {
+          ...useOnboardingStore.getState(),
+          moveInvitationAnswered: true,
+          setupReminderDismissed: true,
+        },
       });
+      window.localStorage.setItem(key, newValue);
+      act(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+      });
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+      expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
+    });
 
-      // Still on screen - `optionsFor` loses an id the moment it is
-      // dismissed - and nothing took it down on the way through.
-      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).not.toBeNull();
-      expect(toastState.dismiss).not.toHaveBeenCalledWith(
-        MOVE_INVITATION_TOAST_ID,
-      );
-      expect(toastState).not.toHaveBeenCalledWith(
-        "Getting started",
-        expect.anything(),
-      );
+    it("keeps one invitation when the Start page is left and comes back", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      const { hideGuide, showGuide } = mountGuideWithLifecycleBridge();
+      const invitation = await expectMoveInvitation();
+      act(hideGuide);
+      act(showGuide);
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
+      expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
     });
 
     it("stops the Start page nudging for good once the person answers it", async () => {
@@ -842,13 +823,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       );
     });
 
-    async function mountedMoveToast(): Promise<RenderResult> {
-      computerWithStatus(NOT_MOVED_STATUS);
-      const mounted = mountGuide();
-      await expectMoveInvitation();
-      return mounted.view;
-    }
-
     it("stays shown when a later read of the status fails", async () => {
       const host = computerWhoseStatusFailsAfterOneRead(NOT_MOVED_STATUS);
       const { queryClient } = mountGuide();
@@ -858,25 +832,26 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         await queryClient.refetchQueries();
       });
       await waitFor(() => expect(host.statusReads()).toBeGreaterThan(1));
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      });
 
       expect(toastState.dismiss).not.toHaveBeenCalled();
       expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
     });
 
-    it("is not dismissed when the guide unmounts", async () => {
-      const view = await mountedMoveToast();
+    it("is dismissed when the invitation controller unmounts", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      const view = renderGuide();
+      await expectMoveInvitation();
 
       view.unmount();
 
-      expect(toastState.dismiss).not.toHaveBeenCalled();
+      expect(toastState.dismiss).toHaveBeenCalledWith(MOVE_INVITATION_TOAST_ID);
     });
 
-    it("records its dismissal when × is pressed after the guide unmounted", async () => {
-      const view = await mountedMoveToast();
-      view.unmount();
+    it("records × after the Start guide unmounts while the controller stays mounted", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      const mounted = mountGuideWithLifecycleBridge();
+      await expectMoveInvitation();
+      act(mounted.hideGuide);
 
       act(() => toastState.invokeDismiss(MOVE_INVITATION_TOAST_ID));
 
@@ -915,7 +890,9 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         ),
       );
       // Both ids go: the retire does not have to know which one was up.
-      expect(toastState.dismiss).toHaveBeenCalledWith(SETUP_REMINDER_TOAST_ID);
+      expect(toastState.dismiss).toHaveBeenCalledWith(
+        ONBOARDING_REMINDER_TOAST_ID,
+      );
 
       act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
       expect(useOnePlanMoveStore.getState().request).toBeNull();
