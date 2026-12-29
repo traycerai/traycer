@@ -946,10 +946,22 @@ describe("The MCP servers page", () => {
       const list = responses["providers.list"];
       if (!list) throw new Error("Missing provider listing fixture");
       const requests: unknown[] = [];
+      const forced: unknown[] = [];
       const retry = Promise.withResolvers<void>();
       const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...responses,
         "providers.list": (request) => {
+          if (request.native?.kind === "mcpDiscover") {
+            forced.push(request.native);
+            return {
+              providers: [],
+              native: {
+                ok: false,
+                code: "unsupported_action",
+                detail: "Account required",
+              },
+            };
+          }
           if (request.native) requests.push(request.native);
           if (request.native && support === "requires an account")
             return {
@@ -981,6 +993,21 @@ describe("The MCP servers page", () => {
       expect(panel.queryByText(/private diagnostic/)).toBeNull();
       if (support !== "lists none")
         expect(panel.queryByText("No tools listed yet")).toBeNull();
+      expect(forced).toEqual(
+        support === "predates accounts" || support === "requires an account"
+          ? []
+          : [
+              {
+                kind: "mcpDiscover",
+                providerId: "antigravity",
+                scope: "global",
+                workspaceRoot: null,
+                account: null,
+                serverName: "github",
+                forceRefresh: true,
+              },
+            ],
+      );
       expect(requests).toEqual(
         support === "predates accounts"
           ? []

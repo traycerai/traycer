@@ -46,10 +46,7 @@ export function useProvidersMcpList(args: {
     cacheKeyIdentity: ["providers", "native", "mcp"],
     client,
     method: "providers.list",
-    params:
-      args.account === "environment"
-        ? { native: { ...listParams, kind: "mcp", account: null } }
-        : nativeMcpListParams({ ...listParams, account: args.account }),
+    params: nativeMcpListParams({ ...listParams, account: args.account }),
     requiredHostMethodVersion: () =>
       requiresAccountFloor
         ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
