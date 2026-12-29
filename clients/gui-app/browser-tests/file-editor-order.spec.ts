@@ -141,6 +141,20 @@ test("a click on the caret's own place drops the selection before the next key",
   await checkFile(page, "abc" + original);
 });
 
+test("a right click on the caret's own place keeps the selection", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 4);
+  await page.keyboard.press("Shift+End");
+  await nextFrames(page, 4);
+  await lines(page)
+    .first()
+    .click({ button: "right", position: { x: 1, y: 8 } });
+  await page.keyboard.type("abc");
+  await checkFile(page, "abc\n" + second);
+});
+
 for (const text of ["日本", "é"]) {
   test(
     "composing " + text + " advances the next insertion without highlighting",
