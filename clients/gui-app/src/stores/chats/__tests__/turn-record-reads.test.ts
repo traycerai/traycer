@@ -360,6 +360,71 @@ describe("tagged range offers", () => {
 });
 
 describe("changes in interest and send results", () => {
+  it.each([
+    { mode: "switch", reads: 507 },
+    { mode: "slide", reads: 999 },
+  ])(
+    "bounds actual open reads during 500 $mode steps without answers",
+    ({ mode, reads }) => {
+      const planner = createTurnReadPlanner(scope);
+      const ids = Array.from({ length: 500 }, (_, i) => "t/" + i);
+      const base = ids.map((id) => message("base" + id, "held"));
+      const state = createTurnReducer().apply({
+        kind: "snapshot",
+        turns: ids.map((id, i) => manifest(id, message(id, "gap"), base[i])),
+        liveTurnIds: [],
+        bodies: bodies(...base),
+      });
+      const open = new Map<string, string>();
+      let requested = 0;
+      let released = 0;
+      function step(visible: string[]): void {
+        for (const frame of planner.plan(state, new Set(visible))) {
+          if (frame.kind === "releaseTurn") {
+            expect(open.delete(frame.turnId)).toBe(true);
+            released++;
+          } else {
+            const { turnId, requestId } = frame.request;
+            expect(open.has(turnId)).toBe(false);
+            open.set(turnId, requestId);
+            requested++;
+          }
+          expect(open.size).toBeLessThanOrEqual(8);
+        }
+        expect(new Set(open.keys())).toEqual(new Set(visible.slice(0, 8)));
+        expect(planner.pins).toHaveLength(open.size);
+      }
+      if (mode === "switch") {
+        for (let i = 0; i < 500; i++)
+          step(i % 2 ? [ids[8], ...ids.slice(0, 8)] : ids.slice(0, 9));
+      } else {
+        for (let i = 0; i < 500; i++) step(ids.slice(i, i + 8));
+        for (let i = 498; i >= 0; i--) step(ids.slice(i, i + 8));
+      }
+      expect(requested).toBe(reads);
+      expect(released).toBe(reads - 8);
+    },
+  );
+
+  it("keeps a shared group open while either view still demands it", () => {
+    const planner = createTurnReadPlanner(scope);
+    const state = createTurnReducer().apply({
+      kind: "snapshot",
+      turns: [manifest(a, x), manifest("b", y)],
+      liveTurnIds: [],
+      bodies: bodies(),
+    });
+    const first = new Set([a, "b"]);
+    const second = new Set([a]);
+    expect(planner.plan(state, new Set([...first, ...second]))).toHaveLength(2);
+    expect(planner.plan(state, second)).toMatchObject([
+      { kind: "releaseTurn", turnId: "b" },
+    ]);
+    expect(planner.plan(state, first)).toMatchObject([
+      { kind: "readTurn", request: { turnId: "b" } },
+    ]);
+  });
+
   it("renews a gap denied after it left the viewport", () => {
     const planner = createTurnReadPlanner(scope);
     const reducer = createTurnReducer();
@@ -401,6 +466,10 @@ describe("changes in interest and send results", () => {
       expect(planner.pins).toHaveLength(ids.length);
       const visibleFirst = new Set([a, ...(keepCold ? ids : [])]);
       expect(planner.plan(state, visibleFirst)).toMatchObject([
+        ...(keepCold ? ids.slice(-1) : ids).map((turnId) => ({
+          kind: "releaseTurn",
+          turnId,
+        })),
         { kind: "readTurn", request: { turnId: a } },
       ]);
       expect(planner.pins).toHaveLength(keepCold ? ids.length - 1 : 0);
@@ -423,5 +492,53 @@ describe("changes in interest and send results", () => {
     expect(planner.pins).toHaveLength(1);
     planner.reset();
     expect(planner.pins).toEqual([]);
+  });
+
+  it("retries a refused release before replacing its read and ignores a late denial", () => {
+    const planner = createTurnReadPlanner(scope);
+    const group = manifest(a, x, y);
+    const state = createTurnReducer().apply(turn([group], y));
+    const old = read(planner, state);
+    const elsewhere = new Set(["other"]);
+    const batch = planner.plan(state, elsewhere);
+    expect(batch).toMatchObject([
+      { kind: "releaseTurn", turnId: a },
+      { kind: "readTurn", request: { turnId: "other" } },
+    ]);
+    for (const frame of batch) planner.sendFailed(frame);
+    expect(planner.pins).toHaveLength(1);
+    const retried = planner.plan(state, screen);
+    expect(retried).toMatchObject([
+      { kind: "releaseTurn", turnId: a },
+      { kind: "readTurn", request: { turnId: a } },
+    ]);
+    const late = reply(old, turn([group]), []);
+    if (!late.answer) throw new Error("Expected answer");
+    late.answer.status = "unavailable";
+    late.answer.unavailable = [x];
+    expect(planner.answered(late)).toEqual([]);
+    expect(planner.pins).toHaveLength(1);
+    expect(planner.plan(state, screen)).toEqual([]);
+    const current = retried[1];
+    if (current.kind !== "readTurn") throw new Error("Expected read");
+    expect(planner.answered(reply(current, turn([group], x), []))).toEqual([]);
+    expect(planner.pins).toHaveLength(0);
+  });
+
+  it("retries unsent evictions, drops answered pins and clears all releases on close", () => {
+    const planner = createTurnReadPlanner(scope);
+    const group = manifest(a, x, y);
+    const state = createTurnReducer().apply(turn([group], y));
+    const old = read(planner, state);
+    const evictions = planner.release([a, "other"]);
+    for (const frame of evictions) planner.sendFailed(frame);
+    expect(planner.pins).toHaveLength(1);
+    expect(planner.answered(reply(old, turn([group], x), []))).toEqual([]);
+    expect(planner.pins).toHaveLength(0);
+    const retried = planner.plan(state, new Set());
+    expect(retried).toEqual(evictions);
+    for (const frame of retried) planner.sendFailed(frame);
+    planner.reset();
+    expect(planner.plan(state, new Set())).toEqual([]);
   });
 });
