@@ -447,14 +447,8 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      - name: Cache bun global install cache
-        if: ${{ !inputs.cold }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
+      # No package cache: restoring the shared 1.2 GB one took 50 s a job, and an
+      # install from the registry takes 8 to 10 s.
       - id: ci_acquisition_1
         run: |
           bun install --frozen-lockfile
