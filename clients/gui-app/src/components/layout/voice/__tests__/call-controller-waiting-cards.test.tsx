@@ -8,6 +8,8 @@ import {
   userRow,
   botSays,
   remoteSpeaking,
+  publish,
+  refuseLastLine,
   events,
   endCall,
   endTurn,
@@ -39,6 +41,7 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   answer,
+  askInterview,
   bot,
   fieldCard,
   MIGRATION,
@@ -194,6 +197,65 @@ it("keeps a withdrawn queued hint available for the next slow reply", async () =
   startTurn(bot(), "turn-2", second);
   await advance(CALL_HOLD_DELAY_MS);
   expect(await hear()).toBe(hint);
+});
+
+it("replaces a queued hint with the ordinary hold line when the held approval settles", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("run the tests");
+  const [frame] = sentMessages(bot());
+  acceptSend(bot(), frame);
+  startTurn(bot(), "turn-1", frame);
+  remoteSpeaking(true);
+  voiceSays("Earlier speech is still playing.");
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual([]);
+  bot().pendingApprovals = [];
+  publish(bot());
+  remoteSpeaking(false);
+  await advance(1_000);
+  expect(appendedTexts()).toEqual(["Still working on it."]);
+});
+
+it("offers the hint again after the voice refuses it", async () => {
+  const hint =
+    "Something is waiting for your answer. Say what's waiting to hear it.";
+  bot().pendingApprovals = [MIGRATION];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await say("run the tests");
+  const first = sentMessages(bot())[0];
+  acceptSend(bot(), first);
+  startTurn(bot(), "turn-1", first);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual([hint]);
+  refuseLastLine();
+  endTurn(bot(), "turn-1", first.messageId, "stopped");
+  await settle();
+  await say("check the build");
+  const second = sentMessages(bot())[1];
+  acceptSend(bot(), second);
+  startTurn(bot(), "turn-2", second);
+  await advance(CALL_HOLD_DELAY_MS);
+  expect(appendedTexts()).toEqual([hint, hint]);
+});
+
+it("keeps an older interview held when its transcript arrives after the snapshot", async () => {
+  bot().pendingInterviews = [{ blockId: "interview-1", requestedAt: 1 }];
+  bot().pendingApprovals = [{ ...MIGRATION, requestedAt: 5 }];
+  await dialLive(CALL);
+  hearVoiceWithLevelDetection();
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+  askInterview([{ question: "Where to?", options: ["Staging", "Production"] }]);
+  publish(bot());
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+  await say("what's waiting");
+  expect(await hear()).toBe(
+    "Two things are waiting. Where to? The choices are: 1. Staging; 2. Production. Which one?",
+  );
 });
 
 it("reads a new card while earlier cards stay held", async () => {

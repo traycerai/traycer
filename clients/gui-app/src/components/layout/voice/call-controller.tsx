@@ -321,7 +321,11 @@ export function CallController(): ReactNode {
   /** A line of the app's own, said once at the next quiet moment. */
   const lineSerialRef = useRef(0);
   const sayLine = useCallback(
-    (kind: string, text: string, onSettled: (() => void) | null): string => {
+    (
+      kind: string,
+      text: string,
+      onSettled: ((delivered: boolean) => void) | null,
+    ): string => {
       lineSerialRef.current += 1;
       const id = `${kind}:${lineSerialRef.current}`;
       const speech = ensureSpeech();
@@ -338,8 +342,8 @@ export function CallController(): ReactNode {
           text,
         }),
         closing: null,
-        onDelivered: onSettled,
-        onGivenUp: onSettled,
+        onDelivered: onSettled === null ? null : () => onSettled(true),
+        onGivenUp: onSettled === null ? null : () => onSettled(false),
       };
       // What is said of a reply that was not read stands in the reply's place:
       // after the next one it would be about that.
@@ -382,12 +386,26 @@ export function CallController(): ReactNode {
   /** An open card can block the reply while the bot waits for an answer. */
   const cardPresenceRef = useRef<CallCardPresence>("none");
   const isAssistantChatRef = useRef(false);
-  const heldCardsHintRef = useRef<string | null>(null);
+  const heldCardsHintRef = useRef<{ id: string } | "said" | null>(null);
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
   /** The last hold line given to the voice, if any. */
   const holdItemRef = useRef<string | null>(null);
+  /** Lets an appended hint finish so the scheduler can confirm its delivery. */
+  const withdrawHold = useCallback((onlyHint: boolean): boolean => {
+    const id = holdItemRef.current;
+    if (id === null) return false;
+    const hint = heldCardsHintRef.current;
+    if (hint !== "said" && hint?.id === id) {
+      if (speechRef.current?.withdrawUnappended(id) !== true) return false;
+      heldCardsHintRef.current = null;
+      holdItemRef.current = null;
+      return true;
+    }
+    if (!onlyHint) speechRef.current?.withdraw(id);
+    return false;
+  }, []);
   /**
    * One hold line once a wait has run past the delay, taken back if it is not
    * said by the time it is over.
@@ -398,22 +416,24 @@ export function CallController(): ReactNode {
       waits.has("chat") ||
       waits.has("card") ||
       (waits.has("reply") && cardPresenceRef.current !== "open");
-    if (waiting === isWaitingRef.current) return;
+    if (waiting === isWaitingRef.current) {
+      if (
+        waiting &&
+        cardPresenceRef.current !== "held" &&
+        withdrawHold(true) &&
+        waits.has("reply")
+      ) {
+        // The delay has already elapsed for this reply.
+        holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      }
+      return;
+    }
     isWaitingRef.current = waiting;
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
-    const holdItem = holdItemRef.current;
-    if (holdItem !== null) {
-      const withdrawal = speechRef.current?.withdraw(holdItem);
-      if (
-        withdrawal === "unappended" &&
-        heldCardsHintRef.current === holdItem
-      ) {
-        heldCardsHintRef.current = null;
-      }
-    }
+    withdrawHold(false);
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
@@ -423,11 +443,20 @@ export function CallController(): ReactNode {
         !waits.has("chat") &&
         !waits.has("card") &&
         cardPresenceRef.current === "held";
-      const line = offerHeldCards ? CALL_HELD_CARDS_LINE : CALL_HOLD_LINE;
-      holdItemRef.current = sayLine("hold", line, null);
-      if (offerHeldCards) heldCardsHintRef.current = holdItemRef.current;
+      if (offerHeldCards) {
+        const id = sayLine("hold", CALL_HELD_CARDS_LINE, (delivered) => {
+          const current = heldCardsHintRef.current;
+          if (current !== "said" && current?.id === id) {
+            heldCardsHintRef.current = delivered ? "said" : null;
+          }
+        });
+        heldCardsHintRef.current = { id };
+        holdItemRef.current = id;
+      } else {
+        holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      }
     }, CALL_HOLD_DELAY_MS);
-  }, [sayLine]);
+  }, [sayLine, withdrawHold]);
   /**
    * The person began or stopped waiting: for the reply of a turn that runs, for
    * a chat that is away to take their words, or for a card to take them.
@@ -619,8 +648,13 @@ export function CallController(): ReactNode {
       toBot: sendToBot,
       onCardOpen: followCardOpen,
       onSettledElsewhere: () => {
-        if (holdItemRef.current !== null) {
-          ensureSpeech().cutShort(holdItemRef.current);
+        const holdItem = holdItemRef.current;
+        if (holdItem !== null) {
+          const hint = heldCardsHintRef.current;
+          if (hint !== "said" && hint?.id === holdItem) {
+            heldCardsHintRef.current = null;
+          }
+          ensureSpeech().cutShort(holdItem);
         }
       },
     });

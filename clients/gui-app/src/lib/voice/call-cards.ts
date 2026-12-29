@@ -528,9 +528,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       return card === undefined ? [] : [card];
     };
     const queued = new Set(waiting.map(({ key }) => key));
-    heldCards = [...heldKeys]
-      .filter((key) => !queued.has(key) && !taken.has(key))
-      .flatMap(stillOpen);
+    heldCards = open.filter(
+      ({ key }) => heldKeys.has(key) && !queued.has(key) && !taken.has(key),
+    );
     waiting = [
       ...waiting.flatMap(({ key }) => stillOpen(key)),
       ...open.filter(
