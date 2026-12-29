@@ -105,7 +105,7 @@ test.beforeEach(async ({ page }) => {
   await expect(showButton(page)).toBeVisible();
 });
 
-test("the button docks the sidebar and only the button hides it", async ({
+test("the button docks the sidebar, which stays through a task pick and swipes until its collapse button is tapped", async ({
   page,
 }, testInfo) => {
   expect(await contentWidth(page)).toBe(868);
@@ -157,6 +157,36 @@ test("a finger widens the docked sidebar, and the width is kept", async ({
   await expect(showButton(page)).toBeVisible();
   await showButton(page).tap();
   await expect.poll(() => stripWidth(page)).toBe(400);
+});
+
+test("a finger dragged well past the minimum puts the sidebar away, and it comes back at its width", async ({
+  page,
+}, testInfo) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+
+  const releaseAtMinimum = await holdSidebarEdge(page, BESIDE_EDGE, -80);
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  await expect(strip(page)).toHaveCSS("opacity", "1");
+  await releaseAtMinimum();
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  await expect(strip(page)).toBeInViewport();
+  await expect(showButton(page)).toHaveCount(0);
+  expect(await contentWidth(page)).toBe(676);
+
+  const releaseFarPast = await holdSidebarEdge(page, BESIDE_EDGE, -200);
+  await expect(strip(page)).toHaveCSS("opacity", "0.5");
+  expect(await stripWidth(page)).toBe(192);
+  await page.screenshot({ path: testInfo.outputPath("dimmed.png") });
+  await releaseFarPast();
+  await expect(showButton(page)).toBeVisible();
+  await expect.poll(() => contentWidth(page)).toBe(868);
+
+  await showButton(page).tap();
+  await expect(strip(page)).toBeInViewport();
+  await expect(strip(page)).toHaveCSS("opacity", "1");
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  expect(await contentWidth(page)).toBe(676);
 });
 
 test("a finger that lands on the rows' side of the edge's middle still drags it", async ({
