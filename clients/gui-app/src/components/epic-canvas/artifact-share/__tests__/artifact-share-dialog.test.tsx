@@ -58,7 +58,7 @@ vi.mock("sonner", () => ({
 
 const EPIC_ID = "epic-share-dialog";
 const ARTIFACT_ID = "artifact-1";
-const WARNING = /Anyone you share with can read all available versions/;
+const WARNING = /People you share with can see every version/;
 
 /** The request that changes only what `fields` names. */
 function change(
@@ -245,7 +245,7 @@ const commentsSwitch = (): HTMLElement =>
   screen.getByRole("switch", { name: "Comments" });
 
 describe("what the dialog warns a reader will see", () => {
-  const usual = `Anyone you share with can read all available versions and comments, including older text you've since removed. Future changes appear automatically.`;
+  const usual = `People you share with can see every version and comment, including text you've removed.`;
 
   it.each([
     {
@@ -253,8 +253,7 @@ describe("what the dialog warns a reader will see", () => {
       artifacts: [
         { ...seededSpec(ARTIFACT_ID, 1, null), kind: "canvas" as const },
       ],
-      warning:
-        "Anyone you share with can see every page of this canvas and read its comments. Future changes appear automatically.",
+      warning: "People you share with can see every page and comment.",
     },
     {
       what: "another kind",
@@ -272,7 +271,7 @@ describe("what the dialog warns a reader will see", () => {
 
     await publicLink();
 
-    expect(screen.getByText(/^Anyone you share with/).textContent).toBe(
+    expect(screen.getByText(/^People you share with/).textContent).toBe(
       warning,
     );
   });
@@ -324,7 +323,7 @@ describe("a personal task's Comments switch", () => {
     expect(commentsSwitch().getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByTestId("artifact-share-comments-pending")).toBeNull();
     expect(toasts.errors).toEqual([
-      "This task changed, so its sharing wasn't updated.",
+      "This task changed. Sharing wasn't updated.",
     ]);
   });
 
@@ -373,7 +372,7 @@ describe("a personal task's Comments switch", () => {
 
     const describedBy = commentsSwitch().getAttribute("aria-describedby");
     expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
-      "Anyone signed in who opens the link can comment. Their comments reach this task's agents.",
+      "Anyone signed in can comment. Your agents see the comments.",
     );
   });
 
@@ -460,7 +459,7 @@ describe("invitations by email", () => {
 
     await waitFor(() =>
       expect(toasts.errors).toEqual([
-        "An artifact can have up to 50 invitations. Nobody was invited.",
+        "The limit is 50 invitations. Nobody was invited.",
       ]),
     );
     // The sharing is read again after a refusal.
@@ -493,9 +492,8 @@ describe("invitations by email", () => {
 });
 
 describe("the link for invited people", () => {
-  const NAME = "Copy link for invited people";
-  const NOTE =
-    "Only the people invited here can open this link. They sign in with the invited address.";
+  const NAME = "Copy invite link";
+  const NOTE = "Only invited people can open this link.";
 
   it.each([null, "https://example.com/s/old"])(
     "appears once somebody is invited and copies the viewer address, the public URL being %s",
@@ -540,7 +538,7 @@ describe("a team task", () => {
       update: () => ({ audience: "none", reason: "team-task" }),
     });
 
-    await screen.findByText("Only members of this team can open it.");
+    await screen.findByText("Only this team can open it.");
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(WARNING)).toBeNull();
@@ -564,7 +562,7 @@ describe("an invitation that is not plainly confirmed", () => {
       expect(toasts.errors).toEqual(["Sharing wasn't changed."]),
     );
     expect(toasts.errorDescriptions).toEqual([
-      "This task belongs to a team, so only its members can open the artifact.",
+      "Only this task's team can open it.",
     ]);
     await waitFor(() =>
       expect(button("Invite 1 person")).toHaveProperty("disabled", false),
@@ -608,17 +606,17 @@ describe("invitations the daily email limit leaves unsent", () => {
     {
       invited: 3,
       notEmailed: 2,
-      said: "Invited 3 people. 2 of them weren't emailed because of today's email limit.",
+      said: "Invited 3 people. 2 weren't emailed: daily limit reached.",
     },
     {
       invited: 3,
       notEmailed: 1,
-      said: "Invited 3 people. 1 of them wasn't emailed because of today's email limit.",
+      said: "Invited 3 people. 1 wasn't emailed: daily limit reached.",
     },
     {
       invited: 1,
       notEmailed: 1,
-      said: "Invited 1 person. They weren't emailed because of today's email limit.",
+      said: "Invited 1 person. They weren't emailed: daily limit reached.",
     },
   ])(
     "says $said for $invited invited, $notEmailed not emailed",
@@ -748,7 +746,7 @@ describe("a dialog opened on sharing already read", () => {
     host.reopen();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't load how this artifact is shared.",
+      "Couldn't load sharing.",
     );
     expect(screen.queryByRole("switch")).toBeNull();
     expect(absentButton("Copy public link")).toBeNull();
@@ -763,7 +761,7 @@ describe("while the sharing is being read or changed", () => {
     server.refuseNext("read", { kind: "throw", error: new Error("boom") });
     openDialog({ read: server.read, update: server.update });
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't load how this artifact is shared.",
+      "Couldn't load sharing.",
     );
 
     fireEvent.click(button("Try again"));
@@ -790,7 +788,7 @@ describe("while the sharing is being read or changed", () => {
           toggle,
           screen.queryByRole("button", { name: "Copy public link" }),
           screen.queryByRole("button", { name: "Replace link" }),
-          button("Copy link for invited people"),
+          button("Copy invite link"),
           button("Remove ada@example.com"),
           button("Add"),
         ].flatMap((control) =>
