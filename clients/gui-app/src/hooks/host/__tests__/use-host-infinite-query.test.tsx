@@ -153,7 +153,7 @@ function renderSandboxPages(world: World, preflight: () => void) {
           page: { limit: 1, cursor, sortBy: "charge" },
         }),
         nextCursor: (page) => page.nextCursor,
-        checkPage: () => undefined,
+        acceptPage: (page) => page,
         select: (data) =>
           data.pages.flatMap((page) =>
             page.sandboxes.map((row) => row.sandboxId),
@@ -162,7 +162,7 @@ function renderSandboxPages(world: World, preflight: () => void) {
         responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
         enabled: true,
         freshness: {},
-      }),
+      }).query,
     { wrapper: world.Wrapper },
   );
 }
@@ -251,13 +251,13 @@ describe("useHostInfiniteQuery", () => {
           params,
           pageRequest: (cursor) => ({ ...params, cursor }),
           nextCursor: (page) => page.nextCursor,
-          checkPage: () => undefined,
+          acceptPage: (page) => page,
           select: (data) => data.pages.length,
           preflight: () => undefined,
           responseTimeoutMs: 30_000,
           enabled: true,
           freshness: {},
-        }),
+        }).query,
       { wrapper: world.Wrapper },
     );
 
