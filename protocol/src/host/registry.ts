@@ -1,3 +1,4 @@
+import { chatListWaitingRequestsV10 } from "./chat-waiting-requests";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -9278,6 +9279,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatReadAccumulatedFileChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat.listWaitingRequests": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatListWaitingRequestsV10,
           upgradeFromPreviousVersion: null,
         },
       },
