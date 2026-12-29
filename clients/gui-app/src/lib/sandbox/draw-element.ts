@@ -163,13 +163,31 @@ export async function drawElement(
    * photograph the element.
    */
   const pay = (bytes: number): void => {
+    // Any other number would end the budget without a word.
+    if (!Number.isSafeInteger(bytes) || bytes < 0)
+      refuse("a size that is none");
     left -= bytes;
     if (left < 0) refuse("too much to write");
   };
   const payForText = (text: string): void => pay(new Blob([text]).size);
+  const ownSite = new URL(document.baseURI).origin;
   const ask = async (address: string): Promise<Response> => {
     const response = await fetch(address, { signal: drawing.signal });
-    return response.ok ? response : refuse(`no file at ${address}`);
+    if (!response.ok) refuse(`no file at ${address}`);
+    // Another site can send something else each time, such as any photo it has,
+    // unless it says that what it sent can be kept.
+    const isKept =
+      !response.redirected &&
+      /^(?!.*no-(?:store|cache)).*\bmax-age=[1-9]\d\d/i.test(
+        response.headers.get("Cache-Control") ?? "",
+      );
+    if (
+      /^http/i.test(address) &&
+      new URL(address).origin !== ownSite &&
+      !isKept
+    )
+      refuse("a file that can be another one by now");
+    return response;
   };
   const fileAt = async (address: string): Promise<Blob> => {
     let paid = 0;
@@ -180,7 +198,8 @@ export async function drawElement(
     // An address can hold its file. Most others say their size before they come.
     payUpTo(address.length);
     const { body, headers } = await ask(address);
-    payUpTo(Number(headers.get("Content-Length")));
+    const said = headers.get("Content-Length") ?? "";
+    if (/^\d+$/.test(said)) payUpTo(Number(said));
     let read = 0;
     const paying = new TransformStream<Uint8Array, Uint8Array>({
       transform: (part, file) => {
@@ -203,7 +222,7 @@ export async function drawElement(
       (bytes.startsWith("PNG", 1) && bytes.includes("acTL")) ||
       // An AVIF names what it is at its start.
       /^[^]{4}ftyp[^]{0,64}avis/.test(bytes) ||
-      /<svg[^]*(?:<animate|<set\b|@keyframes)/.test(bytes)
+      (bytes.includes("<svg") && /<animate|<set\b|@keyframes/.test(bytes))
     )
       refuse("a picture that moves");
   };
@@ -251,13 +270,20 @@ export async function drawElement(
     "background-image",
     'filter(url("a"), opacity(1))',
   );
-  /** Whatever moves can move something into the picture, or out of it. */
-  const isInMotion = (): boolean =>
-    document.getAnimations().length > 0 ||
-    document.querySelector(
-      "marquee, svg :is(animate, animateTransform, animateMotion, set)",
-    ) !== null;
-  if (isInMotion()) refuse("a page in motion");
+  const checkPage = (): void => {
+    // Whatever moves can move something into the picture, or out of it.
+    const isInMotion =
+      document.getAnimations().length > 0 ||
+      document.querySelector(
+        "marquee, svg :is(animate, animateTransform, animateMotion, set)",
+      ) !== null;
+    if (isInMotion) refuse("a page in motion");
+    // What a search in the page found is marked by the app.
+    const marks = "highlights" in CSS ? Array.from(CSS.highlights.keys()) : [];
+    if (marks.some((name) => !name.startsWith("traycer-")))
+      refuse("a text that a script marked");
+  };
+  checkPage();
   const hasPageBars =
     window.innerWidth !== view.width || window.innerHeight !== view.height;
   const isScrolled = (node: Element): boolean =>
@@ -370,6 +396,7 @@ export async function drawElement(
     canvases.push(async () => {
       const file = (await taken) ?? refuse("a canvas that cannot be read");
       pay(file.size);
+      payForText(backgroundImage);
       setStyles(node, {
         background: `url("${await dataUrlOf(file)}") 0 0 / 100% 100% no-repeat content-box, ${backgroundImage} ${backgroundColor}`,
       });
@@ -397,6 +424,14 @@ export async function drawElement(
     else if (node.matches("script, style")) copy.textContent = "";
     else if (node.matches("noscript, [data-traycer-html-scrollbars]"))
       setStyles(node, { display: "none" });
+  };
+  /** After a script has changed a style, its text does not always say it all. */
+  const checkSaysItsStyle = (node: Element): void => {
+    if (!(node instanceof HTMLElement || node instanceof SVGElement)) return;
+    const read = make("i");
+    read.setAttribute("style", node.getAttribute("style") ?? "");
+    if (read.style.cssText !== node.style.cssText)
+      refuse("a style that its text does not say");
   };
   const writeElement = (node: Element, copy: Element): void => {
     if (isBeyondACopy(node)) {
@@ -446,21 +481,22 @@ export async function drawElement(
       ])
       .filter(({ content }) => content !== "none"),
   ];
-  /** Many elements can show the same large picture. */
-  const eachOnce = (values: string[]): string => [...new Set(values)].join();
-  const contentShown = eachOnce(stylesShown.map(({ content }) => content));
-  const imagesShown = eachOnce(
-    stylesShown
-      .flatMap((style) => [
-        style.backgroundImage,
-        // The name that the engines before Chrome 120 know too.
-        style.getPropertyValue("-webkit-mask-image"),
-        style.borderImageSource,
-        style.listStyleImage,
-        style.shapeOutside,
-      ])
-      .concat(contentShown),
-  );
+  const imagesOf = (style: CSSStyleDeclaration): string[] => {
+    const images = [
+      style.backgroundImage,
+      // The name that the engines before Chrome 120 know too.
+      style.getPropertyValue("-webkit-mask-image"),
+      style.borderImageSource,
+      style.listStyleImage,
+      style.shapeOutside,
+      style.content,
+    ];
+    // Many elements can show one large picture, and each is asked for it. That
+    // takes about a 25th of the time that writing it does.
+    pay(Math.ceil(images.join().length / 25));
+    return images;
+  };
+  const imagesShown = [...new Set(stylesShown.flatMap(imagesOf))].join();
   const plainName = (family: string): string => family.replace(/["']/g, "");
   const fontName = (font: {
     readonly family: string;
@@ -481,7 +517,6 @@ export async function drawElement(
       .map((font) => [fontName(font), plainName(font.family)]),
   );
   const fontsInStyles = new Set<string>();
-  const imported = new Set<string>();
   // Some hold a whole picture. WebKit finds nothing in a text that long with a
   // pattern that has a choice inside a repetition.
   const ADDRESS = /url\(\s*(["']?)(.*?)(?<!\\)\1\s*\)/gi;
@@ -495,17 +530,27 @@ export async function drawElement(
     base: string,
     written: (address: string) => Promise<string | null>,
   ): Promise<string> => {
+    const places = new Map<string, { path: string; times: number }>();
+    for (const [whole, , path] of css.matchAll(pattern))
+      if (isOfFile(path))
+        places.set(whole, { path, times: (places.get(whole)?.times ?? 0) + 1 });
     let text = css;
-    for (const [whole, , path] of css.matchAll(pattern)) {
-      if (!isOfFile(path)) continue;
+    for (const [whole, { path, times }] of places) {
       const address = new URL(path.replace(/\\(.)/g, "$1"), base).href;
-      text = text.replaceAll(whole, (await written(address)) ?? whole);
+      const file = await written(address);
+      if (file === null) continue;
+      // The file itself is paid for once.
+      pay(file.length * (times - 1));
+      text = text.replaceAll(whole, () => file);
     }
     return text;
   };
-  // Such as a first letter, whose style no script can read.
-  const FILE_OF_OTHER_PART =
-    /:(?::(?!before|after|marker)|first-l)[\w-]+[^{}]*\{[^{}]*url\((?!\s*["']?(?:data:|#))/i;
+  // What can say what looks like a rule: an address without quotes, an escape in
+  // a class name, a comment and a string. One that never ends goes on to the end.
+  const NO_RULE =
+    /url\((?!\s*["'])[^)\\]*(?:\\[^][^)\\]*)*\)?|\\[^]|\/\*[^]*?(?:\*\/|$)|"[^"\\\n]*(?:\\[^][^"\\\n]*)*"?|'[^'\\\n]*(?:\\[^][^'\\\n]*)*'?/gi;
+  const withoutComments = (css: string): string =>
+    css.replace(NO_RULE, (found) => (found.startsWith("/*") ? "/**/" : found));
   /** What the page is in and its styles can ask for, but a copy is not in. */
   const pageStates = [
     ":target",
@@ -513,6 +558,45 @@ export async function drawElement(
     ":user-invalid",
     ":autofill",
   ].filter((state) => document.querySelector(`:is(${state})`) !== null);
+  /** What comes before a block says to what it applies: here as in an image. */
+  const asInImage = (prelude: string): string =>
+    prelude
+      .replace(/:root\b/g, `[${ROOT}]`)
+      // In an image nothing is a link.
+      .replace(/:(?:-webkit-)?(?:any-)?link\b/g, "[href]")
+      .replace(
+        /@media([^]*)/i,
+        (_rule, query: string) =>
+          `@media ${matchMedia(query).matches ? "all" : "not all"}`,
+      );
+  // Such as a first letter, whose style no script can read.
+  const OTHER_PART = /:(?::(?!before|after|marker)|first-l)[\w-]/i;
+  const FILE = /url\((?!\s*["']?(?:data:|#))/i;
+  /** `css`, which has no comments, with each block said for an image. */
+  const settled = (css: string): string => {
+    const aside: string[] = [];
+    const bare = css.replace(NO_RULE, (found) => {
+      if (/^(?:\/\*|url)/i.test(found)) return found;
+      const isFile = !/^.(?:data:|#)/i.test(found);
+      return `"${isFile ? "" : "#"}${String(aside.push(found) - 1)}"`;
+    });
+    if (pageStates.some((state) => bare.includes(state)))
+      refuse(`a style for ${pageStates.join()}`);
+    const parts = bare.split("{");
+    return parts
+      .map((part, index) => {
+        if (index === parts.length - 1) return part;
+        const block = parts[index + 1].split("}", 1)[0];
+        const start =
+          Math.max(part.lastIndexOf("}"), part.lastIndexOf(";")) + 1;
+        const prelude = part.slice(start);
+        if (OTHER_PART.test(prelude) && FILE.test(block))
+          refuse("a picture on a part of text");
+        return part.slice(0, start) + asInImage(prelude);
+      })
+      .join("{")
+      .replace(/"#?(\d+)"/g, (_found, index: string) => aside[Number(index)]);
+  };
   const filesInStyles = new Set<string>();
   const fileInStyle = async (address: string): Promise<string> => {
     filesInStyles.add(address);
@@ -533,7 +617,7 @@ export async function drawElement(
       : css;
   const withFonts = async (css: string, base: string): Promise<string> => {
     let text = css;
-    for (const [font] of css.matchAll(/@font-face\s*\{[^}]*\}/gi)) {
+    for (const [font] of css.matchAll(/@font-face\s*\{[^{}]*\}/gi)) {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(font);
       const rule = sheet.cssRules.item(0);
@@ -545,38 +629,96 @@ export async function drawElement(
         unicodeRange: rule.style.getPropertyValue("unicode-range"),
       });
       fontsInStyles.add(name);
-      text = text.replace(
-        font,
-        fontsLoaded.has(name)
-          ? await withFiles(font, ADDRESS, base, fileInStyle)
-          : "",
-      );
+      const written = fontsLoaded.has(name)
+        ? await withFiles(font, ADDRESS, base, fileInStyle)
+        : "";
+      text = text.replace(font, () => written);
     }
     return text;
   };
-  const selfContained = async (css: string, base: string): Promise<string> => {
-    if (FILE_OF_OTHER_PART.test(css)) refuse("a picture on a part of text");
-    if (pageStates.some((state) => css.includes(state)))
-      refuse(`a style for ${pageStates.join()}`);
-    const settled = css
-      .replace(/:root\b/g, `[${ROOT}]`)
-      // In an image nothing is a link.
-      .replace(/:(?:-webkit-)?(?:any-)?link\b/g, "[href]")
-      .replace(
-        /@media([^{};]*)\{/gi,
-        (_rule, query: string) =>
-          `@media ${matchMedia(query).matches ? "all" : "not all"}{`,
-      );
+  /** Its rules, if the page may read them. No script can have changed others. */
+  const rulesOf = (sheet: CSSStyleSheet): CSSRule[] | null => {
+    try {
+      return Array.from(sheet.cssRules);
+    } catch {
+      return null;
+    }
+  };
+  const applies = (sheet: CSSStyleSheet): boolean =>
+    !sheet.disabled && matchMedia(sheet.media.mediaText).matches;
+  const IMPORT = /@import\s*(?:url\(\s*)?(["']?)(.*?)\1(?=[\s;)]|$)\s*\)?/gi;
+  /** All rules that `css` says, without its imports. */
+  const saidBy = (css: string): string => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    return Array.from(sheet.cssRules, ({ cssText }) => cssText).join("\n");
+  };
+  /**
+   * A sheet as the page has it now: a script can have changed what its text
+   * said. Where it did not, the text is better, as rules do not always say all
+   * that they do.
+   */
+  const textNow = (sheet: CSSStyleSheet, css: string): string => {
+    const rules = rulesOf(sheet)?.map(({ cssText }) => cssText);
+    if (rules === undefined) return css;
+    const others = rules.filter((rule) => !rule.startsWith("@import"));
+    const now = others.join("\n");
+    const imports = Array.from(css.matchAll(IMPORT)).length;
+    if (saidBy(css) === now && imports === rules.length - others.length)
+      return css;
+    const changed = rules.join("\n");
+    payForText(changed);
+    if (saidBy(changed) !== now) refuse("a style that its rules do not say");
+    return changed;
+  };
+  /** `null` stands for a sheet of which no more is known than its text. */
+  const importsOf = (
+    sheet: CSSStyleSheet | null,
+  ): Map<string, CSSStyleSheet> | null => {
+    const rules = sheet === null ? null : rulesOf(sheet);
+    if (rules === null) return null;
+    const taken = new Map<string, CSSStyleSheet>();
+    for (const rule of rules)
+      if (rule instanceof CSSImportRule && rule.styleSheet !== null)
+        taken.set(rule.styleSheet.href ?? "", rule.styleSheet);
+    return taken;
+  };
+  /** The sheet at `address`, which the sheets `within` take in. */
+  const sheetAt = async (
+    address: string,
+    sheet: CSSStyleSheet | null,
+    within: readonly string[],
+  ): Promise<string> => {
+    const css = withoutComments(await (await fileAt(address)).text());
+    return selfContained(
+      sheet === null ? css : textNow(sheet, css),
+      address,
+      sheet,
+      [...within, address],
+    );
+  };
+  const selfContained = async (
+    css: string,
+    base: string,
+    sheet: CSSStyleSheet | null,
+    within: readonly string[],
+  ): Promise<string> => {
+    const imports = importsOf(sheet);
     const withImports = await withFiles(
-      settled,
-      /@import\s*(?:url\(\s*)?(["']?)(.*?)\1(?=[\s;)]|$)\s*\)?/gi,
+      settled(css),
+      IMPORT,
       base,
       async (address) => {
-        if (imported.has(address)) return null;
-        imported.add(address);
-        const text = await (await fileAt(address)).text();
-        const sheet = await selfContained(text, address);
-        return `@import url("data:text/css;charset=utf-8,${encodeURIComponent(sheet)}")`;
+        const taken = imports === null ? null : imports.get(address);
+        // Left as it is, it takes nothing in, as in the page.
+        if (taken === undefined || within.includes(address)) return null;
+        if (taken !== null && !applies(taken)) return null;
+        const file = new Blob([await sheetAt(address, taken, within)], {
+          type: "text/css;charset=utf-8",
+        });
+        // An address is a third longer than what it holds.
+        pay(Math.ceil(file.size / 3));
+        return `@import url("${await dataUrlOf(file)}")`;
       },
     );
     return decodedAtOnce(
@@ -593,47 +735,37 @@ export async function drawElement(
       ),
     );
   };
-  const rulesOf = (sheet: CSSStyleSheet): string[] =>
-    Array.from(sheet.cssRules, (rule) => rule.cssText);
-  /** What a style element says, or its rules once a script changed them. */
-  const styleOf = (sheet: CSSStyleSheet, text: string): string => {
-    payForText(text);
-    const written = new CSSStyleSheet();
-    written.replaceSync(text);
-    const rules = rulesOf(sheet);
-    const isAsWritten =
-      rulesOf(written).join() ===
-      rules.filter((rule) => !rule.startsWith("@import")).join();
-    if (isAsWritten) return text;
-    const changed = rules.join("\n");
-    payForText(changed);
-    return changed;
-  };
   const writeSheet = async (sheet: CSSStyleSheet): Promise<void> => {
     const owner = sheet.ownerNode;
     if (!(owner instanceof Element)) return;
     const style = make("style");
     copyOf.get(owner)?.replaceWith(style);
-    if (sheet.disabled || !matchMedia(sheet.media.mediaText).matches) return;
-    style.textContent = await selfContained(
-      sheet.href === null
-        ? styleOf(sheet, owner.textContent)
-        : await (await fileAt(sheet.href)).text(),
-      sheet.href ?? document.baseURI,
-    );
+    if (!applies(sheet)) return;
+    if (sheet.href !== null) {
+      style.textContent = await sheetAt(sheet.href, sheet, []);
+      return;
+    }
+    payForText(owner.textContent);
+    const css = textNow(sheet, withoutComments(owner.textContent));
+    style.textContent = await selfContained(css, document.baseURI, sheet, []);
   };
   const writeInlineStyle = async (copy: Element): Promise<void> => {
-    const style = copy.getAttribute("style") ?? "";
-    copy.setAttribute("style", await selfContained(style, document.baseURI));
+    const css = copy.getAttribute("style") ?? "";
+    copy.setAttribute(
+      "style",
+      await selfContained(css, document.baseURI, null, []),
+    );
   };
   /** The styles every other one goes before. */
   const writeLastStyle = async (): Promise<void> => {
     const last = make("style");
     page.append(last);
-    const adopted = document.adoptedStyleSheets.flatMap(rulesOf).join("\n");
-    payForText(adopted);
+    const adopted = document.adoptedStyleSheets
+      .filter(applies)
+      .map((sheet) => textNow(sheet, ""))
+      .join("\n");
     // One that has ended would start again in the copy.
-    last.textContent = `${await selfContained(adopted, document.baseURI)}
+    last.textContent = `${await selfContained(adopted, document.baseURI, null, [])}
 *,::before,::after{animation:none!important;transition:none!important}`;
   };
   /** A script's own font is in no style, so the copy would write in another. */
@@ -657,7 +789,8 @@ export async function drawElement(
     // Drawn by a script of the page's own.
     if (/(?:^|[ ,])paint\(/.test(imagesShown)) refuse("paint()");
     // What stands in the place of text cannot be blended.
-    if (isWebKit && contentShown.includes("url(")) refuse("a picture as text");
+    if (isWebKit && stylesShown.some(({ content }) => content.includes("url(")))
+      refuse("a picture as text");
     // First, as each becomes a style of its element.
     await Promise.all(canvases.map((write) => write()));
     await Promise.all([
@@ -799,6 +932,7 @@ export async function drawElement(
   writePage();
   // Its own text, without the styles and pictures that are yet to be written.
   payForText(page.outerHTML);
+  nodes.forEach(checkSaysItsStyle);
   await writeStyles();
   const markup = markupOfCopy();
   if (!(await isBoxInPlace(markup))) refuse("a box out of its place");

@@ -589,6 +589,18 @@ const HEAVY_ADDRESS = `data:image/png;base64,${photo(1_150_000).toString("base64
 /** The text of a rule that is just too long, as a script writes it. */
 const LONG_RULE = `'x{--a:"'+"a".repeat(1_520_000)+'"}'`;
 
+/** A canvas of noise, which a picture file cannot make small. */
+const noise = (width: number, height: number): string =>
+  `<canvas id="k" width="${String(width)}" height="${String(height)}" style="width:200px;height:120px"></canvas><script>const c=k.getContext("2d"),noise=c.createImageData(${String(width)},${String(height)});for(let i=0;i<noise.data.length;i++)noise.data[i]=i%4===3?255:Math.random()*256;c.putImageData(noise,0,0)</script>`;
+/**
+ * A shorthand of a variable beside one of its longhands: once a script has
+ * touched the sheet or the attribute, what it says cannot be read back whole.
+ */
+const VARIABLE_SHORTHAND = "--x:red;background:var(--x);background-size:10px";
+/** Marks a word, as a search in the page does, under this name. */
+const marked = (name: string): string =>
+  `<p id="p">marked</p><script>const word=new Range();word.selectNodeContents(p);CSS.highlights.set("${name}",new Highlight(word))</script>`;
+
 /** Every file those pages name, but for one that is not there. */
 async function namedFiles(page: Page): Promise<Record<string, Served>> {
   const webp = await page.evaluate(() => {
@@ -626,6 +638,13 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     "1000k.png": { type: "image/png", body: photo(1_000_000) },
     "800k.png": { type: "image/png", body: photo(800_000) },
     "1600k.png": { type: "image/png", body: photo(1_600_000) },
+    "linked.css": { type: "text/css", body: "" },
+    // 1.2 MB of text, which an imported sheet writes a third longer. A comment
+    // would not be written.
+    "long.css": {
+      type: "text/css",
+      body: `x{--a:"${"a".repeat(1_200_000)}"}`,
+    },
     ...Object.fromEntries(
       HALF_MEGABYTES.map((name) => [
         name,
@@ -689,8 +708,17 @@ const REFUSED_ALONE: Record<string, string> = {
   "a heavy photo in the address of a picture's source": `<picture><source srcset="${HEAVY_ADDRESS}"><img></picture>`,
   "a long rule that a script put in a style": `<style id="s"></style><script>s.sheet.insertRule(${LONG_RULE})</script>`,
   "a long rule in an adopted sheet": `<script>const sheet=new CSSStyleSheet();sheet.replaceSync(${LONG_RULE});document.adoptedStyleSheets=[sheet]</script>`,
-  // Noise, which a picture file cannot make small.
-  "a canvas whose picture is 3 MB": `<canvas id="k" width="1000" height="800" style="width:200px;height:120px"></canvas><script>const c=k.getContext("2d"),noise=c.createImageData(1000,800);for(let i=0;i<noise.data.length;i++)noise.data[i]=i%4===3?255:Math.random()*256;c.putImageData(noise,0,0)</script>`,
+  "a canvas whose picture is 3 MB": noise(1000, 800),
+  // The background is written a second time, with the canvas.
+  "a canvas over a background that, with its picture, is too much": `<style>canvas{background-image:url(data:image/png;base64,${photo(525_000).toString("base64")})}</style>${noise(400, 320)}`,
+  "a long rule that a script put in a linked sheet": `<link rel="stylesheet" crossorigin href="linked.css">`,
+  "a photo of 1 MB named twelve times": `<style>${"div div{background:url(1000k.png)}".repeat(12)}</style><div style="height:40px"></div>`,
+  "an imported sheet of 1.2 MB of text": `<style>@import url(long.css);</style>`,
+  "a picture of 0.3 MB that 200 elements show": `<style>i{display:inline-block;width:5px;height:5px;background:url(data:image/png;base64,${photo(300_000).toString("base64")})}</style>${"<i></i>".repeat(200)}`,
+  "a shorthand of a variable, in a style a script added to": `<style id="s">.v{${VARIABLE_SHORTHAND}}</style><div class="v" style="height:40px"></div><script>s.sheet.insertRule("x{}")</script>`,
+  "a shorthand of a variable, in an adopted sheet": `<div class="v" style="height:40px"></div><script>const sheet=new CSSStyleSheet();sheet.replaceSync(".v{${VARIABLE_SHORTHAND}}");document.adoptedStyleSheets=[sheet]</script>`,
+  "a shorthand of a variable, in a style attribute a script changed": `<div id="v" style="height:40px;--x:red;background:var(--x)"></div><script>v.style.backgroundSize="10px"</script>`,
+  "a text that a script marked": marked("mine"),
 };
 
 const DRAWN_ALONE: Record<string, string> = {
@@ -711,6 +739,7 @@ const DRAWN_ALONE: Record<string, string> = {
   "a photo of 1 MB": `<img src="1000k.png">`,
   // Counted once, with the text it is in.
   "a photo of 0.9 MB in the page's own text": `<img src="data:image/png;base64,${photo(900_000).toString("base64")}">`,
+  "a text that the app marked": marked("traycer-find-match"),
   "a font named for old browsers": `<style>@font-face{font-family:q;src:url("nope.eot?#iefix")}</style><div style="${BOX}">x</div>`,
   "an outline away from its box": styled(
     "outline:3px dashed red;outline-offset:5px",
@@ -750,6 +779,10 @@ const BEFORE_ASKING: Partial<
 > = {
   "a scrolled list of loose text": scrollTheList,
   "a scrolled pre": scrollTheList,
+  "a long rule that a script put in a linked sheet": (frame) =>
+    frame.locator("link").evaluate((link: HTMLLinkElement) => {
+      link.sheet?.insertRule('x{--a:"' + "a".repeat(1_520_000) + '"}');
+    }),
   "a scrolled list": scrollTheList,
   "a number typed wrong": (frame) =>
     frame.locator("input").pressSequentially("e"),
@@ -992,7 +1025,7 @@ test("a heavy photo outside the picture is neither weighed nor asked for", async
 test("a picture that many elements show from one style is read once", async ({
   page,
 }) => {
-  const address = `data:image/png;base64,${photo(1_000_000).toString("base64")}`;
+  const address = `data:image/png;base64,${photo(500_000).toString("base64")}`;
   // One rule holds the address. Some show the picture alone, some under another
   // image, so their styles differ.
   const { frame, draw } = await openPage(page, {
@@ -1168,6 +1201,25 @@ test("files that are each light enough are refused for what they say together, b
   expect(ended).toEqual(ALL_ENDED);
 });
 
+test("a size said twice counts as none, and the files are weighed as they come", async ({
+  page,
+}) => {
+  const twice = {
+    headers: { "Content-Length": "800000, 800000" },
+    comes: 800_000,
+  };
+
+  const { picture, given, ended } = await drawFromBoard(page, {
+    "one.png": twice,
+    "other.png": twice,
+  });
+
+  expect(picture).toBeNull();
+  // Read like a file of no said size, not refused for what its answer says.
+  expect(Math.max(...given)).toBe(800_000);
+  expect(ended).toEqual(ALL_ENDED);
+});
+
 test("a file that fails ends the request of one that is still coming", async ({
   page,
 }) => {
@@ -1180,6 +1232,296 @@ test("a file that fails ends the request of one that is still coming", async ({
   // Part of it had come at each try.
   expect(given).toEqual([100_000, 100_000]);
   expect(ended).toEqual(ALL_ENDED);
+});
+
+/** A board whose one element holds the HTML, with all the time it takes. */
+const openAlone = (
+  page: Page,
+  html: string,
+  files: Readonly<Record<string, Served>>,
+): Promise<OpenPage> =>
+  openPage(page, {
+    html: alone(html),
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files,
+  });
+
+const sheet = (body: string): Served => ({ type: "text/css", body });
+
+/** The colours across the middle of three rows, 40px each, from the top. */
+const rows = async (
+  page: Page,
+  picture: string | null,
+): Promise<readonly unknown[]> => {
+  const { first, second, third } = await read(page, picture, {
+    first: inPicture(100, 20),
+    second: inPicture(100, 60),
+    third: inPicture(100, 100),
+  });
+  return [first, second, third];
+};
+
+/** What the theme paints behind a row with nothing on it. */
+const BARE = "#282828";
+
+test("a linked sheet is drawn with what a script has put in it, taken out and changed", async ({
+  page,
+}) => {
+  const { frame, draw } = await openAlone(
+    page,
+    `<link rel="stylesheet" crossorigin href="linked.css"><div class="put"></div><div class="taken"></div><div class="changed"></div>`,
+    {
+      "linked.css": sheet(
+        "div div{height:40px}div .taken{background:#f00}div .changed{background:#00f}",
+      ),
+      "tile.png": await colourFile(page, "#0a5"),
+    },
+  );
+  await frame.locator("link").evaluate((link: HTMLLinkElement) => {
+    const linked = link.sheet;
+    if (linked === null) throw new Error("the sheet did not load");
+    linked.insertRule(".put{background:url(tile.png)}", linked.cssRules.length);
+    linked.deleteRule(1);
+    const changed = linked.cssRules[1];
+    if (changed instanceof CSSStyleRule) changed.style.background = "#ff0";
+  });
+
+  expect(await rows(page, await draw("t", "div"))).toEqual([
+    "#00aa55",
+    BARE,
+    "#ffff00",
+  ]);
+});
+
+test("an imported sheet is drawn with what a script has changed in it", async ({
+  page,
+}) => {
+  // The page may read the rules of an import from a blob address of its own.
+  const { frame, draw } = await openAlone(
+    page,
+    `<style id="i"></style><script>i.textContent='@import url("'+URL.createObjectURL(new Blob(["div div{height:40px;background:#f00}"],{type:"text/css"}))+'");'</script><div></div>`,
+    {},
+  );
+  const importer = frame.locator("#i");
+  await expect
+    .poll(() =>
+      importer.evaluate((style: HTMLStyleElement) => {
+        const rule = style.sheet?.cssRules[0];
+        return rule instanceof CSSImportRule
+          ? rule.styleSheet?.cssRules.length
+          : 0;
+      }),
+    )
+    .toBe(1);
+  await importer.evaluate((style: HTMLStyleElement) => {
+    const rule = style.sheet?.cssRules[0];
+    if (!(rule instanceof CSSImportRule)) throw new Error("no import");
+    const inside = rule.styleSheet?.cssRules[0];
+    if (inside instanceof CSSStyleRule) inside.style.background = "#ff0";
+  });
+
+  expect((await rows(page, await draw("t", "div")))[0]).toBe("#ffff00");
+});
+
+test("of two imports of one sheet the last wins in the drawing, as in the page", async ({
+  page,
+}) => {
+  const { draw } = await openAlone(
+    page,
+    `<style>@import url(red.css);</style><style>div div{background:#00f}</style><style>@import url(red.css);</style><div></div>`,
+    { "red.css": sheet("div div{height:40px;background:#f00}") },
+  );
+
+  expect((await rows(page, await draw("t", "div")))[0]).toBe("#ff0000");
+});
+
+test("an adopted sheet for print is left out of the drawing", async ({
+  page,
+}) => {
+  const { draw } = await openAlone(
+    page,
+    `<style>div div{height:40px;background:#0a5}</style><div></div><script>const print=new CSSStyleSheet({media:"print"});print.replaceSync("div div{background:#f00}");document.adoptedStyleSheets=[print]</script>`,
+    {},
+  );
+
+  expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
+});
+
+test("a comment that reads like the start of a rule takes none from after it", async ({
+  page,
+}) => {
+  const { draw } = await openAlone(
+    page,
+    `<style>/* the @media rules come later */div .first{background:#0a5}/* was { @media print */div .second{background:#ff0}</style><style>@import url(commented.css);</style><div class="first"></div><div class="second"></div><div class="third"></div>`,
+    {
+      "commented.css": sheet(
+        "div div{height:40px}/* the @media rules come later */div .third{background:#f0f}",
+      ),
+    },
+  );
+
+  expect(await rows(page, await draw("t", "div"))).toEqual([
+    "#00aa55",
+    "#ffff00",
+    "#ff00ff",
+  ]);
+});
+
+/**
+ * A blue ground behind the words of `content`, which are 6px to a character:
+ * how far it goes says what was written.
+ */
+const spoken = (content: string): Served =>
+  sheet(
+    `.said::before{content:'${content}';display:inline-block;height:40px;font:10px monospace;white-space:pre;color:transparent;background:#00f}.after{height:40px;background:#0a5}`,
+  );
+
+/**
+ * The words' ground within them and past their end, and the rule after. The
+ * page may not read an imported file's rules, so what is drawn is what was made
+ * of its text.
+ */
+const drawnWords = async (
+  page: Page,
+  content: string,
+  within: number,
+  past: number,
+): Promise<Record<string, unknown>> => {
+  const { draw } = await openAlone(
+    page,
+    `<style>@import url(said.css);</style><div class="said"></div><div class="after"></div>`,
+    { "said.css": spoken(content) },
+  );
+  return read(page, await draw("t", "div"), {
+    within: inPicture(within, 6),
+    past: inPicture(past, 6),
+    after: inPicture(100, 60),
+  });
+};
+
+test("a string that reads like rules is drawn as it is written", async ({
+  page,
+}) => {
+  // 21 characters; as the rules it reads like would be said, 38.
+  expect(
+    await drawnWords(page, ":root a:link @media {", 100, 170),
+  ).toMatchObject({ within: "#0000ff", past: BARE, after: "#00aa55" });
+});
+
+test("a comment inside a string stays in it", async ({ page }) => {
+  // 11 characters; with its comment emptied, 4.
+  expect(await drawnWords(page, "/* shown */", 45, 90)).toMatchObject({
+    within: "#0000ff",
+    past: BARE,
+    after: "#00aa55",
+  });
+});
+
+test("an escaped quote in a class name begins no string", async ({ page }) => {
+  // As Tailwind writes `font-['Inter']`, minified: what follows is on its line.
+  const { draw } = await openAlone(
+    page,
+    `<script>document.documentElement.dataset.theme="x"</script><style>div>div,div>a{display:block;height:40px}.font-\\[\\'Inter\\'\\]{font-family:'Inter'}:root[data-theme="x"] .first{background:#0a5}@media (hover:hover){.second{background:#ff0}}a.third:link{background:#f0f}</style><div class="first"></div><div class="second"></div><a class="third" href="#z"></a>`,
+    {},
+  );
+
+  expect(await rows(page, await draw("t", "div"))).toEqual([
+    "#00aa55",
+    "#ffff00",
+    "#ff00ff",
+  ]);
+});
+
+test("a class name that holds a rule is not rewritten as one", async ({
+  page,
+}) => {
+  // As Tailwind writes `[@media(min-width:1px)]:…`, `[&:link]:…` and
+  // `[&:not(:root)]:…`.
+  const { draw } = await openAlone(
+    page,
+    `<style>div>div,div>a{display:block;height:40px}@media (min-width:1px){.\\[\\@media\\(min-width\\:1px\\)\\]\\:on{background:#0a5}}.\\[\\&\\:link\\]\\:on:link{background:#ff0}.\\[\\&\\:not\\(\\:root\\)\\]\\:on:not(:root){background:#f0f}</style><div class="[@media(min-width:1px)]:on"></div><a class="[&:link]:on" href="#z"></a><div class="[&:not(:root)]:on"></div>`,
+    {},
+  );
+
+  expect(await rows(page, await draw("t", "div"))).toEqual([
+    "#00aa55",
+    "#ffff00",
+    "#ff00ff",
+  ]);
+});
+
+test("a slash and a star in an unquoted address begin no comment", async ({
+  page,
+}) => {
+  // In a file the page may not read, so what is written is made of its text.
+  const { draw } = await openAlone(
+    page,
+    `<style>@import url(starred.css);</style><div class="after"></div>`,
+    {
+      "starred.css": sheet(
+        ".before{background:url(x/*.png)}.after{height:40px;background:#0a5}",
+      ),
+    },
+  );
+
+  expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
+});
+
+// A redirect cannot be served to the board here: its second request goes to the
+// network. The board is told that it was one.
+const MOVED = `<script>
+const fetched = window.fetch.bind(window);
+window.fetch = async (address, options) => {
+  const response = await fetched(address, options);
+  if (String(address).endsWith("/moved.png"))
+    Object.defineProperty(response, "redirected", { value: true });
+  return response;
+};
+</script>`;
+
+test("a file of another site is drawn only where its answer says it can be kept", async ({
+  page,
+}) => {
+  const said: Record<string, string> = {
+    "kept.png": "max-age=600",
+    "unstored.png": "no-store",
+    "unchecked.png": "max-age=600, no-cache",
+    "moved.png": "max-age=600",
+    // Stale again before a person has read what they are sending.
+    "brief.png": "max-age=10",
+  };
+  const picked = await colourFile(page, "#0a5");
+  await page.route(`${ELSEWHERE}/**`, (route) =>
+    route.fulfill({
+      contentType: picked.type,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": said[new URL(route.request().url()).pathname.slice(1)],
+      },
+      body: picked.body,
+    }),
+  );
+  const drawn: Record<string, unknown> = {};
+
+  for (const name of Object.keys(said)) {
+    const { draw } = await openAlone(
+      page,
+      `${MOVED}<div style="height:40px;background:url(${ELSEWHERE}/${name})"></div>`,
+      {},
+    );
+    const picture = await draw("t", "div");
+    drawn[name] = picture === null ? "refused" : (await rows(page, picture))[0];
+  }
+
+  expect(drawn).toEqual({
+    "kept.png": "#00aa55",
+    "unstored.png": "refused",
+    "unchecked.png": "refused",
+    "moved.png": "refused",
+    "brief.png": "refused",
+  });
 });
 
 /** The one thing by which the drawing tells WebKit from another engine. */
