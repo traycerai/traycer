@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { DraftDetail } from "@/components/composer/drafts/draft-detail";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
+import { findDraftRowElement } from "@/components/composer/drafts/draft-row-element";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/popover";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useCloudDraftListsFollowChanges } from "@/hooks/drafts/use-pool-drafts";
 import {
   draftRowSourceChip,
@@ -36,6 +38,7 @@ import {
   type DraftInventoryRow,
 } from "@/lib/drafts/draft-inventory";
 import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
+import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import {
   Analytics,
   AnalyticsEvent,
@@ -104,6 +107,8 @@ export function DraftsDialog(
   );
   useCloudDraftListsFollowChanges(true);
   const actions = useDraftInventoryActions(hostId, "avatar_menu");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
   const [detail, setDetail] = useState<PoolDraftRow | null>(
@@ -165,6 +170,26 @@ export function DraftsDialog(
     actions.openRow(row, input, query !== "");
   };
 
+  // The pressed button leaves with its row, and focus would leave the list with
+  // it. After a key it goes ahead to the Delete of the row highlighted next, so
+  // a run of deletions needs one press each. After a click it goes to the search
+  // box, where Enter opens a draft instead of deleting one nobody pointed at.
+  const deleteRow = (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+    const nextId = neighbourRowId(visibleRows, row.id);
+    setHighlightedId(nextId);
+    const nextDelete =
+      input === "keyboard" && nextId !== null
+        ? findDraftRowElement(
+            listRef.current,
+            nextId,
+          )?.querySelector<HTMLElement>('[aria-label="Delete draft"]')
+        : null;
+    if (nextDelete) nextDelete.focus();
+    // Focus in a text field raises a phone's keyboard.
+    else if (!isCoarsePointer()) searchRef.current?.focus();
+    actions.deleteRow(row, input);
+  };
+
   return (
     <Dialog
       open
@@ -207,10 +232,18 @@ export function DraftsDialog(
               value={selectedId ?? ""}
               onValueChange={setHighlightedId}
               className="min-h-0 flex-1"
+              // From a row's own button the arrows lead back to the search box,
+              // so that Enter then opens the row they highlight.
+              onKeyDown={(event) => {
+                const key = listNavigationKey(event);
+                if (key === "ArrowDown" || key === "ArrowUp")
+                  searchRef.current?.focus();
+              }}
             >
               <div className="flex items-start pr-1">
                 <div className="min-w-0 flex-1">
                   <CommandInput
+                    ref={searchRef}
                     placeholder="Search drafts"
                     value={search}
                     onValueChange={setSearch}
@@ -280,7 +313,7 @@ export function DraftsDialog(
                   </PopoverContent>
                 </Popover>
               </div>
-              <CommandList className="max-h-none min-h-0 flex-1">
+              <CommandList ref={listRef} className="max-h-none min-h-0 flex-1">
                 {visibleRows.length === 0 ? (
                   <p className="py-6 text-center text-ui-sm text-muted-foreground">
                     {rows.length === 0 ? "No drafts yet" : "No drafts match"}
@@ -311,12 +344,7 @@ export function DraftsDialog(
                             hostId,
                           )
                             ? null
-                            : (input) => {
-                                setHighlightedId(
-                                  neighbourRowId(visibleRows, row.id),
-                                );
-                                actions.deleteRow(row, input);
-                              }
+                            : (input) => deleteRow(row, input)
                         }
                         deleteDisabledReason={
                           hostStarting ? HOST_PROGRESS_IDLE_HEADING : null

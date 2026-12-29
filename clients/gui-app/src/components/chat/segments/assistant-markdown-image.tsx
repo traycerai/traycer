@@ -447,8 +447,8 @@ function DeduplicatedImageChip(props: {
   return (
     <button
       type="button"
-      onClick={() => {
-        const card = mountedGenerationCard(props.target);
+      onClick={(event) => {
+        const card = mountedGenerationCard(event.currentTarget, props.target);
         if (card !== null) {
           announceChatTimelineReveal(card);
           card.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -469,20 +469,21 @@ function DeduplicatedImageChip(props: {
 }
 
 function mountedGenerationCard(
+  chip: HTMLElement,
   target: AssistantMarkdownImageTarget,
 ): HTMLElement | null {
-  // Every mounted item of the row, not the first: a long turn is drawn as
-  // several list items and the card can be in any of them.
-  const rows = [
-    ...document.querySelectorAll<HTMLElement>("[data-message-id]"),
-  ].filter((element) => element.dataset.messageId === target.rowId);
-  for (const row of rows) {
-    const card = [
-      ...row.querySelectorAll<HTMLElement>("[data-image-generation-card]"),
-    ].find(
-      (element) => element.dataset.imageGenerationCard === target.toolBlockId,
-    );
-    if (card !== undefined) return card;
+  // A long turn may span several mounted rows. Only this transcript owns
+  // the click. Outside a transcript we can still use a card in the same row.
+  const transcript = chip.closest("[data-chat-transcript]");
+  const root = transcript ?? chip.closest("[data-message-id]");
+  if (!root) return null;
+  for (const card of root.querySelectorAll<HTMLElement>(
+    "[data-image-generation-card]",
+  )) {
+    if (card.dataset.imageGenerationCard !== target.toolBlockId) continue;
+    if (card.closest("[data-chat-transcript]") !== transcript) continue;
+    const row = card.closest<HTMLElement>("[data-message-id]");
+    if (row?.dataset.messageId === target.rowId) return card;
   }
   return null;
 }

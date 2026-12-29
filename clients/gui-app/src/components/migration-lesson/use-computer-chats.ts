@@ -50,6 +50,8 @@ export function useComputerChats(
 ): ComputerChats & {
   /** Whether `chats` answer the last request, so that their roles count. */
   readonly isAnswered: boolean;
+  /** Whether the last request was answered with no list at all. */
+  readonly hasNoList: boolean;
 } {
   const { tries, failures, mayAsk, mayCount } = now;
   const { epicId } = useOpenEpicHandle();
@@ -87,5 +89,6 @@ export function useComputerChats(
     failures,
     chats: mayShow ? (said ?? before) : NO_CHATS,
     isAnswered: mayShow && said !== null,
+    hasNoList: answer.data?.kind === "none",
   };
 }

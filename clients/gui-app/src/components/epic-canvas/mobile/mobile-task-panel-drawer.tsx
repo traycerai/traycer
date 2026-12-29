@@ -39,6 +39,7 @@ import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -147,7 +148,6 @@ function PresentedTaskPanelDrawer(
   useEffect(
     () => () => {
       if (
-        slot === "secondary" ||
         !usesModalTaskPanel(tabId) ||
         !isTaskInFront(tabId) ||
         !isOpenedFor(artifactOnScreen(tabId, slot))
@@ -274,8 +274,12 @@ function PresentedTaskPanelDrawer(
   );
 }
 
-/** The artifact the tile in that slot shows now, whatever has been drawn. */
+/**
+ * The artifact the tile in that slot shows now, whatever has been drawn. A
+ * phone with room for one tile has nothing in the second.
+ */
 function artifactOnScreen(tabId: string, slot: MobileTileSlot): string | null {
+  if (slot === "secondary" && !readMobileTwoTilesFit()) return null;
   const { canvasByTabId, mobileSecondaryTileByTabId } =
     useEpicCanvasStore.getState();
   const canvas = canvasByTabId[tabId];

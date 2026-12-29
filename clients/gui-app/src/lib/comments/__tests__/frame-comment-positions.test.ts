@@ -73,8 +73,8 @@ describe("frameCommentStatus", () => {
 
 describe("deriveFrameCommentPositions", () => {
   const boards = [
-    { path: "index.html", source: new HtmlSource(BOARD) },
-    { path: "about.html", source: new HtmlSource(BOARD) },
+    { path: "index.html", source: new HtmlSource(BOARD), reading: false },
+    { path: "about.html", source: new HtmlSource(BOARD), reading: false },
   ];
 
   it("pins an artifact thread at position 0", () => {
@@ -147,6 +147,29 @@ describe("deriveFrameCommentPositions", () => {
     expect(positions.size).toBe(0);
   });
 
+  it("names as unread a thread on a board being read, and not one whose element a read board lacks", () => {
+    const element = (artboard: string, elementId: string) => ({
+      anchorKind: "element" as const,
+      artboard,
+      elementId,
+    });
+    const { positions, unread } = deriveFrameCommentPositions(
+      [
+        frameThread("waiting", element("reading.html", "title")),
+        frameThread("removed", element("index.html", "gone")),
+      ],
+      [
+        { path: "reading.html", source: null, reading: true },
+        { path: "index.html", source: new HtmlSource(BOARD), reading: false },
+      ],
+      new Set(),
+      new Map(),
+    );
+
+    expect([...(unread ?? [])]).toEqual(["waiting"]);
+    expect(positions.size).toBe(0);
+  });
+
   it("positions a reader's quote where its text starts in the file", () => {
     const { positions } = deriveFrameCommentPositions(
       [
@@ -213,7 +236,13 @@ describe("deriveFrameCommentPositions", () => {
             after: " today.",
           }),
         ],
-        [{ path: "index.html", source: new HtmlSource(`<p>${text}</p>`) }],
+        [
+          {
+            path: "index.html",
+            source: new HtmlSource(`<p>${text}</p>`),
+            reading: false,
+          },
+        ],
         new Set(),
         new Map(),
       );
@@ -335,6 +364,7 @@ describe("deriveFrameCommentPositions over one shared parse of each board", () =
     const boards = texts.map(({ path, text }) => ({
       path,
       source: text === null ? null : new HtmlSource(text),
+      reading: false,
     }));
     const expected = positionsFromFreshParses(threads, texts);
     expect(expected.map(([threadId]) => threadId)).toEqual([

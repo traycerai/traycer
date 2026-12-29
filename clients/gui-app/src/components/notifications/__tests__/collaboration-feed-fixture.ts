@@ -52,6 +52,66 @@ export function commentEntryOn(
   };
 }
 
+type ThreadChange = "created" | "resolved" | "deleted";
+
+/** Alice opening a thread, resolving it or deleting it. */
+export function threadChangeEntryOn(
+  change: ThreadChange,
+  artifactType: string,
+  input: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
+  const reply = commentEntryOn(artifactType, input);
+  return { ...reply, entry: threadChange(change, artifactType, input) };
+}
+
+function threadChange(
+  change: ThreadChange,
+  artifactType: string,
+  { updatedAt, epicId, artifactId, threadId }: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112["entry"] {
+  const entry = {
+    id: `collab:comment:commentAdded:${threadId}`,
+    updatedAt,
+    epicId,
+    readAt: null,
+    chatId: null,
+    sourceRef: null,
+  };
+  const payload = {
+    epicId,
+    artifactId,
+    threadId,
+    artifactType,
+    actorName: "Alice",
+  };
+  switch (change) {
+    case "created":
+      return {
+        ...entry,
+        kind: "collab.thread.created",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_created" },
+      };
+    case "resolved":
+      return {
+        ...entry,
+        kind: "collab.thread.resolved",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_resolved" },
+      };
+    case "deleted":
+      return {
+        ...entry,
+        kind: "collab.thread.deleted",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_deleted" },
+      };
+  }
+}
+
 export function publishCloudRows(
   rows: readonly HostNotificationsCloudFeedRowV116[],
 ): void {
