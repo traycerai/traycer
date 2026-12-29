@@ -102,6 +102,29 @@ async function expectPictureFits(page: Page): Promise<void> {
   expect(spill).toEqual([]);
 }
 
+/** The light's switch is whole, and off the words, the picture and the way out. */
+async function expectSwitchClear(page: Page): Promise<void> {
+  const window_ = page.viewportSize();
+  if (window_ === null) throw new Error("no viewport");
+  const wall = await boxOf(page.getByRole("switch"));
+  expect(wall.x).toBeGreaterThanOrEqual(0);
+  expect(wall.y).toBeGreaterThanOrEqual(0);
+  const others = page.locator(
+    ".whats-new-copy, .whats-new-leave, .whats-new-lift, .whats-new-scene > *, .whats-new-lamp",
+  );
+  for (const each of await others.all()) {
+    if (!(await each.isVisible())) continue;
+    const box = await boxOf(each);
+    const apart =
+      wall.x + wall.width <= box.x ||
+      box.x + box.width <= wall.x ||
+      wall.y + wall.height <= box.y ||
+      box.y + box.height <= wall.y;
+    const name = await each.getAttribute("class");
+    expect(apart, `${name}: ${JSON.stringify([wall, box])}`).toBe(true);
+  }
+}
+
 /** What plays in a floor's picture is made of CSS animations: this ends them. */
 async function endPicture(page: Page): Promise<void> {
   await page.locator(".whats-new-window").evaluate((node) => {
@@ -160,6 +183,7 @@ for (const opening of ["from-v1", "new"] as const) {
           await nextFrames(page, 3);
           await expectFits(page);
           await expectPictureFits(page);
+          await expectSwitchClear(page);
           await picture(page, info, `floor-${floor + 1}-in-v1`);
           await page.getByRole("button", { name: "Turn on the light" }).click();
         }
@@ -175,6 +199,7 @@ for (const opening of ["from-v1", "new"] as const) {
         await nextFrames(page, 3);
         await expectFits(page);
         await expectPictureFits(page);
+        if (opening === "from-v1") await expectSwitchClear(page);
         await picture(page, info, `floor-${floor + 1}`);
         await page.locator(".whats-new-go").click();
       }
@@ -290,6 +315,12 @@ test("the lamp of a floor lights it, and its switch goes back", async ({
   await picture(page, info, "b-lit");
   await lamp.click();
   await expect(lamp).not.toBeChecked();
+  await expect(page.locator(".whats-new-before")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".whats-new-now")).toHaveCSS("opacity", "0");
+  await expect(
+    page.getByRole("button", { name: "Turn on the light" }),
+  ).toBeVisible();
+  await picture(page, info, "c-dark-again");
 });
 
 test("covers the window from inside another dialog, and gives it back", async ({
