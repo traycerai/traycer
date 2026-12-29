@@ -769,7 +769,7 @@ for (const indexQuery of ["", "&fullIndex=1"]) {
     async ({ page }, info) => {
       await page.goto(
         fixture("courier-old-chat-eye") +
-          "?held=1&history=new&resetRows=40623&workerHistory=1" +
+          "?held=1&history=new&resetRows=20623&workerHistory=1" +
           indexQuery,
       );
       await page.waitForFunction(() => "__resetTile" in window);
@@ -806,12 +806,12 @@ for (const indexQuery of ["", "&fullIndex=1"]) {
       const misplaced = painted.find(({ visible }) => {
         const ordered = visible.toSorted((a, b) => a.y - b.y);
         const index = ordered.findIndex(
-          (row) => row.id === "assistant:row-40559-turn",
+          (row) => row.id === "assistant:row-20559-turn",
         );
         return (
           index < 0 ||
-          ordered.at(index + 1)?.id !== "row-40560" ||
-          !/^Transcript line 40559.*Updated\s+latest$/s.test(
+          ordered.at(index + 1)?.id !== "row-20560" ||
+          !/^Transcript line 20559.*Updated\s+latest$/s.test(
             ordered[index].text,
           ) ||
           ordered.some(

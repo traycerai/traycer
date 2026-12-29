@@ -140,6 +140,20 @@ export function useJiraAppBotsWatch(
   });
 }
 
+/** The same, read again and again only while one of the bots waits. */
+export function useWaitingJiraAppBots(
+  environmentId: string | null,
+): UseQueryResult<readonly JiraAppBot[]> {
+  const viewer = useBotConnectorViewer();
+  return useQuery({
+    ...jiraAppBotsQueryOptions(viewer, environmentId),
+    refetchInterval: ({ state }) =>
+      state.data?.some(({ jiraApp }) => jiraAppWaits(jiraApp)) === true
+        ? JIRA_BOTS_WATCH_MS
+        : false,
+  });
+}
+
 /** Whether this computer's environment has bots in more than one Jira. */
 export function useSeveralJiras(hostId: string, enabled: boolean): boolean {
   const client = useHostClientForHostId(hostId);

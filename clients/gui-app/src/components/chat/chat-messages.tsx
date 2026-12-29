@@ -668,6 +668,20 @@ function replyRows(
 }
 
 /**
+ * Whether a snapshot counted a new row the index does not name yet. An outside
+ * view plans no range until it does, which is not a loaded tail: moving past
+ * the row would draw a placeholder for one the list has never shown. A rebuilt
+ * index is not this case, so it still reserves every row.
+ */
+function countsUnnamedRow(transcript: TranscriptWindow | null): boolean {
+  return (
+    transcript?.outsideView !== undefined &&
+    !transcript.skeletonComplete &&
+    !transcript.indexRevisionRebuilding
+  );
+}
+
+/**
  * Only a new tail can skip loading rows. A refresh can extend the range the
  * store fetches back over existing placeholders. Removing those would shrink
  * the scroll area and clamp a reader near the end before the reply arrives.
@@ -694,12 +708,15 @@ function useBotTailStart(
   // mounted mid-void, only the carried index describes the previous list.
   // The rows after the last one drawn took no space, so they reserve none.
   const waitingForIndex = populated && transcript?.invalidated;
+  const waitingForName = populated && countsUnnamedRow(transcript);
   const [held, setHeld] = useState(
     waitingForIndex ? transcript.carriedSkeleton.length : start,
   );
   const boundary = Math.min(
     rowCount,
-    waitingForIndex ? Math.min(held, drawnEnd ?? held) : Math.max(start, held),
+    waitingForIndex
+      ? Math.min(held, drawnEnd ?? held)
+      : Math.max(waitingForName ? held : start, held),
   );
   if (held !== boundary) setHeld(boundary);
   return { tailStart: boundary, fetchStart: start };

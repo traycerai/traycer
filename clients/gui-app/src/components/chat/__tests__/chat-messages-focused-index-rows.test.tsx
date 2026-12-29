@@ -26,6 +26,8 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
   applyIndexChange,
+  applyWindowedSnapshot,
+  emptyTranscriptWindow,
   planTranscriptHydration,
   type OrdinalRange,
   type TranscriptWindow,
@@ -288,6 +290,126 @@ describe("rows that leave a Focused index", () => {
     expect(rowTop("Reply 10.")).toBe(before);
     // The row kept its place by scrolling back over the height that left.
     expect(scroller.scrollTop).toBeLessThan(scrolled);
+  });
+});
+
+describe("a row counted before the index names it", () => {
+  const prompt = userRow(0, "Ship it", DAY);
+  const kept = send(1, "assistant:kept", "All checks passed.", false);
+  const rows = [prompt, kept];
+  const inFocused: TranscriptWindow = {
+    ...focusedWindow(rows, rows, rows.map(entryFor)),
+    outsideView: "focused",
+  };
+
+  /** The snapshot that counts new rows, too large to carry any of them. */
+  function count(
+    window: TranscriptWindow,
+    rowCount: number,
+    indexRevision: number | null,
+  ): TranscriptWindow {
+    const counted = applyWindowedSnapshot(
+      window,
+      {
+        epoch: window.epoch,
+        rowCount,
+        indexRevision,
+        tail: { fromOrdinal: rowCount, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(counted.invalidated).toBe(false);
+    expect(counted.skeletonComplete).toBe(false);
+    expect(counted.skeleton[rowCount - 1]).toBeUndefined();
+    return counted;
+  }
+
+  /** The frame behind that snapshot, which names its last row. */
+  function name(
+    window: TranscriptWindow,
+    rowId: string,
+    focusedClass: RowSkeletonEntry["focusedClass"],
+  ): TranscriptWindow {
+    const named = applyIndexChange(window, {
+      epoch: window.epoch,
+      rowCount: window.rowCount,
+      indexRevision: window.indexRevision + 1,
+      changes: [
+        {
+          type: "appended",
+          entries: [{ ...skeletonEntry(rowId), focusedClass }],
+        },
+      ],
+      activeTurnId: null,
+    });
+    expect(named.skeletonComplete).toBe(true);
+    return named;
+  }
+
+  it.each(["decoration", "pending", "none"] as const)(
+    "draws no placeholder for a `%s` row, before or after its name",
+    async (focusedClass) => {
+      const list = await drawn(rows, inFocused);
+      const keptShell = shellOf(kept.id);
+      expect(keptShell).not.toBeNull();
+
+      const counted = count(inFocused, 3, inFocused.indexRevision);
+      const named = name(counted, "assistant:new", focusedClass);
+      for (const transcriptWindow of [counted, named]) {
+        act(() => {
+          list.mounted.update({ transcriptWindow });
+        });
+        expect(placeholders()).toEqual([]);
+        await settle();
+        expect(placeholders()).toEqual([]);
+        expect(shellOf(kept.id)).toBe(keptShell);
+        list.expectUnmoved();
+      }
+    },
+  );
+
+  it("keeps a row that is still loading hidden when the next one is counted", async () => {
+    const list = await drawn(rows, inFocused);
+    const loading = name(
+      count(inFocused, 3, inFocused.indexRevision),
+      "assistant:loading",
+      "pending",
+    );
+    act(() => {
+      list.mounted.update({ transcriptWindow: loading });
+    });
+    await settle();
+    expect(list.request(loading)?.toOrdinal).toBe(3);
+
+    act(() => {
+      list.mounted.update({
+        transcriptWindow: count(loading, 4, loading.indexRevision),
+      });
+    });
+
+    expect(placeholders()).toEqual([]);
+    await settle();
+    expect(placeholders()).toEqual([]);
+    list.expectUnmoved();
+  });
+
+  it("keeps the placeholders of a chat that is still opening", async () => {
+    const live = send(3, "assistant:live", "Still working.", true);
+    const opening: TranscriptWindow = {
+      ...emptyTranscriptWindow(),
+      focused: { ruleVersion: 1 },
+      outsideView: "focused",
+    };
+    const list = await drawn([live], opening);
+    expect(screen.getByText("Still working.")).toBeTruthy();
+
+    act(() => {
+      list.mounted.update({ transcriptWindow: count(opening, 3, null) });
+    });
+    await settle();
+
+    expect(placeholders()).toEqual(["0", "1", "2"]);
   });
 });
 

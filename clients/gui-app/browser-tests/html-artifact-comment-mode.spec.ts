@@ -1,6 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  pageDrawn,
+} from "./support/fixtures.ts";
+import {
+  edgeApart,
+  hoverOutline,
+  hoverUntilOutlined,
+} from "./support/selection-outline.ts";
 
 // Turning Comments on used to swap the served document, which reloaded the
 // page, and a shield over the frame then ate scroll. The page now stays
@@ -157,11 +167,6 @@ async function elementBoxInPage(page: Page, selector: string): Promise<Box> {
   };
 }
 
-/** The hover rectangle. It is the outline without the selection's ring. */
-function hoverOutline(page: Page): Locator {
-  return page.locator("[data-canvas-selection-outline]:not(.ring-1)");
-}
-
 /** The picked element's rectangle. Emphasis is the ring class. */
 function selectionOutline(page: Page): Locator {
   return page.locator("[data-canvas-selection-outline].ring-1");
@@ -176,13 +181,7 @@ async function markerDelta(
   if ((await marker.count()) !== 1) return Number.POSITIVE_INFINITY;
   const box = await marker.boundingBox();
   if (box === null) return Number.POSITIVE_INFINITY;
-  const target = await elementBoxInPage(page, selector);
-  return Math.max(
-    Math.abs(box.x - target.x),
-    Math.abs(box.y - target.y),
-    Math.abs(box.width - target.width),
-    Math.abs(box.height - target.height),
-  );
+  return edgeApart(box, await elementBoxInPage(page, selector));
 }
 
 /** Center of the element's border box, in the test page's coordinates. */
@@ -223,48 +222,12 @@ async function scrollSettled(page: Page): Promise<void> {
     .toBeGreaterThanOrEqual(3);
 }
 
-/**
- * Moves about the element's centre until its outline is there. Chrome gives a
- * move to the app, not to the page in the frame, while it has not drawn that
- * page yet, and nothing repeats the move for the page.
- */
-async function hoverElement(page: Page, selector: string): Promise<void> {
-  const center = await elementCenter(page, selector);
-  let moves = 0;
-  await expect
-    .poll(async () => {
-      const missedBy = await markerDelta(page, hoverOutline(page), selector);
-      if (missedBy > 2) {
-        await page.mouse.move(center.x + (moves % 2), center.y);
-        moves += 1;
-      }
-      return missedBy;
-    })
-    .toBeLessThanOrEqual(2);
-}
-
-/**
- * Resolves once the page in the frame has been drawn. Until then Chrome drops
- * a click sent to its place on the screen, or gives it to the page before it.
- * The page's elements and its script can be there well before that.
- */
-async function pageDrawn(page: Page): Promise<void> {
-  await pageFrame(page)
-    .locator("html")
-    .evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          const observer = new PerformanceObserver(() => {
-            observer.disconnect();
-            resolve();
-          });
-          observer.observe({ type: "paint", buffered: true });
-        }),
-    );
+function hoverElement(page: Page, selector: string): Promise<void> {
+  return hoverUntilOutlined(page, page, () => elementBoxInPage(page, selector));
 }
 
 async function clickInPage(page: Page, selector: string): Promise<void> {
-  await pageDrawn(page);
+  await pageDrawn(pageFrame(page));
   const center = await elementCenter(page, selector);
   await page.mouse.click(center.x, center.y);
 }
@@ -967,7 +930,7 @@ for (const { claim, threadId, block, quote } of QUOTE_CASES) {
     await open(page);
     await revealThread(page, "thread-quotes-top");
     await expect(pageFrame(page).locator("#quotes-top")).toBeInViewport();
-    await pageDrawn(page);
+    await pageDrawn(pageFrame(page));
     expect(await quoteInView(page, block, quote)).toBe(false);
 
     await revealThread(page, threadId);

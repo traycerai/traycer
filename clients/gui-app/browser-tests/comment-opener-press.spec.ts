@@ -11,8 +11,8 @@ import {
   recordBox,
   recordNotices,
 } from "./support/comment-line.ts";
-import { fixture } from "./support/fixtures.ts";
-import { hoverOutline } from "./support/selection-outline.ts";
+import { fixture, pageDrawn } from "./support/fixtures.ts";
+import { edgeApart, hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // A press that starts a comment replaces the task's open draft, so the draft
 // must be asked about, once. The question comes from the opener
@@ -223,13 +223,7 @@ async function boxDelta(
 ): Promise<number> {
   const outline = await marker.first().boundingBox();
   if (outline === null) return Number.POSITIVE_INFINITY;
-  const target = await boxInPage(page, selector);
-  return Math.max(
-    Math.abs(outline.x - target.x),
-    Math.abs(outline.y - target.y),
-    Math.abs(outline.width - target.width),
-    Math.abs(outline.height - target.height),
-  );
+  return edgeApart(outline, await boxInPage(page, selector));
 }
 
 /** The picked element's rectangle: the outline with the selection's ring. */
@@ -237,29 +231,28 @@ function selectionRing(page: Page): Locator {
   return page.locator("[data-canvas-selection-outline].ring-1");
 }
 
-/** Move onto the element and wait until the hover rectangle is its own. */
-async function hover(page: Page, selector: string): Promise<void> {
-  const centre = await centreInPage(page, selector);
-  await page.mouse.move(centre.x, centre.y);
-  await expect
-    .poll(() => boxDelta(page, hoverOutline(page), selector))
-    .toBeLessThanOrEqual(2);
-}
-
 /** Hover, then press: the way a reader picks with a mouse. */
 async function mousePick(page: Page, selector: string): Promise<void> {
-  await hover(page, selector);
+  await hoverUntilOutlined(page, page, () => boxInPage(page, selector));
   const centre = await centreInPage(page, selector);
   await page.mouse.click(centre.x, centre.y);
 }
 
 /** The press right where the pointer lands, with no hover before it. */
 async function mouseClick(page: Page, selector: string): Promise<void> {
+  await pageDrawn(pageFrame(page));
   const centre = await centreInPage(page, selector);
   await page.mouse.click(centre.x, centre.y);
 }
 
 async function tap(page: Page, selector: string): Promise<void> {
+  await pageDrawn(pageFrame(page));
+  // The app tells a page that Comments is on once it has told it its view,
+  // which moves what is in it.
+  await expect(pageFrame(page).locator(selector)).toHaveCSS(
+    "cursor",
+    "crosshair",
+  );
   const centre = await centreInPage(page, selector);
   await page.touchscreen.tap(centre.x, centre.y);
 }

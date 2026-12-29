@@ -1025,6 +1025,8 @@ export interface ConnectorUse {
   readonly bots: readonly ConnectorUsageBot[];
   /** Those set up on Channels whatever the service, by `usageBotKey`. */
   readonly inChannels?: ReadonlySet<string>;
+  /** Those on their way into Jira that this person can go on with. */
+  readonly onTheirWay?: readonly JiraAppBot[];
   /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
   readonly more: number;
 }
