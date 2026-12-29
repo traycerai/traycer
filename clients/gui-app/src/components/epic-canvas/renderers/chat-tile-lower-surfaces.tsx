@@ -2641,6 +2641,7 @@ function composerSendGate(
 type ChatLiveMoveComposerBanner =
   | {
       readonly kind: "moving";
+      readonly carriedSettings: ChatRunSettings | null;
       readonly targetLabel: string | null;
     }
   | {
@@ -2690,12 +2691,14 @@ function useChatLiveMoveComposerState(
   ) {
     return {
       kind: "moving",
+      carriedSettings: liveMove.carriedSettings,
       targetLabel: liveMove.targetLabel ?? hostLabel,
     };
   }
   if (remoteTransfer) {
     return {
       kind: "moving",
+      carriedSettings: null,
       targetLabel: hostLabel,
     };
   }
@@ -2951,6 +2954,23 @@ function useComposerWorkspaceControls(
   );
 }
 
+function chatComposerSeed(
+  model: ComposerSurfaceModel,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+) {
+  // Only the locked box borrows the source picker. Even a blank destination
+  // snapshot supersedes it and chooses its own defaults.
+  const waitingForSettings =
+    !model.runtime.snapshotLoaded && model.runtime.opening !== true;
+  const settingsSeed =
+    model.queue.editingItem?.settings ??
+    model.composer.sessionSettingsSeed ??
+    (waitingForSettings && liveMoveBanner?.kind === "moving"
+      ? liveMoveBanner.carriedSettings
+      : null);
+  return { settingsSeed, waitingForSettings };
+}
+
 function LiveChatComposer(props: {
   readonly model: ComposerSurfaceModel;
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
@@ -3075,6 +3095,10 @@ function LiveChatComposer(props: {
       tabHostId,
     ],
   );
+  const { settingsSeed, waitingForSettings } = chatComposerSeed(
+    model,
+    liveMoveBanner,
+  );
   const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
@@ -3093,9 +3117,8 @@ function LiveChatComposer(props: {
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
       currentEpicId={model.composer.currentEpicId}
       viewTabId={model.viewTabId}
-      settingsSeed={
-        model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
-      }
+      settingsSeed={settingsSeed}
+      previewSettings={waitingForSettings}
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
