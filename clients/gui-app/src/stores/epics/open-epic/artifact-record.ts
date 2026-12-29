@@ -1,3 +1,5 @@
+import { isIndexedArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
+import type { ArtifactRecordMode } from "./runtime/epic-runtime-projection";
 import type {
   EpicIndexArtifact,
   EpicIndexPinnedRow,
@@ -25,6 +27,15 @@ export const PENDING_ARTIFACT_RECORD: ArtifactRecord = { state: "pending" };
 const DELETED_RECORD: ArtifactRecord = { state: "deleted" };
 const UNKNOWN_RECORD: ArtifactRecord = { state: "unknown" };
 
+/** The negotiated task selection keeps artifact records outside the projection. */
+export function taskArtifactModeUsesIndex(
+  mode: ArtifactRecordMode | null | undefined,
+): mode is ArtifactRecordMode & {
+  readonly pair: "state2Index1" | "state2Read1";
+} {
+  return isIndexedArtifactPair(mode?.pair);
+}
+
 /**
  * The records of a handle whose server sends no artifact rows, read from its
  * index lane's row pins. Built per handle by the session controller.
@@ -45,6 +56,12 @@ export interface ArtifactRecordPort {
    * none does or the handle reads its projection.
    */
   readonly listedArtifact: (artifactId: string) => EpicIndexArtifact | null;
+  /** Unconfirmed copies still eligible to draw under this attachment. */
+  readonly laggingCopies?: (
+    artifactId: string,
+  ) => readonly EpicIndexArtifact[] | null;
+  /** A held pin row that can supply the drawing of a pending move. */
+  readonly drawnPin?: (artifactId: string) => EpicIndexPinnedRow | null;
   /** The present pin, else a present level, compared with the pressed creation. */
   readonly identityAnswer: (
     artifactId: string,

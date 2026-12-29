@@ -5,6 +5,7 @@ import type {
   EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { PagedSidebarTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import type { ArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import type {
   ArtifactIndexSelectionAction,
@@ -27,6 +28,7 @@ export interface SidebarIndexTree {
   readonly session: ArtifactIndexSession;
   readonly sort: EpicIndexSort;
   readonly tree: ArtifactIndexTree;
+  readonly paged: PagedSidebarTree | null;
   readonly state: ArtifactIndexSelectionState;
   readonly allSelected: boolean;
   readonly dispatch: (action: ArtifactIndexSelectionAction) => void;
