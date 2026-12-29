@@ -1049,6 +1049,12 @@ export async function patchSandboxViaHttp(
   );
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  // Earlier servers ignore unknown settings and answer 200 without hiding anything.
+  if (request.hideDiskWarningForStopId !== undefined && raw.status !== 204)
+    return {
+      kind: "network-error",
+      detail: "The server did not confirm hiding the disk warning.",
+    };
   return { kind: "ok", settled: raw.status !== 202 };
 }
 
