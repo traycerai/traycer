@@ -29,25 +29,6 @@ function unfinished(block: Block): boolean {
   );
 }
 
-// A range can be withheld or evicted. Check the records actually published.
-export function remainingLiveBlocks(
-  live: { readonly blocks: readonly Block[]; readonly turnId: string },
-  messages: readonly OpenMessage[],
-): readonly Block[] {
-  const missing = new Set(live.blocks.filter(delivered).map((b) => b.blockId));
-  if (!missing.size) return live.blocks;
-  for (const m of messages) {
-    if (m.role !== "assistant" || m.turnId !== live.turnId) continue;
-    for (const block of m.blocks)
-      if (!unfinished(block)) missing.delete(block.blockId);
-    if (!missing.size) break;
-  }
-  const remaining = live.blocks.filter(
-    (b) => !delivered(b) || missing.has(b.blockId),
-  );
-  return remaining.length === live.blocks.length ? live.blocks : remaining;
-}
-
 interface Body {
   readonly chosen: Assistant;
   readonly byId: Map<string, Block>;

@@ -1750,49 +1750,62 @@ describe("a delivered reply during a running Focused turn", () => {
     expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
   });
 
-  it("retires only the seated send and visits a shared prefix once", async () => {
+  it("keeps the skill card above the reply when a range confirms both", async () => {
     const bot = runningBot();
-
-    const entry = {
-      ...turnEntry("t", 5, "d"),
-      focusedClass: "pending" as const,
-    };
-    bot.index(2, 1, [{ type: "appended", entries: [entry] }]);
-    await bot.refresh();
-    const prefix = {
-      ...runningPrefix(),
-      blocks: [
-        { ...post, blockId: "live-text", timestamp: 6, text: "Thinking." },
-      ],
-    };
-    await bot.send();
-    bot.delta({
-      type: "tool_call.started",
-      blockId: "read",
-      toolName: "Read",
-      timestamp: 12,
-      input: {},
+    const skill = {
+      blockId: "skill",
+      toolName: "mcp__traycer_a2a__traycer_save_skill",
       agentMessageSend: null,
-    });
-    answer(bot.opened, bot.request(), [entry.rowId], [prefix]);
-    await bot.shown();
-    expect(
-      bot.get().liveAssistantMessage?.blocks.map((b) => b.blockId),
-    ).toEqual(["live-text", "read"]);
-    // A newer read that still predates the send shares the live text.
-    bot.publish(2, 1, [
-      {
-        ...prefix,
-        blocksVersion: 2,
-        blocks: [{ ...prefix.blocks[0], text: "Thinking..." }],
+    };
+    bot.delta({ ...skill, type: "tool_call.started", timestamp: 7, input: {} });
+    bot.delta({
+      ...skill,
+      type: "tool_call.completed",
+      timestamp: 8,
+      imageResults: [],
+      skillChange: {
+        operation: "update",
+        environmentId: "env-1",
+        skillId: "example",
+        version: "v2",
+        name: "SkillShown",
+        waiting: false,
       },
-    ]);
-    await bot.shown();
-    const row = bot
-      .get()
-      .messages.find((m) => m.messageId === prefix.messageId);
-    if (row?.role !== "assistant") throw new Error("Expected a turn");
-    expect(row.blocks.map((b) => b.blockId)).toEqual(["live-text", "send-t"]);
+    });
+    await bot.send();
+    const live = bot.get().liveAssistantMessage;
+    if (!live) throw new Error("Expected a live turn");
+    const record = messageSchema.parse({
+      ...runningPrefix(),
+      timestamp: 11,
+      blocksVersion: live.blocksVersion,
+      blocks: live.blocks,
+    });
+    const entry = { ...turnEntry("t", 5, "d"), focusedClass: "drawn" as const };
+    bot.index(2, 1, [{ type: "appended", entries: [entry] }]);
+
+    async function checkOrder() {
+      await bot.refresh();
+      // The list positions rows independently. Within one row the DOM gives the order.
+      expect(rowTop("SkillShown")).toBe(rowTop(SEND.message));
+      const card = screen.getByText("SkillShown");
+      const reply = screen.getByText(SEND.message);
+      expect(
+        card.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    await checkOrder();
+    answer(bot.opened, bot.request(), [entry.rowId], [record]);
+    await checkOrder();
+    bot.publish(2, 1, [record]);
+    await checkOrder();
+    bot.delta({
+      type: "text.delta",
+      blockId: "later",
+      timestamp: 12,
+      delta: ".",
+    });
+    await checkOrder();
   });
 
   it("keeps one live reply through an inline snapshot until confirmation", async () => {

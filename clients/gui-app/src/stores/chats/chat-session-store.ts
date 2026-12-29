@@ -1,4 +1,4 @@
-import { remainingLiveBlocks, type FocusedTurn } from "./focused-replies";
+import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
@@ -13412,19 +13412,6 @@ function buildChatSessionStore(
       };
     };
 
-    const retireSeatedReplies = (
-      window: TranscriptWindow,
-      messages: readonly OpenMessage[],
-    ): Partial<ChatSessionState> => {
-      const live = get().liveAssistantMessage;
-      if (window.outsideView !== "focused" || !live) return {};
-      const blocks = remainingLiveBlocks(live, messages);
-      if (blocks === live.blocks) return {};
-      return {
-        liveAssistantMessage: blocks.length ? { ...live, blocks } : null,
-      };
-    };
-
     /** An indexed repair may replace a live copy under its own current write mark. */
     const rangeHeldCopyTurn = (input: {
       readonly window: TranscriptWindow;
@@ -14280,7 +14267,6 @@ function buildChatSessionStore(
       const records = hydratedRecords(window);
       noteQueueEditContent(records.messages, null);
       set({
-        ...retireSeatedReplies(window, records.messages),
         transcriptWindow: window,
         messages: records.messages,
         events: records.events,
@@ -15275,7 +15261,6 @@ function buildChatSessionStore(
         noteMessageDelivery(heldDelivery);
         set((state) => ({
           ...aux,
-          ...retireSeatedReplies(window, records.messages),
           messageDelivery: heldDelivery,
           retirementHold: seatedAux.retirementHold ?? null,
           ...withoutWithdrawnOpeningCopies(state, heldDelivery),
