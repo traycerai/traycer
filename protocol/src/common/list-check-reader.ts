@@ -48,6 +48,9 @@ export type ListCheckFallback =
 
 export interface ListCheckRead<T> {
   scope: ListCheckScope;
+  /** Strictly increasing per scope, reserved before any caller awaits.
+   * Omit when entry into read() already determines the start order. */
+  order?: number;
   /** The owner's existing delivery guard, including cancellation and ordering. */
   current(): boolean;
   /** Call dispatch immediately before sending. A false result forbids the
@@ -427,13 +430,14 @@ export class ListCheckReader {
     };
     const key = keyOf(scope);
     const slot: Slot = this.touch(key) ?? {
-      published: 0,
+      published: -Infinity,
       pending: 0,
       base: null,
     };
     this.slots.set(key, slot);
     slot.pending++;
-    const start = ++this.sequence;
+    const start = read.order ?? this.sequence + 1;
+    this.sequence = Math.max(this.sequence, start);
     const current = () =>
       this.slots.get(key) === slot && slot.published < start && read.current();
     const input = slot.base;
