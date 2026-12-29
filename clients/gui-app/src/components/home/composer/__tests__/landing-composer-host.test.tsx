@@ -684,8 +684,15 @@ describe("mounted landing editor host body updates", () => {
           expect(pendingIngestImageHashRoots()).toContain(peerHash);
           const drained = vi.fn();
           void live.session.drainWrites([id]).then(drained);
-          expect(drained).not.toHaveBeenCalled();
+          await act(async () => {
+            // A later drain with no writes can finish while this one waits.
+            await live.session.drainWrites([]);
+            expect(draftRuntimeRegistry.workInFlight(id)).toBe(true);
+            expect(drained).not.toHaveBeenCalled();
+          });
+          expect(pendingIngestImageHashRoots()).toContain(peerHash);
           if (action === "retire") {
+            expect(drained).not.toHaveBeenCalled();
             const deleting = live.session.deleteOnHost(id);
             await waitFor(() => expect(drained).toHaveBeenCalled());
             expect(pendingIngestImageHashRoots()).not.toContain(peerHash);
@@ -694,6 +701,7 @@ describe("mounted landing editor host body updates", () => {
             return;
           }
           act(() => {
+            expect(drained).not.toHaveBeenCalled();
             state().closeDraft(id);
           });
           expect(screen.getByText("Ordinary task")).toBeTruthy();
