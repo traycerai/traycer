@@ -1,3 +1,5 @@
+import { listActivity } from "@/lib/list-reads";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -4768,7 +4770,10 @@ export class AuthService
    * from the `onChange` emission for a transition-driven refresh, or
    * {@link currentAuthEra} for an ambient one.
    */
-  async fetchRegisteredHosts(era: AuthEra): Promise<RegisteredHostList | null> {
+  async fetchRegisteredHosts(
+    era: AuthEra,
+    trigger: ListRead | void,
+  ): Promise<RegisteredHostList | null> {
     // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
     // the credential is read. Every previous attempt to fence this refresh put
     // the check one layer up — on the memo, on the commit — and each time the
@@ -4836,9 +4841,14 @@ export class AuthService
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
+      listActivity.count(trigger ?? "registry-directory:reconcile", "join", 1);
       return inFlight.request;
     }
-    const request = this.performFetchRegisteredHosts(bearer, era);
+    const request = this.performFetchRegisteredHosts(
+      bearer,
+      era,
+      trigger ?? "registry-directory:reconcile",
+    );
     this.registeredHostsInFlight = { bearer, era, request };
     try {
       return await request;
@@ -4875,8 +4885,9 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
+    read: ListRead,
   ): Promise<RegisteredHostList | null> {
-    const result = await this.runnerHost.listRegisteredHosts(bearer);
+    const result = await this.runnerHost.listRegisteredHosts(bearer, read);
     if (result.kind === "unauthorized") {
       return null;
     }
@@ -5351,14 +5362,17 @@ export class AuthService
     );
   }
 
-  async listSandboxes(): Promise<SandboxListFetchResult> {
+  async listSandboxes(read: ListRead | void): Promise<SandboxListFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
     const chosen = this.chosenSignIn();
-    const result = await this.runnerHost.listSandboxes(bearer);
-    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
+    const result = await this.runnerHost.listSandboxes(bearer, read);
+    if (this.signInCurrent(chosen)) return result;
+    if (result.kind === "ok")
+      listActivity.count(read ?? "sandbox-query:user-action", "discard", 1);
+    return { kind: "unauthorized" };
   }
 
   async getSandboxCosts(

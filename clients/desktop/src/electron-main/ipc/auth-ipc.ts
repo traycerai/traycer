@@ -1,3 +1,4 @@
+import { isListRead } from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
   sandboxSetupApprovalSchema,
@@ -723,12 +724,13 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, read: unknown) => {
       assertString(bearerToken, "listSandboxes.bearerToken");
       return listSandboxesViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
+        isListRead(read) ? read : "desktop-window:user-action",
       );
     },
   );
@@ -1358,6 +1360,7 @@ export function registerAuthIpc(
           const result = await fetchRegisteredHostsUnpinned(
             bridge.options.authnBaseUrl,
             token,
+            "desktop-verify:user-action",
           );
           if (result.kind !== "ok") return null;
           const matches = result.response.hosts.filter(
@@ -1377,7 +1380,7 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, read: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
@@ -1420,6 +1423,7 @@ export function registerAuthIpc(
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
+        isListRead(read) ? read : "desktop-window:user-action",
       );
       if (bridge.authSession.get() !== session)
         return { kind: "network-error" };

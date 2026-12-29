@@ -8,6 +8,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetListedSandboxStates,
@@ -124,6 +125,27 @@ it("hashes a sandbox list read and its pending lookup independently of cache siz
   }
 
   expect(await hashesForRead(300)).toBe(await hashesForRead(0));
+});
+
+it("passes timer attribution into the shared sandbox query when a warm list refreshes", async () => {
+  const client = new QueryClient();
+  onTestFinished(() => client.clear());
+  const reads: Array<ListRead | void> = [];
+  const auth = {
+    listSandboxes: (read: ListRead | void) => {
+      reads.push(read);
+      return Promise.resolve(listIn("awake"));
+    },
+  };
+  const options = sandboxListQueryOptions(auth, null, true);
+
+  await client.fetchQuery(options);
+  await client.fetchQuery({
+    ...sandboxListQueryOptions(auth, null, true, "sandbox-query:timer"),
+    staleTime: 0,
+  });
+
+  expect(reads).toEqual(["sandbox-query:user-action", "sandbox-query:timer"]);
 });
 
 it.each(["network failure", "rejected value"] as const)(

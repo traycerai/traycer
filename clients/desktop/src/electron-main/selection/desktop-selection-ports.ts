@@ -1,3 +1,7 @@
+import {
+  ListReadActivity,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 /**
  * Desktop composition of the selection authority's engine ports (P1.1).
  *
@@ -169,6 +173,7 @@ export interface DesktopHostFleetSourceOptions {
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
+    read: ListRead,
   ) => Promise<HostListFetchResult>;
   /**
    * Hands the FULL registry rows to whoever needs them for display, once per
@@ -256,6 +261,9 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * `refresh()` like every other caller.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
+  private readonly activity = new ListReadActivity((counts) =>
+    this.options.log.debug("[list reads]", counts),
+  );
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
@@ -506,6 +514,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.pendingVerificationRead !== null &&
       this.pendingVerificationRead.session === session
     ) {
+      this.activity.count("desktop-verify:cold-start", "join", 1);
       this.pendingVerificationRead.joined = true;
       return this.pendingVerificationRead.promise;
     }
@@ -533,6 +542,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     ) {
       return null;
     }
+    this.activity.count("desktop-verify:cold-start", "cache", 1);
     return Promise.resolve(completed.result);
   }
 
@@ -617,10 +627,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * happened, for the one caller that acts on it (the renderer's directory,
    * through the `refreshFleet` invoke); a throw is `unavailable`.
    */
-  async refresh(): Promise<FleetRefreshOutcome> {
+  async refresh(trigger: ListRead | void): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null);
+      return await this.refreshWith(null, null, trigger);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -678,6 +688,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    trigger: ListRead | void,
   ): Promise<FleetRefreshOutcome> {
     if (pushed === null) {
       this.completedVerificationRead = null;
@@ -813,6 +824,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
       result = await this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
+        trigger ??
+          (verificationSink
+            ? "desktop-verify:cold-start"
+            : "desktop-fleet:reconcile"),
       );
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
@@ -1133,6 +1148,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   dispose(): void {
+    this.activity.close();
     this.disposed = true;
     const displaced = this.pendingVerificationRead;
     this.pendingVerificationRead = null;

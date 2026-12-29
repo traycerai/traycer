@@ -1,4 +1,8 @@
 import {
+  LIST_READ_HEADER,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
+import {
   hostListResponseSchema,
   type HostListItem,
   type HostListResponse,
@@ -115,11 +119,13 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
 export async function fetchRegisteredHostsUnpinned(
   authnBaseUrl: string,
   bearerToken: string,
+  read: ListRead | void,
 ): Promise<HostListFetchResult> {
   return fetchRegisteredHostsUnpinnedWithSignal(
     authnBaseUrl,
     bearerToken,
     null,
+    read,
   );
 }
 
@@ -128,6 +134,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
   authnBaseUrl: string,
   bearerToken: string,
   signal: AbortSignal | null,
+  read: ListRead | void,
 ): Promise<HostListFetchResult> {
   // Compose the deadline without relying on AbortSignal.timeout on iOS.
   const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
@@ -136,6 +143,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       authnBaseUrl,
       bearerToken,
       abort.signal,
+      read ?? "shared-client:user-action",
     );
   } finally {
     abort.clear();
@@ -146,12 +154,14 @@ async function fetchRegisteredHostsWithSignal(
   authnBaseUrl: string,
   bearerToken: string,
   signal: AbortSignal,
+  read: ListRead,
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
     response = await fetch(hostsApiUrl(authnBaseUrl), {
       method: "GET",
       headers: {
+        [LIST_READ_HEADER]: read,
         Authorization: `Bearer ${bearerToken}`,
         Accept: "application/json",
       },
@@ -634,6 +644,7 @@ export function hostListItemToDirectoryEntry(
  */
 export type RemoteHostFetcher = (
   era: AuthEra,
+  read: ListRead | void,
 ) => Promise<RemoteHostFetchOutcome>;
 
 /**

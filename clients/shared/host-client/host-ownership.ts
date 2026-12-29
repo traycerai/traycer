@@ -1,3 +1,7 @@
+import {
+  LIST_READ_HEADER,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 import { z } from "zod";
 import {
   hostOwnerPrincipalSchema,
@@ -87,6 +91,7 @@ async function readOwnership(
     const response = await untilAborted(
       fetch(url.toString(), {
         headers: {
+          [LIST_READ_HEADER]: "host-ownership:user-action" satisfies ListRead,
           Authorization: `Bearer ${bearer}`,
           Accept: "application/json",
         },

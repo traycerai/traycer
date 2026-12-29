@@ -296,7 +296,12 @@ function useSandboxLifecycleRead(
       try {
         await (shared ??
           queryClient.fetchQuery({
-            ...sandboxListQueryOptions(auth, userId, true),
+            ...sandboxListQueryOptions(
+              auth,
+              userId,
+              true,
+              "chat-lifecycle:reconcile",
+            ),
             staleTime: 0,
           }));
       } catch {

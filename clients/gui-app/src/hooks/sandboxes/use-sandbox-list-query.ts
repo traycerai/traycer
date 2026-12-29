@@ -1,3 +1,5 @@
+import { listActivity, listQueryRead, listOnFocus } from "@/lib/list-reads";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   notifyManager,
@@ -87,16 +89,21 @@ export function sandboxListReadAfter(
   const { fetchStatus, status, data, isInvalidated } = query.state;
   if (fetchStatus !== "idle") {
     const pending = query.promise;
-    return pending && (listReadInFlight.get(pending) ?? 0) > boundary
-      ? pending
-      : null;
+    if (!pending || (listReadInFlight.get(pending) ?? 0) <= boundary)
+      return null;
+    listActivity.count("chat-lifecycle:reconcile", "join", 1);
+    return pending;
   }
-  return status === "success" &&
+  if (
+    status === "success" &&
     !isInvalidated &&
     data &&
     (sandboxListReadSequence(data) ?? 0) > boundary
-    ? Promise.resolve(data)
-    : null;
+  ) {
+    listActivity.count("chat-lifecycle:reconcile", "cache", 1);
+    return Promise.resolve(data);
+  }
+  return null;
 }
 
 /** The state the account's cached list gives a sandbox; `null` if unlisted. */
@@ -178,6 +185,7 @@ export function sandboxListQueryOptions(
   auth: Pick<AuthService, "listSandboxes"> | null,
   userId: string | null,
   enabled: boolean,
+  source: ListRead | void,
 ) {
   if (auth === null) {
     return queryOptions<SandboxListResponse | null>({
@@ -188,7 +196,7 @@ export function sandboxListQueryOptions(
   }
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
-    meta: signInReadMeta(userId, null),
+    meta: { ...signInReadMeta(userId, null), listRead: source },
     queryFn: async (context) => {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
       const query = cachedSandboxListQuery(context.client, context.queryKey);
@@ -202,20 +210,31 @@ export function sandboxListQueryOptions(
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
       if (query?.promise) listReadInFlight.set(query.promise, read.sequence);
-      const result = await auth.listSandboxes().catch((error: unknown) => {
-        // Even a non-Error rejection needs an identity for the retry fence.
-        const failure =
-          error instanceof Error
-            ? error
-            : new Error("Could not load sandboxes.", { cause: error });
-        retryIsCurrent.set(failure, read.current);
-        if (read.current()) forgetListedSandboxStates();
-        throw failure;
-      });
+      const attribution = listQueryRead(
+        context.client,
+        context.queryKey,
+        context.meta,
+      );
+      const result = await auth
+        .listSandboxes(attribution)
+        .catch((error: unknown) => {
+          // Even a non-Error rejection needs an identity for the retry fence.
+          const failure =
+            error instanceof Error
+              ? error
+              : new Error("Could not load sandboxes.", { cause: error });
+          retryIsCurrent.set(failure, read.current);
+          if (read.current()) forgetListedSandboxStates();
+          throw failure;
+        });
       // Consume the signal only after the shared request so the last
       // observer can unmount without cancelling the transport.
       const aborted = context.signal.aborted;
-      if (!read.sameLifetime()) return null;
+      const discard = () => {
+        if (result.kind === "ok") listActivity.count(attribution, "discard", 1);
+        return null;
+      };
+      if (!read.sameLifetime()) return discard();
       // A cancelled transport can still deliver a response. Its send stamp
       // identifies delivery without granting the answer authority.
       if (result.kind === "ok") {
@@ -224,7 +243,7 @@ export function sandboxListQueryOptions(
           sequence: read.sequence,
         });
       }
-      if (aborted || !read.current()) return null;
+      if (aborted || !read.current()) return discard();
       if (result.kind === "ok") {
         if (userId === signedInUserId()) {
           setup.recordSetupRead(result.response.sandboxes, read.sequence);
@@ -249,7 +268,7 @@ export function sandboxListQueryOptions(
     enabled,
     // The response identity owns its provenance, including identical-list refetches.
     structuralSharing: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: listOnFocus,
   });
 }
 
@@ -314,12 +333,12 @@ export function useSandboxListAnswerWhile(
 }
 
 /** The list query of the window's signed-in person. */
-function useSignedInSandboxList(active: boolean) {
+function useSignedInSandboxList(active: boolean, source: ListRead | void) {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const enabled = useSandboxReadsEnabled();
-  return sandboxListQueryOptions(auth, userId, enabled && active);
+  return sandboxListQueryOptions(auth, userId, enabled && active, source);
 }
 
 /**
@@ -334,9 +353,10 @@ export function useSandboxListSelection<T>(
     Error,
     T
   >["refetchInterval"],
+  source: ListRead | void,
 ): UseQueryResult<T> {
   return useQuery({
-    ...useSignedInSandboxList(true),
+    ...useSignedInSandboxList(true, source),
     select,
     refetchInterval,
     refetchIntervalInBackground: false,
@@ -555,7 +575,12 @@ async function runSandboxListCatchUp(
   input: SandboxListCatchUpInput,
 ): Promise<void> {
   const { client, auth, userId, sameLifetime } = input;
-  const listOptions = sandboxListQueryOptions(auth, userId, true);
+  const listOptions = sandboxListQueryOptions(
+    auth,
+    userId,
+    true,
+    "sandbox-row:mismatch",
+  );
   try {
     for (let pass = 0; pass < 2; pass += 1) {
       if (!sameLifetime() || userId !== signedInUserId()) return;
@@ -719,7 +744,12 @@ async function fallbackSandboxRowFromList(
   const outOfAccount = (): boolean =>
     !sameLifetime() || (userId !== null && userId !== signedInUserId());
   if (isAborted() || outOfAccount()) return null;
-  const listOptions = sandboxListQueryOptions(auth, userId, true);
+  const listOptions = sandboxListQueryOptions(
+    auth,
+    userId,
+    true,
+    "sandbox-row:retry",
+  );
   const cached = client.getQueryData<SandboxListResponse | null>(
     listOptions.queryKey,
   );
@@ -733,6 +763,7 @@ async function fallbackSandboxRowFromList(
     cachedSeq !== null &&
     cachedSeq > listBoundaryBefore
   ) {
+    listActivity.count("sandbox-row:retry", "cache", 1);
     return listAnswerForSandbox(
       sandboxId,
       cached,

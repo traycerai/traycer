@@ -1846,7 +1846,12 @@ describe("MobileRunnerHost", () => {
       registryRow("a-host", "connectable", null),
       registryRow("b-host", "unknown", null),
     ]);
-    await host.listRegisteredHosts("access-token");
+    await host.listRegisteredHosts("access-token", "phone-fleet:ring");
+
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "phone-fleet:ring",
+    );
 
     expect(fleetRoutes(host)).toEqual([
       ["a-host", "relay"],

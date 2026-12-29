@@ -250,7 +250,9 @@ export function sandboxDestroyMutationOptions(
               ? sandbox
               : await readBatchDestroyTarget({
                   readList:
-                    request.readList ?? (() => binding.auth.listSandboxes()),
+                    request.readList ??
+                    (() =>
+                      binding.auth.listSandboxes("sandbox-destroy:mutation")),
                   sandboxId,
                   startedBy: request.startedBy,
                   guard: request.guard,

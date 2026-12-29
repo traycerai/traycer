@@ -1,3 +1,4 @@
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -295,7 +296,10 @@ export interface DesktopPreloadBridge {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -329,7 +333,10 @@ export interface DesktopPreloadBridge {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -1389,9 +1396,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken);
+    const result = await this.bridge.listRegisteredHosts(bearerToken, read);
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
@@ -1587,8 +1597,11 @@ export class DesktopRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
-    return this.bridge.listSandboxes(bearerToken);
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
+    return this.bridge.listSandboxes(bearerToken, read);
   }
 
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {

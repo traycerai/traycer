@@ -154,7 +154,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
           write,
           "sandboxes.list",
           "Couldn't destroy these sandboxes.",
-          () => binding.auth.listSandboxes(),
+          () => binding.auth.listSandboxes("batch-destroy:mutation"),
         ),
       );
       const listed = await readList();

@@ -139,7 +139,11 @@ function useRequestedSandbox(
   const [listBoundary] = useState(
     () => created?.listBoundary ?? sandboxListReadBoundary(),
   );
-  const list = useSandboxListSelection(wholeList, refreshMs);
+  const list = useSandboxListSelection(
+    wholeList,
+    refreshMs,
+    refreshMs === false ? "sandbox-page:user-action" : "sandbox-page:timer",
+  );
   const { refetch } = list;
   const answer = list.data ?? null;
   const answerSequence =

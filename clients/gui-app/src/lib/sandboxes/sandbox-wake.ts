@@ -170,7 +170,7 @@ async function readSandboxFacts(
   current: () => boolean,
 ): Promise<SandboxFactsRead> {
   assertStillSignedIn(current);
-  const result = await auth.listSandboxes();
+  const result = await auth.listSandboxes("sandbox-wake:mutation");
   assertStillSignedIn(current);
   if (result.kind !== "ok") return { kind: "unread" };
   const row = result.response.sandboxes.find((s) => s.hostId === hostId);
@@ -193,7 +193,12 @@ export async function readListedRow(
   assertStillSignedIn(origin.current);
   const answer = await origin.client
     .fetchQuery({
-      ...sandboxListQueryOptions(auth, origin.userId, true),
+      ...sandboxListQueryOptions(
+        auth,
+        origin.userId,
+        true,
+        "sandbox-wake:mutation",
+      ),
       staleTime: 0,
       retry: false,
     })
