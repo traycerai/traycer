@@ -59,17 +59,17 @@ export function useFocusedLiveMessage(
 
 export interface TurnMessageUpdate {
   readonly turnId: string;
-  readonly rest: object;
+  readonly rest?: object;
   readonly indices: readonly number[];
 }
 
 interface MessageIndex {
   readonly messages: readonly OpenMessage[];
-  readonly foreground: string;
+  readonly turnId: string;
   readonly rest: object | undefined;
 }
 
-function sameForegroundDraft(
+function sameTurnDraft(
   held: MessageIndex,
   messages: readonly OpenMessage[],
   update: TurnMessageUpdate | undefined,
@@ -83,41 +83,44 @@ function sameForegroundDraft(
       a === b ||
       (a.role === "assistant" &&
         b.role === "assistant" &&
-        a.turnId === held.foreground &&
+        a.turnId === held.turnId &&
         sameFocusedMessage(a, b))
     );
   };
   // Only the window can certify that no other slot changed, including
   // across publications that React skipped.
-  if (update?.turnId === held.foreground && update.rest === held.rest)
+  if (
+    update?.rest &&
+    update.turnId === held.turnId &&
+    update.rest === held.rest
+  )
     return update.indices.every(sameAt);
   return messages.every((_, i) => sameAt(i));
 }
 
-// Settled rows and transcript-wide lookups don't consume foreground draft
-// tokens. Focused also omits those tokens from the running row itself.
+// Neither the other turns nor transcript-wide lookups consume draft tokens.
+// The caller decides whether to show them on the changing turn itself.
 export function useMessageIndex(
   messages: readonly OpenMessage[],
-  foreground: string | null,
+  turnId: string | null,
   update: TurnMessageUpdate | undefined,
 ): readonly OpenMessage[] {
   const [held, setHeld] = useState<MessageIndex | null>(null);
-  if (foreground === null) {
+  if (turnId === null) {
     if (held) setHeld(null);
     return messages;
   }
   const indexed =
-    held?.foreground === foreground &&
-    sameForegroundDraft(held, messages, update)
+    held?.turnId === turnId && sameTurnDraft(held, messages, update)
       ? held.messages
       : messages;
   // Remember the window's first delta token even if the draft was hidden.
   const rest = update?.rest;
   if (
     held?.messages !== indexed ||
-    held.foreground !== foreground ||
+    held.turnId !== turnId ||
     held.rest !== rest
   )
-    setHeld({ messages: indexed, foreground, rest });
+    setHeld({ messages: indexed, turnId, rest });
   return indexed;
 }

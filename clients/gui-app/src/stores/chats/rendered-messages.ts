@@ -1698,29 +1698,34 @@ function useTurnPartition(
 ) {
   const records = input.recordView !== undefined && input.recordView !== null;
   const legacyLive = records ? null : input.liveAssistantMessage;
+  const liveTurnKey = records ? activeTurnId : (legacyLive?.turnId ?? null);
+  const changingTurn = records
+    ? (input.messageUpdate?.turnId ?? activeTurnId)
+    : liveTurnKey;
   const indexedMessages = useMessageIndex(
     input.messages,
-    records ? activeTurnId : null,
+    records ? changingTurn : null,
     input.messageUpdate,
   );
-  const liveTurnKey = records ? activeTurnId : (legacyLive?.turnId ?? null);
 
-  // Re-index only on a structural or visible change. Detailed reads the
-  // newest foreground records by position even while the head stays still.
+  // Re-index only on a structural or visible change. A background turn
+  // can stream while a different turn owns the running label.
   const partition = useMemo(() => {
     const indices: number[] = [];
-    if (liveTurnKey === null) return { settled: indexedMessages, indices };
+    if (changingTurn === null) return { settled: indexedMessages, indices };
     const settled = indexedMessages.filter((message, index) => {
-      if (message.role !== "assistant" || message.turnId !== liveTurnKey)
+      if (message.role !== "assistant" || message.turnId !== changingTurn)
         return true;
       indices.push(index);
       return false;
     });
     return { settled: indices.length ? settled : indexedMessages, indices };
-  }, [indexedMessages, liveTurnKey]);
+  }, [indexedMessages, changingTurn]);
   const drawnMessages =
-    input.recordView === "detailed" ? input.messages : indexedMessages;
-  const activeRecords = useMemo(
+    input.recordView === "focused" && changingTurn === activeTurnId
+      ? indexedMessages
+      : input.messages;
+  const changingRecords = useMemo(
     () =>
       partition.indices.length === 0
         ? NO_MESSAGES
@@ -1733,7 +1738,8 @@ function useTurnPartition(
     liveTurnKey,
     indexedMessages,
     settled: partition.settled,
-    activeRecords,
+    insertBefore: records ? partition.indices[0] : undefined,
+    changingRecords,
   };
 }
 
@@ -1757,7 +1763,8 @@ export function useRenderedMessages(
     liveTurnKey,
     indexedMessages,
     settled,
-    activeRecords,
+    insertBefore,
+    changingRecords,
   } = useTurnPartition(input, activeTurnId);
   // Re-keyed from ROW ids to TURN keys once per publish. Every row of a turn
   // carries the same context object, so the map is at most one entry per
@@ -1978,7 +1985,7 @@ export function useRenderedMessages(
       ),
     [legacyLive, joiningTurnId, pendingApprovals, input.pendingRequests],
   );
-  const liveMergesIntoPersisted = activeRecords.length > 0;
+  const liveMergesIntoPersisted = changingRecords.length > 0;
 
   // A withdrawn opening anchors nothing: its row is hidden below, and a
   // record-less `turn.stopped` naming it (a legacy chat's stop during the old
@@ -1997,8 +2004,8 @@ export function useRenderedMessages(
   }, [userMessagesById, input.pendingUserMessages, hiddenWithdrawnMessageId]);
 
   const activeTurnSteeredIdsKey = useMemo(
-    () => activeTurnSteeredIdsContentKey(activeRecords, liveAssistant),
-    [activeRecords, liveAssistant],
+    () => activeTurnSteeredIdsContentKey(changingRecords, liveAssistant),
+    [changingRecords, liveAssistant],
   );
   const activeTurnSteeredMessageIds = useMemo(
     (): ReadonlySet<string> =>
@@ -2051,8 +2058,9 @@ export function useRenderedMessages(
       liveTurnKey,
     ],
   );
-  const persisted = useMemo(() => {
-    const rows = renderPersistedMessages({
+  const head = useMemo(() => {
+    const { rows, insertAt, anchor } = renderPersistedMessages({
+      insertBefore,
       messages: settled,
       records,
       continuation: {
@@ -2084,8 +2092,9 @@ export function useRenderedMessages(
       epicId,
       chatId: ownerId,
     });
-    return withFinishedTurns(rows, finishedTurns);
+    return { rows: withFinishedTurns(rows, finishedTurns), insertAt, anchor };
   }, [
+    insertBefore,
     finishedTurns,
     input.skeleton,
     input.latestForkable,
@@ -2112,16 +2121,14 @@ export function useRenderedMessages(
     ownerId,
   ]);
 
-  // The tail: re-derives per streamed delta, but walks only the active turn's
-  // records. The live turn always carries `startedAt` (set at turn start), so
-  // the settled walk's `lastUserTimestamp` legacy anchor fallback is not
-  // needed here.
-  const activeTurn = useMemo(
+  // Only the changing turn consumes each draft update.
+  const tail = useMemo(
     () =>
-      activeRecords.length === 0
+      changingRecords.length === 0
         ? NO_RENDERED_MESSAGES
         : renderPersistedMessages({
-            messages: activeRecords,
+            messages: changingRecords,
+            lastUserTimestamp: head.anchor,
             records,
             userMessagesById,
             profileLabelsByTurnKey,
@@ -2141,9 +2148,10 @@ export function useRenderedMessages(
             ctx: displayContext,
             epicId,
             chatId: ownerId,
-          }),
+          }).rows,
     [
-      activeRecords,
+      head.anchor,
+      changingRecords,
       records,
       userMessagesById,
       profileLabelsByTurnKey,
@@ -2162,6 +2170,14 @@ export function useRenderedMessages(
     ],
   );
 
+  // A turn can emit several rows or none. Reinsert its entire projection
+  // at its first record before the stable timestamp sort resolves ties.
+  const persisted = useMemo(
+    () =>
+      tail.length ? head.rows.toSpliced(head.insertAt, 0, ...tail) : head.rows,
+    [head, tail],
+  );
+
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
     () =>
@@ -2178,7 +2194,7 @@ export function useRenderedMessages(
   const { opening, openingId } = useKeptOpening({
     handed: input.opening,
     pending: input.pendingUserMessages,
-    hostRows: [persisted, activeTurn, waiting],
+    hostRows: [persisted, waiting],
     queue: input.queueItems,
     withdrawnMessageId: hiddenWithdrawnMessageId,
   });
@@ -2250,10 +2266,6 @@ export function useRenderedMessages(
       withoutRequeued(persisted, requeued),
       hiddenWithdrawnMessageId,
     );
-    const shownActiveTurn = withoutWithdrawnUserRow(
-      withoutRequeued(activeTurn, requeued),
-      hiddenWithdrawnMessageId,
-    );
     const shownPending = withoutWithdrawnUserRow(
       pending,
       hiddenWithdrawnMessageId,
@@ -2291,12 +2303,7 @@ export function useRenderedMessages(
             activeTurnStartedAt: presentation.elapsedStartedAt,
             activeTurnMeta: activeRunMeta,
             turnPauseAccounting,
-            rendered: [
-              ...shownPersisted,
-              ...shownActiveTurn,
-              ...shownPending,
-              ...live,
-            ],
+            rendered: [...shownPersisted, ...shownPending, ...live],
           });
 
     // A prompt is drawn in one place.
@@ -2307,9 +2314,7 @@ export function useRenderedMessages(
     // optimistic row stays in the store (a queued send is not a lost send) and
     // is not drawn. Once the host has persisted the message, that transcript
     // row is the copy; the optimistic row shares its id and drops.
-    const persistedIds = new Set(
-      [...shownPersisted, ...shownActiveTurn].map((message) => message.id),
-    );
+    const persistedIds = new Set(shownPersisted.map((message) => message.id));
     // A waiting message's transcript row is its copy once the host has
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
@@ -2346,10 +2351,8 @@ export function useRenderedMessages(
     // `pinImportedChatMarkers`), so sorting them would only file them wrongly.
     const baseRows = [
       ...shownPersisted,
-      ...shownActiveTurn,
       ...placeOpeningFollowUps(opening, dedupedPending, [
         shownPersisted,
-        shownActiveTurn,
         shownWaiting,
       ]),
       ...shownWaiting,
@@ -2452,7 +2455,6 @@ export function useRenderedMessages(
     );
   }, [
     persisted,
-    activeTurn,
     pending,
     waiting,
     live,
@@ -3265,6 +3267,9 @@ interface AssistantTurnAccumulator {
 }
 
 interface PersistedMessagesRenderInput {
+  /** First omitted record's position, before nested users and split turns become rows. */
+  readonly insertBefore?: number;
+  readonly lastUserTimestamp?: number | null;
   readonly records: boolean;
   readonly continuation?: {
     readonly running: string | null;
@@ -3337,9 +3342,11 @@ interface RenderLiveAssistantInput {
   readonly chatId: string;
 }
 
-function renderPersistedMessages(
-  input: PersistedMessagesRenderInput,
-): ReadonlyArray<ChatMessageModel> {
+function renderPersistedMessages(input: PersistedMessagesRenderInput): {
+  rows: readonly ChatMessageModel[];
+  insertAt: number;
+  anchor: number | null;
+} {
   const userCache = userCacheForContext(input.ctx);
   const turnCache = assistantTurnCacheForContext(input.ctx);
   const turnAccumulator = new Map<string, AssistantTurnAccumulator>();
@@ -3370,8 +3377,15 @@ function renderPersistedMessages(
   // timestamp (set once at submit, also never rewritten) so the elapsed footer
   // has a meaningful anchor instead of collapsing onto the (per-delta
   // rewritten) `acc.timestamp`. `acc.timestamp` is the last-resort floor.
-  let lastUserTimestamp: number | null = null;
-  for (const message of input.messages) {
+  let lastUserTimestamp = input.lastUserTimestamp ?? null;
+  let insertAt: number | undefined;
+  let anchor: number | null = null;
+  for (let index = 0; index < input.messages.length; index++) {
+    const message = input.messages[index];
+    if (index === input.insertBefore) {
+      insertAt = out.length;
+      anchor = lastUserTimestamp;
+    }
     if (message.role === "user") {
       if (nestedSteeredMessageIds.has(message.messageId)) {
         // A steered user message is a mid-turn interjection rendered INSIDE its
@@ -3399,7 +3413,8 @@ function renderPersistedMessages(
   if (input.sweepRetainedTurnKeys !== null) {
     sweepAssistantTurnCache(input.ctx, input.sweepRetainedTurnKeys);
   }
-  return out;
+  if (input.insertBefore === input.messages.length) anchor = lastUserTimestamp;
+  return { rows: out, insertAt: insertAt ?? out.length, anchor };
 }
 
 /**
@@ -4642,7 +4657,7 @@ function renderAssistantTurnRows(
     plan,
     homedSlices,
     blocks,
-    input.turnKey,
+    input,
   );
 
   const outsideInputs = activityInputs(
@@ -5073,15 +5088,18 @@ function assistantRowIdsByBlockId(
   plan: AssistantTurnRowPlan,
   homedSlices: ReadonlyMap<number, ReadonlyArray<number>>,
   blocks: ReadonlyArray<OpenContentBlock>,
-  turnKey: string,
-): ReadonlyMap<string, string> {
-  const rowIdByBlockId = new Map<string, string>();
+  { turnKey, acc }: AssistantTurnRenderInput,
+): ReadonlyMap<string, string | null> {
+  const records = acc.blockOwners !== null;
+  const rowIdByBlockId = new Map<string, string | null>();
   for (const entry of plan.entries) {
     if (entry.kind === "steer") continue;
     const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, plan.split);
     const indices = homedSlices.get(entry.chunkIndex) ?? entry.blockIndices;
     for (const index of indices) {
-      rowIdByBlockId.set(blocks[index].blockId, rowId);
+      const id = blocks[index].blockId;
+      // A jump uses the bare block id. If it repeats, keep the image inline.
+      rowIdByBlockId.set(id, records && rowIdByBlockId.has(id) ? null : rowId);
     }
   }
   return rowIdByBlockId;
@@ -5104,7 +5122,7 @@ interface AssistantTurnSliceRenderInput {
   readonly elapsedStartedAt: number;
   readonly epicId: string;
   readonly chatId: string;
-  readonly rowIdByBlockId: ReadonlyMap<string, string>;
+  readonly rowIdByBlockId: ReadonlyMap<string, string | null>;
 }
 
 function renderAssistantTurnSlice(
@@ -5215,7 +5233,7 @@ function renderAssistantTurnSlice(
 
 function deduplicatedAssistantImageTargets(
   generatedImageBlockIdByHash: ReadonlyMap<string, string>,
-  rowIdByBlockId: ReadonlyMap<string, string>,
+  rowIdByBlockId: ReadonlyMap<string, string | null>,
   resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
 ): ReadonlyMap<string, AssistantMarkdownImageTarget> {
   if (generatedImageBlockIdByHash.size === 0) {
@@ -5229,7 +5247,7 @@ function deduplicatedAssistantImageTargets(
     const toolBlockId = generatedImageBlockIdByHash.get(entry.attachmentHash);
     if (toolBlockId === undefined) continue;
     const rowId = rowIdByBlockId.get(toolBlockId);
-    if (rowId === undefined) continue;
+    if (rowId === undefined || rowId === null) continue;
     const target = { toolBlockId, rowId };
     targetsBySource.set(entry.source, target);
     targetsBySource.set(entry.canonicalSource, target);
@@ -5243,7 +5261,7 @@ function attachRunStateToTrailingAssistantSlice(
   rows: ReadonlyArray<ChatMessageModel>,
   input: AssistantTurnRenderInput,
   plan: AssistantTurnRowPlan,
-  rowIdByBlockId: ReadonlyMap<string, string>,
+  rowIdByBlockId: ReadonlyMap<string, string | null>,
 ): ReadonlyArray<ChatMessageModel> {
   // Whether this turn gains a trailing row is a ROW-COUNT decision, so it is
   // the shared projection's to make (`assistantTurnNeedsTrailingRow`) - it is
@@ -6296,7 +6314,7 @@ function buildAssistantSegments(
       ReadonlyArray<AssistantMarkdownImageResolution>
     >;
     readonly generatedImageBlockIdByHash: ReadonlyMap<string, string>;
-    readonly rowIdByBlockId: ReadonlyMap<string, string>;
+    readonly rowIdByBlockId: ReadonlyMap<string, string | null>;
   },
 ): ReadonlyArray<MessageSegment> {
   const flat: MessageSegment[] = [];
@@ -6365,7 +6383,10 @@ function buildAssistantSegments(
       },
     });
   }
-  const { rows, folded } = dedupeAndFoldRequestRows(flat);
+  const { rows, folded } = dedupeAndFoldRequestRows(
+    flat,
+    imageProjection.blockOwners !== null,
+  );
   const nested = suppressRedundantResumeMarkers(nestSubagentChildren(rows));
   // Auth errors (`code: "auth"`) deliberately render as normal error segments:
   // suppressing them made a headless (A2A-triggered) auth failure completely
@@ -7196,19 +7217,24 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  * or settled. The folded rows are returned apart, by the stamped row's id:
  * each is still an edit the turn's Changes group counts.
  */
-function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
+function dedupeAndFoldRequestRows(
+  rows: ReadonlyArray<MessageSegment>,
+  records: boolean,
+): {
   readonly rows: ReadonlyArray<MessageSegment>;
   readonly folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>;
 } {
   // A block a request can stamp can reach the list from the saved record and
   // the live turn at once while the turn runs, with the stamp on one copy only;
   // it draws once, as its stamped copy, else as its later (live) one.
-  // Keyed by kind too: a Codex approval can share its command's id.
+  // A Codex approval can share its command's id. Published image cards
+  // can also share an id across owners, with distinct results to show.
   const chosen = new Map<string, MessageSegment>();
   const keyOf = (segment: MessageSegment): string | null =>
     segment.kind === "file_change" ||
     segment.kind === "approval" ||
-    segment.kind === "tool"
+    (segment.kind === "tool" &&
+      (!records || segment.toolName !== "image_generation"))
       ? `${segment.kind}:${segment.id}`
       : null;
   const isStamped = (segment: MessageSegment): boolean =>

@@ -5650,9 +5650,33 @@ describe("useRenderedMessages head/tail partition", () => {
     );
   });
 
-  it.each(["focused", "detailed"] as const)(
-    "keeps the settled head out of %s draft updates",
-    (recordView) => {
+  it("keeps unindexed turns in publication order across a tied settlement", () => {
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: ["first", "second"].map((id) => ({
+        ...assistantMessage(id, 100),
+        blocks: [turnTextBlock(id, 101, id)],
+      })),
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "first" },
+      runStatus: "running",
+    });
+    const order = () => driver.result.current.map((row) => row.id);
+    const running = order();
+    driver.patch({ activeTurn: null, runStatus: "idle" });
+    expect(running).toEqual(["assistant:first", "assistant:second"]);
+    expect(order()).toEqual(running);
+  });
+
+  it.each([
+    ["focused", "current"],
+    ["detailed", "current"],
+    ["focused", "other"],
+    ["detailed", "other"],
+    ["focused", null],
+    ["detailed", null],
+  ] as const)(
+    "keeps the settled head out of %s draft updates with foreground %s",
+    (recordView, foreground) => {
       let touches = 0;
       const head = Array.from({ length: 500 }, (_, i) => ({
         ...assistantMessage("settled-" + i, i),
@@ -5671,18 +5695,27 @@ describe("useRenderedMessages head/tail partition", () => {
           },
         ],
       });
+      if (foreground === "other")
+        head.push({
+          ...assistantMessage("other", 999),
+          blocks: [turnTextBlock("other", 999, "Working")],
+        });
+      const update = { turnId: "current", rest: {}, indices: [head.length] };
       const driver = renderRenderedMessages({
         recordView,
-        activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "current" },
-        runStatus: "running",
+        activeTurn: foreground
+          ? { ...RUNNING_ACTIVE_TURN, turnId: foreground }
+          : null,
+        runStatus: foreground ? "running" : "idle",
         messages: [...head, draft("A")],
+        messageUpdate: foreground === "current" ? undefined : update,
       });
       const initial = driver.result.current;
       expect(touches).toBeGreaterThan(0);
       touches = 0;
       driver.patch({
         messages: [...head, draft("A draft")],
-        messageUpdate: { turnId: "current", rest: {}, indices: [head.length] },
+        messageUpdate: update,
       });
       let headReads = 0;
       const messages = [...head, draft("AB")];
@@ -5695,7 +5728,13 @@ describe("useRenderedMessages head/tail partition", () => {
       driver.patch({ messages });
       expect(headReads).toBe(0);
       expect(touches).toBe(0);
-      if (recordView === "focused") expect(driver.result.current).toBe(initial);
+      expect(
+        driver.result.current
+          .filter((row) => row.runState === "running")
+          .map((row) => row.turnId),
+      ).toEqual(foreground ? [foreground] : []);
+      if (recordView === "focused" && foreground === "current")
+        expect(driver.result.current).toBe(initial);
       else
         expect(driver.result.current.at(-1)?.segments).toMatchObject([
           { markdown: "AB" },

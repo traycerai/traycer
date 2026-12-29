@@ -1,3 +1,4 @@
+import { runningTurn } from "./windowed-session-fixtures";
 import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
@@ -255,6 +256,59 @@ function textSegmentContexts(
 }
 
 describe("useRenderedMessages assistant image echo dedup", () => {
+  it.each([true, false])(
+    "keeps both charts inline when the card id repeats (steer %s)",
+    (split) => {
+      const source = "/workspace/chart.png";
+      const chart = (hash: string, prefix: ContentBlock[]): Message => ({
+        ...assistantMessage("charts", 100),
+        messageId: hash,
+        blocks: [
+          ...prefix,
+          toolCallWithImages({
+            blockId: "img",
+            timestamp: 101,
+            imageResults: [imageResult({ attachmentHash: hash })],
+          }),
+          textBlock("text", 102, `![chart](${source})`),
+        ],
+        imageResolutions: [resolvedEntry(source, hash, {})],
+      });
+      const steer: ContentBlock = {
+        type: "steer",
+        blockId: "steer",
+        status: "completed",
+        timestamp: 103,
+        queueItemId: "queue",
+        messageId: "prompt",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      };
+      const { result } = renderRenderedMessages({
+        recordView: "detailed",
+        messages: [chart("ha", []), chart("hb", split ? [steer] : [])],
+      });
+      const segments = result.current.flatMap((row) => row.segments);
+      expect(
+        segments.flatMap((segment) =>
+          segment.kind === "tool"
+            ? segment.imageResults.map((image) => image.attachmentHash)
+            : [],
+        ),
+      ).toEqual(["ha", "hb"]);
+      expect(
+        textSegmentContexts(segments).map((context) => [
+          context.resolutions[0].entry.attachmentHash,
+          context.deduplicatedTargetsBySource.get(source),
+        ]),
+      ).toEqual([
+        ["ha", undefined],
+        ["hb", undefined],
+      ]);
+    },
+  );
+
   it("projects source -> {toolBlockId,rowId} when resolution hash matches imageResults", () => {
     const source = "/generated/cat.png";
     const hash = "hash-cat-1";
@@ -474,6 +528,29 @@ describe("useRenderedMessages assistant image echo dedup", () => {
 });
 
 describe("useRenderedMessages image resolution stable-row identity", () => {
+  it.each(["focused", "detailed"] as const)(
+    "refreshes an earlier chart without proof of unchanged records in %s",
+    (recordView) => {
+      const source = "/workspace/chart.png";
+      const chart = (hash: string) => ({
+        ...assistantMessage("chart", 100),
+        blocks: [textBlock("plot", 101, `![chart](${source})`)],
+        imageResolutions: [resolvedEntry(source, hash, {})],
+      });
+      const current = assistantMessage("current", 200);
+      const driver = renderRenderedMessages({
+        recordView,
+        activeTurn: runningTurn("current"),
+        runStatus: "running",
+        messages: [chart("ha"), current],
+        messageUpdate: { turnId: "current", indices: [1] },
+      });
+      driver.patch({ messages: [chart("hb"), current] });
+      const context = textSegmentContext(driver.result.current[0].segments);
+      expect(context?.resolutions[0].entry.attachmentHash).toBe("hb");
+    },
+  );
+
   it("keeps a reused block id scoped to its record across a steer and an owner change", () => {
     const source = "/workspace/chart 1.png";
     const chart = textBlock(
