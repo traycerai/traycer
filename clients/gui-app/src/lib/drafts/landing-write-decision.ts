@@ -7,6 +7,7 @@ import type { LandingMirrorSave } from "@traycer-clients/shared/landing-draft-pr
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import {
+  completeLandingContent,
   landingAuthoredDigest,
   localLandingAuthoredDigest,
 } from "./landing-authored-digest";
@@ -36,7 +37,7 @@ export type LandingWriteFacts = {
 type Decision =
   | { kind: "none" | "hold" | "read" | "separate" }
   | { kind: "save"; revision: number }
-  | { kind: "confirmed"; row: LandingDocument }
+  | { kind: "confirmed" | "rebase"; row: LandingDocument }
   | { kind: "take"; publishView: boolean };
 
 function blankSeed({ workspace, target, portable }: LandingDocument) {
@@ -168,6 +169,34 @@ function ownIncoming({ write, hostId, incoming }: LandingWriteFacts) {
     : undefined;
 }
 
+// A checked conflict can advance an editor's base only across a known
+// change of view. Never infer ancestry from the latest listing alone.
+function onlyViewAdvanced(
+  { checked, local, proof, storeId, write, held }: LandingWriteFacts,
+  row: LandingDocument,
+) {
+  if (
+    !checked ||
+    !storeId ||
+    held === "tombstone" ||
+    local.keepSubmittedContent ||
+    local.mirrorOutstanding ||
+    !proof ||
+    proof.closed === undefined
+  )
+    return false;
+  return (
+    proof.scope === local.mirrorBase?.scope &&
+    proof.storeId === storeId &&
+    proof.revision === write.revision &&
+    row.revision > write.revision &&
+    row.supersedes === null &&
+    row.portable.closed === !proof.closed &&
+    completeLandingContent(row) &&
+    landingAuthoredDigest(row) === proof.digest
+  );
+}
+
 /** Select the next action without mutating the draft, timer, queue or proof. */
 export function decideLandingWrite(
   facts:
@@ -183,10 +212,23 @@ export function decideLandingWrite(
   if (local.generation <= local.syncedGeneration && !local.mirrorOutstanding)
     return { kind: "none" };
   if (facts.phase === "install") return onDivergence(local, facts.incoming);
-  const { write } = facts;
   const row = ownIncoming(facts);
   if (facts.phase === "prepare") return onPrepare(facts, row);
   if (facts.phase === "reply") return afterRead(facts, row);
+  return afterRefusal(facts, row);
+}
+
+function afterRefusal(
+  facts: LandingWriteFacts,
+  row: LandingDocument | undefined,
+): Decision {
+  const { local, write } = facts;
+  if (
+    row &&
+    (local.localContentGeneration ?? 0) > local.syncedGeneration &&
+    onlyViewAdvanced(facts, row)
+  )
+    return { kind: "rebase", row };
   // An old application may have persisted its first write without the ACK.
   if (
     row &&

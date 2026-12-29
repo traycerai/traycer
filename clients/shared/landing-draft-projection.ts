@@ -7,6 +7,8 @@ export type LandingMirrorSave = {
   readonly digest: string;
   readonly outstandingDigest?: string;
   readonly editToken?: string;
+  /** Installed view. Older proofs cannot distinguish a close from a new edit. */
+  readonly closed?: boolean;
 };
 
 function mirrorSave(value: unknown): LandingMirrorSave | null {
@@ -36,6 +38,9 @@ function mirrorSave(value: unknown): LandingMirrorSave | null {
     storeId,
     scope,
     digest,
+    ...("closed" in value && typeof value.closed === "boolean"
+      ? { closed: value.closed }
+      : {}),
     ...("editToken" in value && typeof value.editToken === "string"
       ? { editToken: value.editToken }
       : {}),

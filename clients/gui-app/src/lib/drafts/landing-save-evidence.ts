@@ -12,6 +12,7 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
+  completeLandingContent,
   landingAuthoredDigest,
   localLandingAuthoredDigest,
 } from "./landing-authored-digest";
@@ -68,6 +69,12 @@ function editToken(row: LandingDraftTab) {
   ]);
 }
 
+function installedView(row: LandingDocument | LandingWrite) {
+  return row.supersedes === null && completeLandingContent(row)
+    ? { closed: row.portable.closed }
+    : {};
+}
+
 export function rememberLandingSave(
   row: LandingDocument | LandingWrite,
   {
@@ -100,7 +107,7 @@ export function rememberLandingSave(
     ...(local && generation !== null ? { editToken: editToken(local) } : {}),
     digest: landingAuthoredDigest(row),
     ...(generation === null
-      ? {}
+      ? installedView(row)
       : { outstandingDigest: landingSaveDigest(row) }),
   };
   saves.set(draftId, {

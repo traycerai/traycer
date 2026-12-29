@@ -2532,6 +2532,11 @@ export class DraftMirrorSession {
     switch (decision.kind) {
       case "save":
         return this.readyLandingWrite(entry, signal, facts, decision.revision);
+      case "rebase":
+        // The host still has the installed content. Advance its number
+        // without acknowledging any local generation or applying its view.
+        this.advanceLandingBase(decision.row, 0, signal);
+        return null;
       case "confirmed":
         await this.acceptUpsert(
           {
@@ -2989,17 +2994,21 @@ export class DraftMirrorSession {
       return true;
     }
     if (!installed) return false;
+    this.advanceLandingBase(stored, entry.generation, signal);
+    return true;
+  }
+
+  private advanceLandingBase(
+    stored: DraftDocument,
+    generation: number,
+    signal: AbortSignal,
+  ) {
+    const { draftId } = stored;
     this.rememberLanding(stored);
     this.rememberInstalledRevision(draftId, stored.revision);
     this.holdRow(stored, this.snapshotSeq);
-    this.sink.rememberSynced(
-      draftId,
-      stored.revision,
-      entry.generation,
-      this.hostId,
-    );
+    this.sink.rememberSynced(draftId, stored.revision, generation, this.hostId);
     this.recollectLandingWrite(draftId, signal);
-    return true;
   }
 
   private recollectLandingWrite(draftId: string, signal: AbortSignal) {

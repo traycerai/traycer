@@ -98,6 +98,7 @@ import {
   EMPTY_LANDING_DRAFT_CONTENT,
   adoptLandingDraft,
   applyLandingHostDocument,
+  landingDraftOpenHere,
   applyLandingDraftDesktopProjection,
   projectLandingDraftForDesktop,
   setLandingDraftDesktopProjectionBridge,
@@ -433,6 +434,219 @@ describe("two devices editing one Start draft", () => {
       "drafts.deleteChecked": { major: 1, minor },
     });
   }
+
+  const routes = ["rc1", "checked", "cloud"].flatMap((route) =>
+    [false, true].map((restart) => ({ route, restart })),
+  );
+
+  function startMirror(route: string) {
+    negotiate(route === "rc1" ? 0 : 1);
+    bindLandingAdoptionHost(COMPUTER);
+    const put = (draft: DraftDocument) => {
+      if (route === "cloud") cloud.put(draft);
+      else computer.rows = [draft];
+    };
+    const initial = startDraft(id, 1, "before", 10);
+    if (initial.kind !== "landing") throw new Error("expected a Start draft");
+    put(initial);
+    const open = () => (route === "cloud" ? openInCloud() : openOnComputer());
+    const reopen = async () => {
+      releaseDraftMirrorSession(COMPUTER);
+      forgetLandingSave(id, COMPUTER);
+      await useLandingDraftStore.persist.rehydrate();
+      expect(row(id)?.mirrorBase?.revision).toBe(1);
+      return open();
+    };
+    const remote = () =>
+      route === "cloud"
+        ? cloud.document(id)
+        : computer.rows.find((d) => d.draftId === id);
+    const closePeer = () =>
+      put({
+        ...initial,
+        revision: 2,
+        lastTouchedAt: 20,
+        portable: { ...initial.portable, closed: true },
+      });
+    return { open, reopen, remote, closePeer, put };
+  }
+
+  function expectCheckedRetry(route: string) {
+    if (route === "cloud") {
+      expect(
+        cloud.saves.map(({ draft }) => [draft.draftId, draft.revision]),
+      ).toEqual([
+        [id, 1],
+        [id, 2],
+      ]);
+    } else {
+      expect(computer.rows).toHaveLength(1);
+      expect(computer.upsertRequests).toMatchObject(
+        [1, 2].map((expectedRevision) => ({
+          storeId: computer.storeId,
+          expectedRevision,
+          draft: { draftId: id },
+        })),
+      );
+    }
+  }
+
+  it.each(routes)(
+    "keeps one draft when the peer close reaches $route before the local edit (restart=$restart)",
+    async ({ route, restart }) => {
+      const host = startMirror(route);
+      let session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().setDraftContent(id, typed("edited here"), null);
+      expect(row(id)?.hostRevision).toBe(1);
+      host.closePeer();
+      if (restart) session = await host.reopen();
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(state().drafts).toMatchObject([
+        { id, closed: false, content: typed("edited here"), hostRevision: 3 },
+      ]);
+      expect(landingDraftOpenHere(state().drafts[0])).toBe(true);
+      expect(host.remote()).toMatchObject({
+        draftId: id,
+        revision: 3,
+        portable: { content: typed("edited here"), closed: false },
+      });
+      expectCheckedRetry(route);
+    },
+  );
+
+  it.each(routes)(
+    "keeps the closing device closed when the edit lands on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const host = startMirror(route);
+      let session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().closeDraft(id);
+      await session.flush([id]);
+      await settle();
+      expect(host.remote()).toMatchObject({
+        revision: 2,
+        portable: { closed: true },
+      });
+      if (restart) {
+        releaseDraftMirrorSession(COMPUTER);
+        forgetLandingSave(id, COMPUTER);
+        await useLandingDraftStore.persist.rehydrate();
+        session = await host.open();
+      }
+      host.put(startDraft(id, 3, "edited here", 30));
+      const pending = session.refresh();
+      await vi.advanceTimersByTimeAsync(100);
+      await pending;
+      expect(state().drafts).toMatchObject([
+        { id, content: typed("edited here"), hostRevision: 3 },
+      ]);
+      expect(landingDraftOpenHere(state().drafts[0])).toBe(false);
+    },
+  );
+
+  it.each(routes)(
+    "keeps the image being uploaded during a peer close on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const host = startMirror(route);
+      const session = await host.open();
+      const hash = "a".repeat(64);
+      const body = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "photo",
+                  hash,
+                  fileName: "photo.png",
+                  mimeType: "image/png",
+                  size: 123,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const upload = Promise.withResolvers<void>();
+      const sending = vi
+        .spyOn(draftBlobTransport, "putDraftBlobsForWrite")
+        .mockImplementation(async () => {
+          await upload.promise;
+          return [hash];
+        });
+      try {
+        const state = useLandingDraftStore.getState;
+        state().openDraft(id);
+        state().setDraftContent(id, body, null);
+        const writing = restart ? host.reopen() : session.flush([id]);
+        await vi.waitFor(() => expect(sending).toHaveBeenCalled(), {
+          interval: 5,
+        });
+        host.closePeer();
+        upload.resolve();
+        await writing;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(host.remote()).toMatchObject({
+          revision: 3,
+          portable: { content: body, blobHashes: [hash] },
+        });
+        expect(state().drafts).toMatchObject([
+          { id, content: body, closed: false },
+        ]);
+        expectCheckedRetry(route);
+      } finally {
+        upload.resolve();
+        sending.mockRestore();
+      }
+    },
+  );
+
+  it.each(routes)(
+    "preserves both edits when the retry races a new edit on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const host = startMirror(route);
+      const session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().setDraftContent(id, typed("edited here"), null);
+      host.closePeer();
+      const peer = startDraft(id, 3, "newer words", 30);
+      computer.beforeSave = () => {
+        if (computer.upsertRequests.length === 1) host.put(peer);
+      };
+      cloud.handlers.save = (request) => {
+        if (cloud.saves.length === 2) host.put(peer);
+        return cloud.serve.save(request);
+      };
+      if (restart) await host.reopen();
+      else await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.remote()).toEqual(peer);
+      expect(state().drafts).toHaveLength(2);
+      const copy = state().drafts.find((draft) => draft.id !== id);
+      expect(copy).toMatchObject({
+        content: typed("edited here"),
+        closed: false,
+        hostRevision: 1,
+      });
+      const attempts =
+        route === "cloud"
+          ? cloud.saves.map((r) => r.draft)
+          : computer.upsertAttempts;
+      expect(attempts.map((w) => [w.draftId, w.revision])).toEqual([
+        [id, 1],
+        [id, 2],
+        [copy?.id, 0],
+      ]);
+    },
+  );
 
   it.each(
     ["checked", "rc1", "cloud"].flatMap((route) =>
