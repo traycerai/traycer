@@ -1347,15 +1347,16 @@ describe("LegendList estimate recovery", () => {
   // Rows that load above the end can fold into fewer, so the row an end command
   // was sent to stands at a lower index in the new data than in the command.
   describe("an end command when the new data has fewer rows", () => {
-    /** The list at the end with a `scrollToEnd` still held for its layout, then
-     *  given forty new rows followed by `kept`. */
-    async function foldRowsUnderEndCommand(kept: readonly Row[]): Promise<{
+    const config = { data: true, size: true };
+    const foldedRows = Array.from({ length: 40 }, (_, index) => ({
+      id: `fold-${index}`,
+    }));
+
+    async function mountRows(): Promise<{
       readonly list: LegendListRef;
-      readonly lastRowBefore: Element | null;
-      readonly folded: readonly Row[];
+      readonly give: (data: readonly Row[]) => void;
     }> {
       const listRef = createRef<LegendListRef | null>();
-      const config = { data: true, size: true };
       const { rerender } = render(
         createTranscriptList(rows(70), listRef, config),
       );
@@ -1365,58 +1366,102 @@ describe("LegendList estimate recovery", () => {
       await settleLegendList();
       const list = listRef.current;
       if (list === null) throw new Error("LegendList ref did not mount");
+      return {
+        list,
+        give: (data) => {
+          rerender(createTranscriptList(data, listRef, config));
+        },
+      };
+    }
+
+    /** The list at the end, with a `scrollToEnd` still held for its layout. */
+    async function mountUnderEndCommand() {
+      const { list, give } = await mountRows();
       act(() => {
         void list.scrollToEnd({ animated: false });
       });
       await settleLegendList();
-      const lastRowBefore = document.querySelector('[data-index="row-69"]');
-
-      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
-        () => undefined,
-      );
+      const scrollNode = list.getScrollableNode();
+      const held = vi
+        .spyOn(scrollNode, "scrollTo")
+        .mockImplementation(() => undefined);
       act(() => {
         void list.scrollToEnd({ animated: false });
       });
       await advanceLegendListFrames(1);
-
-      const folded = [
-        ...Array.from({ length: 40 }, (_, index) => ({ id: `fold-${index}` })),
-        ...kept,
-      ];
-      rerender(createTranscriptList(folded, listRef, config));
-      return { list, lastRowBefore, folded };
+      return { list, give, scrollNode, held };
     }
 
     it("keeps the row it was sent to drawn, and the content as long as its rows", async () => {
-      const { list, lastRowBefore, folded } = await foldRowsUnderEndCommand(
-        rows(70).slice(62),
-      );
-      expect(list.getState().contentLength).toBe(
-        folded.length * ITEM_HEIGHT_PX,
-      );
+      const { list, give } = await mountUnderEndCommand();
+      const lastRow = document.querySelector('[data-index="row-69"]');
+      expect(lastRow).not.toBeNull();
+
+      give([...foldedRows, ...rows(70).slice(62)]);
+      expect(list.getState().contentLength).toBe(48 * ITEM_HEIGHT_PX);
 
       // A row that came with the new data is measured at another height, and
       // the list picks the rows to draw from the length it holds.
       act(() => {
         list.setItemSize("fold-39", { height: 30, width: 800 });
       });
-
-      expect(list.getState().end).toBe(folded.length - 1);
-      expect(lastRowBefore).not.toBeNull();
-      expect(document.querySelector('[data-index="row-69"]')).toBe(
-        lastRowBefore,
-      );
+      expect(list.getState().end).toBe(47);
+      expect(document.querySelector('[data-index="row-69"]')).toBe(lastRow);
     });
 
     it("goes to the new last row when the row it was sent to is gone", async () => {
-      const { list, folded } = await foldRowsUnderEndCommand(
-        rows(69).slice(62),
+      const { list, give } = await mountUnderEndCommand();
+
+      give([...foldedRows, ...rows(69).slice(62)]);
+
+      expect(list.getState().contentLength).toBe(47 * ITEM_HEIGHT_PX);
+      expect(list.getState().end).toBe(46);
+    });
+
+    it.each([
+      { name: "as many rows", kept: rows(69) },
+      { name: "fewer rows", kept: [...foldedRows, ...rows(69).slice(62)] },
+    ])("follows a new last row that grows, in $name", async ({ kept }) => {
+      const { list, give, scrollNode, held } = await mountUnderEndCommand();
+      const data = [...kept, { id: "fresh" }];
+      give(data);
+      const end = data.length * ITEM_HEIGHT_PX - scrollNode.clientHeight;
+      // jsdom has no layout, so the test clamps the scroller as a browser does.
+      scrollNode.scrollTop = Math.min(scrollNode.scrollTop, end);
+      held.mockImplementation(
+        (options: ScrollToOptions | number | undefined) => {
+          if (typeof options === "object" && options.top !== undefined) {
+            scrollNode.scrollTop = options.top;
+          }
+        },
       );
 
-      expect(list.getState().contentLength).toBe(
-        folded.length * ITEM_HEIGHT_PX,
+      act(() => {
+        list.setItemSize("fresh", {
+          height: ITEM_HEIGHT_PX + 28,
+          width: 800,
+        });
+      });
+      await advanceLegendListFrames(3);
+
+      expect(scrollNode.scrollTop).toBe(end + 28);
+    });
+
+    it("leaves the view on its rows while an animated command has yet to reach the end", async () => {
+      const { list, give } = await mountRows();
+      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
+        () => undefined,
       );
-      expect(list.getState().end).toBe(folded.length - 1);
+      act(() => {
+        void list.scrollToEnd({ animated: true });
+      });
+      await advanceLegendListFrames(1);
+
+      give([...foldedRows, ...rows(70).slice(62)]);
+
+      expect(list.getState().contentLength).toBe(48 * ITEM_HEIGHT_PX);
+      expect(list.getState().start).toBe(0);
+      expect(document.querySelector('[data-index="fold-0"]')).not.toBeNull();
     });
   });
 });
