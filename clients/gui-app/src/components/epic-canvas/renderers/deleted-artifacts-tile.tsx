@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendOnPress } from "@/hooks/use-write-press";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -347,7 +348,7 @@ function deletedListSource(
   }
   if (projectionDisplaysArtifactRecords(state)) return "whole-list";
   const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
-  return mode?.pair === "state2Index1" ? "paged" : null;
+  return taskArtifactModeUsesIndex(mode) ? "paged" : null;
 }
 
 function DeletedArtifactsTileSource(props: {
@@ -376,7 +377,7 @@ function DeletedArtifactsTileSource(props: {
       return false;
     const index = displaySession.store.getState();
     return (
-      state.artifactRecordMode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(state.artifactRecordMode) &&
       state.artifactRecordMode.authorityEpoch === index.authorityEpoch &&
       epicIndexConfirmationOf(displaySession) === confirmation
     );

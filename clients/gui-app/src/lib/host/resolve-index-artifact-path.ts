@@ -16,15 +16,14 @@ import {
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
-  claimEpicIndexResolvePathsDispatch,
   epicIndexConfirmationOf,
-  epicIndexQuestionMayAsk,
   subscribeToEpicIndexConfirmationLoss,
 } from "@/hooks/epic/use-epic-index-question";
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { artifactIndexQuestionPolicy } from "@/stores/epics/artifact-index/artifact-index-question-policy";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
 const METHOD = "epic.index.resolvePaths";
@@ -160,13 +159,14 @@ async function readPathAnswer({
   readonly isCurrent: () => boolean;
   readonly demandSignal: AbortSignal | null;
 }): Promise<EpicIndexResolvePathsResponse | null> {
+  const policy = artifactIndexQuestionPolicy(session);
   const queryKey = hostQueryEntryKey<HostRpcRegistry, typeof METHOD>({
     hostId,
     effectiveHostId: null,
     method: METHOD,
     params,
     serving: readAppServingDecision(),
-    cacheKeyIdentity: [confirmation],
+    cacheKeyIdentity: policy.cacheIdentity(confirmation),
   });
   const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
   const cache = queryClient.getQueryCache();
@@ -175,7 +175,7 @@ async function readPathAnswer({
     const data = cached.state.data;
     if (data !== undefined && !cached.isStaleByTime(cacheTime(data)))
       return data;
-    if (cached.state.fetchStatus === "idle" && !epicIndexQuestionMayAsk(cached))
+    if (cached.state.fetchStatus === "idle" && !policy.mayAsk(cached))
       return null;
   }
   const requestOptions = queryOptions<EpicIndexResolvePathsResponse>({
@@ -187,11 +187,7 @@ async function readPathAnswer({
         queryKey: requestKey,
       });
       const entry = cache.get(requestHash);
-      if (
-        !isCurrent() ||
-        !entry?.isActive() ||
-        !epicIndexQuestionMayAsk(entry)
-      ) {
+      if (!isCurrent() || !entry?.isActive() || !policy.mayAsk(entry)) {
         throw new HostRequestControlFlowError("request-superseded");
       }
       const dispatch = AbortSignal.any([signal]);
@@ -202,7 +198,7 @@ async function readPathAnswer({
           () =>
             isCurrent() &&
             entry.isActive() &&
-            claimEpicIndexResolvePathsDispatch(entry, dispatch),
+            policy.claimPathDispatch(entry, dispatch),
         ),
         responseTimeoutMs: null,
         requiredHostMethodVersion: null,

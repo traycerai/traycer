@@ -1,4 +1,10 @@
-import { useLayoutEffect, useState } from "react";
+import {
+  artifactIndexPinConfirmsAbsence,
+  artifactIndexRetentionKey,
+  artifactIndexAttachmentSubscription,
+} from "@/stores/epics/artifact-index/artifact-index-record-evidence";
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type {
   OpenEpicState,
@@ -97,7 +103,7 @@ function modeForBodyHandoff(state: OpenEpicState): ArtifactRecordMode | null {
     return null;
   const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
   const epoch = state.statusAuthorityEpoch;
-  return mode?.pair === "state2Index1" &&
+  return taskArtifactModeUsesIndex(mode) &&
     epoch !== null &&
     epoch !== mode.authorityEpoch
     ? null
@@ -203,11 +209,15 @@ function useArtifactTabPin(
     active !== null &&
     active === display &&
     (projectionHasArtifactRecords(null) || answered);
+  const answer = confirmed ? pinAnswerForTab(view, handoff) : null;
   const pin = useDrawnTabPin(
     display,
     instanceId,
     id,
-    confirmed ? pinAnswerForTab(view, handoff) : null,
+    view?.state === "unknownId" &&
+      !artifactIndexPinConfirmsAbsence(display, view.state)
+      ? null
+      : answer,
   );
   return { pin, hasSource: view !== null, confirmed };
 }
@@ -220,14 +230,18 @@ function useDrawnTabPin(
   state: AnsweredPinState | null,
 ): AnsweredPinState | null {
   const epoch = useIndexAuthorityEpoch(session);
+  const scope = useSyncExternalStore(
+    artifactIndexAttachmentSubscription(session),
+    () => artifactIndexRetentionKey(session, epoch),
+  );
   useLayoutEffect(() => {
     if (session !== null && id !== null && state !== null) {
-      rememberDrawnTabPin(instanceId, session, { epoch, id, state });
+      rememberDrawnTabPin(instanceId, session, { epoch: scope, id, state });
     }
-  }, [session, instanceId, epoch, id, state]);
+  }, [session, instanceId, scope, id, state]);
 
   if (session === null || id === null) return null;
-  return state ?? readDrawnTabPin(instanceId, session, epoch, id);
+  return state ?? readDrawnTabPin(instanceId, session, scope, id);
 }
 
 function answeredArtifactTab(
