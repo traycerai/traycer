@@ -5,7 +5,9 @@ import {
   type ApprovalCardText,
   type AskedPost,
 } from "@traycer/protocol/host/agent/gui/approval-text";
+import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type {
   ChatRequestSecret,
@@ -39,6 +41,36 @@ export type PermissionSubject =
       readonly operation: string;
     }
   | { readonly kind: "listening"; readonly listening: ChatRequestListening };
+
+type PermissionPayload = Extract<
+  ChatRequest,
+  { kind: "permission" }
+>["payload"];
+
+/** The same subject for a permission whose approval is carried by the stream. */
+export function permissionApprovalSubject(
+  approval: PermissionPayload["approval"],
+  blockId: string,
+): PermissionSubject {
+  if (approval.kind === "fileEdit") {
+    return {
+      kind: "fileEdit",
+      paths: approval.card.paths,
+      operation: approval.card.operation,
+    };
+  }
+  const { toolName, description, input } = approval.card;
+  return {
+    kind: "tool",
+    segment: {
+      id: blockId,
+      kind: "approval",
+      toolName,
+      ...approvalDisplay(toolName, description, input),
+      decision: null,
+    },
+  };
+}
 
 /** What the card at an approval block is for: its call, or more to hear. */
 export function approvalSubject(segment: ApprovalSegment): PermissionSubject {

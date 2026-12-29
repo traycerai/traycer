@@ -758,6 +758,66 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     expect(firstFocus).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "keeps an image click in the second copy of a chat (card mounted there: %s)",
+    (mounted) => {
+      const src = "/workspace/chart.png";
+      const context = {
+        ...BASE_CONTEXT,
+        deduplicatedTargetsBySource: targetsBySource([
+          [src, dedupTarget("img", "before-steer")],
+        ]),
+      };
+      const first = vi.fn<ScrollToChatBlock>();
+      const second = vi.fn<ScrollToChatBlock>();
+      const tile = (
+        name: string,
+        jump: ScrollToChatBlock,
+        showCard: boolean,
+      ) => (
+        <ChatScrollToBlockContext.Provider value={jump}>
+          <div data-chat-transcript="">
+            {showCard ? (
+              <div data-message-id="before-steer">
+                <section
+                  data-image-generation-card="img"
+                  aria-label={name}
+                  tabIndex={-1}
+                />
+              </div>
+            ) : null}
+            <div data-message-id="after-steer">
+              <AssistantMarkdownImageNode src={src} alt={name} />
+            </div>
+          </div>
+        </ChatScrollToBlockContext.Provider>
+      );
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <AssistantMarkdownImageProvider context={context}>
+            {tile("first", first, true)}
+            {tile("second", second, mounted)}
+          </AssistantMarkdownImageProvider>
+        </QueryClientProvider>,
+      );
+      const other = screen.getByRole("region", { name: "first" });
+      const scrollOther = vi.spyOn(other, "scrollIntoView");
+      const own = screen.queryByRole("region", { name: "second" });
+      const scrollOwn = own && vi.spyOn(own, "scrollIntoView");
+      fireEvent.click(screen.getByRole("button", { name: "second" }));
+      expect(scrollOther).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(other);
+      expect(first).not.toHaveBeenCalled();
+      if (mounted) {
+        expect(scrollOwn).toHaveBeenCalledOnce();
+        expect(document.activeElement).toBe(own);
+        expect(second).not.toHaveBeenCalled();
+      } else {
+        expect(second).toHaveBeenCalledExactlyOnceWith("img", "tool");
+      }
+    },
+  );
+
   it("navigates the unmounted split-row timeline target via scrollToBlock", () => {
     const scrollToBlock = vi.fn<ScrollToChatBlock>();
     const client = createQueryClient();
