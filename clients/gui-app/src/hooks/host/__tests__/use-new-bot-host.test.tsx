@@ -202,6 +202,15 @@ function seedAccessList(entries: readonly CollaboratorEntry[] | null): void {
   );
 }
 
+/** The list has been asked for, and nothing has answered. */
+function leaveAccessListUnanswered(): void {
+  world.teamLoading.current = true;
+  void queryClient.fetchQuery({
+    queryKey: epicCollaboratorsQueryKey(SESSION_HOST, EPIC, VIEWER),
+    queryFn: () => new Promise<ListEpicCollaboratorsResponse>(() => undefined),
+  });
+}
+
 function bothAnswers() {
   const hook = renderHook(() => useNewBotHost(EPIC, false)).result.current;
   return { hook, press: readNewBotHost(EPIC, false) };
@@ -320,11 +329,28 @@ describe("useNewBotHost and readNewBotHost", () => {
       computerRow("pc-own", { owner: OWN, local: false, offline: false }),
     ];
     serve("pc-own", ["pc-last", "pc-own"]);
-    world.teamLoading.current = true;
+    leaveAccessListUnanswered();
 
     const { hook, press } = bothAnswers();
 
-    expect(hook).toMatchObject({ hostId: "pc-own", settled: false });
+    expect(hook).toMatchObject({
+      hostId: "pc-own",
+      settled: false,
+      ownerRead: false,
+      holdable: false,
+    });
+    expect(press).toEqual(hook);
+  });
+
+  it("agree when nothing is asking for the access list", () => {
+    world.hosts.current = [
+      computerRow("pc-own", { owner: OWN, local: false, offline: false }),
+    ];
+    serve("pc-own", ["pc-own"]);
+
+    const { hook, press } = bothAnswers();
+
+    expect(hook).toMatchObject({ hostId: "pc-own", ownerRead: true });
     expect(press).toEqual(hook);
   });
 

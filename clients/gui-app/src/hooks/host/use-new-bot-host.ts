@@ -224,5 +224,8 @@ function readTaskTeam(epicId: string): NewBotTaskTeam {
   );
   if (state?.data !== undefined && canReadCachedCollaborators(state.error))
     return teamOf(projectCollaborators(state.data.collaborators));
-  return state?.status === "error" ? TEAM_UNKNOWN : TEAM_PENDING;
+  // As the hook reads it: a list nobody is asking for will not answer.
+  return state?.status === "pending" && state.fetchStatus === "fetching"
+    ? TEAM_PENDING
+    : TEAM_UNKNOWN;
 }

@@ -412,7 +412,8 @@ describe("newBotHost allows only the hosts this task may use", () => {
     expect(answer(facts)).toMatchObject({
       hostId: "own",
       settled: false,
-      holdable: true,
+      ownerRead: false,
+      holdable: false,
     });
     expect(answer({ ...facts, hosts: [facts.hosts[0]] })).toMatchObject({
       hostId: null,
