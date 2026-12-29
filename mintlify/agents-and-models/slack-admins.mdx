@@ -12,7 +12,7 @@ A Slack admin is needed only if your workspace requires approved apps.
 
 When someone connects Slack in Traycer, Slack asks them to request approval. After an admin approves the request, that person finishes the connection in Slack.
 
-If the approval window shows **Allow this app to install managed agent apps**, select it to approve Traycer's bots together with Traycer. Leave it cleared to review each bot yourself.
+If the approval window shows **Allow this app to install managed agent apps**, select it to approve Traycer's bots together with Traycer. If you leave it cleared, your workspace's app approval rules decide for each bot.
 
 ## Approve a Bot
 
@@ -20,4 +20,4 @@ A bot that needs your approval shows **Waiting for approval** in Traycer. The pe
 
 ## If Slack's App Limit Is Reached
 
-Slack can limit how many apps a workspace has, and each bot is one app. When Traycer says the workspace has reached Slack's app limit, remove an app you no longer use in Slack, then add the bot again.
+Each bot counts as one app in Slack. When Traycer says the workspace has reached Slack's app limit, remove a Traycer bot you no longer need from Slack, then add the new one again.
