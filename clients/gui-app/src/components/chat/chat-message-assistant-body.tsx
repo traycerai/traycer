@@ -2189,7 +2189,7 @@ function PromotedSubagentItem(props: {
 }) {
   const { id, segment } = props;
   return (
-    <ChatBlockNavigationAnchor blockId={segment.id}>
+    <ChatBlockNavigationAnchor blockId={segment.id} segment={segment}>
       <SubagentSegment
         id={id}
         cardId={segment.id}

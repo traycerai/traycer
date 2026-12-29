@@ -399,7 +399,7 @@ function ActivityChildSegment(props: ActivityChildSegmentProps) {
       </LiveActivityPromoteContext.Provider>
     );
   const anchored = (
-    <ChatBlockNavigationAnchor blockId={segment.id}>
+    <ChatBlockNavigationAnchor blockId={segment.id} segment={segment}>
       {wrapped}
     </ChatBlockNavigationAnchor>
   );

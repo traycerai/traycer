@@ -10,10 +10,9 @@ export function segmentKey(segment: MessageSegment): string {
 
 /** For in-app navigation. A card can also be the target of a markdown echo. */
 export function localBlockTarget(segment: MessageSegment): string {
-  if (segment.kind === "text") return segmentKey(segment);
   if (segment.kind === "tool" && segment.imageCardId)
     return segment.imageCardId;
-  return segment.id;
+  return segmentKey(segment);
 }
 
 /** Local address for one generated card. Protocol and saved ids stay bare. */
@@ -21,8 +20,7 @@ export function imageCardId(messageId: string, blockId: string): string {
   return `image:${JSON.stringify([messageId, blockId])}`;
 }
 
-/** A local card has no collapsible state or host locator. Keep it out of
- * both even if its row was evicted between the click and the scroll. */
+/** Local addresses must never reach durable open state or the host. */
 export function isLocalBlockTarget(
   window: (TranscriptWindow & { readonly turns?: unknown }) | null,
   blockId: string,
