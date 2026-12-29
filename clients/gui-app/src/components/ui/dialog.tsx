@@ -39,6 +39,8 @@ const NATIVE_OPEN_DIALOG_SELECTOR = 'dialog[open]:not([data-state="closed"])';
 // mounted at z-60. Keep their backdrops and content together above it.
 const dialogLayers = {
   default: { overlay: undefined, content: undefined },
+  // The layer of the window's own prompts, where the one opened last is on top.
+  window: { overlay: "z-60", content: "z-60" },
   "above-window": { overlay: "z-65", content: "z-70" },
 };
 const DialogLayerContext =
@@ -49,6 +51,21 @@ export function AboveWindowDialogs(props: {
 }) {
   return (
     <DialogLayerContext value="above-window">
+      {props.children}
+    </DialogLayerContext>
+  );
+}
+
+/**
+ * Dialogs opened from a prompt that stays up. On the prompt's own layer they
+ * are drawn above it, and a blocking modal that opens later is above both.
+ */
+export function WindowPromptDialogs(props: {
+  readonly promptDrawn: boolean;
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <DialogLayerContext value={props.promptDrawn ? "window" : "default"}>
       {props.children}
     </DialogLayerContext>
   );

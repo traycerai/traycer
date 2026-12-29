@@ -13,7 +13,8 @@ import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
 import { InstallGuidanceDialog } from "@/components/layout/dialogs/install-guidance-dialog";
-import { AboveWindowDialogs } from "@/components/ui/dialog";
+import { WindowPromptDialogs } from "@/components/ui/dialog";
+import { useAppUpdateCard } from "@/stores/host/drawn-door-cover-store";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   confirmAppUpdateInstall,
@@ -139,8 +140,7 @@ export function DesktopDialogHost(): ReactNode {
           flow={openEpicInNewWindowFlow}
         />
       ) : null}
-      {/* The card that asks for a newer app opens both, and stays up. */}
-      <AboveWindowDialogs>
+      <UpdateDialogs>
         {activeDialog === "install-guidance" &&
         appUpdateSnapshot.installGuidance !== null ? (
           <InstallGuidanceDialog
@@ -197,9 +197,23 @@ export function DesktopDialogHost(): ReactNode {
             }}
           />
         ) : null}
-      </AboveWindowDialogs>
+      </UpdateDialogs>
       <UnsyncedEpicMoveDialog flow={openEpicInNewWindowFlow} />
     </>
+  );
+}
+
+/**
+ * The card that asks for a newer app opens both update dialogs and stays up.
+ * A card drawn while one is open takes the window's focus, so the dialog is
+ * mounted again and lands above it.
+ */
+function UpdateDialogs(props: { readonly children: ReactNode }): ReactNode {
+  const card = useAppUpdateCard();
+  return (
+    <WindowPromptDialogs key={card.count} promptDrawn={card.drawn}>
+      {props.children}
+    </WindowPromptDialogs>
   );
 }
 
