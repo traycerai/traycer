@@ -97,6 +97,7 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
+import { BotsOnTheirWay } from "./bots-on-their-way";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
 import type { TeamsListing } from "./use-teams-listing";
@@ -755,7 +756,7 @@ function RowFrame(
   const personal = useConfigurationIsPersonal();
   const toolsServer = serverWithTools(props.toolsServer, service, need);
   const usage = useLastUsage(props.usage);
-  const usedBy = useRowBots(service, usage, page.environmentId);
+  const usedBy = useRowBots(service, usage, page);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam, teamUrl } = rowExtras(listing, page);
@@ -914,6 +915,13 @@ function SettledRowPanel(
           catalogueId={listing.catalogueId}
           canEdit={props.givesBots}
           adding={props.adding}
+        />
+      )}
+      {listed?.onTheirWay === undefined ? null : (
+        <BotsOnTheirWay
+          bots={listed.onTheirWay}
+          held={!editable}
+          onContinue={(bot, opener) => page.onAddJiraBot(listing, opener, bot)}
         />
       )}
       {open === "tools" && toolsServer !== null ? (
