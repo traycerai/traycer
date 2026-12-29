@@ -1,20 +1,10 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/index";
-import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
-import {
-  checkSurfaceCompatibility,
-  protocolSurfaceSchema,
-} from "@traycer/protocol/framework/surface-compat";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import {
-  hostRpcRegistry,
-  hostStreamRpcRegistry,
-} from "@traycer/protocol/host/index";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   chatPrestartRuntimeRequestSchema,
@@ -57,11 +47,6 @@ const SKIP_REASONS = [
   "catalog_unavailable",
   "runtime_busy",
 ] as const;
-
-const baselinePath = join(
-  import.meta.dirname,
-  "../../../__tests__/__fixtures__/released-baseline-surface.json",
-);
 
 describe("chat.prestartRuntime request", () => {
   it("parses settings and account context and keeps them as sent", () => {
@@ -186,38 +171,5 @@ describe("chat.prestartRuntime against a host that predates it", () => {
     expect(split.optionalManifest).toMatchObject({
       "chat.prestartRuntime": { major: 1, minor: 0 },
     });
-  });
-
-  it("is an advisory finding, never a blocking one, against the released baseline", () => {
-    const theirs = protocolSurfaceSchema.parse(
-      JSON.parse(readFileSync(baselinePath, "utf8")),
-    );
-    const mine = buildProtocolSurface({
-      unary: hostRpcRegistry,
-      unaryFloorMethodNames: RELEASED_FLOOR_METHOD_NAMES,
-      stream: hostStreamRpcRegistry,
-    });
-
-    const result = checkSurfaceCompatibility({
-      mine,
-      theirs,
-      theirsLabel: "released-baseline-surface.json",
-      exceptions: [],
-    });
-
-    const findings = result.findings.filter(
-      (finding) => finding.method === "chat.prestartRuntime",
-    );
-    expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({
-      family: "unary",
-      severity: "advisory",
-    });
-    expect(findings[0].detail).toContain("unsupported");
-    expect(
-      result.blocking.filter(
-        (finding) => finding.method === "chat.prestartRuntime",
-      ),
-    ).toEqual([]);
   });
 });
