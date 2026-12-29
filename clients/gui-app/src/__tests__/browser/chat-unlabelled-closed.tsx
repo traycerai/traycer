@@ -3,7 +3,7 @@ import {
   indexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";

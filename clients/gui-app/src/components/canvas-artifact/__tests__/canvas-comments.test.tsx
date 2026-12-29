@@ -7,7 +7,7 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -32,6 +32,7 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import { textDigest } from "@traycer/html-source";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   setTitleLineWidth,
@@ -47,6 +48,8 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "@/components/canvas-artifact/canvas-comments";
+import type { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -89,11 +92,20 @@ vi.mock("@/lib/comments/open-frame-comment-draft", () => ({
 // Whether a board's pins are drawn is the gate under test; where each lands
 // needs real layout and is held by the browser spec.
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: () => <div data-testid="board-pins" />,
+  FrameCommentPins: (props: PinsGiven) => {
+    mocks.pins = props;
+    return <div data-testid="board-pins" />;
+  },
 }));
+
+type PinsGiven = Pick<
+  ComponentProps<typeof FrameCommentPins>,
+  "source" | "locateWithoutId"
+>;
 
 const mocks = vi.hoisted(() => ({
   threads: null as ReadonlyArray<CommentThreadWire> | null,
+  pins: null as PinsGiven | null,
 }));
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
@@ -543,12 +555,14 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
     const describeElement = vi
       .spyOn(bridge, "describeElement")
       .mockResolvedValue(canvasElement({ tid: "hero" }));
+    const placed = Promise.resolve({ x: 1, y: 2, width: 30, height: 10 });
+    const passageBox = vi.spyOn(bridge, "passageBox").mockReturnValue(placed);
     into.update(path, {
       bridge,
       sha256: "sha-served",
       frame: document.createElement("iframe"),
     });
-    return { revealElement, describeElement, revealed };
+    return { revealElement, describeElement, revealed, passageBox, placed };
   }
 
   function pinsFor(path: string, from: CanvasFrameRegistry) {
@@ -713,6 +727,120 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
       [{ tid: "cta" }],
     ]);
     expect(selected()).toBe("cta");
+  });
+
+  describe("on text a reader of the shared page quoted", () => {
+    const READ = "1".repeat(64);
+    const ADOPTED = "2".repeat(64);
+    const HTML = `<main><h2>Plans</h2><p>Plans start at $10 a month</p></main>`;
+    // The quote in its paragraph, with the words beside it as the file has
+    // them: those before take in the heading.
+    const TEXT = "\nPlans\nPlans start at $10 a month\n";
+    const PASSAGE = {
+      marker: HTML.indexOf("<p>"),
+      length: TEXT.length,
+      digest: textDigest(TEXT),
+      elementStart: 7,
+      elementEnd: 33,
+      start: 22,
+      end: 25,
+    };
+    const PLACE = { kind: "passage", passage: PASSAGE };
+
+    /** The open quote's board, its file read at `READ`, its page at `shown`. */
+    function boardShowing(shown: string, commenting: boolean) {
+      const board = answeringBoard(BOARD, registry);
+      const { source } = boardSource({
+        artifactId: ARTIFACT_ID,
+        path: BOARD,
+        html: HTML,
+        sha256: READ,
+        deferred: false,
+      });
+      registry.update(BOARD, { source, sha256: shown });
+      registry.setView(viewOf(() => true, commenting, {}));
+      return { ...board, source };
+    }
+
+    beforeEach(() => {
+      mocks.pins = null;
+      mocks.threads = [
+        {
+          ...boardThread,
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "artifact",
+            artboard: BOARD,
+            quotedText: "$10",
+            before: "Plans start at ",
+            after: " a month",
+          },
+        },
+      ];
+    });
+
+    it("brings the quoted text into view, and not again when an id is added", async () => {
+      const board = boardShowing(READ, false);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+
+      const text = HTML.replace("<main>", `<main data-tid="root">`);
+      act(() =>
+        registry.update(BOARD, {
+          sha256: ADOPTED,
+          adoptedText: {
+            sha256: ADOPTED,
+            text,
+            authority: canvasSourceAuthority(board.source),
+          },
+        }),
+      );
+
+      // The id moved the paragraph's start tag, so the place names it anew.
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual({
+        ...PLACE,
+        passage: { ...PASSAGE, marker: text.indexOf("<p>") },
+      });
+      expect(board.passageBox).toHaveBeenCalledTimes(1);
+      expect(board.revealElement).not.toHaveBeenCalled();
+    });
+
+    it("waits to reveal until the page on show is the revision that was read", async () => {
+      const board = boardShowing(ADOPTED, false);
+      render(wrap(pinsFor(BOARD, registry)));
+      openThread(THREAD_ID);
+      await waitFor(() => expect(mocks.pins?.source).toBeTruthy());
+
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toBeNull();
+      expect(board.passageBox).not.toHaveBeenCalled();
+      expect(board.revealElement).not.toHaveBeenCalled();
+
+      act(() => registry.update(BOARD, { sha256: READ }));
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      expect(mocks.pins?.locateWithoutId(THREAD_ID)).toEqual(PLACE);
+    });
+
+    it("brings the quoted text into view in comment mode without selecting an element", async () => {
+      const board = boardShowing(READ, true);
+      render(wrap(pinsFor(BOARD, registry)));
+
+      openThread(THREAD_ID);
+
+      await waitFor(() =>
+        expect(board.passageBox).toHaveBeenCalledExactlyOnceWith(PASSAGE, true),
+      );
+      await act(() => board.placed);
+      expect(board.describeElement).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    });
   });
 
   it("in board full view shows and reveals only the played board's pins", async () => {

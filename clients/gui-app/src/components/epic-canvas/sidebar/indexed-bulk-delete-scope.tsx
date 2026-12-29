@@ -1,16 +1,9 @@
+import { readSelectedArtifactLevel } from "./read-selected-artifact-level";
 import { useEffect, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
-import {
-  composeRequestAbort,
-  untilAborted,
-} from "@traycer-clients/shared/auth/request-abort";
+import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import type { EpicIndexSelection } from "@traycer/protocol/host/epic/index-questions";
-import {
-  EPIC_INDEX_MAX_ROWS_PER_RANGE,
-  type EpicIndexArtifact,
-  type EpicIndexLevelKey,
-} from "@traycer/protocol/host/epic/index-subscribe";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useApplyArtifactDeletes } from "@/hooks/epic/use-apply-artifact-deletes";
 import {
@@ -28,14 +21,7 @@ import {
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
-import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import {
-  confirmedLevelArtifacts,
-  currentIndexPinAnswer,
-  indexLevelOf,
-  type ArtifactIndexState,
-  type IndexLevel,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { readKnownArtifactParents } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 import {
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
@@ -43,129 +29,6 @@ import {
 } from "./artifact-index-selection-context";
 import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
-
-async function nextIndexState(
-  session: ArtifactIndexSession,
-  previous: ArtifactIndexState,
-  signal: AbortSignal,
-): Promise<ArtifactIndexState> {
-  const next = Promise.withResolvers<ArtifactIndexState>();
-  const stop = session.store.subscribe(next.resolve);
-  try {
-    const current = session.store.getState();
-    if (current !== previous) next.resolve(current);
-    return await untilAborted(next.promise, signal);
-  } finally {
-    stop();
-  }
-}
-
-function appendSelectedRange(
-  level: IndexLevel,
-  confirmation: number,
-  window: { readonly start: number; readonly end: number },
-  artifacts: EpicIndexArtifact[],
-): number {
-  let offset = window.start;
-  const { end } = window;
-  for (const range of level.ranges) {
-    if (
-      range.revision !== level.revision ||
-      range.answeredUnder !== confirmation ||
-      range.start > offset ||
-      range.start + range.rows.length <= offset
-    )
-      continue;
-    for (const row of range.rows.slice(
-      offset - range.start,
-      end - range.start,
-    )) {
-      if (row.row === "artifact") artifacts.push(row.artifact);
-      offset++;
-    }
-    if (offset === end) break;
-  }
-  return offset;
-}
-
-/** Ask the computer for the rows of a selected level, one range at a time. */
-async function readSelectedLevel(
-  session: ArtifactIndexSession,
-  key: EpicIndexLevelKey,
-  signal: AbortSignal,
-  current: () => boolean,
-): Promise<readonly EpicIndexArtifact[]> {
-  const hold = session.holdLevel(key);
-  try {
-    let state = session.store.getState();
-    let revision: string | null = null;
-    let confirmation = state.indexConfirmations;
-    let offset = 0;
-    let artifacts: EpicIndexArtifact[] = [];
-    while (!signal.aborted) {
-      if (!current()) throw unavailableArtifactDelete();
-      const level = indexLevelOf(state, hold.canonicalKey);
-      if (
-        state.indexConfirmed &&
-        level?.coverage.state === "covered" &&
-        level.revision !== null &&
-        level.total !== null &&
-        level.folders !== null
-      ) {
-        if (
-          confirmation !== state.indexConfirmations ||
-          revision !== level.revision
-        ) {
-          revision = level.revision;
-          confirmation = state.indexConfirmations;
-          artifacts = [];
-          offset = level.folders;
-        }
-        if (offset === level.total) return artifacts;
-        const end = Math.min(
-          offset + EPIC_INDEX_MAX_ROWS_PER_RANGE,
-          level.total,
-        );
-        offset = appendSelectedRange(
-          level,
-          confirmation,
-          { start: offset, end },
-          artifacts,
-        );
-        if (offset === level.total) return artifacts;
-        hold.setWindow({
-          start: offset,
-          end: Math.min(offset + EPIC_INDEX_MAX_ROWS_PER_RANGE, level.total),
-        });
-      }
-      state = await nextIndexState(session, state, signal);
-    }
-    signal.throwIfAborted();
-    return artifacts;
-  } finally {
-    hold.release();
-  }
-}
-
-function readKnownParents(
-  state: ArtifactIndexState,
-): Map<string, string | null> {
-  const parents = new Map(
-    Array.from(confirmedLevelArtifacts(state), (row) => [row.id, row.parentId]),
-  );
-  for (const pin of Object.values(state.pins)) {
-    const answer = currentIndexPinAnswer(state, pin);
-    if (answer?.state !== "live") continue;
-    let parent: string | null = null;
-    for (const step of answer.row.ancestors) {
-      if (step.step !== "artifact") continue;
-      parents.set(step.id, parent);
-      parent = step.id;
-    }
-    parents.set(answer.row.artifact.id, answer.row.artifact.parentId);
-  }
-  return parents;
-}
 
 async function readSelectedArtifacts(
   index: SidebarIndexTree,
@@ -175,9 +38,9 @@ async function readSelectedArtifacts(
 ) {
   const picked = new Set(selection.include);
   const excluded = new Set(selection.exclude);
-  const parents = readKnownParents(index.session.store.getState());
+  const parents = readKnownArtifactParents(index.session);
   for (const position of selection.positions) {
-    const rows = await readSelectedLevel(
+    const rows = await readSelectedArtifactLevel(
       index.session,
       { position, sort: index.sort },
       signal,
@@ -188,7 +51,7 @@ async function readSelectedArtifacts(
       if (!excluded.has(row.id)) picked.add(row.id);
     }
   }
-  for (const [id, parent] of readKnownParents(index.session.store.getState()))
+  for (const [id, parent] of readKnownArtifactParents(index.session))
     parents.set(id, parent);
   return { ids: [...picked], parents };
 }
@@ -283,7 +146,7 @@ export function IndexedBulkDeleteScope(props: {
                 standing = state;
                 latestParents = new Map([
                   ...parents,
-                  ...readKnownParents(state),
+                  ...readKnownArtifactParents(index.session),
                 ]);
               }
               return hasArtifactAncestor(latestParents, id, ancestor);

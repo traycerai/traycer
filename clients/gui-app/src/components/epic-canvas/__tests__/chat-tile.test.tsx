@@ -57,6 +57,7 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
@@ -1017,6 +1018,25 @@ vi.mock(
     };
   },
 );
+
+// Whose sandboxes and computers the task takes; `null` leaves the real read of
+// its access list, which this host does not answer.
+const taskScopeTestState = vi.hoisted(() => ({
+  scope: null as TaskSandboxScope | null,
+}));
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-scope")
+    >();
+  return {
+    ...actual,
+    useTaskSandboxScope: (epicId: string | null) => {
+      const real = actual.useTaskSandboxScope(epicId);
+      return taskScopeTestState.scope ?? real;
+    },
+  };
+});
 
 // The teams in the viewer's list of environments, and whether a read of the
 // list is under way; `null` teams leaves the list unread unless the viewer's
@@ -5426,6 +5446,7 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
     teamListTestState.teamIds = null;
+    taskScopeTestState.scope = null;
     teamListTestState.fetchStatus = "idle";
     hostBindingsTestState.byHostId = null;
     cloudChatListTestState.creatorUserId = null;
@@ -7735,6 +7756,7 @@ describe("<ChatTile />", () => {
   );
 
   it("keeps the cold pool chat draft through one sandbox start and its owner's return", async () => {
+    taskScopeTestState.scope = { kind: "known", teamId: null };
     const sandboxHostId = "pool-started-computer";
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     harness.teardown();
@@ -7985,6 +8007,7 @@ describe("<ChatTile />", () => {
   });
 
   it("routes the read-only chat's Team start pin through its task's next conversation Send", async () => {
+    taskScopeTestState.scope = { kind: "known", teamId: "team-1" };
     nextConversationCreateTestState.useRealMutation = true;
     composerProvidersTestState.providers = [
       signedOutTerminalProvider("claude-code", ["team-start-profile"]),
@@ -16232,6 +16255,8 @@ describe("<ChatTile />", () => {
       });
       expect(highlighted()).toBe("true");
 
+      // Only this test moves the clock from here, not the time its steps take.
+      vi.setTimerTickMode("manual");
       rerender(tree(true));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500);
@@ -18098,6 +18123,7 @@ describe("<ChatTile />", () => {
   });
 
   it("does not send from an ownerless chat after the computer moves the task to the pool", async () => {
+    taskScopeTestState.scope = { kind: "known", teamId: null };
     poolChatRoutingTestState.enabled = true;
     poolChatRoutingTestState.directoryEnabled = true;
     poolChatRoutingTestState.directoryConcluded = true;
@@ -27689,6 +27715,7 @@ describe("<ChatTile />", () => {
     });
 
     it("asks to move to the computer picked in the message box's own computer control", async () => {
+      taskScopeTestState.scope = { kind: "known", teamId: null };
       const target = computer("host-target", "Studio");
       directoryListTestState.entries = [remoteEntry(HOST_ID, null), target];
       const binding = personalBinding(target.hostId);

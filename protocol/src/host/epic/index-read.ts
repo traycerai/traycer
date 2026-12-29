@@ -394,10 +394,15 @@ function ancestorTableMatches(answer: EpicIndexReadResponse): boolean {
   const table = answer.ancestors;
   const artifacts = new Map<string, number | null>();
   const folders = new Map<number | null, Set<string>>();
+  const insideArtifact: boolean[] = [];
   for (let index = 0; index < table.length; index += 1) {
     const [ancestor, parent] = table[index];
     // Checking order also rejects every cycle in one pass.
     if (parent !== null && parent >= index) return false;
+    insideArtifact.push(
+      ancestor.step === "artifact" ||
+        (parent !== null && insideArtifact[parent]),
+    );
     const path =
       ancestor.step === "artifact" ? ancestor.relativePath : ancestor.path;
     if (
@@ -418,6 +423,8 @@ function ancestorTableMatches(answer: EpicIndexReadResponse): boolean {
     if (item.result !== "live") continue;
     const { parent, artifact } = item.row;
     if (parent !== null && parent >= table.length) return false;
+    if (artifact.parentId === null && parent !== null && insideArtifact[parent])
+      return false;
     if (
       !matchesFolderParent(
         artifact.relativePath,
@@ -443,8 +450,9 @@ export function epicIndexReadAnswersRequest(
     return false;
   for (const [index, window] of request.windows.entries()) {
     const returned = answer.windows[index];
+    const remaining = Math.max(0, returned.total - window.offset);
     if (
-      returned.rows.length > window.limit ||
+      returned.rows.length > Math.min(window.limit, remaining) ||
       returned.points.length !== (window.points?.length ?? 0)
     )
       return false;
