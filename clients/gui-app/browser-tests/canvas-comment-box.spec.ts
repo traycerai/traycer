@@ -52,6 +52,10 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 const GAP = 8;
 const BOX = '[data-slot="anchored-draft-popover"]';
 const WORDS = "words";
+/** What the box says, over a comment that was not saved, to do about it. */
+const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
+const GO_BACK = "Go back to the element to send this. Your text is kept.";
 const BOARD_A_FRAME = 'iframe[title="A"]';
 const NAME = '[data-tid="name"]';
 /** A sticky below the boards, clear of both. */
@@ -1082,6 +1086,102 @@ test.describe("the box's label", () => {
         return Math.hypot(spot.x + spot.width - on.x - on.width, spot.y - on.y);
       })
       .toBeLessThanOrEqual(2);
+  });
+
+  /**
+   * A first comment on `#unmarked`, sent, and left for board B on the canvas's
+   * other page by way of full view before the computer answers about its id.
+   * Answers the questions asked so far, each one dismissed.
+   */
+  async function leaveBeforeIdIsRefused(
+    page: Page,
+  ): Promise<readonly string[]> {
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await openTwoPagedCanvas(page);
+    await commentsToggle(page).click();
+    await pickOnBoard(page, page, "A", "#unmarked");
+    await writeWords(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.holdNextIdWrite(),
+    );
+    await commentBox(page)
+      .getByRole("button", { name: "Comment", exact: true })
+      .click();
+    await page.waitForFunction(
+      () => (window as ProbeWindow).__playProbe?.isIdWriteHeld() === true,
+    );
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await page.getByRole("button", { name: "Next board" }).click();
+    await expect(page.getByRole("button", { name: "Choose board" })).toHaveText(
+      "B",
+    );
+    return asked;
+  }
+
+  async function refuseId(page: Page): Promise<void> {
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.refuseHeldIdWrite(),
+    );
+    await expect(commentBox(page).getByRole("alert")).toHaveText(GO_BACK);
+  }
+
+  /** A pick on board B, which must ask before it takes the words. */
+  async function expectAskedOnB(
+    page: Page,
+    asked: readonly string[],
+    times: number,
+  ): Promise<void> {
+    await pickOnBoard(page, page, "B", NAME);
+    await expect.poll(() => asked.length).toBe(times);
+    expect(asked.at(-1)).toContain("Discard this comment draft?");
+    await expect(field(page)).toHaveText(WORDS);
+    await expect(commentBox(page).getByRole("alert")).toHaveText(GO_BACK);
+  }
+
+  // A first comment's id can be refused after the reader has gone on. What is
+  // picked there then is another comment, asked about.
+  test("asks before a pick on another board takes a first comment whose id was refused after its reader went on there", async ({
+    page,
+  }) => {
+    const asked = await leaveBeforeIdIsRefused(page);
+
+    await refuseId(page);
+
+    await expectAskedOnB(page, asked, 1);
+  });
+
+  // Its board has changed for real by then, which only its own page can say.
+  test("asks for a new pick only in front of the changed page of a first comment left before its id was refused", async ({
+    page,
+  }) => {
+    const asked = await leaveBeforeIdIsRefused(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+    await refuseId(page);
+    await expectAskedOnB(page, asked, 1);
+
+    await page.getByRole("button", { name: "Previous board" }).click();
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(PAGE_CHANGED);
+    await expect(commentBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+
+    // Gone again, the box no longer asks for a pick.
+    await page.getByRole("button", { name: "Next board" }).click();
+    await expectAskedOnB(page, asked, 2);
+
+    await page.getByRole("button", { name: "Previous board" }).click();
+    await expect(commentBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+    await pickOnBoard(page, page, "A", "#unmarked");
+
+    await expect(commentBox(page).getByRole("alert")).toHaveCount(0);
+    await expect(field(page)).toHaveText(WORDS);
+    expect(asked).toHaveLength(2);
   });
 
   // A canvas page turned under full view moves the frames of the boards it has

@@ -294,7 +294,7 @@ describe("a comment on an element whose board's page is asked to bring it into v
     readDraft: () => AnchoredCommentDraft,
   ) {
     const registry = registryServing(bridge, "sha-served");
-    return renderHook(
+    const hook = renderHook(
       (selection: CanvasSelection | null) =>
         useCommentedInPage({
           registry,
@@ -302,10 +302,10 @@ describe("a comment on an element whose board's page is asked to bring it into v
           readDraft,
           hasLeft: () => false,
           onShown: () => undefined,
-          onPageChanged: () => undefined,
         }),
       { initialProps: readDraft().selection },
     );
+    return { ...hook, registry };
   }
 
   it("moves the canvas to where the element last was, half a second on, when the page does not answer", async () => {
@@ -436,6 +436,42 @@ describe("a comment on an element whose board's page is asked to bring it into v
     expect(revealPoint).not.toHaveBeenCalled();
     await act(async () => {
       answers[1].resolve(place);
+      await Promise.resolve();
+    });
+
+    expect(revealPoint).toHaveBeenCalledOnce();
+  });
+
+  it("moves the canvas once for two presses of a line with the board's page gone between them", async () => {
+    const bridge = readyBridge();
+    const place = { x: 0, y: 300, width: 400, height: 20 };
+    vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
+    const answer = createDeferred<CanvasElementPlace | null>();
+    vi.spyOn(bridge, "keepElementInView").mockReturnValue(answer.promise);
+    const selection = textSelection(null, {});
+    const draft = pendingDraft({ selection });
+    const inPage = inPageThrough(bridge, () => draft);
+    await act(() => Promise.resolve());
+    const { result } = surfaceOver(
+      {
+        snapshot: layout({}, { [BOARD_PATH]: BOARD["a.html"] }),
+        nodes: [],
+      },
+      inPage.result.current,
+      "",
+    );
+    act(() => result.current.bringIntoView(draft));
+
+    // As a board far from view lets go of its page.
+    act(() =>
+      inPage.registry.update(BOARD_PATH, { bridge: null, sha256: null }),
+    );
+    await act(async () => {
+      result.current.bringIntoView(draft);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      answer.resolve(place);
       await Promise.resolve();
     });
 

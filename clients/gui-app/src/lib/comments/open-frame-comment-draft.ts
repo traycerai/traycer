@@ -77,8 +77,9 @@ function withInsertedId(
 
 /**
  * What a new pick keeps of the reader's open comment, whichever pane it was
- * opened in. Asked to select again, they get their text on whatever they pick;
- * otherwise only the same element keeps it.
+ * opened in. Asked to select again, they get their text on whatever they pick
+ * on the page or board its element was on; otherwise only the same element
+ * keeps it.
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
@@ -94,6 +95,7 @@ function keptFromDraft(
   | null {
   if (
     current?.artifactId === selection.artifactId &&
+    current.selection?.boardPath === selection.boardPath &&
     current.selectAgain === true
   )
     return { draftId: crypto.randomUUID(), content: current.content };

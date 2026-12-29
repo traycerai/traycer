@@ -284,6 +284,12 @@ interface PlayProbe {
   readonly seedSidebarPinLayout: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
+  /** Keeps the computer's answer about the next id written into a board. */
+  readonly holdNextIdWrite: () => void;
+  /** True once an id asked for is waiting on its answer. */
+  readonly isIdWriteHeld: () => boolean;
+  /** Answers it as a computer does whose file has changed under the request. */
+  readonly refuseHeldIdWrite: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
   readonly holdBoardReloadRead: () => void;
   /** True once a reloaded board read is waiting on the hold gate. */
@@ -342,6 +348,8 @@ const bytesBySha = new Map<string, Uint8Array>([
 let stampCount = 0;
 let createdCount = 0;
 let refusesNextCreate = false;
+let holdsNextIdWrite = false;
+let refuseHeldIdWrite: (() => void) | null = null;
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
@@ -793,6 +801,17 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             splices: [],
           };
         }
+        if (holdsNextIdWrite) {
+          holdsNextIdWrite = false;
+          await new Promise<void>((refuse) => {
+            refuseHeldIdWrite = refuse;
+          });
+          return {
+            ok: false as const,
+            reason: "stale",
+            detail: "The board changed.",
+          };
+        }
         const current = bytesBySha.get(request.servedSha256);
         if (current === undefined) {
           return {
@@ -1241,6 +1260,14 @@ probeWindow.__playProbe = {
         allIds: [ARTIFACT_ID],
       },
     }),
+  holdNextIdWrite: () => {
+    holdsNextIdWrite = true;
+  },
+  isIdWriteHeld: () => refuseHeldIdWrite !== null,
+  refuseHeldIdWrite: () => {
+    refuseHeldIdWrite?.();
+    refuseHeldIdWrite = null;
+  },
   holdBoardReloadRead: () => {
     holdBoardReloadRead = true;
     heldBoardReloadReads = 0;

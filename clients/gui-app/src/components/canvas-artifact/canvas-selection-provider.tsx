@@ -345,19 +345,6 @@ export function CanvasSelectionProvider(
         filed.bridge.servedDocumentGeneration() !== filed.generation
       );
     },
-    // As after a save the page refused: the next element picked takes the
-    // words. One being saved, or saved with its answer lost, must not be saved
-    // again there.
-    onPageChanged: (isChanged) => {
-      const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
-      const draft = openDraft(byEpicId);
-      if (draft === null) return;
-      const canMove =
-        draft.submitting !== true && draft.submission === undefined;
-      updateDraft(epicId, draft.draftId, {
-        selectAgain: isChanged && canMove ? true : undefined,
-      });
-    },
   });
   /** Out of the way of the comment's box, which stands at its element. */
   const centreCommented = useCallback(

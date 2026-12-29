@@ -979,6 +979,66 @@ test("asks for no new pick of an element once the page was turned while its id w
   await expect(draftBox(page)).toHaveCount(0);
 });
 
+// A busy page answers late, and Home pressed meanwhile reaches it only after
+// the save has asked: what asks while the page still counts as current must not
+// stand once the page has turned.
+test("asks for no new pick of an element once its page, busy as Comment was pressed, has turned", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await openAt(page, "?savesInBackground");
+  await mouseClick(page, "#detail");
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  // Nothing the test asks of the browser arrives while the page is busy, a
+  // mouse press included. So the app presses Comment and then Home itself, as
+  // the page says it has started.
+  const home = await page.getByRole("button", { name: "Home" }).elementHandle();
+  await sendComment(page).evaluate((send: HTMLElement, turnHome) => {
+    addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+      if (data !== "busy") return;
+      send.click();
+      // In the next task, by when the save has asked the page.
+      setTimeout(() => (turnHome as HTMLElement).click(), 0);
+    });
+  }, home);
+  // The loop's length is the condition: the page answers once it is over.
+  await pageFrame(page)
+    .locator("html")
+    .evaluate(() => {
+      setTimeout(() => {
+        // Told in a task of its own: a message to another process leaves as
+        // its task ends.
+        parent.postMessage("busy", "*");
+        setTimeout(() => {
+          const until = performance.now() + 2000;
+          while (performance.now() < until);
+        }, 0);
+      }, 0);
+    });
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
+  await expect(draftBox(page).getByRole("alert")).toHaveText(GO_BACK);
+  await mousePick(page, "#top");
+  await expect
+    .poll(() => answers.asked)
+    .toEqual([expect.stringContaining(DISCARD_QUESTION)]);
+  await draftLabel(page).click();
+  // The page can take the comment once it has the element, outlined again.
+  await expect
+    .poll(() => boxDelta(page, selectionRing(page), "#fresh"))
+    .toBeLessThanOrEqual(2);
+  await sendComment(page).click();
+  await expect(draftBox(page)).toHaveCount(0);
+  const pin = await savedPin(page);
+  await expect
+    .poll(() => boxInPage(page, "#fresh").then((on) => pinOff(pin, on)))
+    .toBeLessThanOrEqual(2);
+});
+
 // Its element is gone for good, so going anywhere would not help.
 test("asks for a new pick as a first comment is sent to a page that somebody has changed", async ({
   page,

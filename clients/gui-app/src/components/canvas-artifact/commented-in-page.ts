@@ -83,7 +83,6 @@ export function useCommentedInPage({
   readDraft,
   hasLeft,
   onShown,
-  onPageChanged,
 }: {
   readonly registry: CanvasFrameRegistry;
   readonly selection: CanvasSelection | null;
@@ -96,13 +95,10 @@ export function useCommentedInPage({
   readonly hasLeft: (path: string) => boolean;
   /** Told when a page that was not there before has the element. */
   readonly onShown: () => void;
-  /** Told when the page takes the element from its comment, or gives it back. */
-  readonly onPageChanged: (isChanged: boolean) => void;
 }): CommentedInPage {
   const readNow = useEffectEvent(readDraft);
   const left = useEffectEvent(hasLeft);
   const shown = useEffectEvent(onShown);
-  const changed = useEffectEvent(onPageChanged);
   const said = useRef<{
     readonly selection: CanvasSelection;
     readonly place: PlaceInPage;
@@ -118,7 +114,6 @@ export function useCommentedInPage({
         said.current?.selection === selection ? said.current.place : undefined;
       if (before !== undefined && samePlace(before, place)) return;
       said.current = { selection, place };
-      if (before === "page-changed") changed(false);
       for (const listener of listeners) listener();
     };
     let asked: object | null = null;
@@ -154,7 +149,6 @@ export function useCommentedInPage({
         // that has succeeded.
         if (isSaving) return;
         say("page-changed");
-        changed(true);
         return;
       }
       let isNew = true;
@@ -183,15 +177,11 @@ export function useCommentedInPage({
         measure(() => bridge.elementPlace(locator), isWanted),
       );
       revealing.current = async () => {
-        reveals.current += 1;
-        const reveal = reveals.current;
         await measure(
           () => bridge.keepElementInView(locator),
           () => asked === now,
         );
-        return (
-          reveal === reveals.current && readNow()?.draftId === draft.draftId
-        );
+        return readNow()?.draftId === draft.draftId;
       };
     };
     const stopPages = registry.subscribe(askPage);
@@ -207,7 +197,12 @@ export function useCommentedInPage({
     () => ({
       placeOf: (commented) =>
         said.current?.selection === commented ? said.current.place : undefined,
-      reveal: () => revealing.current(),
+      reveal: async () => {
+        reveals.current += 1;
+        const reveal = reveals.current;
+        const isOpen = await revealing.current();
+        return isOpen && reveal === reveals.current;
+      },
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);

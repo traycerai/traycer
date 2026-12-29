@@ -38,6 +38,9 @@ export interface PlayProbe {
   readonly makeBoardBThreadOlder: () => void;
   readonly seedSidebarPinLayout: () => void;
   readonly rewriteBoardA: () => void;
+  readonly holdNextIdWrite: () => void;
+  readonly isIdWriteHeld: () => boolean;
+  readonly refuseHeldIdWrite: () => void;
   readonly holdBoardReloadRead: () => void;
   readonly isBoardReloadReadHeld: () => boolean;
   readonly releaseBoardReloadRead: () => void;
