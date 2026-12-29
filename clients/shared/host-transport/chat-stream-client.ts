@@ -1,3 +1,11 @@
+import {
+  ChatRecordTransfer,
+  type RecordStreamFrame,
+} from "./chat-record-transfer";
+import type {
+  ReadTurnFrame,
+  ReleaseTurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
@@ -5,6 +13,7 @@ import {
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
+  openChatSubscribeWindowedServerFrameSchemaV183,
   type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
@@ -17,6 +26,7 @@ import {
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
@@ -63,6 +73,19 @@ import type {
 } from "./i-stream-session";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
+// All other kinds keep their existing control handlers and parser.
+const recordKinds: ReadonlySet<string> = new Set<
+  RecordStreamFrame["kind"] | "part" | "skeletonChunk"
+>([
+  "part",
+  "snapshot",
+  "openingTranscript",
+  "range",
+  "turn",
+  "record",
+  "skeletonChunk",
+]);
+
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
  * these directly into Zustand so raw stream envelopes do not leak into React.
@@ -70,6 +93,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 export interface ChatStreamCallbacks {
   /** Called for each wire subscribe, including retries without a status change. */
   readonly onSubscribeAttempt?: () => void;
+  readonly onRecordFrame?: (frame: RecordStreamFrame) => void;
+  readonly onRecordTransferBytes?: (bytes: number) => void;
   /** Local observation only. The store decides which snapshot was accepted. */
   readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
@@ -565,6 +590,8 @@ export class ChatStreamClient {
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
+  private transfer: ChatRecordTransfer | null = null;
+  private rejectedTransfer = false;
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -596,6 +623,8 @@ export class ChatStreamClient {
     // no host will ever answer.
     const expectation = activeOpenExpectation(options);
     const paramsProvider = (onWireVersion: SchemaVersion | null) => {
+      this.resetTransfer();
+      this.rejectedTransfer = false;
       this.callbacks.onSubscribeAttempt?.();
       return {
         epicId: options.epicId,
@@ -632,6 +661,11 @@ export class ChatStreamClient {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
+      if (
+        status === "closed" ||
+        (status === "reconnecting" && continuity !== "held")
+      )
+        this.resetTransfer();
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
       // An unproved recovery must not replay on another generation. The
       // canvas will select and fence the next attempt when its carrier opens.
@@ -899,6 +933,22 @@ export class ChatStreamClient {
     );
   }
 
+  private usesRecords(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_RECORDS_MINOR
+    );
+  }
+
+  requestTurn(frame: ReadTurnFrame | ReleaseTurnFrame): boolean {
+    if (this.closed || this.rejectedTransfer || !this.usesRecords())
+      return false;
+    if (frame.epicId !== this.epicId || frame.chatId !== this.chatId)
+      return false;
+    this.session.sendClientFrame(frame, null);
+    return true;
+  }
+
   /**
    * Ask for a span of bodies. No-op off the windowed line.
    *
@@ -908,7 +958,12 @@ export class ChatStreamClient {
    * looking at.
    */
   requestTranscriptRange(request: ChatLoadRangeRequest): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
+    if (this.usesRecords() && request.heldTurn) {
+      request = { ...request };
+      delete request.heldTurn;
+    }
     this.session.sendClientFrame(
       {
         kind: "loadRange",
@@ -931,7 +986,8 @@ export class ChatStreamClient {
    * against a coordinate space the client has already left.
    */
   requestResnapshot(): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
     this.session.sendClientFrame(
       {
         kind: "resnapshot",
@@ -956,6 +1012,7 @@ export class ChatStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.resetTransfer();
     this.session.close();
   }
 
@@ -1240,10 +1297,97 @@ export class ChatStreamClient {
     );
   }
 
+  private resetTransfer(): void {
+    if (!this.transfer) return;
+    this.transfer = null;
+    this.callbacks.onRecordTransferBytes?.(0);
+  }
+
+  private rejectRecordStream(): void {
+    this.rejectedTransfer = true;
+    this.resetTransfer();
+    if (this.session.requestFreshSubscription)
+      this.session.requestFreshSubscription();
+    else this.session.requestReconnect();
+  }
+
+  /** Every part is contiguous in the subscriber FIFO. Resuming after a
+   * malformed publication could apply a sibling delta to the wrong group. */
+  private handleRecordEnvelope(envelope: StreamFrameEnvelope): void {
+    const parsed =
+      openChatSubscribeWindowedServerFrameSchemaV183.safeParse(envelope);
+    if (
+      !parsed.success ||
+      envelope.epicId !== this.epicId ||
+      envelope.chatId !== this.chatId
+    ) {
+      this.rejectRecordStream();
+      return;
+    }
+    const frame = parsed.data;
+    switch (frame.kind) {
+      case "snapshot":
+      case "openingTranscript":
+      case "range":
+      case "turn":
+      case "record":
+        this.dispatchRecordFrame(frame);
+        return;
+      case "skeletonChunk":
+        this.callbacks.onSkeletonChunk(frame);
+        return;
+      case "part":
+        break;
+      default:
+        this.rejectRecordStream();
+        return;
+    }
+    this.transfer ??= new ChatRecordTransfer(frame);
+    let complete: RecordStreamFrame | null;
+    try {
+      complete = this.transfer.append(frame);
+    } catch {
+      this.rejectRecordStream();
+      return;
+    }
+    this.callbacks.onRecordTransferBytes?.(this.transfer.receivedBytes);
+    if (complete) {
+      this.resetTransfer();
+      this.dispatchRecordFrame(complete);
+    }
+  }
+
+  private dispatchRecordFrame(frame: RecordStreamFrame): void {
+    if (frame.kind === "snapshot" && frame.snapshot.compactIndexSuffix) {
+      const { compactIndexSuffix, ...snapshot } = frame.snapshot;
+      this.callbacks.onRecordFrame?.({
+        ...frame,
+        snapshot: {
+          ...snapshot,
+          indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+        },
+      });
+    } else this.callbacks.onRecordFrame?.(frame);
+  }
+
   private handleServerFrame(
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
+    if (this.usesRecords()) {
+      if (this.closed || this.rejectedTransfer) return;
+      if (
+        binaryPayload !== null ||
+        (this.transfer && envelope.kind !== "part")
+      ) {
+        this.rejectRecordStream();
+        return;
+      }
+      if (recordKinds.has(envelope.kind)) {
+        this.handleRecordEnvelope(envelope);
+        return;
+      }
+    }
     if (binaryPayload !== null) return;
     // The line fork comes FIRST, before either legacy path. A windowed peer's
     // frames are a different union, and two of the kinds it can send

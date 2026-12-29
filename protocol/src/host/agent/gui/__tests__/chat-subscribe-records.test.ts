@@ -1,3 +1,4 @@
+import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
 import { z } from "zod";
 import { assistantRow, rangeFrame } from "./chat-subscribe-frame-fixtures";
 import { liveSnapshot } from "./outside-conversations-fixtures";
@@ -5,11 +6,14 @@ import { projectChatServerFrameForVersion } from "../chat-frame-compat";
 import { expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "../../../registry";
 import {
+  chatApprovalStateSchema,
   chatSubscribeV181,
-  chatSubscribeWindowedServerFrameSchemaV182,
+  chatSubscribeV182,
+  chatSubscribeWindowedServerFrameSchemaV183,
 } from "../subscribe";
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
+const legacy = [chatSubscribeV181, chatSubscribeV182];
 const latest = line.versions[line.latestMinor].contract;
 const base = { epicId: "e", chatId: "c", hasBinaryPayload: false } as const;
 const ref = { kind: "message", id: "x", tag: "a" };
@@ -18,7 +22,7 @@ const group = {
   order: [ref],
   terminal: false,
   state: "present",
-  placement: { epoch: 1, indexRevision: null, afterRowId: null, rows: [] },
+  placement: { epoch: 1, indexRevision: 4, rows: [] },
 };
 const move = {
   ...base,
@@ -35,8 +39,8 @@ const move = {
   answer: null,
 };
 
-it("negotiates a grouped move and demand only at 1.82", () => {
-  expect(line.latestMinor).toBe(82);
+it("negotiates a grouped move and demand only on the records line", () => {
+  expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_RECORDS_MINOR);
   const read = {
     ...base,
     kind: "readTurn",
@@ -44,12 +48,10 @@ it("negotiates a grouped move and demand only at 1.82", () => {
   };
   expect(latest.clientFrameSchema.parse(read)).toEqual(read);
   expect(latest.serverFrameSchema.parse(move)).toEqual(move);
-  expect(chatSubscribeV181.clientFrameSchema.safeParse(read).success).toBe(
-    false,
-  );
-  expect(chatSubscribeV181.serverFrameSchema.safeParse(move).success).toBe(
-    false,
-  );
+  for (const peer of legacy) {
+    expect(peer.clientFrameSchema.safeParse(read).success).toBe(false);
+    expect(peer.serverFrameSchema.safeParse(move).success).toBe(false);
+  }
 });
 
 it("checks typed owners and preserves notice versus retag on both decoders", () => {
@@ -64,7 +66,7 @@ it("checks typed owners and preserves notice versus retag on both decoders", () 
   };
   for (const schema of [
     latest.serverFrameSchema,
-    chatSubscribeWindowedServerFrameSchemaV182,
+    chatSubscribeWindowedServerFrameSchemaV183,
   ]) {
     for (const op of ["notice", "retag"]) {
       const change = { ...record, change: { op } };
@@ -149,7 +151,13 @@ const tail = {
 };
 const current = {
   ...old,
-  snapshot: { ...snapshot, tail, turns: [owner], liveTurnIds: [owner.turnId] },
+  snapshot: {
+    ...snapshot,
+    recordIndexRevision: 4,
+    tail,
+    turns: [owner],
+    liveTurnIds: [owner.turnId],
+  },
 };
 const heldTurn = {
   generation: "g",
@@ -159,21 +167,81 @@ const heldTurn = {
   digest: "d",
 };
 
-it("keeps the golden 1.81 snapshot bytes across mixed pairs", () => {
-  const v181 = { major: 1, minor: 81 };
-  expect(JSON.stringify(projectChatServerFrameForVersion(current, v181))).toBe(
-    JSON.stringify(old),
-  );
-  expect(chatSubscribeV181.serverFrameSchema.parse(old)).toEqual(
-    chatSubscribeV181.serverFrameSchema.parse(current),
-  );
+it("keeps the original permission and snapshot bytes on each negotiated line", () => {
+  const approval = {
+    kind: "tool",
+    card: chatApprovalStateSchema.parse({
+      approvalId: "original",
+      toolName: "bash",
+      description: "Run tests",
+      input: { command: "bun run test" },
+      requestedAt: 1,
+    }),
+  };
+  const permission = {
+    id: "confirmation",
+    kind: "permission",
+    blockId: "block",
+    responders: "owner",
+    settlement: null,
+    payload: { approval, allowScopes: ["once"], linkedRequestId: null },
+  };
+  const relayed = {
+    approval,
+    allowScopes: ["once", "chat"],
+    source: {
+      epicId: "task",
+      epicTitle: null,
+      chatId: "source",
+      agentId: "agent",
+      agentName: null,
+    },
+    target: {
+      hostId: "host",
+      requestId: "original",
+      fingerprint: "a".repeat(64),
+    },
+  };
+  const request = {
+    ...permission,
+    payload: { ...permission.payload, relayed },
+  };
+  const tagged = {
+    ...current,
+    snapshot: { ...current.snapshot, pendingRequests: [request] },
+  };
+  for (const peer of [...legacy, latest]) {
+    const version = peer.schemaVersion;
+    const expected = peer === chatSubscribeV181 ? permission : request;
+    const golden =
+      peer === latest
+        ? tagged
+        : { ...old, snapshot: { ...snapshot, pendingRequests: [expected] } };
+    const projected = projectChatServerFrameForVersion(tagged, version);
+    expect(peer.serverFrameSchema.parse(tagged)).toEqual(
+      peer.serverFrameSchema.parse(golden),
+    );
+    expect(JSON.stringify(projected)).toBe(JSON.stringify(golden));
+    expect(peer.serverFrameSchema.parse(projected)).toMatchObject({
+      snapshot: { pendingRequests: [expected] },
+    });
+    for (const kind of ["requestOpened", "requestChanged"]) {
+      const frame = { ...base, kind, request };
+      const wire = projectChatServerFrameForVersion(frame, version);
+      expect(JSON.stringify(wire)).toBe(
+        JSON.stringify({ ...frame, request: expected }),
+      );
+      expect(peer.serverFrameSchema.parse(wire)).toEqual(wire);
+    }
+    if (peer !== latest)
+      expect(() => projectChatServerFrameForVersion(move, version)).toThrow();
+  }
   expect(
-    projectChatServerFrameForVersion(current, { major: 1, minor: 82 }),
-  ).toEqual(current);
-  expect(() => projectChatServerFrameForVersion(move, v181)).toThrow();
+    chatSubscribeWindowedServerFrameSchemaV183.parse(tagged),
+  ).toMatchObject({ snapshot: { pendingRequests: [request] } });
 });
 
-it("retires the held-turn shortcut in both directions only for 1.82", () => {
+it("retires the held-turn shortcut in both directions only on the records line", () => {
   const request = {
     ...base,
     kind: "loadRange",
@@ -186,9 +254,8 @@ it("retires the held-turn shortcut in both directions only for 1.82", () => {
       heldTurn,
     },
   };
-  expect(chatSubscribeV181.clientFrameSchema.safeParse(request).success).toBe(
-    true,
-  );
+  for (const peer of legacy)
+    expect(peer.clientFrameSchema.safeParse(request).success).toBe(true);
   expect(latest.clientFrameSchema.safeParse(request).success).toBe(false);
   const r = rangeFrame(assistant);
   const coverage = {
@@ -199,20 +266,83 @@ it("retires the held-turn shortcut in both directions only for 1.82", () => {
       heldTurn: { ...heldTurn, kind: "coverage", count: 1, fromOrdinal: 0 },
     },
   };
-  expect(chatSubscribeV181.serverFrameSchema.safeParse(coverage).success).toBe(
-    true,
-  );
+  for (const peer of legacy)
+    expect(peer.serverFrameSchema.safeParse(coverage).success).toBe(true);
   for (const schema of [
     latest.serverFrameSchema,
-    chatSubscribeWindowedServerFrameSchemaV182,
+    chatSubscribeWindowedServerFrameSchemaV183,
   ])
     expect(schema.safeParse(coverage).success).toBe(false);
 });
 
+const chunk = { epoch: 1, fromOrdinal: 0, entries: [], isFinal: true };
+const part = {
+  ...base,
+  kind: "skeletonChunk",
+  chunk: { ...chunk, recordIndexRevision: 5 },
+};
+it("keeps index part bytes unchanged for older peers", () => {
+  for (const peer of legacy) {
+    const projected = projectChatServerFrameForVersion(
+      part,
+      peer.schemaVersion,
+    );
+    expect(JSON.stringify(projected)).toBe(JSON.stringify({ ...part, chunk }));
+    expect(peer.serverFrameSchema.parse(projected)).toEqual(projected);
+  }
+});
+
 for (const [name, schema] of [
   ["open", latest.serverFrameSchema],
-  ["closed", chatSubscribeWindowedServerFrameSchemaV182],
+  ["closed", chatSubscribeWindowedServerFrameSchemaV183],
 ] as const) {
+  it(
+    name +
+      " identifies a rebuilding index and later parts even without manifests",
+    () => {
+      const rebuilding = {
+        ...current,
+        snapshot: {
+          ...current.snapshot,
+          indexRevision: null,
+          turns: [],
+          liveTurnIds: [],
+          tail: { fromOrdinal: 0, ...move.bodies },
+        },
+      };
+      expect(schema.parse(rebuilding)).toMatchObject({
+        snapshot: { indexRevision: null, recordIndexRevision: 4 },
+      });
+      expect(
+        schema.safeParse({
+          ...rebuilding,
+          snapshot: { ...rebuilding.snapshot, recordIndexRevision: undefined },
+        }).success,
+      ).toBe(false);
+      expect(schema.parse(part)).toEqual(part);
+      expect(schema.safeParse({ ...part, chunk }).success).toBe(false);
+    },
+  );
+  it(name + " requires a revision and an ordinal for every visible row", () => {
+    const row = {
+      rowId: "assistant:turn-1",
+      context: {},
+      hidden: false,
+      ordinal: null,
+    };
+    function accepts(placement: unknown) {
+      return schema.safeParse({ ...reply, turns: [{ ...owner, placement }] })
+        .success;
+    }
+    expect(accepts({ ...group.placement, indexRevision: null })).toBe(false);
+    expect(accepts({ ...group.placement, rows: [row] })).toBe(false);
+    expect(
+      accepts({ ...group.placement, rows: [{ ...row, hidden: true }] }),
+    ).toBe(true);
+    expect(
+      accepts({ ...group.placement, rows: [{ ...row, ordinal: 0 }] }),
+    ).toBe(true);
+  });
   it(
     name +
       " requires owners, including the opening runs, but permits older tagged offers",
@@ -290,5 +420,14 @@ for (const [name, schema] of [
     };
     expect(schema.safeParse(part).success).toBe(false);
     expect(schema.safeParse({ ...part, totalBytes: 3 }).success).toBe(true);
+    const maximum = {
+      ...part,
+      totalBytes: 600000,
+      data: "A".repeat(699051) + "=",
+    };
+    expect(schema.safeParse(maximum).success).toBe(true);
+    expect(
+      schema.safeParse({ ...maximum, data: "A".repeat(699052) }).success,
+    ).toBe(false);
   });
 }

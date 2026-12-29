@@ -23,7 +23,7 @@ async function settled(dialog: Locator): Promise<void> {
 
 async function expectFooterHitTargets(page: Page): Promise<void> {
   const controls = [
-    page.getByRole("checkbox", { name: "Don't show for migrated tasks" }),
+    page.getByRole("checkbox", { name: "Auto-close on done in the future" }),
     page.getByRole("link", { name: "Learn more" }),
     page.getByRole("button", { name: "Done" }),
   ];

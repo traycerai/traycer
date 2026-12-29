@@ -156,6 +156,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the layout so the guard agrees with cmdk and the pane opener.
   "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
+  // Enter held on a draft's delete button deletes one draft, not one per
+  // repeat. A named key, not a registered chord.
+  "gui-app/src/components/composer/drafts/draft-row.tsx": 1,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
   // A tapped message's overlay on a touch screen: Escape closes it, a held
   // Enter or Space acts once, and inside it the arrows, Home and End move
