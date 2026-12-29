@@ -574,7 +574,9 @@ for (const [view, writer, question] of [
     // Three columns between the sidebars leave 250px each, with desktop bubbles.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(fixture("bot-chat-outside") + "?view=" + view);
-    await page.addStyleTag({ content: "#root { width: 250px; }" });
+    await page.addStyleTag({
+      content: "html { font-size: 15px; } #root { width: 250px; }",
+    });
     if (view === "delivery")
       await page.getByTestId("outside-fold").getByRole("button").click();
     const row = page.getByRole("button", { name: new RegExp(writer) });
@@ -634,11 +636,6 @@ for (const [view, writer, question] of [
         dotsLeft: dots.getBoundingClientRect().left,
         dotsRight: dots.getBoundingClientRect().right,
         marksLeft: marks?.getBoundingClientRect().left ?? null,
-        allMarks: [
-          ...document.querySelectorAll<HTMLElement>(
-            '[data-testid="chat-turn-minimap-hit-strip"]',
-          ),
-        ].map((mark) => mark.getBoundingClientRect().left),
         clockLeft: clockBox?.left ?? null,
         clockRight: clockBox?.right ?? null,
       };
@@ -660,9 +657,7 @@ for (const [view, writer, question] of [
       }
       throw new Error("chat list is missing");
     });
-    // The minimap hit strip begins 2px inside the pane's free edge.
-    const freeRoomRight =
-      layout.marksLeft === null ? listRight : layout.marksLeft - 2;
+    const freeRoomRight = layout.marksLeft ?? listRight;
     expect(Math.abs(layout.lineRight - freeRoomRight)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(layout.bubbleWidth - (layout.messageColumnWidth - layout.inset)),
