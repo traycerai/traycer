@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { promises as fs, readdirSync, readFileSync } from "node:fs";
+import { promises as fs, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,14 +50,12 @@ async function readText(filePath: string): Promise<string> {
   return fs.readFile(filePath, "utf8");
 }
 
-/**
- * Synchronous on purpose. The scan reads every gui-app source file (about
- * 3,700 files, 34 MB), and awaiting each read one at a time put thousands of
- * threadpool and event-loop round trips on the test's critical path. On a
- * busy CI runner that alone took this test past its 5s budget. Read
- * synchronously, the same bytes cost tens of milliseconds, with nothing to
- * queue behind.
- */
+const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "__tests__",
+]);
+
 function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
   const out: string[] = [];
   const stack: string[] = [root];
@@ -65,7 +63,7 @@ function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
     const current = stack.pop() as string;
     const entries = readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === "node_modules" || entry.name === "dist") continue;
+      if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(full);
@@ -76,6 +74,29 @@ function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
     }
   }
   return out;
+}
+
+const READS_IN_FLIGHT = 32;
+
+/**
+ * The scan reads every production gui-app source (about 7,700 files, 70 MB).
+ * On a runner that has none of them in its file cache, reading them one after
+ * another took the test past its 5s budget, whether or not each read was
+ * awaited. A few at a time, the disk serves them side by side.
+ */
+async function readAll(
+  filePaths: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+  const contents = new Map<string, string>();
+  const queue = filePaths.values();
+  await Promise.all(
+    Array.from({ length: READS_IN_FLIGHT }, async () => {
+      for (const filePath of queue) {
+        contents.set(filePath, await readText(filePath));
+      }
+    }),
+  );
+  return contents;
 }
 
 const IMPORT_REGEX =
@@ -161,14 +182,11 @@ describe("vite renderer alias coverage", () => {
       "vite.renderer.config.ts resolve.alias block parsed to zero entries - parser is broken.",
     ).toBeGreaterThan(0);
 
-    const sources = walkFiles(
-      path.join(GUI_APP_ROOT, "src"),
-      new Set([".ts", ".tsx"]),
+    const sources = await readAll(
+      walkFiles(path.join(GUI_APP_ROOT, "src"), new Set([".ts", ".tsx"])),
     );
     const unaliased = new Map<string, string[]>();
-    for (const source of sources) {
-      if (source.includes(`${path.sep}__tests__${path.sep}`)) continue;
-      const contents = readFileSync(source, "utf8");
+    for (const [source, contents] of sources) {
       for (const specifier of extractImportSpecifiers(contents)) {
         if (!crossesWorkspaceBoundary(specifier)) continue;
         if (findMatchingAlias(specifier, aliasKeys) !== null) continue;
