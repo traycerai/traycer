@@ -1,7 +1,11 @@
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   chatContinueHereRequestSchema,
+  chatContinueHereRequestSchemaV12,
   chatContinueHereResponseSchema,
   chatGiveRequestSchema,
   chatGiveResponseSchema,
@@ -32,8 +36,25 @@ export const chatServingSubscribeV10 = defineStreamRpcContract({
 export const chatContinueHereV12 = defineRpcContract({
   method: "chat.continueHere",
   schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: chatContinueHereRequestSchemaV12,
+  responseSchema: chatContinueHereResponseSchema,
+});
+
+export const chatContinueHereV13 = defineRpcContract({
+  method: "chat.continueHere",
+  schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: chatContinueHereRequestSchema,
   responseSchema: chatContinueHereResponseSchema,
+});
+
+export const chatContinueHereUpgradeV12ToV13 = defineUpgradePath<
+  typeof chatContinueHereV12,
+  typeof chatContinueHereV13
+>({
+  from: chatContinueHereV12.schemaVersion,
+  to: chatContinueHereV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const chatGiveV10 = defineRpcContract({
