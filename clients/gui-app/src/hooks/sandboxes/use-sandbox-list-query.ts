@@ -4,6 +4,7 @@ import {
   noteListJoin,
   listOnMount,
   listOnFocus,
+  withListTrigger,
 } from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
@@ -13,6 +14,7 @@ import {
   replaceEqualDeep,
   useQuery,
   useQueryClient,
+  type FetchQueryOptions,
   type QueryClient,
   type QueryKey,
   type UseQueryOptions,
@@ -35,6 +37,7 @@ import {
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
 import * as setup from "./use-sandbox-setup-held";
+import { readCheckedSandboxList } from "./checked-sandbox-list";
 import {
   releaseAnsweredDestroyCoveredByRow,
   releaseAnsweredDestroysCoveredByList,
@@ -52,7 +55,13 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
-const retryIsCurrent = new WeakMap<Error, () => boolean>();
+const retryGuard = new WeakMap<
+  Error,
+  {
+    current: () => boolean;
+    retire?: () => void;
+  }
+>();
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -187,8 +196,47 @@ export async function recordSandboxRowAnswer(
   recordListedSandboxState(row);
 }
 
+function observeSandboxList(
+  userId: string | null,
+  response: SandboxListResponse,
+  sequence: number,
+  current: () => boolean,
+) {
+  if (userId !== signedInUserId()) return;
+  setup.recordSetupRead(response.sandboxes, sequence);
+  if (!current() || userId !== signedInUserId()) return;
+  const rows = setup.latestSandboxRows(response.sandboxes);
+  releaseAnsweredDestroysCoveredByList(rows, sequence);
+  recordListedDestroys(rows);
+  recordSandboxWakes(rows);
+  recordListedSandboxStates(rows);
+}
+
+/**
+ * A reverted fetch resolves its initiator with the old cache entry. Keep
+ * that entry for observers, but never use it to prove a row is absent.
+ * A joined read can predate this call, so compare against the observation
+ * already in the cache, not the start of the latest request.
+ */
+export async function fetchSandboxListObservation(
+  client: QueryClient,
+  options: FetchQueryOptions<SandboxListResponse | null>,
+): Promise<SandboxListResponse | null> {
+  const previous = client.getQueryData<SandboxListResponse | null>(
+    options.queryKey,
+  );
+  const sequence = previous && sandboxListReadSequence(previous);
+  const answer = await client.fetchQuery({ ...options, staleTime: 0 });
+  if (answer && previous && sandboxListReadSequence(answer) === sequence)
+    return null;
+  return answer;
+}
+
 export function sandboxListQueryOptions(
-  auth: Pick<AuthService, "listSandboxes"> | null,
+  auth:
+    | (Pick<AuthService, "listSandboxes"> &
+        Partial<Pick<AuthService, "beginSandboxListQuery">>)
+    | null,
   userId: string | null,
   enabled: boolean,
   source: ListRead | void,
@@ -207,69 +255,121 @@ export function sandboxListQueryOptions(
       clearOnAccountChange(setup.resetSandboxSetupOwner);
       const query = cachedSandboxListQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
-      if (
-        previous instanceof Error &&
-        (userId !== signedInUserId() ||
-          retryIsCurrent.get(previous)?.() === false)
-      )
-        return null;
+      if (previous instanceof Error) {
+        const guard = retryGuard.get(previous);
+        if (userId !== signedInUserId()) return null;
+        if (guard && !guard.current()) {
+          guard.retire?.();
+          return null;
+        }
+      }
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
-      if (query?.promise) listReadInFlight.set(query.promise, read.sequence);
+      const pending = query?.promise;
+      if (pending) listReadInFlight.set(pending, read.sequence);
       const attribution = listQueryRead(
         context.client,
         context.queryKey,
         context.meta,
       );
-      const result = await auth
-        .listSandboxes(attribution)
-        .catch((error: unknown) => {
-          // Even a non-Error rejection needs an identity for the retry fence.
-          const failure =
-            error instanceof Error
-              ? error
-              : new Error("Could not load sandboxes.", { cause: error });
-          retryIsCurrent.set(failure, read.current);
-          if (read.current()) forgetListedSandboxStates();
-          throw failure;
-        });
-      // Consume the signal only after the shared request so the last
-      // observer can unmount without cancelling the transport.
-      const aborted = context.signal.aborted;
-      const discard = () => {
-        if (result.kind === "ok") listActivity.count(attribution, "discard", 1);
-        return null;
-      };
-      if (!read.sameLifetime()) return discard();
-      // A cancelled transport can still deliver a response. Its send stamp
-      // identifies delivery without granting the answer authority.
-      if (result.kind === "ok") {
-        listReadStarts.set(result.response, {
-          sentAt,
-          sequence: read.sequence,
-        });
-      }
-      if (aborted || !read.current()) return discard();
-      if (result.kind === "ok") {
-        if (userId === signedInUserId()) {
-          setup.recordSetupRead(result.response.sandboxes, read.sequence);
-          if (read.current() && userId === signedInUserId()) {
-            const rows = setup.latestSandboxRows(result.response.sandboxes);
-            releaseAnsweredDestroysCoveredByList(rows, read.sequence);
-            recordListedDestroys(rows);
-            recordSandboxWakes(rows);
-            recordListedSandboxStates(rows);
-          }
+      const session = auth.beginSandboxListQuery?.(userId);
+      const authority = () =>
+        read.current() &&
+        (!session || (userId === signedInUserId() && session.current()));
+      // TanStack treats accessing context.signal as opting into cancellation on
+      // unmount. Observe explicit cancellation and replacement through the
+      // pending query until both the check and any recovery have finished.
+      const pendingHere = () =>
+        query !== undefined &&
+        query.promise === pending &&
+        query.state.fetchStatus !== "idle" &&
+        context.client.getQueryCache().get(query.queryHash) === query;
+      const current = () =>
+        authority() && (!session || !query || pendingHere());
+      function retire() {
+        if (
+          !query ||
+          !session ||
+          !read.current() ||
+          userId !== signedInUserId() ||
+          session.current() ||
+          !pendingHere()
+        )
+          return;
+        // Resolving null would advance freshness and stop a row-driven poll.
+        // Cancel only this fetch, keeping invalidations made while it ran.
+        const invalidated = query.state.isInvalidated;
+        void query.cancel({ revert: true });
+        if (invalidated) query.invalidate();
+        // A first read has no rows to drive another tick. Reask the active
+        // observer under the replacement credentials, as for a sign-in move.
+        if (
+          query.state.data === undefined &&
+          query.isActive() &&
+          read.current() &&
+          auth?.beginSandboxListQuery?.(userId)?.current()
+        ) {
+          void withListTrigger(context.client, "account-refresh:retry", () =>
+            context.client.refetchQueries(
+              { predicate: (item) => item === query },
+              { cancelRefetch: false },
+            ),
+          );
         }
-        return result.response;
       }
-      // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
-      // sandbox is gone", and the pickers and host list treat a missing
-      // answer as unknown (they fail closed), which is the truth here.
-      const failure = new Error(sandboxFailureMessage(result));
-      retryIsCurrent.set(failure, read.current);
-      forgetListedSandboxStates();
-      throw failure;
+      const request = session
+        ? readCheckedSandboxList(session, attribution, current, read.sequence)
+        : auth.listSandboxes(attribution);
+      const result = await request.catch((error: unknown) => {
+        if (session && !current()) return null;
+        // Even a non-Error rejection needs an identity for the retry fence.
+        const failure =
+          error instanceof Error
+            ? error
+            : new Error("Could not load sandboxes.", { cause: error });
+        retryGuard.set(failure, { current: authority, retire });
+        if (authority()) forgetListedSandboxStates();
+        throw failure;
+      });
+      function deliver() {
+        if (!result) {
+          retire();
+          return null;
+        }
+        // Consume the signal only after the shared request so the last
+        // observer can unmount without cancelling the transport.
+        const aborted = context.signal.aborted;
+        const discard = () => {
+          if ("discard" in result) result.discard();
+          retire();
+          if (result.kind === "ok")
+            listActivity.count(attribution, "discard", 1);
+          return null;
+        };
+        if (!read.sameLifetime()) return discard();
+        // A cancelled transport can still deliver a response. Its send stamp
+        // identifies delivery without granting the answer authority.
+        if (result.kind === "ok") {
+          listReadStarts.set(result.response, {
+            sentAt,
+            sequence: read.sequence,
+          });
+        }
+        if (aborted || !current()) return discard();
+        if (result.kind === "ok") {
+          if ("commit" in result) result.commit();
+          observeSandboxList(userId, result.response, read.sequence, current);
+          return result.response;
+        }
+        // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
+        // sandbox is gone", and the pickers and host list treat a missing
+        // answer as unknown (they fail closed), which is the truth here.
+        const failure = new Error(sandboxFailureMessage(result));
+        retryGuard.set(failure, { current: read.current });
+        forgetListedSandboxStates();
+        throw failure;
+      }
+      return deliver();
     },
     enabled,
     // The response identity owns its provenance, including identical-list refetches.
@@ -787,9 +887,8 @@ async function fallbackSandboxRowFromList(
   signal.addEventListener("abort", onAbort, { once: true });
   try {
     noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
-    const response = await client.fetchQuery({
+    const response = await fetchSandboxListObservation(client, {
       ...listOptions,
-      staleTime: 0,
       retry: false,
     });
     if (isAborted() || outOfAccount() || response === null) return null;

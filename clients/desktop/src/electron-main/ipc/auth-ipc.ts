@@ -136,6 +136,7 @@ import {
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
+import { registerSandboxListIpc } from "./sandbox-list-ipc";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
 import {
   registerAuthSessionIpc,
@@ -632,6 +633,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     warn: (message) => log.warn(message),
   });
 
+  registerSandboxListIpc(bridge, config.serverBaseUrl, iapProxyToken);
   const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
     config.serverBaseUrl,
     iapProxyToken,

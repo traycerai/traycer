@@ -1,3 +1,4 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
@@ -333,6 +334,7 @@ export interface DesktopPreloadBridge {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
+  readonly sandboxListTransport?: SandboxListTransport;
   listSandboxes(
     bearerToken: string,
     read: ListRead | void,
@@ -1047,6 +1049,7 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly sandboxListTransport?: SandboxListTransport;
   readonly remoteMcpLogin?: (
     request: RemoteMcpLoginRequest,
   ) => Promise<RemoteMcpLoginResult>;
@@ -1127,6 +1130,8 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (this.bridge.sandboxListTransport)
+      this.sandboxListTransport = this.bridge.sandboxListTransport;
     if (options.bridge.remoteMcpLogin)
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;

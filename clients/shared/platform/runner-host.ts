@@ -79,6 +79,7 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxListTransport,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -586,6 +587,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
+
+  /** Desktop's account query can adopt verified observations across IPC. */
+  readonly sandboxListTransport?: SandboxListTransport;
 
   /**
    * The sandbox control plane (traycer-server `/api/sandboxes`) with the user
