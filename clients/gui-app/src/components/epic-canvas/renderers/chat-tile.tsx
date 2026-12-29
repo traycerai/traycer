@@ -1338,6 +1338,38 @@ function sameChatOwner(
   );
 }
 
+function editorBinding(
+  recovery: {
+    readonly local: { readonly teamId: string | null } | null;
+    readonly keepShown: boolean;
+    readonly deferRelay: boolean;
+    readonly fallback: boolean;
+  },
+  ownerPoolState: ChatPeerState,
+  listed: boolean,
+) {
+  const { keepShown, deferRelay, fallback, local } = recovery;
+  const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
+  const holdRelay = deferRelay || (fallback && local !== null);
+  // With no pool route, a missing local row cannot serve a fresh binding.
+  // The shown session owns a lease until the same computer can bind again.
+  const personal = local?.teamId === null;
+  const missingLocal = !listed && personal;
+  const waitForLocal = missingLocal && ownerPoolState === "legacy";
+  return {
+    keepOwner,
+    // The same team's local row can still look remote when the deadline
+    // expires. Let the pool start, but keep the shown editor through the swap.
+    deferRelay: holdRelay,
+    canAcquire:
+      !deferRelay &&
+      !waitForLocal &&
+      (!keepOwner || listed || ownerPoolState !== "offline"),
+    // Acquisition happens in an effect after the directory row returns.
+    keepShown: keepShown || holdRelay || (personal && listed && !fallback),
+  };
+}
+
 // A cold tile never borrows a warm registry entry to postpone the copy.
 function useReturningChatOwner(
   servingKey: ChatServingKey,
@@ -1355,29 +1387,18 @@ function useReturningChatOwner(
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
   const ownerSession = liveOwner ? previous : null;
-  const { keepShown, deferRelay, fallback, local } = useRecoveringComputer(
+  const recovery = useRecoveringComputer(
     hostId,
     ownerSession,
     useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
-  const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
+  const binding = editorBinding(recovery, ownerPoolState, listed);
   const route = useReturningRoute(
     liveOwner ? hostId : null,
-    keepOwner,
-    fallback ? "offline" : ownerPoolState,
+    binding.keepOwner,
+    recovery.fallback ? "offline" : ownerPoolState,
   );
-  const holdRelay = deferRelay || (fallback && local !== null);
-  return {
-    keepOwner,
-    route,
-    // The same team's local row can still look remote when the deadline
-    // expires. Let the pool start, but keep the shown editor through the swap.
-    deferRelay: holdRelay,
-    canAcquire:
-      !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
-    // Acquisition happens in an effect after the directory row returns.
-    keepShown: keepShown || holdRelay,
-  };
+  return { ...binding, route };
 }
 
 function useChatAcquisitionEnabled(
