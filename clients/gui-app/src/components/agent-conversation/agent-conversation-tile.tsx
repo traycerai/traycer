@@ -301,7 +301,14 @@ function PairConversationBody(
   });
   const handoff = useWindowHandoff(window, list);
   if (source.waits && !window.showing && !window.exit) {
-    return <WaitingConversationBody {...view} sides={sides} teams={teams} />;
+    return (
+      <WaitingConversationBody
+        {...view}
+        sides={sides}
+        teams={teams}
+        window={window}
+      />
+    );
   }
   return (
     <PairConversationView
@@ -415,7 +422,13 @@ function useWindowAsk(node: AgentConversationTileRef) {
   return useMemo(() => {
     if (target?.kind === "receipt")
       return { id: target.requestId, anchor: target };
-    return !explicit && target === null ? savedAsk : null;
+    if (target !== null)
+      return {
+        id: target.requestId,
+        anchor: null,
+        messageId: target.messageId,
+      };
+    return explicit ? null : savedAsk;
   }, [explicit, savedAsk, target]);
 }
 
@@ -452,20 +465,20 @@ export function PairConversationView(
   const handoff = props.handoff ?? NO_WINDOW_HANDOFF;
   const events = rows?.events ?? handoff.kept ?? list.drawn.events;
   const conversation = useDrawnConversation(events, sides, onListed);
+  const { landing, restorePending, requestNewest } = useWindowLanding({
+    node,
+    conversation,
+    window,
+    events,
+    handoff,
+  });
   const scroll = useWindowViewport({
     window,
     conversation,
     events,
     visible,
     handoff,
-  });
-  const { landing, restorePending } = useWindowLanding({
-    node,
-    conversation,
-    window,
-    scroll,
-    events,
-    handoff,
+    requestNewest,
   });
   // A message that is not in yet: the one the tab was opened at, or the place the
   // reader left it. It is looked for as far back as there are messages.
@@ -620,14 +633,14 @@ function useWindowLanding(args: {
   readonly node: AgentConversationTileRef;
   readonly conversation: AgentConversation;
   readonly window: ConversationWindowView | undefined;
-  readonly scroll: WindowViewport;
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly handoff: WindowHandoff;
 }): {
   readonly landing: AgentConversationLanding;
   readonly restorePending: boolean;
+  readonly requestNewest: (() => void) | null;
 } {
-  const { node, conversation, window, scroll, events, handoff } = args;
+  const { node, conversation, window, events, handoff } = args;
   const openedLanding = useLandingRequest(
     node.id,
     conversation.rowByMessageId,
@@ -637,7 +650,15 @@ function useWindowLanding(args: {
   // given up, like a landing, once the reader moves first.
   const [savedAnchor] = useState(() => savedReadingAnchor(node));
   const [readerMoved, setReaderMoved] = useState(false);
-  if (scroll.endRequest !== null && !readerMoved) setReaderMoved(true);
+  const [endRequestId, setEndRequestId] = useState<number | null>(null);
+  const endTaken = useCallback((id: number) => {
+    setEndRequestId((current) => (current === id ? null : current));
+  }, []);
+  const ownsNewest =
+    window?.asking ||
+    window?.showing ||
+    handoff.seeking ||
+    handoff.request !== null;
   const restorePending =
     !readerMoved &&
     savedAnchor !== null &&
@@ -646,12 +667,15 @@ function useWindowLanding(args: {
   const landing = useMemo(
     (): AgentConversationLanding => ({
       ...openedLanding,
-      request: scroll.endRequest ?? handoff.request ?? openedLanding.request,
+      request:
+        endRequestId === null
+          ? (handoff.request ?? openedLanding.request)
+          : { kind: "end", requestId: endRequestId, animated: false },
       settled: (id) => {
         if (handoff.request?.requestId === id) handoff.stop();
         else openedLanding.settled(id);
       },
-      onEndRequestTaken: scroll.settled,
+      onEndRequestTaken: endTaken,
       readerMoved: () => {
         setReaderMoved(true);
         if (handoff.kept === null) {
@@ -664,21 +688,28 @@ function useWindowLanding(args: {
     [
       landingReaderMoved,
       openedLanding,
-      scroll.endRequest,
-      scroll.settled,
+      endRequestId,
+      endTaken,
       handoff,
       window,
     ],
   );
-  return { landing, restorePending };
+  const requestNewest = ownsNewest
+    ? () => {
+        window?.drop();
+        handoff.stop();
+        setReaderMoved(true);
+        landingReaderMoved();
+        setEndRequestId(nextConversationRequestId());
+      }
+    : null;
+  return { landing, restorePending, requestNewest };
 }
 
 interface WindowViewport {
   readonly viewport: ComponentProps<
     typeof ChatMessages
   >["conversationViewport"];
-  readonly endRequest: ChatMessageScrollRequest | null;
-  readonly settled: (id: number) => void;
   readonly older: AgentConversationOlderPages | null;
 }
 
@@ -688,38 +719,30 @@ function useWindowViewport(args: {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly visible: boolean;
   readonly handoff: WindowHandoff;
+  readonly requestNewest: (() => void) | null;
 }): WindowViewport {
   const {
     window,
     conversation,
     events,
     visible,
-    handoff: { top, setTop, record, stop },
+    handoff: { top, setTop, record, kept },
+    requestNewest,
   } = args;
-  const [endRequest, setEndRequest] = useState<number | null>(null);
   const [bottom, setBottom] = useState<string | null>(null);
   const onDirection = useWindowPaging(window, visible, conversation, {
     top,
     bottom,
   });
   const shown = window?.showing === true;
-  const settled = useCallback(
-    (id: number) =>
-      setEndRequest((current) => (current === id ? null : current)),
-    [],
-  );
+  const endOutsideRows = shown || kept !== null;
   const viewport: ComponentProps<typeof ChatMessages>["conversationViewport"] =
     {
       onBottomMessageChange: shown ? setBottom : ignore,
       onScrollDirection: shown ? onDirection : ignore,
-      ...(shown || args.handoff.kept !== null ? { onSnapshot: record } : {}),
-      requestNewest: shown
-        ? () => {
-            window.drop();
-            stop();
-            setEndRequest(nextConversationRequestId());
-          }
-        : null,
+      ...(endOutsideRows ? { onSnapshot: record } : {}),
+      requestNewest,
+      endOutsideRows,
       positionOf: (rowId) => {
         const row = events.find((event) => conversationRowId(event) === rowId);
         return row === undefined ? undefined : conversationPlace(row);
@@ -727,11 +750,6 @@ function useWindowViewport(args: {
     };
   return {
     viewport,
-    endRequest:
-      endRequest === null
-        ? null
-        : { kind: "end", requestId: endRequest, animated: false },
-    settled,
     older: shown
       ? { loading: window.loadingOlder, onTopMessageChange: setTop }
       : null,
@@ -953,7 +971,9 @@ function pairHistoryState(input: {
  * The conversation from what the task's shared feed already holds, brought for
  * the graph, while there is nobody to ask. It opens nothing.
  */
-function WaitingConversationBody(props: TeamsConversationProps): ReactNode {
+function WaitingConversationBody(
+  props: TeamsConversationProps & { readonly window: ConversationWindowView },
+): ReactNode {
   const { node, sides } = props;
   const held = useHeldCommGraphEvents(node.epicId);
   const messages = useMemo(
@@ -973,6 +993,7 @@ function WaitingConversationBody(props: TeamsConversationProps): ReactNode {
 function UndeliveredConversationBody(
   props: TeamsConversationProps & {
     readonly held: ReadonlyArray<CommGraphEvent>;
+    readonly window?: ConversationWindowView;
   },
 ): ReactNode {
   const { held, sides, teams, ...view } = props;

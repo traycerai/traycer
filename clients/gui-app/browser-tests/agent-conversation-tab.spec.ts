@@ -7,6 +7,7 @@ declare global {
   interface Window {
     __releaseLinkedPairPage?: () => void;
     __resumeLinkedDirectory?: () => void;
+    __releaseLinkedRestore?: () => void;
     __linkedPairRequests?: ReadonlyArray<HostCommunicationGraphPairPageRequestV21>;
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
@@ -53,6 +54,30 @@ function scrollHeightOf(scroller: Locator): Promise<number> {
   return scroller.evaluate((element) => element.scrollHeight);
 }
 
+async function askForNewest(
+  page: Page,
+  action: "End" | "button",
+): Promise<void> {
+  if (action === "End") {
+    await page.getByTestId("chat-messages-scroll").evaluate((node) => {
+      if (!(node instanceof HTMLElement))
+        throw new Error("Expected a scroll container");
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+    });
+    await page.keyboard.press("End");
+  } else await page.getByRole("button", { name: "Jump to latest" }).click();
+}
+
+function linkedHeadReads(page: Page): Promise<number | undefined> {
+  return page.evaluate(
+    () =>
+      window.__linkedPairRequests?.filter(
+        (read) => read.before === null && !read.around && !read.after,
+      ).length,
+  );
+}
+
 test.use({
   launchOptions: {
     ...chromeLaunchOptions(["--disable-features=OverlayScrollbar"]),
@@ -95,6 +120,27 @@ test.describe("read-only agent conversation tab paging", () => {
           ).length,
       ),
     ).toBe(1);
+  });
+
+  test("an unqualified message link leaves the window for ordinary history", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("agent-conversation-tab")}?link&second-link&legacy-link`,
+    );
+    await page
+      .getByRole("button", { name: "Read these messages" })
+      .press("Enter");
+    await expect(
+      page.getByText("Pair browser row 32", { exact: true }),
+    ).toBeInViewport();
+    const target = page.getByText("Pair browser row 70", { exact: true });
+    await expect(target).not.toBeInViewport();
+    await page
+      .getByRole("button", { name: "Open another old message" })
+      .click();
+    await expect(target).toBeInViewport();
+    expect(await linkedHeadReads(page)).toBe(1);
   });
 
   test("restores the saved row and offset in a fresh stretch", async ({
@@ -207,7 +253,9 @@ test.describe("read-only agent conversation tab paging", () => {
   test("abandons an unstarted saved place when the reader scrolls", async ({
     page,
   }) => {
-    await page.goto(`${fixture("agent-conversation-tab")}?link&hold-directory`);
+    await page.goto(
+      `${fixture("agent-conversation-tab")}?link&hold-directory&hold-older`,
+    );
     await page
       .getByRole("button", { name: "Read these messages" })
       .press("Enter");
@@ -243,6 +291,96 @@ test.describe("read-only agent conversation tab paging", () => {
       ),
     ).toBe(false);
   });
+
+  for (const action of ["End", "button"] as const) {
+    test(`${action} reaches the real head while a handoff keeps older rows`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("agent-conversation-tab")}?link&unserved-edge&hold-older`,
+      );
+      await page
+        .getByRole("button", { name: "Read these messages" })
+        .press("Enter");
+      const middle = page.getByText("Pair browser row 32", { exact: true });
+      await expect(middle).toBeInViewport();
+      await atRest(page, await rowSelectorOf(middle));
+      const scroller = page.getByTestId("chat-messages-scroll");
+      await scroller.hover();
+      await page.mouse.wheel(0, 12_000);
+      await page.waitForFunction(
+        () => window.__releaseLinkedPairPage !== undefined,
+      );
+      const edge = page.getByText("Pair browser row 59", { exact: true });
+      await expect(edge).toBeInViewport();
+      await atRest(page, await rowSelectorOf(edge));
+      const head = page.getByText("Pair browser row 109", { exact: true });
+      await expect(head).not.toBeInViewport();
+      const headReads = await linkedHeadReads(page);
+      await askForNewest(page, action);
+      await expect(head).toBeInViewport();
+      await atRest(page, await rowSelectorOf(head));
+      const height = await scrollHeightOf(scroller);
+      await page.evaluate(() => window.__releaseLinkedPairPage?.());
+      await expect.poll(() => scrollHeightOf(scroller)).toBeGreaterThan(height);
+      await atRest(page, await rowSelectorOf(head));
+      await expect(head).toBeInViewport();
+      expect(await linkedHeadReads(page)).toBe(headReads);
+    });
+
+    test(`${action} cancels a saved ask before the window draws`, async ({
+      page,
+    }) => {
+      await page.clock.install();
+      await page.goto(
+        `${fixture("agent-conversation-tab")}?link&hold-directory&hold-older&hold-restore`,
+      );
+      await page
+        .getByRole("button", { name: "Read these messages" })
+        .press("Enter");
+      const saved = page.getByText("Pair browser row 32", { exact: true });
+      await expect(saved).toBeInViewport();
+      await atRest(page, await rowSelectorOf(saved));
+      await page.getByRole("button", { name: "Reopen conversation" }).click();
+      const head = page.getByText("Pair browser row 109", { exact: true });
+      await expect(head).toBeInViewport();
+      await atRest(page, await rowSelectorOf(head));
+      await page.waitForFunction(
+        () => window.__releaseLinkedPairPage !== undefined,
+      );
+      const scroller = page.getByTestId("chat-messages-scroll");
+      if (action === "button") {
+        // Reveal the ordinary pill without the reader gesture that would
+        // already retire the saved ask.
+        await scrollTo(scroller, (await scrollHeightOf(scroller)) - 950);
+        await expect(
+          page.getByRole("button", { name: "Jump to latest" }),
+        ).toBeVisible();
+      }
+      const headReads = await linkedHeadReads(page);
+      await askForNewest(page, action);
+      await expect(head).toBeInViewport();
+      await atRest(page, await rowSelectorOf(head));
+      await page.evaluate(() => window.__resumeLinkedDirectory?.());
+      await page.clock.runFor(300);
+      await page.evaluate(() => window.__releaseLinkedRestore?.());
+      await page.clock.runFor(300);
+      await expect(head).toBeInViewport();
+      expect(
+        await page.evaluate(() =>
+          window.__linkedPairRequests?.some(
+            (read) => read.around?.kind === "position",
+          ),
+        ),
+      ).toBe(false);
+      const height = await scrollHeightOf(scroller);
+      await page.evaluate(() => window.__releaseLinkedPairPage?.());
+      await expect.poll(() => scrollHeightOf(scroller)).toBeGreaterThan(height);
+      await atRest(page, await rowSelectorOf(head));
+      await expect(head).toBeInViewport();
+      expect(await linkedHeadReads(page)).toBe(headReads);
+    });
+  }
 
   test("a scrollbar thumb drag asks for the newer edge (6)", async ({
     page,

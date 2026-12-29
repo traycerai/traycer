@@ -82,6 +82,7 @@ declare global {
     __releaseLinkedPairPage?: () => void;
     __appendLinkedPairMessage?: () => void;
     __resumeLinkedDirectory?: () => void;
+    __releaseLinkedRestore?: () => void;
   }
 }
 
@@ -399,26 +400,36 @@ function linkedPairPage(
     return { result: "not-found" };
   }
   const live = Boolean(request.after);
-  const older = request.before !== null;
   const before =
     request.before === null ? null : Number(request.before.eventId.slice(-12));
   const page = linkedPage(look ?? null, before);
-  if (live) {
-    if (PARAMS.has("fail-edge"))
-      return Promise.reject(new Error("The fixture's edge read failed"));
-    return holdLinkedPage({ ...page, next: null });
-  }
-  const heldHead = holdLinkedHead && !look && !older;
-  const heldOlder = before === 60 && PARAMS.has("hold-directory");
+  if (live) return linkedNewerPage(page);
+  const heldHead = holdLinkedHead && !look && before === null;
+  const heldOlder = before === 60 && PARAMS.has("hold-older");
+  const heldRestore = look?.kind === "position" && PARAMS.has("hold-restore");
+  if (heldRestore) return holdLinkedPage(page, "__releaseLinkedRestore");
   if (!heldHead && !heldOlder) return page;
   if (heldHead) holdLinkedHead = false;
-  return holdLinkedPage(page);
+  return holdLinkedPage(page, "__releaseLinkedPairPage");
 }
 
-function holdLinkedPage(result: PairResponse): Promise<PairResponse> {
+function linkedNewerPage(
+  page: Extract<PairResponse, { result: "page" }>,
+): PairResponse | Promise<PairResponse> {
+  if (PARAMS.has("fail-edge"))
+    return Promise.reject(new Error("The fixture's edge read failed"));
+  if (PARAMS.has("unserved-edge"))
+    return { result: "unavailable", reason: "server-unsupported" };
+  return holdLinkedPage({ ...page, next: null }, "__releaseLinkedPairPage");
+}
+
+function holdLinkedPage(
+  result: PairResponse,
+  release: "__releaseLinkedRestore" | "__releaseLinkedPairPage",
+): Promise<PairResponse> {
   return new Promise((resolve) => {
-    window.__releaseLinkedPairPage = () => {
-      delete window.__releaseLinkedPairPage;
+    window[release] = () => {
+      delete window[release];
       resolve(result);
     };
   });
@@ -536,12 +547,17 @@ function LinkedConversationFixture(): ReactNode {
           <button
             type="button"
             onClick={() =>
-              useAgentConversationFocus.getState().focus(tile.id, {
-                kind: "receipt",
-                senderAgentId: LEAD_ID,
-                receiverAgentId: CHANGELOG_ID,
-                messageId: "pair-receipt-70",
-              })
+              useAgentConversationFocus.getState().focus(
+                tile.id,
+                PARAMS.has("legacy-link")
+                  ? "pair-receipt-70"
+                  : {
+                      kind: "receipt",
+                      senderAgentId: LEAD_ID,
+                      receiverAgentId: CHANGELOG_ID,
+                      messageId: "pair-receipt-70",
+                    },
+              )
             }
           >
             Open another old message

@@ -500,6 +500,8 @@ interface ChatMessagesProps {
     readonly onBottomMessageChange: (messageId: string | null) => void;
     readonly onScrollDirection: (towardNewest: boolean | null) => void;
     readonly onSnapshot?: (snapshot: SavedChatTabScrollState) => void;
+    /** The last drawn row is before the conversation's newest message. */
+    readonly endOutsideRows: boolean;
     readonly requestNewest: (() => void) | null;
     readonly positionOf: (
       messageId: string,
@@ -1458,7 +1460,7 @@ function resolvePersistedChatTabScrollMode(
   scrollMode: ChatTimelineScrollMode,
   viewport: ChatMessagesProps["conversationViewport"],
 ): ChatTabScrollMode {
-  if (viewport?.requestNewest) return "free-scrolling";
+  if (viewport?.endOutsideRows) return "free-scrolling";
   return scrollMode === "following-end" ? "following-end" : "free-scrolling";
 }
 
@@ -5024,7 +5026,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const isTailOutsideList = useCallback(
     (): boolean =>
       !resolvedRowSliceRef.current.touchesTail ||
-      typeof conversationViewportRef.current?.requestNewest === "function",
+      conversationViewportRef.current?.endOutsideRows === true,
     [],
   );
   const isFollowTailRowCurrent = useCallback(
@@ -7045,7 +7047,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const oldTop = lastVisibleScrollTopRef.current;
       const viewport = conversationViewportRef.current;
       if (
-        viewport?.requestNewest &&
+        viewport?.endOutsideRows &&
         oldTop !== null &&
         oldTop !== scrollNode.scrollTop &&
         timelineScrollModeRef.current === "free-scrolling" &&
@@ -11332,8 +11334,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [landOnUnreadLine]);
   const scrollToEndPillState = resolveScrollToEndPillState({
     visible:
-      showScrollToBottom ||
-      typeof conversationViewport?.requestNewest === "function",
+      showScrollToBottom || conversationViewport?.endOutsideRows === true,
     turnRunning,
     unseenUpdate,
     workingVerb,

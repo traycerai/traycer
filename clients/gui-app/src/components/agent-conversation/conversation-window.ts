@@ -36,6 +36,13 @@ type Page = Extract<
 >;
 type Edge = "before" | "newer";
 type Ask = { readonly id: number; readonly anchor: Anchor };
+type WindowIntent =
+  | Ask
+  | {
+      readonly id: number;
+      readonly anchor: null;
+      readonly messageId: string;
+    };
 type Part = {
   readonly before: PairPosition | null;
   readonly newer: PairPosition | null;
@@ -222,6 +229,7 @@ function newerEdge(
 }
 
 export interface ConversationWindowView {
+  readonly asking: boolean;
   readonly exit: boolean;
   readonly rows: {
     readonly before: PairPosition | null;
@@ -239,35 +247,39 @@ export interface ConversationWindowView {
 }
 
 function nextWindowState(
-  ask: Ask | null,
+  ask: WindowIntent | null,
   current: Attempt | null,
   readers: ReadonlyArray<WindowReader>,
 ): WindowState {
   const shown = current?.kind === "shown" ? current : null;
   if (ask === null) return { seen: undefined, active: shown };
-  if (shown && isReceiptDrawn(ask.anchor, shown.stretch, readers))
+  if (shown && isTargetDrawn(ask, shown.stretch, readers))
     return { seen: ask.id, active: shown };
+  // Without both chat IDs only ordinary history can locate an unseen message.
+  if (ask.anchor === null) return { seen: ask.id, active: null };
   return {
     seen: ask.id,
     active: { ask, kind: "opening", controller: new AbortController() },
   };
 }
 
-function isReceiptDrawn(
-  anchor: Anchor,
+function isTargetDrawn(
+  ask: WindowIntent,
   stretch: Stretch,
   readers: ReadonlyArray<WindowReader>,
 ): boolean {
-  if (anchor.kind !== "receipt") return false;
+  if (ask.anchor?.kind === "position") return false;
   const reader = readers.find((item) => sameReader(stretch.reader, item));
-  return (
-    reader !== undefined &&
-    shownRows(stretch, reader.read).events.some(
-      (event) =>
-        event.originRefId === anchor.messageId &&
-        event.senderAgentId === anchor.senderAgentId &&
-        event.receiverAgentId === anchor.receiverAgentId,
-    )
+  if (reader === undefined) return false;
+  const events = shownRows(stretch, reader.read).events;
+  if (ask.anchor === null)
+    return events.some((event) => event.originRefId === ask.messageId);
+  const { anchor } = ask;
+  return events.some(
+    (event) =>
+      event.originRefId === anchor.messageId &&
+      event.senderAgentId === anchor.senderAgentId &&
+      event.receiverAgentId === anchor.receiverAgentId,
   );
 }
 
@@ -323,7 +335,7 @@ function inspectReaders(
 }
 
 export function useConversationWindow(args: {
-  readonly ask: Ask | null;
+  readonly ask: WindowIntent | null;
   readonly readers: ReadonlyArray<WindowReader>;
   readonly pending: boolean;
   readonly failed: boolean;
@@ -345,8 +357,8 @@ export function useConversationWindow(args: {
     failed || (unavailable === true && active?.kind !== "shown"),
   );
   retire(invalid, !failed && reader !== undefined);
-  const terminal = active?.kind === "ended";
-  const controller = active?.controller;
+  const { kind, controller } = active ?? {};
+  const terminal = kind === "ended";
   useAttemptLifetime(controller, terminal);
   const deny = useWindowDenial(readers, active, onDenied);
 
@@ -387,6 +399,7 @@ export function useConversationWindow(args: {
       edge,
     );
   return {
+    asking: kind === "opening" || kind === "probed",
     showing: window !== null,
     exit: leaving !== undefined,
     rows,
@@ -553,7 +566,7 @@ function useWindowAdmission(args: {
 }
 
 function useOwnedAttempt(
-  ask: Ask | null,
+  ask: WindowIntent | null,
   readers: ReadonlyArray<WindowReader>,
 ) {
   const [state, setState] = useState(() => nextWindowState(ask, null, readers));
