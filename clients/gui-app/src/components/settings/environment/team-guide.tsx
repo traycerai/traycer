@@ -2,8 +2,10 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useEffect, useState, type ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
-import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
-import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
+import {
+  AgentSelectionGuideEditorSurface,
+  AgentSelectionGuideReadOnly,
+} from "@/components/agent-selection-guide-editor-surface";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
@@ -244,15 +246,9 @@ function GuideOnHost({
     );
   } else {
     body = (
-      <MarkdownEditPreview
+      <AgentSelectionGuideReadOnly
         value={current.text}
-        onChange={() => {}}
-        language="markdown"
-        readOnly
-        placeholder={undefined}
-        ariaLabel="Agent selection guide"
         testId="team-guide-read-only"
-        showPreview={false}
       />
     );
   }

@@ -5359,6 +5359,11 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   footer, no Save button. A **Reset to default** button (disabled while the
   content already equals the provider-based default) calls
   `agent.selectionGuide.resetGlobalToDefault` behind a `ConfirmDestructiveDialog`.
+  A computer known not to offer either call shows the guide as the cloud page
+  does where saving is not offered: its text alone, read-only
+  (`AgentSelectionGuideReadOnly`). Without the save alone, the editor is held
+  disabled and the reset still works; without the reset alone, only that button
+  is disabled.
   The editor has NO host selector of its own - the sidebar switcher scopes it.
   It reaches non-active hosts with a transient `useHostClientFor` context
   override and remounts on `scope.hostId` so one host's file never carries into

@@ -10,6 +10,7 @@ import { AGENT_SELECTION_GUIDE_REVERT_LABEL } from "@/components/agent-selection
 import {
   AGENT_SELECTION_GUIDE_TITLE,
   AgentSelectionGuideEditorSurface,
+  AgentSelectionGuideReadOnly,
 } from "@/components/agent-selection-guide-editor-surface";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -18,6 +19,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { useAgentSelectionGuideGlobalQuery } from "@/hooks/agent/use-agent-selection-guide-global-query";
 import { useAgentSelectionGuideSetGlobalMutation } from "@/hooks/agent/use-agent-selection-guide-set-global-mutation";
 import { useAgentSelectionGuideResetGlobalMutation } from "@/hooks/agent/use-agent-selection-guide-reset-global-mutation";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host/runtime";
 import {
   HostReadFailure,
@@ -195,6 +197,16 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
   // the context above supplies the scoped client, so the result read here is
   // the scoped host's.
   const query = useAgentSelectionGuideGlobalQuery();
+  // A computer that has not said yet (`null`) keeps the editor: only one known
+  // to lack a call loses it.
+  const canSave =
+    useHostMethodSupport(scope.hostId, "agent.selectionGuide.setGlobal") !==
+    false;
+  const canReset =
+    useHostMethodSupport(
+      scope.hostId,
+      "agent.selectionGuide.resetGlobalToDefault",
+    ) !== false;
 
   let body: ReactNode;
   if (query.isError) {
@@ -228,12 +240,24 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
         <EditorSkeleton />
       </AgentSelectionGuideMessage>
     );
+  } else if (!canSave && !canReset) {
+    body = (
+      <AgentSelectionGuideReadOnly
+        value={query.data.content}
+        testId="agents-selection-guide-read-only"
+      />
+    );
   } else {
     // No heading here: `AgentSelectionGuideEditorSurface` renders the title and
     // description itself. Adding one above it printed both, twice over.
+    //
+    // Keyed by `canSave` too: a computer that stops offering the save takes a
+    // draft it can no longer keep, and that draft's pending save, with it.
     body = (
       <AgentsGuideEditor
-        key={scope.hostId}
+        key={JSON.stringify([scope.hostId, canSave])}
+        canSave={canSave}
+        canReset={canReset}
         hostLabel={scope.hostLabel}
         initialContent={query.data.content}
         generatedDefaultContent={query.data.generatedDefaultContent}
@@ -265,11 +289,19 @@ function AgentSelectionGuideMessage(props: { readonly children: ReactNode }) {
 }
 
 function AgentsGuideEditor(props: {
+  readonly canSave: boolean;
+  readonly canReset: boolean;
   readonly hostLabel: string;
   readonly initialContent: string;
   readonly generatedDefaultContent: string;
 }) {
-  const { hostLabel, initialContent, generatedDefaultContent } = props;
+  const {
+    canSave,
+    canReset,
+    hostLabel,
+    initialContent,
+    generatedDefaultContent,
+  } = props;
   const pick = useEnvironmentPick();
   const setMutation = useAgentSelectionGuideSetGlobalMutation();
   const resetMutation = useAgentSelectionGuideResetGlobalMutation();
@@ -403,7 +435,7 @@ function AgentsGuideEditor(props: {
   const hasError = state.saveError && isDirty;
   const isSaving =
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);
-  const disabled = state.resetInFlight;
+  const disabled = !canSave || state.resetInFlight;
 
   return (
     <>
@@ -419,7 +451,10 @@ function AgentsGuideEditor(props: {
         editorClassName="flex-1"
         className="h-full"
         revertDisabled={
-          isAtDefault || state.saveInFlight || state.resetInFlight
+          !canReset ||
+          isAtDefault ||
+          state.saveInFlight ||
+          state.resetInFlight
         }
         onRevert={() => dispatch({ type: "confirm-open-changed", open: true })}
         revertTestId="agents-selection-guide-revert"
@@ -427,7 +462,7 @@ function AgentsGuideEditor(props: {
       />
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={state.confirmOpen}
+        open={state.confirmOpen && canReset}
         onOpenChange={(open) =>
           dispatch({ type: "confirm-open-changed", open })
         }
