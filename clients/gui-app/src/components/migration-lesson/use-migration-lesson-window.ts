@@ -7,6 +7,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import {
+  useChoosing,
+  type Choosing,
+} from "@/components/chat-choices/use-choosing";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import {
   beforeNowPairs,
@@ -55,6 +59,7 @@ import {
   rolesAreKnown,
   waitChats,
   waitPairs,
+  withChoices,
 } from "@/components/migration-lesson/wait-pairs";
 import {
   FIRST_STEP,
@@ -123,7 +128,9 @@ export interface WaitList extends Pick<
   MigrationWait,
   "beganIn" | "computer" | "view"
 > {
+  /** Each chosen one stands where it was chosen to go. */
   readonly chats: readonly BeforeNowChat[];
+  readonly choosing: Choosing;
   /** Whether both lists have answered this try, with what each chat becomes. */
   readonly isWhole: boolean;
   readonly onViewChange: (view: BeforeNowState) => void;
@@ -354,16 +361,32 @@ function useWaitList(
     isNewTry ? Infinity : triedIn,
     wait !== null,
   );
-  const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
+  const {
+    isAnswered: rolesCount,
+    namesNone,
+    ...computer
+  } = useComputerChats(held, {
     tries: held.tries + (isNewTry ? 1 : 0),
     failures: cloudChats.errorUpdateCount,
     mayAsk: now.computerIsAtIt,
     mayCount: now.computerIsAtIt || (now.settled && wait !== null),
   });
   const named = useWithoutDeleted(computer.chats);
-  const chats = useMemo(
+  const suggested = useMemo(
     () => waitChats(rows, named, rolesCount),
     [rows, named, rolesCount],
+  );
+  const drawnOn = useMemo(
+    () =>
+      rolesCount ? new Map(named.map((chat) => [chat.chatId, chat])) : null,
+    [named, rolesCount],
+  );
+  const choosing = useChoosing(namesNone ? "none" : drawnOn);
+  const answer = choosing.task.newest;
+  const chats = useMemo(
+    () =>
+      drawnOn === null ? suggested : withChoices(suggested, drawnOn, answer),
+    [suggested, drawnOn, answer],
   );
   // Only as an answer comes: after it the person can close the bot again.
   const view =
@@ -377,7 +400,9 @@ function useWaitList(
     beganIn,
     computer,
     chats,
-    isWhole: isAnswered && rolesCount && rolesAreKnown(chats),
+    choosing,
+    // By what the computer says: one it does not know counts for the end too.
+    isWhole: isAnswered && rolesCount && rolesAreKnown(suggested),
     view,
     onViewChange: (next) => {
       if (place !== null) changeWait(place, next);

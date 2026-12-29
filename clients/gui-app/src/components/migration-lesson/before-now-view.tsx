@@ -220,6 +220,8 @@ export function BeforeNowWait(props: {
   /** Whether every chat is there and it is known what each becomes. */
   readonly showsNumbers: boolean;
   readonly archived: Archived;
+  /** What stands at the end of a chat's row, on the right. */
+  readonly nowRowEnd: NowRowEnd | null;
   readonly spoken: string | null;
 }): ReactNode {
   const { pairs, shown, state, showsNumbers } = props;
@@ -240,7 +242,7 @@ export function BeforeNowWait(props: {
     // list to it then.
     showsOtherRow: isPhone,
     notKnownLine: null,
-    nowRowEnd: null,
+    nowRowEnd: props.nowRowEnd,
   });
   if (isPhone)
     return (
@@ -963,6 +965,11 @@ function rowUnderNow(chat: BeforeNowChat, use: RowUse): RowUnderNow {
   };
 }
 
+/** Of the mark in front of a chat's name on the right, with its gap. */
+function markWidth({ kind }: BeforeNowChat): string {
+  return kind === "bot" || kind === "not-known" ? "2rem" : "1.375rem";
+}
+
 function ChatRow(
   props: OwnOfRow & {
     readonly chat: BeforeNowChat;
@@ -983,8 +990,7 @@ function ChatRow(
   const showsOtherRow = useShowsOtherRow(props.lit, side, use.showsOtherRow);
   const phone: PhoneRow | null = use.isPhone
     ? {
-        // After the small mark and its gap: only such a chat says something.
-        nameStart: `calc(${props.paddingLeft} + 1.375rem)`,
+        nameStart: `calc(${props.paddingLeft} + ${markWidth(chat)})`,
         opens,
       }
     : null;

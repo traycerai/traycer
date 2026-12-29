@@ -45,6 +45,18 @@ const EMPTY_WAIT_LIST: WaitList = {
   chats: [],
   isWhole: false,
   computer: NOTHING_SAID,
+  choosing: {
+    moment: "when-done",
+    keepsChoices: false,
+    way: null,
+    chats: null,
+    task: {
+      newest: null,
+      onTheWay: new Set(),
+      notChosen: new Map(),
+      last: null,
+    },
+  },
   view: NOTHING_LIT_OR_OPEN,
   onViewChange: () => undefined,
 };

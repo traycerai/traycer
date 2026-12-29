@@ -323,6 +323,7 @@ describe("large migration task", () => {
         pairs={pairs}
         state={changed}
         onStateChange={() => undefined}
+        nowRowEnd={null}
         nowSlot="Waiting"
         showsNumbers={false}
         archived={{ before: 0, now: 0 }}
@@ -338,6 +339,7 @@ describe("large migration task", () => {
           pairs={later}
           state={changed}
           onStateChange={() => undefined}
+          nowRowEnd={null}
           nowSlot="Waiting"
           showsNumbers={false}
           archived={{ before: 0, now: 0 }}

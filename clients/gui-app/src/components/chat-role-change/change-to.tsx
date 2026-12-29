@@ -1,10 +1,12 @@
 import {
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useState,
   type ReactNode,
 } from "react";
 import { Bot } from "lucide-react";
+import { focusList } from "@/components/chat-role-change/focus-list";
 import type {
   PhoneRow,
   PhoneTap,
@@ -89,35 +91,61 @@ export function ChangeToSheet(props: {
 }): ReactNode {
   const { canOpen, onPressInstead } = props;
   const [opener, setOpener] = useState<HTMLElement | null>(null);
-  const open = opener !== null;
-  // It is drawn at the end of the page, which can have another theme.
-  const { resolvedTheme, themePreset } = useResolvedTheme();
   useImperativeHandle<PhoneTap | null, PhoneTap | null>(
     props.tap,
     () => (canOpen ? (onPressInstead ?? setOpener) : null),
     [canOpen, onPressInstead],
   );
+  const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
+  return (
+    <ListSheet
+      open={opener !== null}
+      onClose={() => {
+        setOpener(null);
+      }}
+      title={
+        <>
+          <span className="sr-only">Change to… </span>
+          <TruncatedTextWithTooltip text={name} className="truncate" />
+        </>
+      }
+    >
+      <Places
+        offered={props.offered}
+        onChoose={(to) => {
+          setOpener(null);
+          if (opener !== null) props.onChoose(to, opener);
+        }}
+      />
+    </ListSheet>
+  );
+}
+
+/** What a phone has in place of a popover with a list in it. */
+export function ListSheet(props: {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly title: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { open } = props;
+  // It is drawn at the end of the page, which can have another theme.
+  const { resolvedTheme, themePreset } = useResolvedTheme();
   // Turning the phone closes it. A keyboard changes only the height.
+  const close = useEffectEvent(props.onClose);
   useEffect(() => {
     if (!open) return;
     const width = window.innerWidth;
     const closeIfTurned = (): void => {
-      if (window.innerWidth !== width) setOpener(null);
+      if (window.innerWidth !== width) close();
     };
     window.addEventListener("resize", closeIfTurned);
     return () => {
       window.removeEventListener("resize", closeIfTurned);
     };
   }, [open]);
-  const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
-    <Drawer
-      direction="bottom"
-      open={open}
-      onOpenChange={() => {
-        setOpener(null);
-      }}
-    >
+    <Drawer direction="bottom" open={open} onOpenChange={props.onClose}>
       <DrawerContent
         data-mobile-shell-touch-scope=""
         data-theme={themePreset}
@@ -129,19 +157,10 @@ export function ChangeToSheet(props: {
         onOpenAutoFocus={focusList}
       >
         <DrawerHeader>
-          <DrawerTitle className="flex min-w-0">
-            <span className="sr-only">Change to… </span>
-            <TruncatedTextWithTooltip text={name} className="truncate" />
-          </DrawerTitle>
+          <DrawerTitle className="flex min-w-0">{props.title}</DrawerTitle>
         </DrawerHeader>
         <div className="min-h-0 overflow-y-auto px-1 pb-3">
-          <Places
-            offered={props.offered}
-            onChoose={(to) => {
-              setOpener(null);
-              if (opener !== null) props.onChoose(to, opener);
-            }}
-          />
+          {props.children}
         </div>
       </DrawerContent>
     </Drawer>
@@ -173,13 +192,4 @@ function Places(props: {
       </CommandList>
     </Command>
   );
-}
-
-/** Nothing in the list takes the focus by itself. */
-function focusList(event: Event): void {
-  if (!(event.currentTarget instanceof HTMLElement)) return;
-  const list = event.currentTarget.querySelector("[cmdk-list]");
-  if (!(list instanceof HTMLElement)) return;
-  event.preventDefault();
-  list.focus();
 }

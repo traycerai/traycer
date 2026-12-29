@@ -1,4 +1,11 @@
 import { useMemo, type ReactNode } from "react";
+import { ChooseSheet } from "@/components/chat-choices/choose-list";
+import { ChooseRowEnd } from "@/components/chat-choices/choose-row-end";
+import {
+  ChoosingContext,
+  useChoosingInWindow,
+} from "@/components/chat-choices/use-choosing";
+import { useShowsPressed } from "@/components/chat-choices/use-shows-pressed";
 import { archivedChats } from "@/components/migration-lesson/before-now-pairs";
 import {
   BeforeNowWait,
@@ -20,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useFollowChatChoices } from "@/lib/chat-choices/use-follow-chat-choices";
 import { cn } from "@/lib/utils";
 
 /** The big window of a migration before its lesson: the wait, or its failure. */
@@ -40,26 +48,31 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { isWhole, view, onViewChange } = props.list;
+  const { shown } = props;
+  const { choosing, isWhole, view, onViewChange } = props.list;
+  const inWindow = useChoosingInWindow(choosing, view.sought);
+  const isPhone = useIsMobileViewport();
   const chats = useStableItems(props.list.chats, isSameChat);
   const { pairs, archived } = useMemo(() => {
     const sides = waitPairs(chats);
     return { pairs: sides, archived: archivedChats(chats, sides) };
   }, [chats]);
+  useShowsPressed({ choosing: inWindow, pairs, view, onViewChange });
   return (
-    <>
+    <ChoosingContext value={inWindow}>
       <DialogHeader>
         <DialogTitle size="lg">{props.title}</DialogTitle>
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
       <BeforeNowWait
-        shown={props.shown}
+        shown={shown}
         pairs={pairs}
         state={view}
         onStateChange={onViewChange}
         nowSlot={props.nowSlot}
         showsNumbers={isWhole}
         archived={archived}
+        nowRowEnd={ChooseRowEnd}
         spoken={props.spoken}
       />
       <MigrationFooter>
@@ -70,8 +83,15 @@ export function MigrationWaitContent(props: {
         )}
         {props.children}
       </MigrationFooter>
-    </>
+      {choosing.keepsChoices ? <AskWhatIsChosen /> : null}
+      {choosing.keepsChoices && isPhone ? <ChooseSheet /> : null}
+    </ChoosingContext>
   );
+}
+
+function AskWhatIsChosen(): null {
+  useFollowChatChoices(true);
+  return null;
 }
 
 /** How far the migration is, in the place of the button that ends the lesson. */
