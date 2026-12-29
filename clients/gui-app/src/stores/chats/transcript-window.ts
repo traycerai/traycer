@@ -1,3 +1,8 @@
+import type {
+  TaggedLedgerEntry,
+  TurnPublication,
+  TurnTarget,
+} from "./turn-records";
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
@@ -198,10 +203,647 @@ export interface HydratedSpan extends SetupSpanEvidence {
  * record only as a rider inherits nothing from it.
  */
 interface LedgerRecordEntry<T> {
+  readonly tag?: string;
   readonly record: T;
   readonly bytes: number;
   readonly servedAt: number;
   readonly touchedAt: number;
+}
+
+interface WindowPublication extends TurnPublication {
+  readonly targets?: ReadonlyMap<string, TurnTarget>;
+  readonly offers?: Iterable<TaggedLedgerEntry>;
+}
+
+interface PublishedRow {
+  readonly turnId: string;
+  readonly rowId: string;
+  readonly ordinal: number | null;
+  /** Insert before this slot while waiting for a current ordinal. */
+  readonly at: number;
+  readonly hidden: boolean;
+}
+
+interface TurnLayout {
+  readonly epoch: number;
+  readonly generation: number | undefined;
+  readonly unchecked: ReadonlySet<string>;
+  readonly rows: readonly PublishedRow[];
+  readonly messageOwners: ReadonlyMap<string, string>;
+  readonly eventOwners: ReadonlyMap<string, string>;
+  readonly messageIndex: ReadonlyMap<string, number>;
+  readonly eventIndex: ReadonlyMap<string, number>;
+  readonly assistantIndices: ReadonlyMap<string, readonly number[]>;
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  readonly rowContext: HydratedSpan["rowContext"];
+  readonly touched: ReadonlyMap<string, number>;
+}
+
+// Parts are read in order. Until delta replay catches up, only the final
+// run of parts has the newest revision. The old suffix is display-only.
+function indexedOrdinal(window: TranscriptWindow, rowId: string) {
+  const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+  if (
+    ordinal === undefined ||
+    ordinal < (window.recordParts?.at(-1)?.from ?? 0)
+  )
+    return null;
+  return window.skeletonComplete ||
+    ordinal < window.skeletonStreamCoveredThrough
+    ? ordinal
+    : null;
+}
+
+function placementRevision(window: TranscriptWindow) {
+  return window.recordParts?.at(-1)?.revision ?? window.indexRevision;
+}
+
+// An index transition re-seats the same publication. A new manifest may
+// arrive before that transition, so keep its epoch separate from the index.
+function placementEpoch(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  if (window.turns === publication) return window.epoch;
+  for (const [id, { manifest }] of publication.published) {
+    if (
+      publication.frozen.has(id) ||
+      !manifest.placement.rows.some((row) => row.ordinal !== null)
+    )
+      continue;
+    const old = window.turns?.published.get(id)?.manifest.placement;
+    if (
+      !old ||
+      prior?.unchecked.has(id) ||
+      old.epoch !== manifest.placement.epoch ||
+      old.indexRevision !== manifest.placement.indexRevision
+    )
+      return manifest.placement.epoch;
+  }
+  return prior?.epoch ?? window.epoch;
+}
+
+// The snapshot and the freeze can be installed in either order. No
+// selection carried over a subscription boundary proves its new position.
+function placementRevisions(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  const epoch = placementEpoch(window, publication);
+  const unchecked = new Set<string>();
+  const revisions = new Map<string, number>();
+  const index = window.epoch === epoch ? placementRevision(window) : null;
+  let newest = index ?? -1;
+  for (const [id, { manifest }] of publication.published) {
+    const { placement } = manifest;
+    if (
+      prior &&
+      (prior.generation !== window.recordGeneration ||
+        (prior.unchecked.has(id) &&
+          (window.turns === publication || publication.frozen.has(id))))
+    ) {
+      unchecked.add(id);
+    } else if (placement.epoch === epoch) {
+      revisions.set(id, placement.indexRevision);
+      newest = Math.max(newest, placement.indexRevision);
+    }
+  }
+  return { epoch, revisions, unchecked, newest, index };
+}
+
+function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
+  const { epoch, revisions, unchecked, newest, index } = placementRevisions(
+    window,
+    publication,
+  );
+  const rows: PublishedRow[] = [];
+  const waiting = new Map<string, PublishedRow>();
+  for (const [turnId, { manifest }] of publication.published) {
+    for (const row of manifest.placement.rows) {
+      if (row.ordinal === null) continue;
+      const { rowId, hidden } = row;
+      const indexed = index === newest ? indexedOrdinal(window, rowId) : null;
+      const ordinal =
+        indexed ?? (revisions.get(turnId) === newest ? row.ordinal : null);
+      const seat = { turnId, rowId, hidden, ordinal, at: ordinal ?? 0 };
+      if (ordinal === null) waiting.set(rowId, seat);
+      else rows.push(seat);
+    }
+  }
+  if (waiting.size)
+    retainNeighbours(rows, waiting, window.turnLayout?.rows ?? []);
+  rows.sort(
+    (a, b) =>
+      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
+  );
+  return { rows, epoch, unchecked, generation: window.recordGeneration };
+}
+
+// Each retained run follows its preceding row. Only a split extends that
+// position, and only at the last old row of the turn. Other turns can
+// already be interleaved between its slices.
+function retainNeighbours(
+  rows: PublishedRow[],
+  waiting: Map<string, PublishedRow>,
+  previous: readonly PublishedRow[],
+) {
+  const after = new Map<string, number>();
+  const groups = new Map<
+    string,
+    { before: number; now: number; end: number; last: string }
+  >();
+  for (const { turnId, rowId } of previous) {
+    const group = groups.get(turnId) ?? {
+      before: 0,
+      now: 0,
+      end: 0,
+      last: rowId,
+    };
+    group.before++;
+    group.last = rowId;
+    groups.set(turnId, group);
+  }
+  for (const row of rows) {
+    after.set(row.rowId, row.at + 1);
+    const group = groups.get(row.turnId);
+    if (!group) continue;
+    group.now++;
+    group.end = Math.max(group.end, row.at + 1);
+  }
+  for (const { before, now, end, last } of groups.values()) {
+    if (now > before) after.set(last, end);
+  }
+  let at = 0;
+  for (const { rowId } of previous) {
+    const row = waiting.get(rowId);
+    if (row) {
+      rows.push({ ...row, at });
+      waiting.delete(rowId);
+    }
+    at = after.get(rowId) ?? at;
+  }
+  rows.push(...waiting.values());
+}
+
+function publishedSpans(
+  rows: readonly PublishedRow[],
+  rowCount: number,
+  frozen: ReadonlySet<string>,
+  {
+    members,
+    rowContext,
+  }: {
+    members: ReadonlyMap<string, Pick<HydratedSpan, "messageIds" | "eventIds">>;
+    rowContext: HydratedSpan["rowContext"];
+  },
+) {
+  const spans: HydratedSpan[] = [];
+  for (const { turnId, rowId, ordinal } of rows) {
+    if (ordinal === null || frozen.has(turnId) || ordinal >= rowCount) continue;
+    const ids = members.get(turnId);
+    if (!ids) continue;
+    const context = Object.hasOwn(rowContext, rowId)
+      ? { [rowId]: rowContext[rowId] }
+      : {};
+    spans.push({
+      fromOrdinal: ordinal,
+      rowIds: [rowId],
+      rowContext: context,
+      contextBytes: contextByteLength(context),
+      ...ids,
+    });
+  }
+  return spans;
+}
+
+/** Rebuild only on membership, placement or proof changes, never per token. */
+function seatTurnPublication(
+  window: TranscriptWindow,
+  turns: WindowPublication,
+): TranscriptWindow {
+  const placement = publishedRows(window, turns);
+  const { rows } = placement;
+  const order = new Set(rows.map((row) => row.turnId));
+  for (const id of turns.published.keys()) order.add(id);
+  const messages: OpenMessage[] = [];
+  const messageOwners = new Map<string, string>();
+  const events: OpenChatEvent[] = [];
+  const eventOwners = new Map<string, string>();
+  const messageIndex = new Map<string, number>();
+  const eventIndex = new Map<string, number>();
+  const assistantIndices = new Map<string, number[]>();
+  const touched = new Map<string, number>();
+  const members = new Map<
+    string,
+    Pick<HydratedSpan, "messageIds" | "eventIds">
+  >();
+  const rowContext = Object.create(null) as Record<
+    string,
+    TranscriptRowContext
+  >;
+  const seen = new Set<object>();
+  let bytes = turns.transferBytes;
+  const charge = (entry: TaggedLedgerEntry) => {
+    if (seen.has(entry.record)) return;
+    seen.add(entry.record);
+    bytes += entry.bytes;
+  };
+  for (const id of order) {
+    const selection = turns.published.get(id);
+    if (!selection) continue;
+    const messageIds: string[] = [];
+    const eventIds: string[] = [];
+    members.set(id, { messageIds, eventIds });
+    touched.set(id, window.turnLayout?.touched.get(id) ?? window.clock + 1);
+    for (const entry of selection.entries()) {
+      charge(entry);
+      const record = entry.record;
+      if ("eventId" in record) {
+        eventIndex.set(record.eventId, events.length);
+        eventIds.push(record.eventId);
+        events.push(record);
+        eventOwners.set(record.eventId, id);
+      } else {
+        if (record.role === "assistant" && record.turnId !== null) {
+          const indices = assistantIndices.get(record.turnId) ?? [];
+          indices.push(messages.length);
+          assistantIndices.set(record.turnId, indices);
+        }
+        messageIndex.set(record.messageId, messages.length);
+        messageIds.push(record.messageId);
+        messages.push(record);
+        messageOwners.set(record.messageId, id);
+      }
+    }
+    for (const { rowId, context } of selection.manifest.placement.rows)
+      if (Object.keys(context).length) rowContext[rowId] = context;
+  }
+  for (const entry of turns.staged) charge(entry);
+  const spans = publishedSpans(rows, window.rowCount, turns.frozen, {
+    members,
+    rowContext,
+  });
+  const turnLayout = {
+    ...placement,
+    messageIndex,
+    eventIndex,
+    assistantIndices,
+    touched,
+    rowContext,
+    messages,
+    events,
+    messageOwners,
+    eventOwners,
+  };
+  return {
+    ...window,
+    turns,
+    turnLayout,
+    messageUpdate: undefined,
+    clock: window.clock + 1,
+    records: selectedLedger(turnLayout, turns, window.records.revision + 1),
+    spans,
+    staleSpans: [],
+    liveMessages: [],
+    liveEvents: [],
+    unsettledByteMessageIds: [],
+    hydratedBytes: bytes + contextByteLength(rowContext),
+  };
+}
+
+/**
+ * @1.83 only. The reducer owns proof and pins. Never walk a manifest on a
+ * single rewrite: the index is stable and the entry brings its own charge.
+ */
+export function installTurnPublication(
+  window: TranscriptWindow,
+  turns: WindowPublication,
+): TranscriptWindow {
+  const layout = window.turnLayout;
+  if (window.turns === turns) return window;
+  if (
+    layout &&
+    turns.stagedChange &&
+    window.turns?.frozen.has(turns.stagedChange.turnId)
+  ) {
+    const { before, after } = turns.stagedChange;
+    return {
+      ...window,
+      // Do not pin the superseded body through the change description.
+      turns: { ...turns, stagedChange: undefined },
+      hydratedBytes:
+        window.hydratedBytes + (after?.bytes ?? 0) - (before?.bytes ?? 0),
+    };
+  }
+  const change = turns.changed;
+  if (!layout || !change) return seatTurnPublication(window, turns);
+  const { turnId, ref } = change;
+  const next = turns.published.get(turnId)?.get(ref);
+  if (!next || next.tag !== ref.tag) return seatTurnPublication(window, turns);
+  return replaceTurnEntry(window, layout, turns, { ref, next });
+}
+
+function assistantOwner(message: OpenMessage) {
+  return message.role === "assistant" ? message.turnId : null;
+}
+
+function replaceTurnEntry(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: WindowPublication,
+  {
+    ref,
+    next,
+  }: {
+    ref: NonNullable<TurnPublication["changed"]>["ref"];
+    next: TaggedLedgerEntry;
+  },
+): TranscriptWindow {
+  const { records } = window;
+  const clock = window.clock + 1;
+  const { id } = ref;
+  if (ref.kind === "message") {
+    const index = layout.messageIndex.get(id);
+    const before = records.messages.get(id);
+    if (!before || index === undefined)
+      return seatTurnPublication(window, turns);
+    const entry = next as TaggedLedgerEntry<OpenMessage>;
+    // A whole record can change its owner. Rebuild the index and
+    // invalidate both tiles' cached projection in that case.
+    const assistant = assistantOwner(entry.record);
+    if (assistantOwner(before.record) !== assistant)
+      return seatTurnPublication(window, turns);
+    const messages = layout.messages.slice();
+    messages[index] = entry.record;
+    const ledger = selectedLedger(layout, turns, records.revision);
+    inPlaceSteps.set(ledger, { from: new WeakRef(records), messageId: id });
+    const indices =
+      assistant !== null && layout.assistantIndices.get(assistant);
+    let messageUpdate: TranscriptWindow["messageUpdate"];
+    if (assistant !== null && indices) {
+      messageUpdate =
+        window.messageUpdate?.turnId === assistant
+          ? window.messageUpdate
+          : { turnId: assistant, indices, rest: {} };
+    }
+    return {
+      ...window,
+      turns,
+      clock,
+      records: ledger,
+      turnLayout: { ...layout, messages },
+      messageUpdate,
+      hydratedBytes: window.hydratedBytes + entry.bytes - before.bytes,
+    };
+  }
+  const index = layout.eventIndex.get(id);
+  const before = records.events.get(id);
+  if (!before || index === undefined) return seatTurnPublication(window, turns);
+  const entry = next as TaggedLedgerEntry<OpenChatEvent>;
+  const events = layout.events.slice();
+  events[index] = entry.record;
+  return {
+    ...window,
+    turns,
+    clock,
+    messageUpdate: undefined,
+    turnLayout: { ...layout, events },
+    records: selectedLedger(layout, turns, records.revision),
+    hydratedBytes: window.hydratedBytes + entry.bytes - before.bytes,
+  };
+}
+
+// Use the reducer's persistent slots directly. Copying a Map here would
+// visit every sibling on a delta and keep another set of entry references.
+class SelectionMap<
+  T extends OpenMessage | OpenChatEvent,
+> implements ReadonlyMap<string, TaggedLedgerEntry<T>> {
+  constructor(
+    private readonly kind: "message" | "event",
+    private readonly owners: ReadonlyMap<string, string>,
+    private readonly published: TurnPublication["published"],
+  ) {}
+  get size() {
+    return this.owners.size;
+  }
+  has(id: string) {
+    return this.owners.has(id);
+  }
+  private matches(entry: TaggedLedgerEntry): entry is TaggedLedgerEntry<T> {
+    return "role" in entry.record === (this.kind === "message");
+  }
+  get(id: string): TaggedLedgerEntry<T> | undefined {
+    const owner = this.owners.get(id);
+    if (owner === undefined) return undefined;
+    const entry = this.published.get(owner)?.get({ kind: this.kind, id });
+    return entry && this.matches(entry) ? entry : undefined;
+  }
+  keys() {
+    return this.owners.keys();
+  }
+  private held(id: string) {
+    const entry = this.get(id);
+    if (!entry) throw new Error("Missing published transcript record");
+    return entry;
+  }
+  *values(): MapIterator<TaggedLedgerEntry<T>> {
+    for (const id of this.keys()) yield this.held(id);
+  }
+  *entries(): MapIterator<[string, TaggedLedgerEntry<T>]> {
+    for (const id of this.keys()) yield [id, this.held(id)];
+  }
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+  readonly forEach: ReadonlyMap<string, TaggedLedgerEntry<T>>["forEach"] = (
+    callback,
+    thisArg,
+  ) => {
+    for (const id of this.keys())
+      callback.call(thisArg, this.held(id), id, this);
+  };
+}
+
+function selectedLedger(
+  layout: TurnLayout,
+  turns: WindowPublication,
+  revision: number,
+): RecordLedger {
+  return {
+    messages: new SelectionMap<OpenMessage>(
+      "message",
+      layout.messageOwners,
+      turns.published,
+    ),
+    events: new SelectionMap<OpenChatEvent>(
+      "event",
+      layout.eventOwners,
+      turns.published,
+    ),
+    revision,
+  };
+}
+
+function protectedTurns(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: WindowPublication,
+  {
+    visible,
+    required,
+  }: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
+) {
+  const held = new Set<string>();
+  const pinned = new Set(required);
+  const screen = displayedIds(window);
+  const tail = transcriptTailEnd(window) - 1;
+  const needed = (rowId: string, ordinal: number | null) =>
+    ordinal === null ||
+    ordinal === tail ||
+    ordinal === window.rowCount - 1 ||
+    screen?.has(rowId) ||
+    pinned.has(ordinal) ||
+    (visible && overlapsDemand(visible, ordinal, ordinal + 1));
+  for (const { turnId, ordinal, rowId } of layout.rows)
+    if (needed(rowId, ordinal)) held.add(turnId);
+  // A requested group can be waiting for its first complete selection.
+  // Honour both its new placement and any picture it will replace.
+  for (const id of turns.frozen) {
+    // A complete index may relocate a frozen seat before the next
+    // viewport report. Protect the published coordinates as well.
+    const shown = turns.published.get(id);
+    if (
+      shown?.manifest.placement.rows.some((row) =>
+        needed(row.rowId, row.ordinal),
+      )
+    )
+      held.add(id);
+    const placement = turns.targets?.get(id)?.manifest.placement;
+    if (!placement) continue;
+    for (const row of placement.rows) {
+      const indexed =
+        placement.indexRevision <= placementRevision(window)
+          ? indexedOrdinal(window, row.rowId)
+          : null;
+      if (needed(row.rowId, indexed ?? row.ordinal)) held.add(id);
+    }
+  }
+  for (const id of held)
+    for (const dependency of turns.linked.get(id) ?? []) held.add(dependency);
+  return held;
+}
+
+// A producer may supply an iterator. Account for each offer and pin it
+// in the replacement during the same traversal.
+function evictionPins(turns: WindowPublication, candidates: readonly string[]) {
+  const accounted = new Set<object>();
+  if (!turns.offers || !candidates.length) return { pins: turns, accounted };
+  const offers: TaggedLedgerEntry[] = [];
+  for (const entry of turns.offers) {
+    accounted.add(entry.record);
+    offers.push(entry);
+  }
+  return { pins: { ...turns, offers }, accounted };
+}
+
+// Detach the old staging iterator. The session forwards removed ids to
+// the reducer and releases their reads.
+function withoutTurns(
+  turns: WindowPublication,
+  dropped: ReadonlySet<string>,
+): WindowPublication {
+  const published = new Map(turns.published);
+  const frozen = new Set(turns.frozen);
+  const linked = new Map(turns.linked);
+  const targets = new Map(turns.targets);
+  for (const id of dropped) {
+    published.delete(id);
+    frozen.delete(id);
+    linked.delete(id);
+    targets.delete(id);
+  }
+  const staged = [...(turns.offers ?? turns.staged)];
+  if (turns.offers) {
+    for (const id of frozen) {
+      const target = targets.get(id);
+      if (!target) continue;
+      for (const entry of target.entries()) staged.push(entry);
+    }
+  }
+  return {
+    ...turns,
+    published,
+    frozen,
+    linked,
+    targets,
+    staged,
+    changed: undefined,
+    stagedChange: undefined,
+  };
+}
+
+/** Publication is also the unit of eviction. A span may contain only one
+ * slice of a turn, or none of it yet. Never evict a picture's dependency. */
+function evictTurns(
+  window: TranscriptWindow,
+  maxBytes: number,
+  options: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
+): TranscriptWindow {
+  const overhead = options.recordOverheadBytes;
+  const { turns, turnLayout: layout } = window;
+  if (!turns || !layout) return window;
+  const size = (value: TranscriptWindow) =>
+    value.hydratedBytes +
+    overhead * (value.records.messages.size + value.records.events.size);
+  if (size(window) <= maxBytes)
+    return window.evictionTerminal === "none"
+      ? window
+      : { ...window, evictionTerminal: "none" as const };
+  const held = protectedTurns(window, layout, turns, options);
+  const eligible = new Set(turns.published.keys());
+  for (const id of turns.frozen) if (turns.targets?.has(id)) eligible.add(id);
+  const candidates = [...eligible]
+    .filter((id) => !held.has(id))
+    .sort(
+      (a, b) => (layout.touched.get(a) ?? 0) - (layout.touched.get(b) ?? 0),
+    );
+  const dropped = new Set<string>();
+  let bytes = size(window);
+  // A retag, or a move between linked owners, can share the old body.
+  // Only the final release of a body can count towards the budget.
+  const { pins, accounted } = evictionPins(turns, candidates);
+  const release = (entry: TaggedLedgerEntry) => {
+    if (accounted.has(entry.record)) return;
+    bytes -= entry.bytes;
+    accounted.add(entry.record);
+  };
+  const drop = (id: string) => {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const published = turns.published.get(id);
+    const staged = turns.frozen.has(id) && turns.targets?.get(id);
+    for (const entry of published?.entries() ?? []) {
+      bytes -= overhead;
+      release(entry);
+    }
+    if (staged) for (const entry of staged.entries()) release(entry);
+  };
+  for (const id of candidates) {
+    if (bytes <= maxBytes) break;
+    drop(id);
+    for (const member of turns.linked.get(id) ?? []) drop(member);
+  }
+  const next = dropped.size
+    ? seatTurnPublication(window, withoutTurns(pins, dropped))
+    : window;
+  const evictionTerminal =
+    size(next) > maxBytes ? "over-budget-accepted" : "none";
+  return next.evictionTerminal === evictionTerminal
+    ? next
+    : { ...next, evictionTerminal };
 }
 
 interface InterruptedSeat {
@@ -303,6 +945,20 @@ export function transcriptIndexOf(
 }
 
 export interface TranscriptWindow {
+  /** Present only on the manifest line. Published entries also own unplaced rows. */
+  readonly turns?: WindowPublication;
+  readonly turnLayout?: TurnLayout;
+  /** Coordinates for record placement, independent of the delta gap detector. */
+  readonly recordGeneration?: number | undefined;
+  readonly recordParts?:
+    | readonly { readonly from: number; readonly revision: number }[]
+    | undefined;
+  /** Same rest token while only this assistant turn changes. */
+  readonly messageUpdate?: {
+    readonly turnId: string;
+    readonly rest: object;
+    readonly indices: readonly number[];
+  };
   /** Display-only ownership, shared across rebases within this session. */
   readonly screenScope?: object | undefined;
   /** Changes for a new index stream, even in the same epoch. */
@@ -938,6 +1594,8 @@ function referencedRecordIds(tiers: readonly (readonly HydratedSpan[])[]): {
  * the per-token path (where drops are rare) does not churn the ledger.
  */
 function pruneUnreferencedRecords(window: TranscriptWindow): TranscriptWindow {
+  // The published selection owns all records, including unindexed ones.
+  if (window.turns) return window;
   const referenced = referencedRecordIds([window.spans, window.staleSpans]);
   if (
     referenced.messageIds.size === window.records.messages.size &&
@@ -1163,6 +1821,7 @@ function chargedWindowBytes(
  * includes {@link transcriptWindowStaleTierBytes}.
  */
 export function transcriptWindowChargedBytes(window: TranscriptWindow): number {
+  if (window.turns) return window.hydratedBytes;
   return chargedWindowBytes(
     window.records,
     window.spans,
@@ -1470,6 +2129,7 @@ export function appendLiveRecords(
     readonly events: readonly OpenChatEvent[];
   },
 ): TranscriptWindow {
+  if (window.turns) return window;
   const knownMessages = new Set<string>(
     window.liveMessages.map((message) => message.messageId),
   );
@@ -2640,6 +3300,7 @@ export function mapWindowMessages(
   update: (message: OpenMessage) => OpenMessage,
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
+  if (window.turns) return window;
   // ONE pass over the ledger, because the ledger holds the one copy of every
   // span-referenced record - the per-tier walks this replaced were the same
   // records visited once per holder. Re-measured on the spot: a remap is
@@ -2819,6 +3480,8 @@ function rewriteWindowMessage(
     readonly witnesses: ImageWitnessStore | null;
   },
 ): { readonly window: TranscriptWindow; readonly held: boolean } {
+  if (window.turns)
+    return { window, held: window.records.messages.has(messageId) };
   const { charge, witnesses } = apply;
   // ONE ledger entry, wherever it is referenced from - the per-holder walk
   // this replaced was the same record rewritten once per span. A record held
@@ -3548,6 +4211,8 @@ export function applyWindowedSnapshot(
      * compare. See the field's doc on the wire schema.
      */
     readonly indexRevision: number | null;
+    readonly recordGeneration?: number | undefined;
+    readonly recordIndexRevision?: number | undefined;
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
@@ -3603,6 +4268,17 @@ export function applyWindowedSnapshot(
 }
 
 type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
+function recordBaseline(input: SnapshotInput) {
+  if (input.recordIndexRevision === undefined || input.indexRevision !== null)
+    return {};
+  return {
+    recordGeneration: input.recordGeneration,
+    recordParts: undefined,
+    indexRevision: input.recordIndexRevision,
+    indexRevisionRebuilding: false,
+  };
+}
+
 type IndexSuffix = NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>;
 
 function rejectsIndexSuffix(
@@ -3919,6 +4595,7 @@ function seatWindowSnapshot(
         : { ...serve, retained: true, unavailable: new Map() },
     ),
     ...retainSiblingAuthorityAt(window, input),
+    ...recordBaseline(input),
     emptyPendingTail: emptyPendingTail(base, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
@@ -4767,13 +5444,25 @@ function seatIndexChanges(
   window: TranscriptWindow,
   skeleton: (RowSkeletonEntry | undefined)[],
   changes: readonly ChatIndexChange[],
-  appendBase: number,
+  {
+    appendBase,
+    ahead,
+  }: { appendBase: number; ahead: TranscriptWindow["recordParts"] },
 ): { readonly appendCursor: number; readonly namesNewRow: boolean } {
+  // Changes since the snapshot replay after the stream. A later part
+  // already contains the effect of every earlier change.
+  const replayEnd = ahead?.[0]?.from ?? Infinity;
+  const readAtLaterRevision = (ordinal: number) =>
+    ordinal >= replayEnd && ordinal < window.skeletonStreamCoveredThrough;
   let appendCursor = appendBase;
   let namesNewRow = false;
   for (const change of changes) {
     if (change.type === "appended") {
       for (const entry of change.entries) {
+        if (readAtLaterRevision(appendCursor)) {
+          appendCursor++;
+          continue;
+        }
         namesNewRow ||= namesDifferentRow(skeleton[appendCursor], entry);
         skeleton[appendCursor] = reuseEntry(
           window,
@@ -4787,12 +5476,27 @@ function seatIndexChanges(
     }
     if (change.type === "updated") {
       for (const { ordinal, entry } of change.entries) {
+        if (readAtLaterRevision(ordinal)) continue;
         namesNewRow ||= namesDifferentRow(skeleton[ordinal], entry);
         skeleton[ordinal] = reuseEntry(window, ordinal, entry, ordinal);
       }
     }
   }
   return { appendCursor, namesNewRow };
+}
+
+export function isStaleRecordChunk(
+  window: TranscriptWindow,
+  chunk: {
+    readonly epoch: number;
+    readonly recordIndexRevision?: number | undefined;
+  },
+): boolean {
+  return (
+    chunk.epoch === window.epoch &&
+    chunk.recordIndexRevision !== undefined &&
+    chunk.recordIndexRevision < placementRevision(window)
+  );
 }
 
 /**
@@ -4807,9 +5511,20 @@ function seatIndexChanges(
  */
 export function applySkeletonChunk(
   window: TranscriptWindow,
-  incoming: ChatSkeletonChunk,
+  incoming: ChatSkeletonChunk & {
+    readonly recordIndexRevision?: number | undefined;
+  },
 ): TranscriptWindow {
   if (incoming.epoch !== window.epoch) return window;
+  if (isStaleRecordChunk(window, incoming))
+    return { ...window, invalidated: true };
+  return seatSkeletonChunk(window, incoming);
+}
+
+function seatSkeletonChunk(
+  window: TranscriptWindow,
+  incoming: Parameters<typeof applySkeletonChunk>[1],
+): TranscriptWindow {
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
@@ -4869,6 +5584,11 @@ export function applySkeletonChunk(
     invalidated: window.invalidated || lost,
     clock: window.clock + 1,
   };
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      recordParts: recordParts(window, incoming),
+    });
   const toOrdinal = chunk.fromOrdinal + chunk.entries.length;
   const checked = checkRestreamedBodyDigests(
     next,
@@ -4927,6 +5647,20 @@ function withdrawSupersededPositionalAbsences(
     : updatePendingPositionalAbsences(window, (rowId, evidence) =>
         superseded.has(rowId) ? "superseded" : evidence,
       );
+}
+
+function pendingRecordParts(window: TranscriptWindow, revision: number) {
+  return window.recordParts?.filter((part) => part.revision > revision);
+}
+
+function recordParts(
+  window: TranscriptWindow,
+  chunk: Parameters<typeof applySkeletonChunk>[1],
+) {
+  const revision = chunk.recordIndexRevision;
+  if (revision === undefined || revision <= placementRevision(window))
+    return window.recordParts;
+  return [...(window.recordParts ?? []), { from: chunk.fromOrdinal, revision }];
 }
 
 /** An update from the live index wins over the in-progress snapshot's chunk. */
@@ -5788,6 +6522,18 @@ function finishIndexTransition(
       skeletonOrdinalCache.set(array, null);
     }
   }
+  if (previous.turns && previous !== next) {
+    return seatTurnPublication(
+      {
+        ...next,
+        turns: previous.turns,
+        recordGeneration: next.recordGeneration ?? previous.recordGeneration,
+        turnLayout: previous.turnLayout,
+        screenScope: previous.screenScope,
+      },
+      previous.turns,
+    );
+  }
   return next;
 }
 
@@ -5965,6 +6711,10 @@ export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
  * One O(rowCount) pass, paid once per skeleton stream on the final chunk only
  * - not per chunk, and never on the streaming path.
  */
+function streamCoversIndex(skeleton: Skeleton, through: number, count: number) {
+  return through >= count && coversEveryOrdinal(skeleton, count);
+}
+
 function coversEveryOrdinal(
   skeleton: readonly (RowSkeletonEntry | undefined)[],
   rowCount: number,
@@ -7478,11 +8228,12 @@ export function applyIndexChange(
   // reason: on the snapshot-ran-ahead interleave above it already counts the
   // rows this delta delivers, and seating from it would shift every entry one
   // past its real ordinal.
+  const ahead = pendingRecordParts(window, input.indexRevision);
   const { appendCursor, namesNewRow } = seatIndexChanges(
     window,
     skeleton,
     input.changes,
-    appendBase,
+    { appendBase, ahead },
   );
   if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   // How far the skeleton STREAM has contiguously reached once this frame is
@@ -7543,12 +8294,19 @@ export function applyIndexChange(
     // entries at `rowCount` can extend the array to exactly the new length
     // while an interior ordinal stays a hole, and a length test reads that as
     // complete.
-    skeletonComplete:
-      coveredThrough >= input.rowCount &&
-      coversEveryOrdinal(skeleton, input.rowCount),
+    skeletonComplete: streamCoversIndex(
+      skeleton,
+      coveredThrough,
+      input.rowCount,
+    ),
     skeletonStreamCoveredThrough: coveredThrough,
     clock: window.clock + 1,
   });
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      recordParts: ahead,
+    });
   // This delta is the first authority to name the ordinals it just appended, so
   // it owes them the identity resolution a skeleton chunk owes its own - and it
   // is the LAST authority that will ever reach them, because the skeleton
@@ -7668,6 +8426,7 @@ export function retireRows(
   window: TranscriptWindow,
   ordinals: readonly number[],
 ): TranscriptWindow {
+  if (window.turns) return window;
   if (ordinals.length === 0) return window;
   const retired = new Set(ordinals);
   const kept: HydratedSpan[] = [];
@@ -9190,6 +9949,7 @@ export function applyRangeResponse(
    */
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
+  if (window.turns) return window;
   const { heldAuthority, servedOnly } = rangeSeatPolicy(authority);
   const admission = admitRangeResponse(window, response);
   if (admission === "drop") return window;
@@ -11011,6 +11771,7 @@ function seatCompleteRangeResponse(
 export function hydratedRowContext(
   window: TranscriptWindow,
 ): Readonly<Record<string, TranscriptRowContext>> {
+  if (window.turnLayout) return window.turnLayout.rowContext;
   const out: Record<string, TranscriptRowContext> = {};
   // Stale first, so a fresh span's context overwrites a carried copy of the
   // same row - the map is keyed by row id, which is the axis stale spans are
@@ -11215,6 +11976,10 @@ export function hydratedRecords(window: TranscriptWindow): {
    */
   readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
 } {
+  if (window.turnLayout) {
+    const { messages, events, rowContext } = window.turnLayout;
+    return { messages, events, rowContext };
+  }
   // Fresh and stale merged in TRANSCRIPT order, because this function's
   // contract is transcript order and `dedupeByFreshestSpan` fixes each
   // record's POSITION at first encounter (only the body follows `servedAt`).
@@ -11384,6 +12149,27 @@ export function touchTranscriptRange(
       ? window
       : { ...window, visibleOrdinals: null };
   }
+  if (window.turnLayout) {
+    const clock = window.clock + 1;
+    const touched = new Map(window.turnLayout.touched);
+    for (const { ordinal, turnId } of window.turnLayout.rows) {
+      if (ordinal !== null && overlapsDemand(range, ordinal, ordinal + 1))
+        touched.set(turnId, clock);
+    }
+    return {
+      ...window,
+      clock,
+      visibleOrdinals: range,
+      turnLayout: { ...window.turnLayout, touched },
+    };
+  }
+  return touchSpanRange(window, range);
+}
+
+function touchSpanRange(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): TranscriptWindow {
   const overlaps = (span: HydratedSpan): boolean =>
     overlapsDemand(range, span.fromOrdinal, spanEnd(span));
   const staleDrawn = staleRowDrawnIn(window, window.staleSpans, range);
@@ -11820,6 +12606,10 @@ export function planTranscriptHydration(
   required: readonly number[],
 ): OrdinalRange | null {
   if (window.invalidated) return null;
+  if (window.turns && visible) {
+    const gap = transcriptHydrationGaps(window, visible).at(0);
+    if (gap) return gap;
+  }
   const tailEnd = transcriptTailEnd(window);
   // Until the index can identify folded rows, only a jump, a question
   // or another explicit hold can ask for a body.
@@ -12147,6 +12937,15 @@ function evictTranscriptWindowWithRecordOverhead(
     readonly recordOverheadBytes: number;
     readonly includeStaleBytes: boolean;
   },
+): TranscriptWindow {
+  if (input.turns) return evictTurns(input, maxBytes, options);
+  return evictSpans(input, maxBytes, options);
+}
+
+function evictSpans(
+  input: TranscriptWindow,
+  maxBytes: number,
+  options: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
 ): TranscriptWindow {
   const { visible, required, recordOverheadBytes, includeStaleBytes } = options;
   // The one place the byte figure is READ, and therefore the one place it has
