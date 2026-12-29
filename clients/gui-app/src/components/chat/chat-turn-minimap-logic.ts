@@ -1,6 +1,6 @@
 import {
+  isWrittenByPerson,
   outsideCategory,
-  type OutsideArrival,
 } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -342,10 +342,6 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
   readonly endRowIndex: number;
   readonly messageId: string;
   readonly rowIndex: number;
-}
-
-function isWrittenByPerson(category: OutsideArrival["category"]): boolean {
-  return category === "message" || category === "comment";
 }
 
 /**
