@@ -447,8 +447,6 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      # No package cache: restoring the shared 1.2 GB one took 50 s a job, and an
-      # install from the registry takes 8 to 10 s.
       - id: ci_acquisition_1
         run: |
           bun install --frozen-lockfile

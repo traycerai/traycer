@@ -43,8 +43,6 @@ jobs:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
           # No bun-version: the action asserts the Bun its checked-out ref's lock pins.
           tools: bun electron
-      # No package cache: restoring the shared 1.2 GB one took 50 s a job, and an
-      # install from the registry takes 8 to 10 s.
       - run: bun install --frozen-lockfile
       - name: Snapshot newest released baseline surface
         run: bun run protocol/scripts/compat/snapshot-released-baseline.ts origin
