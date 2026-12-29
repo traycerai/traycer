@@ -225,6 +225,7 @@ interface PublishedRow {
 }
 
 interface TurnLayout {
+  readonly epoch: number;
   readonly generation: number | undefined;
   readonly unchecked: ReadonlySet<string>;
   readonly rows: readonly PublishedRow[];
@@ -258,35 +259,63 @@ function placementRevision(window: TranscriptWindow) {
   return window.recordParts?.at(-1)?.revision ?? window.indexRevision;
 }
 
-// A reconnect can restart the host counter even in the same epoch. Old
-// manifests become comparable again only when the reducer checks them.
+// An index transition re-seats the same publication. A new manifest may
+// arrive before that transition, so keep its epoch separate from the index.
+function placementEpoch(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  if (window.turns === publication) return window.epoch;
+  for (const [id, { manifest }] of publication.published) {
+    if (
+      publication.frozen.has(id) ||
+      !manifest.placement.rows.some((row) => row.ordinal !== null)
+    )
+      continue;
+    const old = window.turns?.published.get(id)?.manifest.placement;
+    if (
+      !old ||
+      prior?.unchecked.has(id) ||
+      old.epoch !== manifest.placement.epoch ||
+      old.indexRevision !== manifest.placement.indexRevision
+    )
+      return manifest.placement.epoch;
+  }
+  return prior?.epoch ?? window.epoch;
+}
+
+// The snapshot and the freeze can be installed in either order. No
+// selection carried over a subscription boundary proves its new position.
 function placementRevisions(
   window: TranscriptWindow,
   publication: TurnPublication,
 ) {
   const prior = window.turnLayout;
+  const epoch = placementEpoch(window, publication);
   const unchecked = new Set<string>();
   const revisions = new Map<string, number>();
-  const index = placementRevision(window);
-  let newest = index;
+  const index = window.epoch === epoch ? placementRevision(window) : null;
+  let newest = index ?? -1;
   for (const [id, { manifest }] of publication.published) {
     const { placement } = manifest;
     if (
-      publication.frozen.has(id) &&
       prior &&
-      (prior.generation !== window.recordGeneration || prior.unchecked.has(id))
+      (prior.generation !== window.recordGeneration ||
+        (prior.unchecked.has(id) &&
+          (window.turns === publication || publication.frozen.has(id))))
     ) {
       unchecked.add(id);
-    } else if (placement.epoch === window.epoch) {
+    } else if (placement.epoch === epoch) {
       revisions.set(id, placement.indexRevision);
       newest = Math.max(newest, placement.indexRevision);
     }
   }
-  return { revisions, unchecked, newest, index };
+  return { epoch, revisions, unchecked, newest, index };
 }
 
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
-  const { revisions, unchecked, newest, index } = placementRevisions(
+  const { epoch, revisions, unchecked, newest, index } = placementRevisions(
     window,
     publication,
   );
@@ -310,27 +339,51 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
     (a, b) =>
       a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
   );
-  return { rows, unchecked, generation: window.recordGeneration };
+  return { rows, epoch, unchecked, generation: window.recordGeneration };
 }
 
-// Only compare ordinals within one revision. A stale neighbour follows the
-// whole preceding group, even if that group's old row has split or disappeared.
+// Each retained run follows its preceding row. Only a split extends that
+// position, and only at the last old row of the turn. Other turns can
+// already be interleaved between its slices.
 function retainNeighbours(
   rows: PublishedRow[],
   waiting: Map<string, PublishedRow>,
   previous: readonly PublishedRow[],
 ) {
-  const ends = new Map<string, number>();
-  for (const row of rows)
-    ends.set(row.turnId, Math.max(ends.get(row.turnId) ?? 0, row.at + 1));
-  let at = 0;
+  const after = new Map<string, number>();
+  const groups = new Map<
+    string,
+    { before: number; now: number; end: number; last: string }
+  >();
   for (const { turnId, rowId } of previous) {
+    const group = groups.get(turnId) ?? {
+      before: 0,
+      now: 0,
+      end: 0,
+      last: rowId,
+    };
+    group.before++;
+    group.last = rowId;
+    groups.set(turnId, group);
+  }
+  for (const row of rows) {
+    after.set(row.rowId, row.at + 1);
+    const group = groups.get(row.turnId);
+    if (!group) continue;
+    group.now++;
+    group.end = Math.max(group.end, row.at + 1);
+  }
+  for (const { before, now, end, last } of groups.values()) {
+    if (now > before) after.set(last, end);
+  }
+  let at = 0;
+  for (const { rowId } of previous) {
     const row = waiting.get(rowId);
     if (row) {
       rows.push({ ...row, at });
       waiting.delete(rowId);
     }
-    at = ends.get(turnId) ?? at;
+    at = after.get(rowId) ?? at;
   }
   rows.push(...waiting.values());
 }
@@ -5432,6 +5485,20 @@ function seatIndexChanges(
   return { appendCursor, namesNewRow };
 }
 
+export function isStaleRecordChunk(
+  window: TranscriptWindow,
+  chunk: {
+    readonly epoch: number;
+    readonly recordIndexRevision?: number | undefined;
+  },
+): boolean {
+  return (
+    chunk.epoch === window.epoch &&
+    chunk.recordIndexRevision !== undefined &&
+    chunk.recordIndexRevision < placementRevision(window)
+  );
+}
+
 /**
  * Place one chunk of the skeleton.
  *
@@ -5449,6 +5516,15 @@ export function applySkeletonChunk(
   },
 ): TranscriptWindow {
   if (incoming.epoch !== window.epoch) return window;
+  if (isStaleRecordChunk(window, incoming))
+    return { ...window, invalidated: true };
+  return seatSkeletonChunk(window, incoming);
+}
+
+function seatSkeletonChunk(
+  window: TranscriptWindow,
+  incoming: Parameters<typeof applySkeletonChunk>[1],
+): TranscriptWindow {
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
@@ -6450,6 +6526,7 @@ function finishIndexTransition(
     return seatTurnPublication(
       {
         ...next,
+        turns: previous.turns,
         recordGeneration: next.recordGeneration ?? previous.recordGeneration,
         turnLayout: previous.turnLayout,
         screenScope: previous.screenScope,

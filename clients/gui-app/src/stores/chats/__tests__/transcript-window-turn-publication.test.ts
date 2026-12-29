@@ -15,6 +15,7 @@ import {
   evictTranscriptWindowToBudget,
   hydratedRecords,
   installTurnPublication,
+  isStaleRecordChunk,
   messagesRewrittenInPlace,
   planTranscriptHydration,
   retireRows,
@@ -297,6 +298,147 @@ describe("manifest window", () => {
     expect(order(chunk(checked, 1, ["a"], 1))).toEqual(order(checked));
   });
 
+  it("orders a new epoch from its manifests before the old index is replaced", () => {
+    const old = chunk(
+      rebuild({ ...emptyTranscriptWindow(), rowCount: 2 }, 1, 90),
+      0,
+      ["a", "b"],
+      90,
+    );
+    const initial = installTurnPublication(
+      old,
+      publish(placed("a", 0, 90), placed("b", 1, 90)),
+    );
+    const next = ["a", "x", "b"].map((id, i) => {
+      const group = placed(id, i, 1);
+      group.manifest.placement.epoch = 1;
+      return group;
+    });
+    const early = installTurnPublication(initial, publish(...next));
+    expect(early.epoch).toBe(0);
+    expect(order(early)).toEqual(["a", "x", "b"]);
+    expect(
+      order(installTurnPublication(early, publish(...next.reverse()))),
+    ).toEqual(order(early));
+  });
+
+  it("refuses an older part without overwriting a newer index change", () => {
+    const initial = installTurnPublication(
+      rebuild({ ...emptyTranscriptWindow(), rowCount: 2 }, 1, 1),
+      publish(placed("a", 0, 1), placed("b", 1, 1)),
+    );
+    const prefix = chunk(initial, 0, ["a"], 1);
+    const updated = applyIndexChange(prefix, {
+      epoch: 0,
+      rowCount: 2,
+      indexRevision: 2,
+      activeTurnId: null,
+      changes: [
+        {
+          type: "updated",
+          entries: [
+            {
+              ordinal: 1,
+              entry: {
+                role: "assistant",
+                rowId: "b",
+                createdAt: 0,
+                byteLength: 1,
+                bodyDigest: "two",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(
+      isStaleRecordChunk(updated, { epoch: 0, recordIndexRevision: 1 }),
+    ).toBe(true);
+    expect(
+      isStaleRecordChunk(updated, { epoch: 0, recordIndexRevision: 2 }),
+    ).toBe(false);
+    expect(isStaleRecordChunk(updated, { epoch: 0 })).toBe(false);
+    const refused = chunk(updated, 1, ["b"], 1);
+    expect(refused.invalidated).toBe(true);
+    expect(refused.skeleton).toBe(updated.skeleton);
+    expect(refused.turnLayout).toBe(updated.turnLayout);
+    expect(refused.skeletonStreamCoveredThrough).toBe(1);
+  });
+
+  it("isolates a restarted counter even if the freeze follows the snapshot", () => {
+    const old = publish(placed("a", 0, 99), placed("b", 1, 99));
+    const before = installTurnPublication(
+      rebuild({ ...emptyTranscriptWindow(), rowCount: 2 }, 1, 99),
+      old,
+    );
+    const restart = rebuild(before, 2, 1);
+    const frozen = installTurnPublication(restart, {
+      ...old,
+      frozen: new Set(old.published.keys()),
+    });
+    expect(order(chunk(frozen, 0, ["b", "a"], 1))).toEqual(["b", "a"]);
+  });
+
+  function interleaved(ids: string[], revision: number) {
+    const groups = new Map<string, TurnSelection>();
+    for (const [ordinal, rowId] of ids.entries()) {
+      const id = rowId[0];
+      const existing = groups.get(id);
+      if (existing)
+        existing.manifest.placement.rows.push({
+          rowId,
+          ordinal,
+          hidden: false,
+          context: {},
+        });
+      else {
+        const group = placed(id, ordinal, revision);
+        group.manifest.placement.rows[0].rowId = rowId;
+        groups.set(id, group);
+      }
+    }
+    return [...groups.values()];
+  }
+
+  it.each(["a,b,a2,c,d", "a,b,a2,b2,c"])(
+    "holds interleaved rows after each prefix of %s",
+    (list) => {
+      const ids = list.split(",");
+      const groups = interleaved(ids, 1);
+      const publication = publish(...groups);
+      const frozen = {
+        ...publication,
+        frozen: new Set(publication.published.keys()),
+      };
+      const before = installTurnPublication(
+        rebuild({ ...emptyTranscriptWindow(), rowCount: ids.length }, 1, 1),
+        publication,
+      );
+      let window = rebuild(installTurnPublication(before, frozen), 2, 1);
+      for (const [i, id] of ids.entries()) {
+        window = chunk(window, i, [id], 1);
+        expect(order(window)).toEqual(ids);
+        window = installTurnPublication(window, { ...frozen });
+        expect(order(window)).toEqual(ids);
+      }
+    },
+  );
+
+  it("extends only the final seat of a turn split around another turn", () => {
+    const [a, b, c] = interleaved(["a", "b", "a2", "c"], 1);
+    const before = installTurnPublication(
+      emptyTranscriptWindow(),
+      publish(a, b, c),
+    );
+    const desired = ["a", "b", "a2", "x", "a3", "c"];
+    const [split, , x] = interleaved(desired, 2);
+    const next = installTurnPublication(before, publish(c, x, b, split));
+    expect(order(next)).toEqual(desired);
+    expect(
+      order(installTurnPublication(next, publish(split, b, x, c))),
+    ).toEqual(desired);
+  });
+
   it("replays from the snapshot base without overwriting a later part", () => {
     const before = installTurnPublication(
       rebuild({ ...emptyTranscriptWindow(), rowCount: 2 }, 1, 4),
@@ -351,11 +493,20 @@ describe("manifest window", () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return Math.floor((seed / 4294967296) * max);
     }
-    const ids = ["a", "b", "c", "d", "x"];
+    function shuffle(input: string[]) {
+      const result = [...input];
+      for (let i = result.length - 1; i > 0; i--) {
+        const j = random(i + 1);
+        [result[i], result[j]] = [result[j], result[i]];
+      }
+      return result;
+    }
+    const ids = ["a", "a2", "b", "b2", "c", "d", "x"];
     for (let iteration = 0; iteration < 400; iteration++) {
       const reconnect = iteration % 2 === 0;
       const revision = reconnect ? 99 : 1;
-      const groups = ids.map((id, i) => placed(id, i, revision));
+      const initial = shuffle(ids);
+      const groups = interleaved(initial, revision);
       let window = installTurnPublication(
         chunk(
           rebuild(
@@ -364,24 +515,20 @@ describe("manifest window", () => {
             revision,
           ),
           0,
-          ids,
+          initial,
           revision,
         ),
         publish(...groups),
       );
-      const desired = [...ids];
-      for (let i = desired.length - 1; i > 0; i--) {
-        const j = random(i + 1);
-        [desired[i], desired[j]] = [desired[j], desired[i]];
-      }
-      const pending = desired.map((id, i) => placed(id, i, 2));
+      const desired = shuffle(ids);
+      const pending = interleaved(desired, 2);
       const statement = (wire: TurnSelection[]) => ({
         ...publish(...wire),
         frozen: new Set(pending.map((g) => g.manifest.turnId)),
       });
       window = installTurnPublication(window, statement(groups));
       if (reconnect) window = rebuild(window, 1, 2);
-      expect(order(window)).toEqual(ids);
+      expect(order(window)).toEqual(initial);
       let from = 0;
       while (pending.length || from < ids.length) {
         if (!pending.length || (from < ids.length && random(2) === 0)) {
@@ -402,19 +549,23 @@ describe("manifest window", () => {
         expect([...shown].sort()).toEqual(ids);
         expect(
           hydratedRecords(window).messages.map((m) => m.messageId),
-        ).toEqual(shown);
-        if (
-          pending.every(
-            (g) => (g.manifest.placement.rows[0].ordinal ?? Infinity) < from,
-          )
-        )
-          expect(shown).toEqual(desired);
+        ).toEqual([...new Set(shown.map((id) => id[0]))]);
+        const fresh = new Set(desired.slice(0, from));
+        const { frozen } = statement(groups);
+        for (const group of groups) {
+          if (frozen.has(group.manifest.turnId)) continue;
+          for (const row of group.manifest.placement.rows) fresh.add(row.rowId);
+        }
+        expect(shown.filter((id) => fresh.has(id))).toEqual(
+          desired.filter((id) => fresh.has(id)),
+        );
         expect(
           order(
             installTurnPublication(window, statement(groups.slice().reverse())),
           ),
         ).toEqual(shown);
       }
+      expect(order(window)).toEqual(desired);
     }
   });
 
