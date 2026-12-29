@@ -620,44 +620,126 @@ test.describe("message actions at the right", () => {
     await page.waitForFunction(() => window.__courierBubbleLineRoom?.ready === true);
     await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
     const tile = page.getByTestId("chat-tile");
-    const modeAt = async (width: number): Promise<"buttons" | "dots" | "mixed"> => {
-      await tile.evaluate((element, nextWidth) => {
-        element.style.setProperty("width", `${String(nextWidth)}px`, "important");
-      }, width);
-      await nextFrames(page, 2);
-      await page.waitForFunction(() => {
-        const lines = [...document.querySelectorAll<HTMLElement>('[data-testid="courier-bubble-line"]')];
-        const dots = lines.map((line) => line.querySelector("[data-courier-action-dots]") !== null);
-        if (dots.length === 0 || dots.some(Boolean) !== dots.every(Boolean)) return false;
-        const scroller = document.querySelector<HTMLElement>('[data-testid="chat-messages-scroll"]');
-        return scroller === null || scroller.scrollWidth <= scroller.clientWidth;
-      });
-      return page.evaluate(() =>
-        document.querySelector('[data-testid="courier-bubble-line"] [data-courier-action-dots]') === null
-          ? "buttons"
-          : "dots",
-      );
+    const modesAt = async (
+      widths: readonly number[],
+    ): Promise<ReadonlyArray<{
+      readonly width: number;
+      readonly mode: "buttons" | "dots" | "mixed";
+      readonly overflows: boolean;
+    }>> =>
+      page.evaluate(async (nextWidths) => {
+        const tile = document.querySelector<HTMLElement>("[data-testid='chat-tile']");
+        const scroller = document.querySelector<HTMLElement>("[data-testid='chat-messages-scroll']");
+        if (tile === null || scroller === null) throw new Error("missing chat tile or list");
+        const frame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        const readings: Array<{ width: number; mode: "buttons" | "dots" | "mixed"; overflows: boolean }> = [];
+        for (const width of nextWidths) {
+          tile.style.setProperty("width", `${String(width)}px`, "important");
+          await frame();
+          await frame();
+          const lines = [...document.querySelectorAll<HTMLElement>("[data-testid='courier-bubble-line']")];
+          const dots = lines.map((line) => line.querySelector("[data-courier-action-dots]") !== null);
+          const mode = dots.length === 0 || dots.some(Boolean) !== dots.every(Boolean)
+            ? "mixed"
+            : dots[0] === true ? "dots" : "buttons";
+          readings.push({ width, mode, overflows: scroller.scrollWidth > scroller.clientWidth });
+        }
+        return readings;
+      }, [...widths]);
+    const widthsBetween = (from: number, to: number, step: number): number[] => {
+      const direction = Math.sign(to - from);
+      const widths: number[] = [];
+      for (let width = from; direction * (to - width) >= 0; width += direction * step) {
+        widths.push(width);
+      }
+      if (widths.at(-1) !== to) widths.push(to);
+      return widths;
+    };
+    const switches = (
+      readings: ReadonlyArray<{ readonly width: number; readonly mode: "buttons" | "dots" | "mixed" }>,
+    ): ReadonlyArray<{ readonly from: "buttons" | "dots"; readonly to: "buttons" | "dots"; readonly width: number }> => {
+      const changes: Array<{ from: "buttons" | "dots"; to: "buttons" | "dots"; width: number }> = [];
+      for (let index = 1; index < readings.length; index += 1) {
+        const previous = readings[index - 1];
+        const current = readings[index];
+        if (previous === undefined || current === undefined) throw new Error("missing resize reading");
+        if (previous.mode !== current.mode) {
+          if (previous.mode === "mixed" || current.mode === "mixed") throw new Error("the chat mixed action layouts");
+          changes.push({ from: previous.mode, to: current.mode, width: current.width });
+        }
+      }
+      return changes;
+    };
+    const assertClear = async (
+      width: number,
+      expected: "buttons" | "dots",
+    ): Promise<void> => {
+      const reading = (await modesAt([width]))[0];
+      if (reading === undefined) throw new Error("missing clear-edge reading");
+      expect(reading.mode, `clear-edge layout at ${String(width)}px`).toBe(expected);
+      expect(reading.overflows, `horizontal overflow at ${String(width)}px`).toBe(false);
+      const own = message(page, "btw its better");
+      await own.locator("[data-courier-bubble-box]").hover();
+      const line = own.getByTestId("courier-bubble-line");
+      await expect(line).toBeVisible();
+      const [lineBox, marksBox, paneBox, scrollBox, scrollMetrics] = await Promise.all([
+        boxOf(line),
+        boxOf(page.locator('[data-testid="chat-turn-minimap-hit-strip"]')),
+        boxOf(tile),
+        boxOf(page.locator('[data-testid="chat-messages-scroll"]')),
+        page.locator('[data-testid="chat-messages-scroll"]').evaluate((element) => ({
+          clientLeft: element.clientLeft,
+          clientWidth: element.clientWidth,
+          scrollWidth: element.scrollWidth,
+        })),
+      ]);
+      const visibleListRight = scrollBox.left + scrollMetrics.clientLeft + scrollMetrics.clientWidth;
+      expect(lineBox.left).toBeGreaterThanOrEqual(paneBox.left);
+      expect(lineBox.right).toBeLessThanOrEqual(paneBox.right);
+      expect(lineBox.right).toBeLessThanOrEqual(visibleListRight);
+      expect(lineBox.right).toBeLessThanOrEqual(marksBox.left);
+      expect(scrollMetrics.scrollWidth).toBeLessThanOrEqual(scrollMetrics.clientWidth);
     };
     for (const scrollbar of ["normal", "floating"] as const) {
       if (scrollbar === "floating") {
         await page.addStyleTag({ content: "*{scrollbar-width:none!important;scrollbar-gutter:auto!important}" });
       }
-      expect(await modeAt(1200), `${scrollbar} wide`).toBe("buttons");
-      expect(await modeAt(920), `${scrollbar} near the switch`).toBe("dots");
-      expect(await modeAt(800), `${scrollbar} narrow`).toBe("dots");
-      expect(await modeAt(1200), `${scrollbar} wide after resizing back`).toBe("buttons");
+      const down = await modesAt(widthsBetween(1400, 780, 40));
+      const up = await modesAt(widthsBetween(780, 1400, 40));
+      for (const [label, readings] of [["down", down], ["up", up]] as const) {
+        expect(readings.every((reading) => reading.mode !== "mixed"), `${scrollbar} ${label} mixed layout`).toBe(true);
+        expect(readings.every((reading) => !reading.overflows), `${scrollbar} ${label} overflow`).toBe(true);
+      }
+      const downSwitches = switches(down);
+      const upSwitches = switches(up);
+      expect(downSwitches, `${scrollbar} downward switch count`).toHaveLength(1);
+      expect(upSwitches, `${scrollbar} upward switch count`).toHaveLength(1);
+      const downSwitch = downSwitches[0];
+      const upSwitch = upSwitches[0];
+      if (downSwitch === undefined || upSwitch === undefined) throw new Error("missing threshold switch");
+      expect(downSwitch.from).toBe("buttons");
+      expect(downSwitch.to).toBe("dots");
+      expect(upSwitch.from).toBe("dots");
+      expect(upSwitch.to).toBe("buttons");
+      const low = Math.min(downSwitch.width, upSwitch.width);
+      const high = Math.max(downSwitch.width, upSwitch.width);
+      const exact = await modesAt(widthsBetween(low, high, 1));
+      expect(exact.every((reading) => reading.mode !== "mixed"), `${scrollbar} one-pixel mixed layout`).toBe(true);
+      expect(exact.every((reading) => !reading.overflows), `${scrollbar} one-pixel overflow`).toBe(true);
+      expect(switches(exact), `${scrollbar} one-pixel switch count`).toHaveLength(1);
+      expect(exact[0]?.mode).toBe("dots");
+      expect(exact.at(-1)?.mode).toBe("buttons");
+      const threshold = exact.find((reading) => reading.mode === "buttons")?.width;
+      if (threshold === undefined) throw new Error("the button threshold is missing");
+      const reversal = await modesAt([threshold, threshold - 1, threshold]);
+      expect(reversal.map((reading) => reading.mode)).toEqual(["buttons", "dots", "buttons"]);
+      const reversalSwitches = switches(reversal);
+      expect(reversalSwitches.map((entry) => entry.width)).toEqual([threshold - 1, threshold]);
       const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
       await expect(marks).toHaveCount(1);
       await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
-      const own = message(page, "btw its better");
-      for (const width of [1200, 920, 800]) {
-        await modeAt(width);
-        const bubble = own.locator("[data-courier-bubble-box]");
-        await bubble.hover();
-        const line = own.getByTestId("courier-bubble-line");
-        await expect(line).toBeVisible();
-        const [lineBox, marksBox] = await Promise.all([boxOf(line), boxOf(marks)]);
-        expect(lineBox.right).toBeLessThanOrEqual(marksBox.left);
+      for (const width of [1400, 780]) {
+        await assertClear(width, width === 1400 ? "buttons" : "dots");
       }
     }
   });
