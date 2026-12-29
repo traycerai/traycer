@@ -8,19 +8,24 @@ import {
 } from "@playwright/test";
 
 import { fixture, middayTimeZone, nextFrames } from "./support/fixtures.ts";
+import {
+  CHIP,
+  CURRENT,
+  LIST,
+  PANE,
+  firstChoice,
+  jumpEnded,
+  next,
+  openWindow,
+  selectRequestFromList,
+  wheelConversation,
+} from "./support/need-you-window.ts";
 
 test.setTimeout(90_000);
 test.use({ timezoneId: middayTimeZone(new Date()) });
 
 declare global {
   interface Window {
-    __needYou: {
-      ask: () => string;
-      askFromWorker: (chatId: string, requestId: string) => void;
-      reply: (text: string) => void;
-      settleElsewhere: (requestId: string) => void;
-      settleSent: () => void;
-    };
     __needYouHistory: {
       values: string[];
       observer: MutationObserver;
@@ -28,26 +33,9 @@ declare global {
   }
 }
 
-const CHIP = '[data-testid="chat-dock-requests-chip"]';
-const PANE = "[data-chat-pane]";
-const LIST = '[data-testid="open-requests-list"]';
-const CURRENT = "[data-current-request]";
 const LINE_CHIP = '[data-testid="open-requests-chip"]:visible';
 const SHEET = '[data-testid="open-requests-sheet"]';
 const SHEET_ROW = `${SHEET} [data-request-row]`;
-
-async function openWindow(
-  page: Page,
-  count: 1 | 5 | 23,
-  answers: "held" | "timed",
-): Promise<void> {
-  await page.goto(
-    `${fixture("need-you-window")}?open=${String(count)}&answers=${answers}`,
-  );
-  await expect(page.locator(CHIP)).toBeVisible();
-  await expect(page.locator(PANE)).toBeVisible();
-  await nextFrames(page, 3);
-}
 
 async function openWindowWithPhoneKeyboard(page: Page): Promise<void> {
   await page.setViewportSize({ width: 700, height: 360 });
@@ -69,12 +57,6 @@ async function openWindowWithPhoneKeyboard(page: Page): Promise<void> {
   await page.goto(`${fixture("need-you-window")}?open=5&answers=held`);
   await expect(page.locator(PANE)).toBeVisible();
   await nextFrames(page, 3);
-}
-
-async function next(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Next request" }).click();
-  await expect(page.locator(LIST)).toHaveCount(0);
-  await waitForCurrentInPane(page);
 }
 
 async function walkNextRequests(page: Page, steps: number): Promise<string[]> {
@@ -126,35 +108,6 @@ async function walkNextRequests(page: Page, steps: number): Promise<string[]> {
     }
     return visited;
   }, steps);
-}
-
-async function waitForCurrentInPane(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () => {
-      const current = document.querySelectorAll("[data-current-request]");
-      if (current.length !== 1) return false;
-      const card = current[0];
-      const pane = card.closest("[data-chat-pane]");
-      if (pane === null) return false;
-      const cardBounds = card.getBoundingClientRect();
-      const paneBounds = pane.getBoundingClientRect();
-      return (
-        cardBounds.top >= paneBounds.top &&
-        cardBounds.bottom <= paneBounds.bottom
-      );
-    },
-    undefined,
-    { polling: "raf" },
-  );
-}
-
-/** Waits until the card a jump went to has been marked and is no longer. */
-async function jumpEnded(page: Page): Promise<void> {
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
 }
 
 type AutomaticJumpInput = "pointerdown" | "keydown" | "blur" | "none";
@@ -226,13 +179,6 @@ async function automaticRequestJumpScroll(
   return { first, final };
 }
 
-async function wheelConversation(page: Page, deltaY: number): Promise<void> {
-  const pane = await page.locator(PANE).boundingBox();
-  if (pane === null) throw new Error("chat pane has no box");
-  await page.mouse.move(pane.x + pane.width / 2, pane.y + 100);
-  await page.mouse.wheel(0, deltaY);
-}
-
 async function observeCurrent(page: Page): Promise<void> {
   await page.evaluate(() => {
     const current = (): string =>
@@ -291,10 +237,7 @@ async function outsideArrowHitPoint(
 }
 
 async function answerQuestion(page: Page, question: number): Promise<void> {
-  const block = page.locator(
-    `[data-block-id="block-question-${String(question)}"]`,
-  );
-  const choice = block.locator("button[aria-label]").first();
+  const choice = firstChoice(page, question);
   await choice.click();
   await expect(choice).toHaveAttribute("aria-busy", "true");
 }
@@ -332,22 +275,6 @@ async function expectDenialProbeToStay(probe: DenialProbe): Promise<void> {
   const box = await probe.input.boundingBox();
   if (box === null) throw new Error("worker denial input lost its box");
   expect(Math.abs(box.y - probe.top)).toBeLessThanOrEqual(1);
-}
-
-async function selectRequestFromList(
-  page: Page,
-  requestId: string,
-): Promise<Locator> {
-  await page.locator(CHIP).locator("[data-segment-words]").click();
-  const row = page.locator(`${LIST} [data-request-row="${requestId}"]`);
-  await row.click();
-  await expect(page.locator(LIST)).toHaveCount(0);
-  await expect(page.locator(CURRENT)).toHaveAttribute(
-    "data-block-id",
-    `block-${requestId}`,
-  );
-  await waitForCurrentInPane(page);
-  return page.locator(`[data-block-id="block-${requestId}"]`);
 }
 
 async function streamRepliesAndMeasure(
@@ -1198,13 +1125,14 @@ test.describe("single and large request counts", () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
   test("one request steps and stops after its answer", async ({ page }) => {
-    await openWindow(page, 1, "timed");
+    await openWindow(page, 1, "held");
     await page.getByRole("button", { name: "Go to request" }).click();
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
       "block-question-1",
     );
     await answerQuestion(page, 1);
+    await page.evaluate(() => window.__needYou.settleSent());
     await expect(page.locator(CURRENT)).toHaveCount(1);
     await expect(page.locator(CURRENT)).toHaveCount(0, { timeout: 2_500 });
     await expect(page.locator(CHIP)).toHaveCount(0);
