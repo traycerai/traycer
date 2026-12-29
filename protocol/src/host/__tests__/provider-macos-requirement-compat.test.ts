@@ -195,7 +195,9 @@ describe("providers.list@10.2 carries macosRequirement", () => {
         expect(current.parse(wire)).toMatchObject(wire);
         const old = versions[24].contract.responseSchema.parse(wire);
         expect(JSON.stringify(old)).not.toContain("discoveryId");
-        expect(current.parse(old)).toEqual(old);
+        const upgraded =
+          versions[25].upgradeFromPreviousVersion.upgradeResponse(old);
+        expect(current.parse(upgraded)).toEqual(old);
       }
     }
   });

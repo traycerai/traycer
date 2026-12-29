@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { providerMcpServerSchema } from "@traycer/protocol/host/provider-native-schemas";
 import {
   isRpcErrorCode,
   validateVersionedRpcRegistry,
@@ -818,7 +820,6 @@ it("preserves the 10.24 selectors and responses across the arrival bridge", () =
   const line = hostRpcRegistry["providers.list"][10];
   const { contract, upgradeFromPreviousVersion: bridge } = line.versions[25];
   expect(contract.requestSchema).toBe(providersListV1024.requestSchema);
-  expect(contract.responseSchema).toBe(providersListV1024.responseSchema);
   const request = providersListV1024.requestSchema.parse({
     native: {
       kind: "mcp",
@@ -833,7 +834,30 @@ it("preserves the 10.24 selectors and responses across the arrival bridge", () =
     providers: [],
     native: null,
   });
-  expect(bridge.upgradeResponse(response)).toEqual(response);
+  const upgraded = bridge.upgradeResponse(response);
+  expect(upgraded).toEqual(response);
+  expect(contract.responseSchema.parse(upgraded)).toEqual(response);
+});
+
+it("adds only the optional discovery ID to the frozen MCP server rows", () => {
+  const options = { io: "input", unrepresentable: "any" } as const;
+  // 10.24 added a selector and retained the exact 10.23 response.
+  expect(
+    toCanonicalJsonSchema(providersListV1024.responseSchema, options),
+  ).toEqual(toCanonicalJsonSchema(providersListV1023.responseSchema, options));
+  const expected = toCanonicalJsonSchema(providersListV1024.responseSchema, {
+    ...options,
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema._zod !== providerMcpServerSchema._zod) return;
+      jsonSchema.properties = {
+        ...jsonSchema.properties,
+        discoveryId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      };
+    },
+  });
+  expect(toCanonicalJsonSchema(providersListResponseSchema, options)).toEqual(
+    expected,
+  );
 });
 
 describe("providers.list@10.24 waiting profile request", () => {
