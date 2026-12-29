@@ -1,4 +1,7 @@
-import { oldestArtifactCopy } from "@/stores/epics/artifact-index/artifact-page-cache";
+import {
+  artifactDestinationLags,
+  oldestArtifactCopy,
+} from "@/stores/epics/artifact-index/artifact-page-cache";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type {
   EpicIndexReadRequest,
@@ -9050,6 +9053,13 @@ export function createOpenEpicStore(
             return pages === undefined
               ? null
               : oldestArtifactCopy(pages.cache, artifactId);
+          },
+          destinationLags: (parentId, committedSeq) => {
+            const pages = artifactPages?.store.getState();
+            return (
+              pages !== undefined &&
+              artifactDestinationLags(pages.cache, parentId, committedSeq)
+            );
           },
           scheduler: bodyScheduler,
           scope: () => {

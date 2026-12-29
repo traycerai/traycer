@@ -64,6 +64,32 @@ export function holdCreatedArtifact(
   return { authorityEpoch: mode.authorityEpoch, committedSeq };
 }
 
+export class ProjectedOpenCancelRegistry {
+  private readonly cancels = new Set<() => void>();
+
+  get pending(): boolean {
+    return this.cancels.size > 0;
+  }
+
+  add(cancel: () => void): void {
+    this.cancels.add(cancel);
+  }
+
+  delete(cancel: () => void): void {
+    this.cancels.delete(cancel);
+  }
+
+  /** Whether any wait was still running. */
+  cancelAll(): boolean {
+    const pending = this.cancels.size > 0;
+    for (const cancel of this.cancels) {
+      cancel();
+    }
+    this.cancels.clear();
+    return pending;
+  }
+}
+
 export interface ProjectedSidebarNodeOpenArgs {
   readonly epicHandle: OpenEpicStoreHandle;
   readonly nodeId: string;
@@ -79,6 +105,8 @@ export interface ProjectedSidebarNodeOpenArgs {
   readonly onUnavailable: () => void;
   /** When specified, a wait that expires is reported separately from removal. */
   readonly onTimeout?: () => void;
+  /** Registers a cancel handle only when opening had to wait. */
+  readonly onWaiting?: (cancel: () => void) => void;
   /** Notified when the wait settles so callers can drop their cancel handle. */
   readonly onCleanup: ((cleanup: () => void) => void) | null;
 }
@@ -223,6 +251,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
       () => teardown(args.onTimeout ?? args.onUnavailable),
       PROJECTED_NODE_OPEN_WAIT_MS,
     );
+  args.onWaiting?.(cancel);
   return cancel;
 }
 

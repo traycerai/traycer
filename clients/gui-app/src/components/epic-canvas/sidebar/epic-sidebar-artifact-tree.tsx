@@ -34,6 +34,7 @@ import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import {
   holdCreatedArtifact,
+  ProjectedOpenCancelRegistry,
   openProjectedSidebarNodeInTabWhenAvailable,
   type CreatedArtifactPublication,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -1106,6 +1107,8 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const createArtifact = useEpicCreateArtifact();
 
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
+  const [durableOpens] = useState(() => new ProjectedOpenCancelRegistry());
+  const [holdForDurableOpen, setHoldForDurableOpen] = useState(false);
   const {
     kind: artifactType,
     title: nodeName,
@@ -1121,9 +1124,10 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     return () => {
       pendingProjectedOpenCancel.current?.();
       pendingProjectedOpenCancel.current = null;
+      durableOpens.cancelAll();
       onPendingChildChange(nodeId, null);
     };
-  }, [nodeId, onPendingChildChange]);
+  }, [durableOpens, nodeId, onPendingChildChange]);
 
   const {
     isRenaming,
@@ -1185,39 +1189,49 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       publication: CreatedArtifactPublication | null,
       onBeforeOpen: ((node: EpicNodeRef) => void) | null,
     ) => {
-      pendingProjectedOpenCancelRef.current?.();
-      pendingProjectedOpenCancelRef.current =
-        openProjectedSidebarNodeInTabWhenAvailable({
-          epicHandle,
-          nodeId: projectedNodeId,
-          ...(publication === null ? {} : { publication }),
-          fallbackHostId: activeHostId,
-          openNode: (nodeRef) => {
-            openTile(
-              tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
-              "user",
-            );
-          },
-          onBeforeOpen,
-          onOpened: () => {
-            pendingProjectedOpenCancelRef.current = null;
-            if (onChildCreated !== undefined) return;
-            startTransition(() => {
-              onPendingChildChange(nodeId, null);
-            });
-          },
-          onUnavailable: () => {
-            pendingProjectedOpenCancelRef.current = null;
-            if (publication !== null) return;
-            startTransition(() => {
-              onPendingChildChange(nodeId, null);
-            });
-          },
-          onCleanup: null,
-        });
+      if (publication === null) pendingProjectedOpenCancelRef.current?.();
+      const cancel = openProjectedSidebarNodeInTabWhenAvailable({
+        epicHandle,
+        nodeId: projectedNodeId,
+        ...(publication === null ? {} : { publication }),
+        fallbackHostId: activeHostId,
+        openNode: (nodeRef) => {
+          openTile(
+            tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
+            "user",
+          );
+        },
+        onBeforeOpen,
+        onOpened: () => {
+          if (publication !== null) return;
+          pendingProjectedOpenCancelRef.current = null;
+          if (onChildCreated !== undefined) return;
+          startTransition(() => {
+            onPendingChildChange(nodeId, null);
+          });
+        },
+        onUnavailable: () => {
+          if (publication !== null) return;
+          pendingProjectedOpenCancelRef.current = null;
+          startTransition(() => {
+            onPendingChildChange(nodeId, null);
+          });
+        },
+        onWaiting: (pending) => {
+          if (publication === null) return;
+          durableOpens.add(pending);
+          setHoldForDurableOpen(true);
+        },
+        onCleanup: (finished) => {
+          durableOpens.delete(finished);
+          setHoldForDurableOpen(durableOpens.pending);
+        },
+      });
+      if (publication === null) pendingProjectedOpenCancelRef.current = cancel;
     },
     [
       activeHostId,
+      durableOpens,
       epicHandle,
       nodeId,
       onChildCreated,
@@ -1367,7 +1381,11 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   // sent, a running delete and a child create in flight all live in
   // this row, so the row stays mounted while any of them lasts.
   useOverlayAnchorHold(
-    isRenaming || renameSent || deletePending || addChildIsPending,
+    isRenaming ||
+      renameSent ||
+      deletePending ||
+      addChildIsPending ||
+      holdForDurableOpen,
   );
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);

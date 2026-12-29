@@ -3,8 +3,23 @@ import {
   openProjectedSidebarNodeInTabWhenAvailable,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import type { ArtifactProjection } from "../types";
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { useMemo } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { useCallback, useMemo, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ArtifactSidebarRow } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { CreateArtifactRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { ArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
 import { afterEach, expect, it, vi } from "vitest";
@@ -36,6 +51,31 @@ import {
   readWriteCommandIntent,
   type EpicWriteCommandIntent,
 } from "../runtime/epic-write-command";
+interface ChildCreateReply {
+  readonly artifactId: string;
+  readonly committedSeq: number;
+}
+
+const childCreate = vi.hoisted(() =>
+  vi.fn<
+    (
+      request: CreateArtifactRequest,
+      callbacks: { onSuccess(reply: ChildCreateReply): void },
+    ) => void
+  >(),
+);
+const openTile = vi.hoisted(() => vi.fn<(intent: TileOpenIntent) => void>());
+
+vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-node-mutations")
+  >()),
+  useEpicCreateArtifact: () => ({ mutate: childCreate, isPending: false }),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile }),
+}));
+
 const EPIC = "cloud-artifact-writes";
 const EPOCH = "epoch-1";
 type Row = EpicIndexArtifact;
@@ -448,8 +488,8 @@ interface Task {
   close(): void;
 }
 
-async function sidebar(task: Task, expandedIds: string[]) {
-  const { result } = renderHook(() => {
+function mountSidebar(task: Task, expandedIds: string[]) {
+  const { result, unmount } = renderHook(() => {
     const writes = useStore(task.handle.store, (state) => state.indexWrites);
     const view = useMemo(
       () => ({ sort: SORT_BY_NAME, expanded: new Set(expandedIds), writes }),
@@ -460,8 +500,6 @@ async function sidebar(task: Task, expandedIds: string[]) {
   });
   const window = (start: number, end: number) =>
     task.run(() => result.current.setWindow({ start, end }));
-  await window(0, 30);
-  await task.settle();
   const rows = () =>
     Array.from({ length: result.current.count }, (_, index) => {
       const row = result.current.rowAt(index);
@@ -486,8 +524,16 @@ async function sidebar(task: Task, expandedIds: string[]) {
     window,
     rows,
     waiting,
+    unmount,
     row: (id: string) => rows().find((row) => row.id === id),
   };
+}
+
+async function sidebar(task: Task, expandedIds: string[]) {
+  const drawn = mountSidebar(task, expandedIds);
+  await drawn.window(0, 30);
+  await task.settle();
+  return drawn;
 }
 
 it("hides a durable delete in the mounted sidebar before any page covers it", async () => {
@@ -784,30 +830,220 @@ it.each([null, "f"])(
   },
 );
 
-it.each([1, null])(
-  "converges on a deletion after an overlapping reply at %s",
-  async (receipt) => {
-    const t = task([{ id: "r" }, { id: "other" }]);
-    const s = await sidebar(t, []);
-    const beforeDelete = t.peer(() => undefined);
-    t.remove("r");
-    await t.run(() =>
-      t.handle.store
-        .getState()
-        .noteArtifactWriteReceipt(
-          "delete-r",
-          { kind: "delete-artifact", artifactId: "r" },
-          EPOCH,
-          receipt ?? undefined,
-        ),
-    );
-    expect(s.row("r")?.title).toBe(receipt === null ? "r" : undefined);
-    await t.publish(beforeDelete);
+it("follows the published list after a completed delete is repeated", async () => {
+  const t = task([{ id: "r" }, { id: "other" }]);
+  const s = await sidebar(t, []);
+  t.remove("r");
+  await t.run(() =>
+    t.handle.store
+      .getState()
+      .noteArtifactWriteReceipt(
+        "delete-r",
+        { kind: "delete-artifact", artifactId: "r" },
+        EPOCH,
+        undefined,
+      ),
+  );
+  expect(s.rows().map(({ id }) => id)).toEqual(["other", "r"]);
+  await t.publish(undefined);
+  await t.settle();
+  expect(s.rows().map(({ id }) => id)).toEqual(["other"]);
+  expect(t.handle.store.getState().indexWrites.deletedIds.size).toBe(0);
+});
+
+it("keeps a waiting create on a cached destination after a newer unrelated ID read", async () => {
+  const t = task([
+    { id: "folder" },
+    { id: "child", parentId: "folder" },
+    { id: "other" },
+  ]);
+  const before = await sidebar(t, ["folder"]);
+  const { artifact } = entryOf("created", {
+    parentId: "folder",
+    title: "New child",
+  });
+  const sequence = t.peer((truth) => truth.set(artifact.id, artifact));
+  await t.run(() => {
+    holdCreatedArtifact(t.handle, EPOCH, sequence, {
+      artifactId: artifact.id,
+      parentId: artifact.parentId,
+      title: artifact.title,
+    });
+  });
+  expect(before.waiting()).toEqual([[1, "New child"]]);
+
+  before.unmount();
+  await t.publish(sequence);
+  const pin = Promise.withResolvers<() => void>();
+  await t.run(() => {
+    pin.resolve(t.readers.acquirePin("other", "row"));
+  });
+  const release = await pin.promise;
+  try {
     await t.settle();
-    expect(s.rows().map(({ id }) => id)).toEqual(["other", "r"]);
-    await t.publish(undefined);
+    expect(t.accepted).toBe(sequence);
+    expect(
+      t.pages.store.getState().cache.ids.get("other")?.revision.published,
+    ).toBe(sequence);
+    const after = mountSidebar(t, ["folder"]);
+    expect(after.waiting()).toEqual([[1, "New child"]]);
+    await after.window(0, 30);
     await t.settle();
-    expect(s.rows().map(({ id }) => id)).toEqual(["other"]);
-    expect(t.handle.store.getState().indexWrites.deletedIds.size).toBe(0);
+    expect(after.row(artifact.id)?.title).toBe("New child");
+    expect(after.waiting()).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
+it("draws a repeated move from the published source while an older copy is cached", async () => {
+  const t = task([
+    { id: "g" },
+    { id: "h" },
+    { id: "k" },
+    { id: "x", parentId: "k" },
+  ]);
+  const first = await sidebar(t, ["k"]);
+  expect(first.row("x")?.parent).toBe("k");
+  first.unmount();
+
+  const s = await sidebar(t, ["g", "h"]);
+  const earlier = await t.change("x", {
+    kind: "reparent-artifact",
+    parentId: "h",
+  });
+  await t.publish(earlier);
+  await t.settle();
+  expect(s.row("x")?.parent).toBe("h");
+  t.peer((truth) => {
+    const row = truth.get("x");
+    if (row === undefined) throw new Error("Missing moved artifact");
+    truth.set("x", { ...row, parentId: "g" });
+  });
+  await t.publish(undefined);
+  await t.settle();
+  expect(s.row("x")?.parent).toBe("g");
+  expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+    1,
+  );
+
+  const repeated = await t.write("x", {
+    kind: "reparent-artifact",
+    parentId: "h",
+  });
+  await t.settle();
+  const placement = () => [
+    s.row("x")?.parent,
+    s.row("g")?.children,
+    s.row("h")?.children,
+  ];
+  expect(placement()).toEqual(["h", 0, 1]);
+  t.commit(repeated);
+  await t.answer(repeated);
+  expect(placement()).toEqual(["h", 0, 1]);
+  await t.publish(undefined);
+  await t.settle();
+  expect(placement()).toEqual(["h", 0, 1]);
+});
+
+/** Model the virtual list's contract: only a row with an anchor hold stays
+ * mounted once its index leaves the viewport. */
+function ChildCreateViewport(props: { readonly variant: Task }) {
+  const [visible, setVisible] = useState(true);
+  const [holds, setHolds] = useState(0);
+  const [pending, setPending] = useState<string | null>(null);
+  const hold = useCallback(() => {
+    setHolds((count) => count + 1);
+    return () => setHolds((count) => count - 1);
+  }, []);
+  const setPendingChild = useCallback(
+    (_parent: string, name: string | null) => setPending(name),
+    [],
+  );
+  return (
+    <EpicSessionContext value={props.variant.handle}>
+      <button type="button" onClick={() => setVisible(false)}>
+        Scroll away
+      </button>
+      <OverlayAnchorHoldContext value={hold}>
+        {visible || holds > 0 ? (
+          <ArtifactSidebarRow
+            epicId={EPIC}
+            tabId="sidebar"
+            nodeId="parent"
+            facts={{
+              title: "Parent",
+              kind: "spec",
+              status: null,
+              fileLayout: false,
+              fileViewer: null,
+            }}
+            depth={0}
+            posInSet={1}
+            setSize={1}
+            gapAbove={false}
+            hasChildren
+            expanded
+            pendingChildName={pending}
+            canEdit
+            canMutate
+            isDisconnected={false}
+            selectionMode={false}
+            isSelected={false}
+            onToggleSelection={() => undefined}
+            onToggleExpanded={() => undefined}
+            onEnsureExpanded={() => undefined}
+            onPendingChildChange={setPendingChild}
+          />
+        ) : null}
+      </OverlayAnchorHoldContext>
+    </EpicSessionContext>
+  );
+}
+
+it.each([1, 2])(
+  "opens all %s acknowledged children after the parent scrolls away",
+  async (count) => {
+    childCreate.mockClear();
+    openTile.mockClear();
+    const t = task([{ id: "parent" }]);
+    const index = vi
+      .spyOn(getEpicSessionController(), "readArtifactIndexSession")
+      .mockReturnValue(t.readers);
+    try {
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TooltipProvider>
+            <ChildCreateViewport variant={t} />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      const user = userEvent.setup();
+      const ids = Array.from({ length: count }, (_, i) => `child-${i}`);
+      for (const [i, artifactId] of ids.entries()) {
+        await user.click(screen.getByTestId("epic-sidebar-add-parent"));
+        await user.click(
+          await screen.findByTestId("epic-sidebar-add-spec-parent"),
+        );
+        const call = childCreate.mock.calls[i];
+        expect(call[0].parentId).toBe("parent");
+        const { artifact } = entryOf(artifactId, {
+          kind: "spec",
+          parentId: "parent",
+        });
+        const committedSeq = t.peer((truth) => truth.set(artifactId, artifact));
+        await t.run(() => call[1].onSuccess({ artifactId, committedSeq }));
+      }
+      await user.click(screen.getByRole("button", { name: "Scroll away" }));
+      expect(openTile).not.toHaveBeenCalled();
+      await t.publish(undefined);
+      await t.settle();
+      expect(
+        openTile.mock.calls.map(([intent]) => intent.node.id).sort(),
+      ).toEqual(ids);
+      view.unmount();
+    } finally {
+      index.mockRestore();
+    }
   },
 );

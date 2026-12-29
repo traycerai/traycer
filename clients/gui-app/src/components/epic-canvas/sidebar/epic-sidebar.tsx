@@ -106,6 +106,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import {
   holdCreatedArtifact,
+  ProjectedOpenCancelRegistry,
   openProjectedSidebarNodeInTabWhenAvailable,
   type CreatedArtifactPublication,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -2037,28 +2038,6 @@ interface TreePanelActionsProps {
   readonly triggerTestId: string;
   readonly itemTestId: (type: EpicNodeKind) => string;
   readonly excludeTypes: ReadonlyArray<EpicNodeKind>;
-}
-
-class ProjectedOpenCancelRegistry {
-  private readonly cancels = new Set<() => void>();
-
-  add(cancel: () => void): void {
-    this.cancels.add(cancel);
-  }
-
-  delete(cancel: () => void): void {
-    this.cancels.delete(cancel);
-  }
-
-  /** Whether any wait was still running. */
-  cancelAll(): boolean {
-    const pending = this.cancels.size > 0;
-    for (const cancel of this.cancels) {
-      cancel();
-    }
-    this.cancels.clear();
-    return pending;
-  }
 }
 
 function useCollapseAllPanelAction(

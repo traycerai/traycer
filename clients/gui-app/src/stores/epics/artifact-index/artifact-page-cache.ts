@@ -1206,6 +1206,31 @@ export function oldestArtifactCopy(
   return oldest;
 }
 
+/** A destination can still draw before a receipt even if another read has covered it. */
+export function artifactDestinationLags(
+  cache: ArtifactPageCache,
+  parentId: string | null,
+  committedSeq: number,
+): boolean {
+  for (const level of cache.levels.values()) {
+    const position = level.key.position;
+    const destination =
+      position.kind === "root"
+        ? parentId === null
+        : position.kind === "artifact" && position.artifactId === parentId;
+    if (!destination) continue;
+    if (
+      level.revision.published < committedSeq ||
+      level.pages.some(
+        (page) =>
+          page.offset < level.total && page.revision.published < committedSeq,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
 export function* confirmedPageArtifacts(
   cache: ArtifactPageCache,
 ): Iterable<EpicIndexArtifact> {

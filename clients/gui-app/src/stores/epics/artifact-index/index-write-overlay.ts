@@ -498,14 +498,11 @@ function insertedRows(
       row: {
         row: "artifact",
         artifact,
-        childCount: Math.max(
-          0,
-          pinned.childCount +
-            publishedChildDelta(
-              id,
-              artifactCopyPublication(pinned.artifact),
-              writes,
-            ),
+        childCount: drawnIndexChildCount(
+          id,
+          pinned.childCount,
+          artifactCopyPublication(pinned.artifact),
+          writes,
         ),
       },
     });
