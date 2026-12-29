@@ -282,7 +282,9 @@ test.describe("message actions clear of overlays", () => {
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))
       .toBe(before + 20);
+    await nextFrames(page, 20);
     await expect(page.getByRole("menu")).toBeVisible();
+    await expect(dots).toHaveAttribute("aria-expanded", "true");
   });
 
   test("the menu closes when its pane shrinks while the list stays at its end", async ({
