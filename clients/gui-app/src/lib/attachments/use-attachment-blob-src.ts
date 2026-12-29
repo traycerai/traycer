@@ -322,7 +322,7 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
   );
   const identitySignal = artifactImageReadIdentity.signal;
   return useMemo(
-    () => epicImageFetcher(handle, scope, viewerUserId, identitySignal),
+    () => epicImageFetcher(handle, scope, viewerUserId, { identitySignal }),
     [handle, scope, viewerUserId, identitySignal],
   );
 }
@@ -331,7 +331,13 @@ export function epicImageFetcher(
   handle: OpenEpicStoreHandle | null,
   scope: ArtifactAttachmentScopeValue | null,
   viewerUserId: string | null,
-  identitySignal: AbortSignal,
+  {
+    identitySignal,
+    limitHostRead,
+  }: {
+    identitySignal: AbortSignal;
+    limitHostRead?: (read: ImageBytesFetcher) => ImageBytesFetcher;
+  },
 ): ScopedImageBytesFetcher {
   const persistenceScopeKey = epicAttachmentScopeKey(handle, scope);
   // Persistence already partitions by account. The in-memory blob cache and
@@ -351,7 +357,7 @@ export function epicImageFetcher(
   };
   const persisted = persistTranscriptImageBytes({
     scopeKey: persistenceScopeKey,
-    fetch,
+    fetch: limitHostRead?.(fetch) ?? fetch,
   });
   return {
     scopeKey: viewerScopeKey,

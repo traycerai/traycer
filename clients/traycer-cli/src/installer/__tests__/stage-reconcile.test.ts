@@ -394,9 +394,9 @@ describe("reconcileHostStage", () => {
     await writeAttestedInstall("2.0.0");
     refuseExecutable(installDirFor(ENV));
 
-    const result = await reconcileHostStage(ENV);
-
-    expect(result.targetMissingRecovered).toBe(false);
+    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
     expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
     expect(existsSync(aside)).toBe(true);
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
@@ -489,9 +489,11 @@ describe("reconcileHostStage", () => {
     await writeAttestedInstall("2.0.0");
     truncateExecutable(installDirFor(ENV));
 
-    const result = await reconcileHostStage(ENV);
-
-    expect(result.targetMissingRecovered).toBe(false);
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+    expect(existsSync(join(stagedDirFor(ENV), "traycer-host"))).toBe(true);
     expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
     expect(existsSync(aside)).toBe(true);
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);

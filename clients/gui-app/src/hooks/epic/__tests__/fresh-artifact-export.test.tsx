@@ -1,3 +1,4 @@
+import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +13,11 @@ import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/wo
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { fetchArtifactAttachmentRequestSchema } from "@traycer/protocol/host/epic/artifact-attachment";
+import { buildScopedImageCacheKey } from "@/lib/attachments/image-blob-cache";
+import {
+  createMemoryTranscriptImageBytesBackend,
+  installTranscriptImageBytesBackend,
+} from "@/lib/attachments/transcript-image-bytes-store";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useIndexArtifactExport } from "@/hooks/epic/use-index-artifact-export";
@@ -660,6 +666,70 @@ it.each(["whole", "paged"] as const)(
     }
   },
 );
+
+it("uses a cached transcript image after a full attachment RPC budget", async () => {
+  const canvas = installPdfCanvas();
+  const png = canvas.createCanvas(2, 2).toDataURL("image/png").split(",")[1];
+  const bytes = Uint8Array.from(atob(png), (character) =>
+    character.charCodeAt(0),
+  );
+  const slowHash = "d".repeat(64);
+  const cachedHash = "e".repeat(64);
+  const rig = await exportRig("whole", {
+    includeNested: false,
+    hostHasNested: false,
+  });
+  const backend = createMemoryTranscriptImageBytesBackend();
+  const scopeKey = JSON.stringify([
+    "epic-attachment",
+    mockLocalHostEntry.hostId,
+    TASK,
+    ROOT,
+  ]);
+  await backend.set(buildScopedImageCacheKey(scopeKey, cachedHash), {
+    bytes,
+    mediaType: "image/png",
+    accessedAt: Date.now(),
+  });
+  const get = backend.get.bind(backend);
+  const started = Promise.withResolvers<void>();
+  const lookup = Promise.withResolvers<void>();
+  backend.get = async (key) => {
+    const cached = await get(key);
+    if (cached) {
+      lookup.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    return cached;
+  };
+  installTranscriptImageBytesBackend(backend);
+  dispose.push(() => installTranscriptImageBytesBackend(null));
+  const request = vi
+    .spyOn(rig.hostClient, "requestForWithSignal")
+    .mockImplementation(() => {
+      started.resolve();
+      return new Promise<never>(() => undefined);
+    });
+  dispose.push(() => request.mockRestore());
+  const peer = captureArtifactExportPeer(rig.handle, rig.hostClient);
+  if (!peer) throw new Error("Missing export peer");
+  const read = peer.imageReader(new AbortController().signal);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const slow = expect(read(ROOT, slowHash)).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  await started.promise;
+  await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+  await slow;
+  const hit = expect(read(ROOT, cachedHash)).resolves.toEqual({
+    bytes,
+    mediaType: "image/png",
+  });
+  await lookup.promise;
+  await vi.advanceTimersByTimeAsync(10);
+  await hit;
+  expect(request).toHaveBeenCalledTimes(1);
+});
 
 it("exports recovered overflow bodies while the first two waits stay parked", async () => {
   const rig = await exportRig("paged", {

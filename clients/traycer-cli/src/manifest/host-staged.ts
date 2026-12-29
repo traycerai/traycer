@@ -11,8 +11,7 @@ import type { HostStagedRecord as SharedHostStagedRecord } from "@traycer/protoc
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION as SHARED_HOST_STAGED_RECORD_SCHEMA_VERSION,
   isStructurallyValidStagedExecutablePath,
-  readHostStagedRecordAt,
-  readHostStagedRecordForMutationAt,
+  readHostStagedRecordForMutationAt as readHostStagedRecordAt,
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
 import { createCliLogger } from "../logger";
@@ -35,11 +34,7 @@ import { hostStagedDir } from "../store/paths";
 export const HOST_STAGED_RECORD_SCHEMA_VERSION =
   SHARED_HOST_STAGED_RECORD_SCHEMA_VERSION;
 export type HostStagedRecord = SharedHostStagedRecord;
-export {
-  isStructurallyValidStagedExecutablePath,
-  readHostStagedRecordAt,
-  readHostStagedRecordForMutationAt,
-};
+export { isStructurallyValidStagedExecutablePath, readHostStagedRecordAt };
 
 // The stage every update decision may act on. A registry stage that a build
 // requiring the ML-DSA countersignature knows did not pass it reads as no
@@ -48,25 +43,12 @@ export {
 // stage whose evidence cannot be read proves nothing either way, so no
 // decision is taken on it: neither applying it nor treating its slot as
 // empty. The command stops, and the stage is left as it is.
-export function readHostStagedRecord(
+export async function readHostStagedRecord(
   environment: Environment,
-): Promise<HostStagedRecord | null> {
-  return readEligibleStage(environment, readHostStagedRecordAt);
-}
-
-export function readStageBeforeReplacement(
-  environment: Environment,
-): Promise<HostStagedRecord | null> {
-  return readEligibleStage(environment, readHostStagedRecordForMutationAt);
-}
-
-async function readEligibleStage(
-  environment: Environment,
-  read: typeof readHostStagedRecordAt,
 ): Promise<HostStagedRecord | null> {
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
-  const record = await read(stagedDir);
+  const record = await readHostStagedRecordAt(stagedDir);
   const countersignature =
     record === null
       ? null

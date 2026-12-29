@@ -221,6 +221,97 @@ describe("PDF artifact export", () => {
     );
   });
 
+  function pictureRequest(signal: AbortSignal) {
+    const canvas = installPdfCanvas();
+    const png = canvas.createCanvas(4, 4).toDataURL("image/png").split(",")[1];
+    const bytes = Uint8Array.from(atob(png), (character) =>
+      character.charCodeAt(0),
+    );
+    return {
+      artifacts: [
+        {
+          id: "drawing",
+          title: "Drawing",
+          parentId: null,
+          markdown: null,
+          pdfBody: JSON.stringify({
+            type: "doc",
+            content: [
+              {
+                type: "image",
+                attrs: {
+                  attachmentHash: "e".repeat(64),
+                  alt: "Picture description",
+                },
+              },
+            ],
+          }),
+        },
+      ],
+      format: "pdf" as const,
+      archive: false,
+      archiveTitle: "ignored",
+      signal,
+      readImage: () => Promise.resolve({ bytes, mediaType: "image/png" }),
+    };
+  }
+
+  it.each(["timeout", "cancel"])(
+    "releases a stalled decode on %s",
+    async (reason) => {
+      const { createArtifactExport } = await import("@/lib/artifacts");
+      const controller = new AbortController();
+      const request = pictureRequest(controller.signal);
+      const decode = vi
+        .spyOn(Image.prototype, "decode")
+        .mockReturnValue(new Promise<void>(() => undefined));
+      const revoke = vi.spyOn(URL, "revokeObjectURL");
+      onTestFinished(() => {
+        decode.mockRestore();
+        revoke.mockRestore();
+        vi.useRealTimers();
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const exporting = createArtifactExport(request);
+      const settled = exporting.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(decode).toHaveBeenCalled());
+      if (reason === "cancel") controller.abort();
+      await vi.advanceTimersByTimeAsync(reason === "cancel" ? 0 : 30_000);
+      expect(revoke).toHaveBeenCalledTimes(1);
+      if (reason === "cancel") {
+        expect(await settled).toMatchObject({ name: "AbortError" });
+        expect(pdfMake.createPdf).not.toHaveBeenCalled();
+      } else {
+        await expect(exporting).resolves.toMatchObject({
+          suggestedName: "Drawing.pdf",
+        });
+        expect(JSON.stringify(pdfMake.state.definition?.content)).toContain(
+          "Picture description",
+        );
+      }
+    },
+  );
+
+  it("rebuilds the PDF with descriptions when the writer cannot place a picture", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    pdfMake.createPdf.mockImplementationOnce(() => ({
+      getBlob: () =>
+        Promise.reject(
+          new Error("Content cannot fit on a page within the available space."),
+        ),
+    }));
+    await createArtifactExport(pictureRequest(new AbortController().signal));
+    expect(JSON.stringify(pdfMake.createPdf.mock.calls[0][0])).toContain(
+      "data:image/png;base64,",
+    );
+    const rendered = JSON.stringify(pdfMake.state.definition?.content);
+    expect(rendered).toContain("Picture description");
+    expect(rendered).not.toContain("data:image/png;base64,");
+  });
+
   it("preserves Mermaid and wireframe sources as labeled code blocks", async () => {
     const { createArtifactExport } = await import("@/lib/artifacts");
     const mermaidSource = "flowchart TD\n  A --> B";

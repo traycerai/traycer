@@ -1,3 +1,4 @@
+import type { ImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import {
   abortCauseOf,
   composeRequestAbort,
@@ -86,6 +87,23 @@ export function captureArtifactExportPeer(
   };
   const imageReader = (signal: AbortSignal): ArtifactImageReader => {
     let remaining = UNARY_RESPONSE_TIMEOUT_MS;
+    // Only misses spend the shared host budget. Cached pictures can still
+    // load after an earlier download has exhausted it.
+    const limitHostRead =
+      (read: ImageBytesFetcher): ImageBytesFetcher =>
+      async (hash, caller) => {
+        if (remaining <= 0) throw new Error("Attachment download timed out.");
+        const started = performance.now();
+        const budget = composeRequestAbort(caller, remaining);
+        try {
+          return await untilAborted(read(hash, budget.signal), budget.signal);
+        } finally {
+          budget.clear();
+          remaining = budget.signal.aborted
+            ? 0
+            : Math.max(0, remaining - (performance.now() - started));
+        }
+      };
     return async (artifactId, hash) => {
       const { epicImageFetcher } =
         await import("@/lib/attachments/use-attachment-blob-src");
@@ -97,24 +115,21 @@ export function captureArtifactExportPeer(
           hostId: host,
           epicId: handle.epicId,
           artifactId,
-          client: remaining > 0 ? requester : null,
+          client: requester,
           hostVersion: null,
           imageWaitsFor: null,
         },
         context.identity.userId,
-        context.abortSignal,
+        { identitySignal: context.abortSignal, limitHostRead },
       );
-      // Only time waiting for attachments counts, never PDF rendering time.
-      const started = performance.now();
-      const budget = composeRequestAbort(signal, remaining);
+      const deadline = composeRequestAbort(
+        signal,
+        remaining + UNARY_RESPONSE_TIMEOUT_MS,
+      );
       try {
-        return await untilAborted(
-          reader.fetch(hash, budget.signal),
-          budget.signal,
-        );
+        return await reader.fetch(hash, deadline.signal);
       } finally {
-        budget.clear();
-        remaining = Math.max(0, remaining - (performance.now() - started));
+        deadline.clear();
       }
     };
   };

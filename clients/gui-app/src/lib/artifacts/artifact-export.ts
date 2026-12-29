@@ -1,3 +1,7 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
 import { imageSha256HexSchema } from "@traycer/protocol/persistence/epic/images";
 import { decodeUnresolvedArtifactImageText } from "@traycer/protocol/common/json-content-serializer";
 import { artifactReferenceText } from "@/editor-core/nodes/reference/artifact-reference-node";
@@ -54,6 +58,7 @@ export type ArtifactImageReader = (
 
 export interface ArtifactExportRequest {
   readonly readImage?: ArtifactImageReader;
+  readonly signal?: AbortSignal;
   readonly artifacts: ReadonlyArray<ArtifactExportSource>;
   readonly format: ArtifactExportFormat;
   readonly archive: boolean;
@@ -395,17 +400,12 @@ function taskListPdfContent(node: JSONContent, nested: boolean): Content[] {
   ];
 }
 
-function tableCellChildPdfContent(child: JSONContent): Content[] {
-  if (child.type === "paragraph") return inlinePdfContent(child.content);
-  return blockPdfContent([child]);
-}
-
 function tableCellPdfContent(node: JSONContent): TableCell {
   const children = node.content ?? [];
   return {
-    ...(children.some((child) => child.type === "image")
+    ...(children.some((child) => child.type !== "paragraph")
       ? { stack: blockPdfContent(children) }
-      : { text: children.flatMap(tableCellChildPdfContent) }),
+      : { text: children.flatMap((child) => inlinePdfContent(child.content)) }),
     bold: node.type === "tableHeader" || undefined,
     fillColor: node.type === "tableHeader" ? "#f3f4f6" : undefined,
   };
@@ -499,8 +499,9 @@ const LABELED_SOURCE_NODES = [
 function imagePdfContent(node: JSONContent): Content[] {
   const image = stringAttribute(node, "png");
   const maxWidth: unknown = node.attrs?.maxWidth;
-  return image && typeof maxWidth === "number"
-    ? [{ image, maxWidth, maxHeight: 761 }]
+  const maxHeight: unknown = node.attrs?.maxHeight;
+  return image && typeof maxWidth === "number" && typeof maxHeight === "number"
+    ? [{ image, maxWidth, maxHeight }]
     : [stringAttribute(node, "alt")];
 }
 
@@ -592,10 +593,10 @@ const PDF_HEADING_STYLES = {
 
 // Only decoded pixels cross into pdfmake. Its own image loader accepts URLs
 // and a malformed raster can otherwise reject the entire document.
-async function picturePng({
-  bytes,
-  mediaType,
-}: ImageBytesResult): Promise<string> {
+async function picturePng(
+  { bytes, mediaType }: ImageBytesResult,
+  signal: AbortSignal | undefined,
+): Promise<string> {
   let blob: Blob;
   if (mediaType === "image/svg+xml") {
     blob = new Blob([sanitizeUntrustedSvg(new TextDecoder().decode(bytes))], {
@@ -616,9 +617,10 @@ async function picturePng({
   const image = new Image();
   const canvas = document.createElement("canvas");
   const url = URL.createObjectURL(blob);
+  const deadline = composeRequestAbort(signal ?? null, 30_000);
   try {
     image.src = url;
-    await image.decode();
+    await untilAborted(image.decode(), deadline.signal);
     // Canvas takes the default frame of animated images. A4 minus 40pt
     // margins at 200 dpi bounds the backing store even on a phone.
     const { naturalWidth: w, naturalHeight: h } = image;
@@ -633,18 +635,25 @@ async function picturePng({
       throw new Error("Could not encode picture");
     return png;
   } finally {
-    canvas.width = 0;
+    deadline.clear();
     URL.revokeObjectURL(url);
+    canvas.width = 0;
   }
 }
 
 async function preparePictures(
   root: JSONContent,
   artifactId: string,
-  read: ArtifactImageReader | undefined,
+  { readImage: read, signal }: ArtifactExportRequest,
 ) {
+  const pictures: JSONContent[] = [];
   const cache = new Map<string, string>();
-  async function prepareImage(node: JSONContent, width: number): Promise<void> {
+  async function prepareImage(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    signal?.throwIfAborted();
     const src = stringAttribute(node, "src").trim();
     const hash = stringAttribute(node, "attachmentHash");
     node.attrs = { alt: stringAttribute(node, "alt") };
@@ -656,16 +665,27 @@ async function preparePictures(
       return;
     if (!cache.has(hash)) {
       try {
-        cache.set(hash, await picturePng(await read(artifactId, hash)));
+        const result = await read(artifactId, hash);
+        signal?.throwIfAborted();
+        cache.set(hash, await picturePng(result, signal));
       } catch {
+        signal?.throwIfAborted();
         cache.set(hash, "");
       }
     }
-    node.attrs.png = cache.get(hash);
+    const png = cache.get(hash);
+    if (!png) return;
+    pictures.push(node);
+    node.attrs.png = png;
     node.attrs.maxWidth = Math.max(1, width);
+    node.attrs.maxHeight = height;
   }
-  async function visit(node: JSONContent, width: number): Promise<void> {
-    if (node.type === "image") return prepareImage(node, width);
+  async function visit(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    if (node.type === "image") return prepareImage(node, width, height);
     const children = node.content ?? [];
     const only = children[0];
     if (node.type === "paragraph" && children.length === 1 && only.text) {
@@ -674,8 +694,11 @@ async function preparePictures(
       return;
     }
     // Equal star columns with lightHorizontalLines have 8pt of padding per side.
-    if (node.type === "table")
+    if (node.type === "table") {
       width = width / Math.max(1, children[0]?.content?.length ?? 0) - 16;
+      // Leave space for cell padding and up to three lines of repeated heading.
+      height = Math.max(1, height - 64);
+    }
     if (
       node.type === "listItem" ||
       node.type === "blockquote" ||
@@ -683,15 +706,16 @@ async function preparePictures(
     )
       width -= 24;
     for (const child of children)
-      if (child.type !== "text") await visit(child, width);
+      if (child.type !== "text") await visit(child, width, height);
   }
-  await visit(root, 515);
+  await visit(root, 515, 761);
+  return pictures;
 }
 
 async function pdfBytes(
   artifact: ArtifactExportSource,
   body: string,
-  readImage: ArtifactImageReader | undefined,
+  request: ArtifactExportRequest,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const pdfMake = await loadPdfMake();
   const doc: unknown =
@@ -700,14 +724,56 @@ async function pdfBytes(
       : JSON.parse(body);
   if (!artifactDocumentBundle.isJsonContent(doc))
     throw new Error("Invalid PDF document");
-  await preparePictures(doc, artifact.id, readImage);
-  const definition: TDocumentDefinitions = {
-    content: blockPdfContent(doc.content),
-    defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
-    styles: PDF_HEADING_STYLES,
+  const pictures = await preparePictures(doc, artifact.id, request);
+  const render = () => {
+    request.signal?.throwIfAborted();
+    const definition: TDocumentDefinitions = {
+      content: blockPdfContent(doc.content),
+      defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
+      styles: PDF_HEADING_STYLES,
+    };
+    return pdfMake.createPdf(definition).getBlob();
   };
-  const blob = await pdfMake.createPdf(definition).getBlob();
+  let blob: Blob;
+  try {
+    blob = await render();
+  } catch (error) {
+    if (!pictures.length || request.signal?.aborted) throw error;
+    // A repeating table header may itself wrap beyond the space reserved.
+    // Rebuild from the snapshot because pdfmake mutates its input.
+    for (const picture of pictures) delete picture.attrs?.png;
+    blob = await render();
+  }
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function buildExportFiles(
+  request: ArtifactExportRequest,
+  filenames: readonly string[],
+) {
+  // Release each document and its decoded pictures before starting the next.
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const [index, artifact] of request.artifacts.entries()) {
+    request.signal?.throwIfAborted();
+    const body =
+      request.format === "pdf"
+        ? (artifact.pdfBody ?? artifact.markdown)
+        : artifact.markdown;
+    if (body === null) {
+      if (request.skipUnreadable) continue;
+      throw new Error(
+        `Artifact "${artifact.title}" is unavailable for export.`,
+      );
+    }
+    files.set(
+      filenames[index],
+      request.format === "pdf"
+        ? await pdfBytes(artifact, body, request)
+        : new TextEncoder().encode(body),
+    );
+  }
+  request.signal?.throwIfAborted();
+  return files;
 }
 
 export async function createArtifactExport(
@@ -725,26 +791,7 @@ export async function createArtifactExport(
   const filenames = request.archive
     ? archivePaths(request.artifacts, extension)
     : [`${safeFileStem(request.artifacts[0].title)}.${extension}`];
-  // Release each document and its decoded pictures before starting the next.
-  const files = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const [index, artifact] of request.artifacts.entries()) {
-    const body =
-      request.format === "pdf"
-        ? (artifact.pdfBody ?? artifact.markdown)
-        : artifact.markdown;
-    if (body === null) {
-      if (request.skipUnreadable) continue;
-      throw new Error(
-        `Artifact "${artifact.title}" is unavailable for export.`,
-      );
-    }
-    files.set(
-      filenames[index],
-      request.format === "pdf"
-        ? await pdfBytes(artifact, body, request.readImage)
-        : new TextEncoder().encode(body),
-    );
-  }
+  const files = await buildExportFiles(request, filenames);
   const first = files.get(filenames[0]);
   if (files.size === 0) {
     throw new Error("No artifacts could be exported.");
