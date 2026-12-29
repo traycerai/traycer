@@ -656,4 +656,32 @@ describe("the epic state stream client across host minors", () => {
       THREAD_ON_QUOTE.data,
     );
   });
+
+  it("keeps the words beside a quote on state 2.0", () => {
+    const client = open();
+    const snapshot = {
+      kind: "snapshot",
+      authorityEpoch: "epoch-1",
+      position: 0,
+      basis: "cold",
+      reconciledWithCloud: false,
+      epicMeta: SNAPSHOT_V11.epicMeta,
+      commentThreads: [THREAD_ON_QUOTE],
+      hasBinaryPayload: false,
+    };
+    const delta = {
+      kind: "delta",
+      authorityEpoch: "epoch-1",
+      seq: 1,
+      commentThreadUpserts: [THREAD_ON_QUOTE],
+      commentThreadRemovals: [],
+      epicMeta: null,
+      hasBinaryPayload: false,
+    };
+    client.setVersion({ major: 2, minor: 0 });
+    client.emit(snapshot);
+    client.emit(delta);
+
+    expect(client.v2Frames).toEqual([snapshot, delta]);
+  });
 });

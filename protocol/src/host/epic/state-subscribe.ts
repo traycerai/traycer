@@ -701,8 +701,8 @@ export const epicCommentThreadRecordSchemaPreBesideQuote = lazySchema(() =>
 );
 /**
  * 1.10 adds the words beside the quote of an artifact anchor; 1.8 and 1.9 stay
- * frozen. 2.0 carries them too: no release speaks 2.0 and no client asks for
- * it, so its rows still grow in place.
+ * frozen. The rows of 2.0 grew by them in place: both are optional and the rows
+ * are not strict, so an app released without them drops them.
  */
 export const epicCommentThreadRecordSchema = lazySchema(() =>
   commentThreadWireSchema.extend({
