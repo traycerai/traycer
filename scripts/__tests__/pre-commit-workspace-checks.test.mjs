@@ -13,14 +13,16 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -52,6 +54,11 @@ const BASH_PRELUDE = [
   '    printf "%s" "origin/main"',
   "    return 0",
   "  fi",
+  // The local format step reads what the fixture repository has staged.
+  '  if [ "${1-}" = "diff" ] && [ "${2-}" = "--cached" ]; then',
+  '    command git "$@"',
+  "    return",
+  "  fi",
   // `git diff --exit-code`, the CI lint lane's check that --fix changed nothing.
   '  if [ "${1-}" = "diff" ]; then',
   '    printf "%s\\0" "$#" >> "$WORKSPACE_CHECK_CALLS"',
@@ -76,9 +83,45 @@ function createStub(name, body) {
   return { directory, file };
 }
 
+function fixtureGit(cwd, ...args) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Hook Test",
+      GIT_AUTHOR_EMAIL: "hook@example.invalid",
+      GIT_COMMITTER_NAME: "Hook Test",
+      GIT_COMMITTER_EMAIL: "hook@example.invalid",
+    },
+  });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
+/** Writes and stages the files, after a commit that holds `committed`. */
+function stage(fixture, { committed, files }) {
+  for (const name of committed) writeFileSync(join(fixture, name), "before\n");
+  fixtureGit(fixture, "add", "-A");
+  fixtureGit(fixture, "commit", "-q", "--allow-empty", "-m", "base");
+  for (const name of files) writeFileSync(join(fixture, name), "after\n");
+  fixtureGit(fixture, "add", "-A");
+}
+
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
 // laptop shell may set CI alone.
-function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
+function runHook({
+  ci,
+  githubActions,
+  base,
+  head,
+  affected,
+  lane,
+  dirty,
+  prepare,
+}) {
   const fixture = mkdtempSync(join(tmpdir(), "oss-workspace-checks-root-"));
   const slotDir = mkdtempSync(join(tmpdir(), "oss-workspace-checks-slot-"));
   const callsFile = join(fixture, "calls.bin");
@@ -108,6 +151,8 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
   else env.NX_HEAD = head;
 
   try {
+    fixtureGit(fixture, "init", "-q");
+    prepare?.(fixture);
     const result = spawnSync(
       "/bin/bash",
       ["-c", BASH_PRELUDE, "hook", SCRIPT],
@@ -191,6 +236,88 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
 
     // The machine-wide slot was actually acquired: its lock file exists.
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+  });
+
+  it("formats only the staged files, odd names and all", () => {
+    const { calls } = runHook({
+      ci: false,
+      prepare: (fixture) => {
+        stage(fixture, {
+          committed: ["gone.ts"],
+          files: ["-flag.ts", "[id].ts", "two words.ts"],
+        });
+        symlinkSync("-flag.ts", join(fixture, "link.ts"));
+        fixtureGit(fixture, "add", "link.ts");
+        fixtureGit(fixture, "rm", "-q", "gone.ts");
+        const head = fixtureGit(fixture, "rev-parse", "HEAD");
+        mkdirSync(join(fixture, "submodule"));
+        fixtureGit(
+          fixture,
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          `160000,${head},submodule`,
+        );
+        writeFileSync(join(fixture, "not-staged.ts"), "after\n");
+      },
+    });
+
+    expect(calls.filter((args) => args.includes("oxfmt"))).toEqual([
+      [
+        "x",
+        "--no-install",
+        "oxfmt",
+        "--ignore-path=.gitignore",
+        "--ignore-path=.prettierignore",
+        "--no-error-on-unmatched-pattern",
+        "./-flag.ts",
+        "./[id].ts",
+        "./two words.ts",
+      ],
+    ]);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+  });
+
+  it("formats nothing for a commit that only deletes", () => {
+    const { calls } = runHook({
+      ci: false,
+      prepare: (fixture) => {
+        stage(fixture, { committed: ["gone.ts"], files: [] });
+        fixtureGit(fixture, "rm", "-q", "gone.ts");
+      },
+    });
+
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+  });
+
+  it.each([
+    ["nothing is staged", undefined],
+    [
+      "the formatter's rules change",
+      (fixture) =>
+        stage(fixture, { committed: [], files: ["a.ts", ".oxfmtrc.json"] }),
+    ],
+    [
+      "the formatter's rules are deleted",
+      (fixture) => {
+        stage(fixture, { committed: [".prettierignore"], files: ["a.ts"] });
+        fixtureGit(fixture, "rm", "-q", ".prettierignore");
+      },
+    ],
+    [
+      "more files are staged than one command line should carry",
+      (fixture) =>
+        stage(fixture, {
+          committed: [],
+          files: Array.from({ length: 501 }, (_, index) => `${index}.ts`),
+        }),
+    ],
+  ])("formats the whole repository when %s", (_reason, prepare) => {
+    const { calls } = runHook({ ci: false, prepare });
+
+    expect(hasArgs(calls, "run", "format")).toBe(true);
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
   });
 
   it("builds only @traycer/protocol, by name, when it is affected", () => {

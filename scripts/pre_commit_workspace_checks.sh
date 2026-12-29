@@ -41,7 +41,7 @@ if is_ci; then
   workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
 fi
 
-# LOCAL runs differ from CI in three ways, all for memory. Agents commit from
+# LOCAL runs differ from CI in four ways, all for memory. Agents commit from
 # several worktrees at once, and each check below holds a whole type program
 # resident, so a commit used to cost ~8 GB (gui-app `tsgo -b`, never warm) +
 # ~5 GB (whole-project type-aware lint) + ~5 GB (desktop's vite build), times
@@ -58,7 +58,8 @@ fi
 #      admission off.
 #   2. Lint covers only the files this branch changed
 #      (scripts/lint-changed-files.mjs); CI lints every affected project.
-#   3. No `build`: bundling verifies packaging, not types, and CI runs it.
+#   3. Format covers only the staged files; CI checks the whole repository.
+#   4. No `build`: bundling verifies packaging, not types, and CI runs it.
 #      The exception is @traycer/protocol, whose build is a declaration emit
 #      plus registry validation, errors `compile` (--noEmit) cannot see. It
 #      builds locally when affected (~1.35 GB, no bundler).
@@ -78,6 +79,33 @@ run_format_checks() {
     bun run format:check
   else
     bun run format
+  fi
+}
+
+# Formats the files the commit stages. The whole repository is formatted when
+# nothing is staged (a run by hand), when the formatter or its rules change, and
+# when the commit stages more files than one command line should carry.
+run_local_format() {
+  local file files=()
+  if git diff --cached --quiet; then
+    bun run format
+    return
+  fi
+  # Left out: a gitlink, which is that repository's to format, and a symlink,
+  # whose target oxfmt would rewrite.
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      package.json|bun.lock|.oxfmtrc.json|.prettierignore) bun run format; return ;;
+    esac
+    if [ -f "$file" ] && [ ! -L "$file" ]; then files+=("./$file"); fi
+  done < <(git diff --cached --name-only --no-renames -z --ignore-submodules=all)
+  if [ "${#files[@]}" -gt 500 ]; then
+    bun run format
+  elif [ "${#files[@]}" -gt 0 ]; then
+    # Naming a file turns off oxfmt's own .gitignore lookup, so both of the
+    # ignore files a whole run reads are passed.
+    bun x --no-install oxfmt --ignore-path=.gitignore \
+      --ignore-path=.prettierignore --no-error-on-unmatched-pattern "${files[@]}"
   fi
 }
 
@@ -140,7 +168,7 @@ run_local_affected() {
   local base="$1"
   shift
   run_local_lint_checks "${base}"
-  run_format_checks
+  run_local_format
   run_compile_checks --base="${base}" "$@"
   run_local_protocol_build "${base}"
 }
