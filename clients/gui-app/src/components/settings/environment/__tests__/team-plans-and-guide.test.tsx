@@ -231,6 +231,13 @@ describe("TeamGuide", () => {
     expect(
       document.querySelector("[data-testid='team-guide-input']"),
     ).toBeNull();
+    // The text alone: named as the guide, nothing to type into, no preview tab.
+    const guide = screen.getByRole("textbox", {
+      name: "Agent selection guide",
+    });
+    expect(guide.getAttribute("contenteditable")).toBe("false");
+    expect(guide.getAttribute("aria-readonly")).toBe("true");
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 
   it("restores a peer conflict against the displayed revision", async () => {
