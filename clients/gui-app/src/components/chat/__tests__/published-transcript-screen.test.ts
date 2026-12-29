@@ -1,9 +1,23 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  useChatTimelineRowShare,
+  useChatTimelineRowSharedStore,
+} from "../chat-timeline-row-share";
+import { publishedReadingRecord } from "../chat-reader-anchor";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import {
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
+  mountChat,
+  proseRow,
+  userRow,
   rowOf,
   scene,
   settle,
@@ -19,6 +33,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import {
   applySkeletonChunk,
+  applyWindowedSnapshot,
   emptyTranscriptWindow,
   installTurnPublication,
   type TranscriptWindow,
@@ -228,6 +243,245 @@ describe("mounted manifest timeline", () => {
     cleanUpOldHistoryEnvironment();
     vi.restoreAllMocks();
   });
+  function frame(groups: TurnSelection[], ids: string[]) {
+    return installTurnPublication(
+      {
+        ...emptyTranscriptWindow(),
+        screenScope: {},
+        rowCount: ids.length,
+        skeletonComplete: true,
+        skeleton: ids.map(skeletonEntry),
+      },
+      publish(groups, []),
+    );
+  }
+
+  async function tick() {
+    await settle();
+    await act(async () => {
+      await advanceLegendListTime(500);
+    });
+    await settle();
+  }
+
+  function positions() {
+    return Array.from(
+      document.querySelectorAll(
+        '[data-row-key],[data-testid="chat-transcript-placeholder-row"]',
+      ),
+      (el) => [
+        el.getAttribute("data-row-key") ?? "gap",
+        el.getBoundingClientRect().top,
+      ],
+    );
+  }
+
+  it("gates retained callbacks independently of the DOM and leaves status queries live", () => {
+    let active = true;
+    const send = vi.fn(() => true);
+    const fork = vi.fn();
+    const retry = vi.fn();
+    const message = model("assistant:a");
+    const input = {
+      blockId: "block",
+      settlementId: "s",
+      deliveryId: "d",
+      generation: 1,
+    };
+    const { result } = renderHook(() => {
+      const store = useChatTimelineRowSharedStore({
+        taskTitle: "chat",
+        backgroundToolBlockIds: new Set(),
+        onRowMount: undefined,
+        canActOnRow: (id) => id === message.id && active,
+        getMessageActions: () => ({
+          type: "assistant",
+          fork: { enabled: true, pending: false, onFork: fork },
+          interviewDeliveryRetry: { isPending: () => true, onRetry: retry },
+        }),
+        nextStepActions: { canSend: true, onSend: send },
+      });
+      return useChatTimelineRowShare(store, message);
+    });
+    const { actions, nextStepActions } = result.current;
+    if (actions?.type !== "assistant") throw new Error("missing actions");
+    const actOnRow = () => {
+      actions.fork?.onFork();
+      actions.interviewDeliveryRetry?.onRetry(input);
+      return nextStepActions?.onSend({ id: "n", prompt: "next" });
+    };
+    active = false;
+    expect(actions.interviewDeliveryRetry?.isPending(input)).toBe(true);
+    expect(actOnRow()).toBe(false);
+    for (const handler of [fork, send, retry])
+      expect(handler).not.toHaveBeenCalled();
+    active = true;
+    expect(actOnRow()).toBe(true);
+    for (const handler of [fork, send, retry])
+      expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("locates the captured record inside its own published row", () => {
+    const start = frame([a, b], ["a", "b"]);
+    expect(publishedReadingRecord(start, "a", "a-text", "a")).toBe("a");
+    expect(publishedReadingRecord(start, "a", "b-text", "b")).toBeNull();
+  });
+
+  it.each([true, false])(
+    "leaves a split out of the old picture until publication with courierSkin=%s",
+    async (courierSkin) => {
+      const messages = Array.from({ length: 2 }, (_, i) => ({
+        ...(courierSkin ? bubbleRow : proseRow)(
+          i,
+          "reply " + String(i),
+          1000 + i,
+          false,
+        ),
+        id: "assistant:" + String(i),
+      }));
+      const ids = messages.map((message) => message.id);
+      const groups = ids.map((id, i) =>
+        group(id, ids[i - 1] ?? null, [[id, i]]),
+      );
+      const start = frame(groups, ids);
+      const mounted = mountChat(
+        { ...scene(null, messages), courierSkin, transcriptWindow: start },
+        "agent",
+      );
+      await tick();
+      const before = positions();
+      expect(before.map(([key]) => key)).toEqual(ids);
+      const frozen = installTurnPublication(
+        start,
+        publish(groups, ["t/assistant:0"]),
+      );
+      mounted.update({ transcriptWindow: frozen });
+      await tick();
+      const index = [
+        "assistant:0:part:0",
+        "steer:x",
+        "assistant:0:part:1",
+        ids[1],
+      ];
+      const opened = applyWindowedSnapshot(
+        frozen,
+        {
+          epoch: 1,
+          rowCount: 4,
+          indexRevision: null,
+          tail: { fromOrdinal: 4, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const indexed = applySkeletonChunk(opened, {
+        epoch: 1,
+        fromOrdinal: 0,
+        isFinal: true,
+        entries: index.map(skeletonEntry),
+      });
+      mounted.update({ transcriptWindow: indexed });
+      await tick();
+      expect(positions()).toEqual(before);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a withheld unindexed row before a new local send with courierSkin=%s",
+    async (courierSkin) => {
+      const message = (courierSkin ? bubbleRow : proseRow)(
+        0,
+        "reply",
+        1000,
+        false,
+      );
+      const send = {
+        ...userRow(1, "new send", 2000),
+        persistentMessageId: null,
+        statusLabel: "Sending",
+      };
+      const groups = [group(message.id, null, [[message.id, null]])];
+      const start = frame(groups, []);
+      const mounted = mountChat(
+        { ...scene(null, [message]), courierSkin, transcriptWindow: start },
+        "agent",
+      );
+      await tick();
+      const before = positions();
+      const frozen = installTurnPublication(
+        start,
+        publish(groups, ["t/" + message.id]),
+      );
+      mounted.update({ transcriptWindow: frozen, messages: [send] });
+      await tick();
+      const withheld = positions();
+      expect(withheld[0]).toEqual(before[0]);
+      expect(withheld[1]?.[0]).toBe(send.id);
+      mounted.update({ messages: [message, send] });
+      await tick();
+      expect(positions()).toEqual(withheld);
+    },
+  );
+
+  it.each([true, false])(
+    "checks the current publication inside a menu opened before freeze=%s",
+    async (before) => {
+      const message = userRow(0, "upload", 1000);
+      const id = message.id;
+      const groups = [group(id, null, [[id, 0]])];
+      const start = frame(groups, [id]);
+      const onEdit = vi.fn();
+      const actions = {
+        type: "user" as const,
+        enabled: true,
+        deliveryPhase: null,
+        confirmingDelete: false,
+        editing: null,
+        onEdit,
+        onDeleteRequest: vi.fn(),
+        onDeleteCancel: vi.fn(),
+        onDeleteConfirm: vi.fn(),
+      };
+      const mounted = mountChat(
+        {
+          ...scene(null, [message]),
+          getMessageActions: () => actions,
+          courierSkin: false,
+          transcriptWindow: start,
+        },
+        "agent",
+      );
+      await tick();
+      const open = async () => {
+        const trigger = rowOf(id)?.querySelector(
+          '[aria-label="Message actions"]',
+        );
+        if (!trigger) throw new Error("missing message menu");
+        fireEvent.pointerDown(trigger, { button: 0 });
+        await settle();
+      };
+      if (before) await open();
+      const frozen = installTurnPublication(
+        start,
+        publish(groups, ["t/" + id]),
+      );
+      mounted.update({ transcriptWindow: frozen });
+      await settle();
+      if (!before) await open();
+      const edit = () => screen.getByRole("menuitem", { name: "Edit" });
+      fireEvent.keyDown(edit(), { key: "Enter" });
+      await settle();
+      expect(onEdit).not.toHaveBeenCalled();
+      mounted.update({
+        transcriptWindow: installTurnPublication(frozen, publish(groups, [])),
+      });
+      await settle();
+      fireEvent.keyDown(edit(), { key: "Enter" });
+      await settle();
+      expect(onEdit).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([true, false])(
     "preserves the row top through a repair with follow=%s",
     async (following) => {

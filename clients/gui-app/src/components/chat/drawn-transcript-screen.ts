@@ -15,7 +15,10 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { screenFor, type DrawnScreen } from "@/stores/chats/drawn-screen";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  isUnstoredLocalSend,
+  type ChatMessage,
+} from "@/stores/composer/chat-store";
 
 export interface HeldPresentation {
   /** A complete scrollable projection, with only frozen models retained. */
@@ -347,29 +350,27 @@ function canHandBack(
 }
 
 function restorePublishedSeats(
-  screen: DrawnScreen,
+  layout: NonNullable<TranscriptWindow["turnLayout"]>,
   picture: TranscriptListRow[],
   held: ReadonlyMap<string, DrawnScreen["rows"][number]>,
 ) {
-  const ordinals = new Map(screen.seats.map((seat) => [seat.id, seat.ordinal]));
-  // Walk backwards so the next saved row can anchor an unplaced run too.
-  let next = picture.length;
-  const positions = new Map(picture.map((row, index) => [row.key, index]));
-  for (let i = screen.rows.length - 1; i >= 0; i--) {
-    const saved = screen.rows[i];
-    const at = positions.get(saved.key);
-    if (at !== undefined) {
-      next = at;
-      continue;
-    }
-    if (!held.has(saved.key)) continue;
-    const ordinal = ordinals.get(saved.model.id) ?? null;
-    if (ordinal !== null) {
-      const later = picture.findIndex(
-        (row) => row.ordinal !== null && row.ordinal >= ordinal,
-      );
-      if (later >= 0) next = Math.min(next, later);
-    }
+  // Use the published order even when a newly arrived sibling wasn't in
+  // the saved screen. Local sends come after every published position.
+  const ranks = new Map(layout.rows.map((seat, i) => [seat.rowId, i]));
+  for (const saved of held.values()) {
+    const rank = ranks.get(saved.model.id);
+    if (rank === undefined) continue;
+    const { ordinal, at } = layout.rows[rank];
+    const later = picture.findIndex((row) => {
+      if (row.kind === "hydrated") {
+        const position = ranks.get(row.model.id);
+        return position === undefined
+          ? isUnstoredLocalSend(row.model)
+          : position > rank;
+      }
+      return row.kind === "placeholder" && row.ordinal >= at;
+    });
+    const next = later < 0 ? picture.length : later;
     const replace =
       picture[next]?.kind === "placeholder" &&
       picture[next]?.ordinal === ordinal;
@@ -377,15 +378,50 @@ function restorePublishedSeats(
   }
 }
 
+// A captured run contained no gaps. A new index can describe several
+// slots for one frozen bubble (including a steer) before publication.
+// Preserve that adjacency, without suppressing holes outside the run.
+function keepPublishedFootprint(
+  screen: DrawnScreen,
+  picture: TranscriptListRow[],
+  frozen: ReadonlySet<string>,
+): TranscriptListRow[] {
+  const positions = new Map(screen.rows.map((row, i) => [row.key, i]));
+  const result: TranscriptListRow[] = [];
+  let previous: TranscriptListRow | undefined;
+  let gap = 0;
+  for (const row of picture) {
+    if (row.kind === "placeholder") {
+      gap++;
+    } else {
+      if (
+        gap &&
+        previous?.kind === "hydrated" &&
+        row.kind === "hydrated" &&
+        screen.runIds.has(previous.model.id) &&
+        screen.runIds.has(row.model.id) &&
+        (frozen.has(previous.key) || frozen.has(row.key)) &&
+        positions.get(previous.key) === (positions.get(row.key) ?? -1) - 1
+      )
+        result.length -= gap;
+      gap = 0;
+      previous = row;
+    }
+    result.push(row);
+  }
+  return result;
+}
+
 // An index can finish before the bodies it describes arrive. Keep only
 // the captured models still owned by the very same frozen publication.
 // Use the full list so scrolling, folding and pending sends remain live.
 function publishedPresentation(
   screen: DrawnScreen,
-  turns: NonNullable<TranscriptWindow["turns"]>,
+  window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
 ): HeldPresentation | null {
-  if (!turns.frozen.size || !screen.selections) return null;
+  const { turns, turnLayout } = window;
+  if (!turnLayout || !turns?.frozen.size || !screen.selections) return null;
   const held = new Map<string, (typeof screen.rows)[number]>();
   for (const saved of screen.rows) {
     const pin = screen.selections.get(saved.model.id);
@@ -395,6 +431,7 @@ function publishedPresentation(
       held.set(saved.key, saved);
   }
   if (!held.size) return null;
+  const frozen = new Set(held.keys());
   const picture = rows.map((row) => {
     const saved = held.get(row.key);
     if (!saved || row.kind === "fold") return row;
@@ -405,13 +442,13 @@ function publishedPresentation(
   // changes. Restore only missing saved seats. Opening a fold or switching
   // activity layouts has its own projection and must not undo a user action.
   if (held.size && !screen.hasActivity)
-    restorePublishedSeats(screen, picture, held);
+    restorePublishedSeats(turnLayout, picture, held);
   return {
     token: screen.token,
     hasActivity: screen.hasActivity,
     viewportOnly: false,
     published: true,
-    rows: picture,
+    rows: keepPublishedFootprint(screen, picture, frozen),
     demand: null,
     atEnd: screen.atEnd,
     atStart: screen.atStart,
@@ -439,7 +476,7 @@ export function heldPresentation({
   if (!window) return null;
   const screen = screenFor(owner, identity);
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
-  if (window.turns) return publishedPresentation(screen, window.turns, rows);
+  if (window.turns) return publishedPresentation(screen, window, rows);
   if (!window.rowCount) return null;
   const complete = window.skeletonComplete && !window.invalidated;
   if (alreadyDrawn(screen, rows, window, complete)) return null;

@@ -1,3 +1,5 @@
+import { placeChatReaderAnchor } from "../chat-reader-anchor";
+import { model as anchorModel } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { act, renderHook } from "@testing-library/react";
 import {
   afterEach,
@@ -12069,6 +12071,74 @@ describe("useChatTimelineFollowLatch", () => {
       return result.current.readerAnchor.getSnapshot().capture;
     }
 
+    it.each([true, false])(
+      "follows the same record and paragraph across turns when old row survives=%s",
+      (survives) => {
+        const from = "assistant:a";
+        const to = "assistant:b";
+        const neighbour = "assistant:neighbor";
+        const { node, result, listRef } = mountDetached(
+          [
+            { ...ROW_A, item: hydratedItem(from, from), height: 780 },
+            {
+              ...ROW_B,
+              item: hydratedItem(neighbour, neighbour),
+              screenTop: 780,
+              blocks: [],
+            },
+          ],
+          {},
+        );
+        const parent = listRef.blockElements[0].parentElement;
+        if (!parent) throw new Error("missing paragraph");
+        parent.dataset.blockId = "p";
+        settleView(node);
+        act(() =>
+          result.current.captureBeforeTurnPublication(
+            (id) => id !== from || survives,
+            () => "original",
+          ),
+        );
+        const capture = captureOf(result);
+        if (!capture) throw new Error("lost reading position");
+        const paragraph = (id: string, record: string) => ({
+          ...anchorModel(id),
+          persistentMessageId: record,
+          segments: [
+            {
+              kind: "text" as const,
+              id: "p",
+              markdown: "Alpha heading",
+              isStreaming: false,
+            },
+          ],
+        });
+        const messages = [
+          ...(survives ? [paragraph(from, "different")] : []),
+          paragraph("assistant:unrelated", "also different"),
+          paragraph(to, "original"),
+          anchorModel(neighbour),
+        ];
+        const rows = messages.map((model, ordinal) => ({
+          kind: "hydrated" as const,
+          model,
+          ordinal,
+          key: model.id,
+          part: null,
+        }));
+        const listIndex = new Map(rows.map((row, index) => [row.key, index]));
+        for (const focused of [true, false]) {
+          const placements = placeChatReaderAnchor(
+            capture,
+            { rows, listIndex, focused },
+            messages,
+            true,
+          );
+          expect(placements[0]).toMatchObject({ key: to, screenOffset: 5 });
+        }
+      },
+    );
+
     it("takes a measured neighbour when the sole visible published message is deleted", () => {
       const { result, node } = mountDetached(
         [
@@ -12080,7 +12150,7 @@ describe("useChatTimelineFollowLatch", () => {
       settleView(node);
       expect(captureOf(result)?.rows.map((row) => row.rowId)).toEqual(["a"]);
       act(() =>
-        result.current.captureBeforeTurnPublication((id) => id === "b"),
+        result.current.captureBeforeTurnPublication((id) => id === "b", null),
       );
       expect(captureOf(result)?.rows.at(-1)).toMatchObject({
         rowId: "b",
@@ -12094,7 +12164,7 @@ describe("useChatTimelineFollowLatch", () => {
       });
       settleView(node);
       act(() =>
-        result.current.captureBeforeTurnPublication((id) => id === "b"),
+        result.current.captureBeforeTurnPublication((id) => id === "b", null),
       );
       expect(captureOf(result)).toBeNull();
     });
