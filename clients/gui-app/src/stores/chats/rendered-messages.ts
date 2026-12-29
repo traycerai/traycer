@@ -3263,7 +3263,12 @@ interface AssistantTurnAccumulator {
     string,
     ReadonlyArray<AssistantMarkdownImageResolution>
   >;
-  generatedImageBlockIdByHash: Map<string, string>;
+  imageCardsByHash: Map<string, ImageCards>;
+}
+
+interface ImageCards {
+  readonly first: string;
+  readonly byOwner: Map<string, string>;
 }
 
 interface PersistedMessagesRenderInput {
@@ -4179,7 +4184,7 @@ function addAssistantMessageToAccumulator(
     repliesTo: null,
     blockOwners: records ? new Map() : null,
     imageResolutions: new Map(),
-    generatedImageBlockIdByHash: new Map(),
+    imageCardsByHash: new Map(),
   };
   mergeBotRowFields(created, message);
   addAssistantImageProjection(
@@ -4221,19 +4226,32 @@ function addAssistantImageProjection(
       } else acc.imageResolutions.set(block.blockId, resolutions);
       continue;
     }
-    if (block.type !== "tool_call" || block.toolName !== "image_generation") {
-      continue;
+    if (block.type === "tool_call" && block.toolName === "image_generation")
+      addGeneratedImageCard(acc, block, offset + i);
+  }
+}
+
+function addGeneratedImageCard(
+  acc: AssistantTurnAccumulator,
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+  index: number,
+): void {
+  const owner = acc.messageId;
+  // Both mounted cards and jumps to virtualized parts use the segment id.
+  // Give the projection a stable id per owner without editing the record.
+  let cardId = block.blockId;
+  if (acc.blockOwners) {
+    cardId = `image:${JSON.stringify([owner, block.blockId])}`;
+    ownedTurnBlocks(acc)[index] = { ...block, blockId: cardId };
+  }
+  for (const { attachmentHash } of block.imageResults) {
+    let cards = acc.imageCardsByHash.get(attachmentHash);
+    if (!cards) {
+      cards = { first: cardId, byOwner: new Map() };
+      acc.imageCardsByHash.set(attachmentHash, cards);
     }
-    // Image-generation cards stay top-level even when their tool call belongs
-    // to a subagent, so their hashes are valid echo-deduplication targets.
-    for (const result of block.imageResults) {
-      if (!acc.generatedImageBlockIdByHash.has(result.attachmentHash)) {
-        acc.generatedImageBlockIdByHash.set(
-          result.attachmentHash,
-          block.blockId,
-        );
-      }
-    }
+    if (acc.blockOwners && !cards.byOwner.has(owner))
+      cards.byOwner.set(owner, cardId);
   }
 }
 
@@ -4657,7 +4675,7 @@ function renderAssistantTurnRows(
     plan,
     homedSlices,
     blocks,
-    input,
+    input.turnKey,
   );
 
   const outsideInputs = activityInputs(
@@ -5088,18 +5106,15 @@ function assistantRowIdsByBlockId(
   plan: AssistantTurnRowPlan,
   homedSlices: ReadonlyMap<number, ReadonlyArray<number>>,
   blocks: ReadonlyArray<OpenContentBlock>,
-  { turnKey, acc }: AssistantTurnRenderInput,
-): ReadonlyMap<string, string | null> {
-  const records = acc.blockOwners !== null;
-  const rowIdByBlockId = new Map<string, string | null>();
+  turnKey: string,
+): ReadonlyMap<string, string> {
+  const rowIdByBlockId = new Map<string, string>();
   for (const entry of plan.entries) {
     if (entry.kind === "steer") continue;
     const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, plan.split);
     const indices = homedSlices.get(entry.chunkIndex) ?? entry.blockIndices;
     for (const index of indices) {
-      const id = blocks[index].blockId;
-      // A jump uses the bare block id. If it repeats, keep the image inline.
-      rowIdByBlockId.set(id, records && rowIdByBlockId.has(id) ? null : rowId);
+      rowIdByBlockId.set(blocks[index].blockId, rowId);
     }
   }
   return rowIdByBlockId;
@@ -5122,7 +5137,7 @@ interface AssistantTurnSliceRenderInput {
   readonly elapsedStartedAt: number;
   readonly epicId: string;
   readonly chatId: string;
-  readonly rowIdByBlockId: ReadonlyMap<string, string | null>;
+  readonly rowIdByBlockId: ReadonlyMap<string, string>;
 }
 
 function renderAssistantTurnSlice(
@@ -5177,7 +5192,7 @@ function renderAssistantTurnSlice(
         chatId: input.chatId,
         blockOwners: input.acc.blockOwners,
         resolutions: input.acc.imageResolutions,
-        generatedImageBlockIdByHash: input.acc.generatedImageBlockIdByHash,
+        imageCardsByHash: input.acc.imageCardsByHash,
         rowIdByBlockId: input.rowIdByBlockId,
       },
     ),
@@ -5232,11 +5247,11 @@ function renderAssistantTurnSlice(
 }
 
 function deduplicatedAssistantImageTargets(
-  generatedImageBlockIdByHash: ReadonlyMap<string, string>,
-  rowIdByBlockId: ReadonlyMap<string, string | null>,
+  imageCardsByHash: ReadonlyMap<string, ImageCards>,
+  rowIdByBlockId: ReadonlyMap<string, string>,
   resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
 ): ReadonlyMap<string, AssistantMarkdownImageTarget> {
-  if (generatedImageBlockIdByHash.size === 0) {
+  if (imageCardsByHash.size === 0) {
     return NO_DEDUPLICATED_IMAGE_TARGETS;
   }
 
@@ -5244,10 +5259,13 @@ function deduplicatedAssistantImageTargets(
   for (const resolution of resolutions) {
     const entry = resolution.entry;
     if (entry.state !== "resolved") continue;
-    const toolBlockId = generatedImageBlockIdByHash.get(entry.attachmentHash);
-    if (toolBlockId === undefined) continue;
+    // A later record can echo an earlier card. Prefer its own generation
+    // when both records produced identical bytes, else keep the first match.
+    const cards = imageCardsByHash.get(entry.attachmentHash);
+    if (!cards) continue;
+    const toolBlockId = cards.byOwner.get(resolution.messageId) ?? cards.first;
     const rowId = rowIdByBlockId.get(toolBlockId);
-    if (rowId === undefined || rowId === null) continue;
+    if (rowId === undefined) continue;
     const target = { toolBlockId, rowId };
     targetsBySource.set(entry.source, target);
     targetsBySource.set(entry.canonicalSource, target);
@@ -5261,7 +5279,7 @@ function attachRunStateToTrailingAssistantSlice(
   rows: ReadonlyArray<ChatMessageModel>,
   input: AssistantTurnRenderInput,
   plan: AssistantTurnRowPlan,
-  rowIdByBlockId: ReadonlyMap<string, string | null>,
+  rowIdByBlockId: ReadonlyMap<string, string>,
 ): ReadonlyArray<ChatMessageModel> {
   // Whether this turn gains a trailing row is a ROW-COUNT decision, so it is
   // the shared projection's to make (`assistantTurnNeedsTrailingRow`) - it is
@@ -6034,7 +6052,7 @@ function renderLiveAssistant(
     repliesTo: null,
     blockOwners: null,
     imageResolutions: new Map(),
-    generatedImageBlockIdByHash: new Map(),
+    imageCardsByHash: new Map(),
   };
   addLiveAssistantImageProjection(acc, liveAssistant);
   return renderAssistantTurnRows({
@@ -6313,8 +6331,8 @@ function buildAssistantSegments(
       string,
       ReadonlyArray<AssistantMarkdownImageResolution>
     >;
-    readonly generatedImageBlockIdByHash: ReadonlyMap<string, string>;
-    readonly rowIdByBlockId: ReadonlyMap<string, string | null>;
+    readonly imageCardsByHash: ReadonlyMap<string, ImageCards>;
+    readonly rowIdByBlockId: ReadonlyMap<string, string>;
   },
 ): ReadonlyArray<MessageSegment> {
   const flat: MessageSegment[] = [];
@@ -6328,7 +6346,7 @@ function buildAssistantSegments(
     const cached = targetsByResolutions.get(resolutions);
     if (cached !== undefined) return cached;
     const computed = deduplicatedAssistantImageTargets(
-      imageProjection.generatedImageBlockIdByHash,
+      imageProjection.imageCardsByHash,
       imageProjection.rowIdByBlockId,
       resolutions,
     );
@@ -6383,10 +6401,7 @@ function buildAssistantSegments(
       },
     });
   }
-  const { rows, folded } = dedupeAndFoldRequestRows(
-    flat,
-    imageProjection.blockOwners !== null,
-  );
+  const { rows, folded } = dedupeAndFoldRequestRows(flat);
   const nested = suppressRedundantResumeMarkers(nestSubagentChildren(rows));
   // Auth errors (`code: "auth"`) deliberately render as normal error segments:
   // suppressing them made a headless (A2A-triggered) auth failure completely
@@ -7217,24 +7232,19 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  * or settled. The folded rows are returned apart, by the stamped row's id:
  * each is still an edit the turn's Changes group counts.
  */
-function dedupeAndFoldRequestRows(
-  rows: ReadonlyArray<MessageSegment>,
-  records: boolean,
-): {
+function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   readonly rows: ReadonlyArray<MessageSegment>;
   readonly folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>;
 } {
   // A block a request can stamp can reach the list from the saved record and
   // the live turn at once while the turn runs, with the stamp on one copy only;
   // it draws once, as its stamped copy, else as its later (live) one.
-  // A Codex approval can share its command's id. Published image cards
-  // can also share an id across owners, with distinct results to show.
+  // Keyed by kind too: a Codex approval can share its command's id.
   const chosen = new Map<string, MessageSegment>();
   const keyOf = (segment: MessageSegment): string | null =>
     segment.kind === "file_change" ||
     segment.kind === "approval" ||
-    (segment.kind === "tool" &&
-      (!records || segment.toolName !== "image_generation"))
+    segment.kind === "tool"
       ? `${segment.kind}:${segment.id}`
       : null;
   const isStamped = (segment: MessageSegment): boolean =>
