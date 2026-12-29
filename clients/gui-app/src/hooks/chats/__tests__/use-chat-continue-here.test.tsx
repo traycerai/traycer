@@ -25,9 +25,18 @@ import {
   it,
   vi,
 } from "vitest";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
+import type {
+  HostClient,
+  HostRequestDispatchOptions,
+} from "@traycer-clients/shared/host-client/host-client";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import type {
+  ChatContinueHereRequest,
+  ChatContinueHereResponse,
+} from "@traycer/protocol/host/chat-serving/index";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -136,6 +145,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 interface ChatMove {
+  readonly moving: boolean;
   readonly rejectedFolders: boolean;
   readonly move: () => void;
   readonly refusal: ChatMoveRefusal | null;
@@ -293,7 +303,18 @@ describe("a move in flight", () => {
     expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
   });
 
-  it.each([{ entries: [] }, selectedFolder])(
+  const imported: WorktreeIntent = {
+    entries: [
+      {
+        kind: "import",
+        workspacePath: "/work/app",
+        worktreePath: "/trees/app",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+  it.each([{ entries: [] }, selectedFolder, imported])(
     "sends the preview on a connection that accepts folder choices ($entries)",
     async (intent) => {
       const send = vi.fn(() => Promise.resolve(accepted));
@@ -313,6 +334,120 @@ describe("a move in flight", () => {
       expect(legacy).not.toHaveBeenCalled();
     },
   );
+
+  function newWorktree(name: string): WorktreeIntent {
+    return {
+      entries: [
+        {
+          kind: "worktree",
+          workspacePath: "/work/app",
+          repoIdentifier: { owner: "acme", repo: "app" },
+          isPrimary: true,
+          scripts: null,
+          branch: { type: "existing", name },
+        },
+      ],
+    };
+  }
+
+  it("keeps a new worktree move pending past 30 seconds and retries an edited choice with a new operation", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const selected = newWorktree("feature");
+    const edited = newWorktree("feature/reviewed");
+    function delayedRefusal(
+      timeout: number,
+    ): Promise<ChatContinueHereResponse> {
+      return new Promise((_, reject) => {
+        setTimeout(
+          () =>
+            reject(
+              rpcError(timeout < 31_000 ? "RPC_ERROR" : "E_INVALID_ARGUMENT"),
+            ),
+          Math.min(timeout, 31_000),
+        );
+      });
+    }
+    const send = vi.fn(
+      (
+        _method: "chat.continueHere",
+        _request: ChatContinueHereRequest,
+        options: HostRequestDispatchOptions,
+      ) => delayedRefusal(options.responseTimeoutMs ?? 30_000),
+    );
+    harness.client = Object.assign(clientAnswering(accepted), {
+      requestWithSignalRequiringHostMethodVersion: () => delayedRefusal(30_000),
+      requestWithOptions: send,
+    });
+    const view = renderHook(
+      (intent: WorktreeIntent) => useMoveToTarget(intent),
+      {
+        wrapper,
+        initialProps: selected,
+      },
+    );
+
+    act(() => view.result.current.move());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(view.result.current.moving).toBe(true);
+    expect(harness.closed).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      "chat.continueHere",
+      expect.objectContaining({ worktreeIntent: selected }),
+      expect.objectContaining({
+        responseTimeoutMs: 630_000,
+        requiredHostMethodVersion: {
+          method: "chat.continueHere",
+          version: { major: 1, minor: 3 },
+        },
+      }),
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(view.result.current.rejectedFolders).toBe(true);
+    expect(view.result.current.moving).toBe(false);
+    expect(harness.closed).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce(accepted);
+    view.rerender(edited);
+    vi.useRealTimers();
+    act(() => view.result.current.move());
+    await waitFor(() => expect(harness.closed).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenCalledTimes(2);
+    const first = send.mock.calls[0][1];
+    const second = send.mock.calls[1][1];
+    expect(second.worktreeIntent).toEqual(edited);
+    expect(second.operationId).not.toBe(first.operationId);
+  });
+
+  it("reports a lost connection without waiting for the worktree timeout", async () => {
+    const failure = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Connection dropped",
+      requestId: "req-1",
+      method: "chat.continueHere",
+      fatalDetails: null,
+    });
+    harness.client = Object.assign(clientAnswering(accepted), {
+      requestWithSignalRequiringHostMethodVersion: () =>
+        Promise.reject(failure),
+      requestWithOptions: () => Promise.reject(failure),
+    });
+    const view = renderHook(() => useMoveToTarget(newWorktree("feature")), {
+      wrapper,
+    });
+    act(() => view.result.current.move());
+    await waitFor(() => expect(harness.closed).toHaveBeenCalledTimes(1));
+    expect(harness.toastFromHostError).toHaveBeenCalledWith(
+      failure,
+      expect.any(String),
+    );
+  });
 
   it.each(["snapshot", "failed"] as const)(
     "settles from the warm destination stream after the tile closes (%s)",

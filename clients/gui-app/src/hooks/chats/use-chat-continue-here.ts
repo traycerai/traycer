@@ -12,7 +12,8 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostMutationWithResponseTimeout } from "@/hooks/host/use-host-query";
+import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -291,9 +292,14 @@ export function useChatMove(args: {
     if (dialogRef.current === null) toast(refusalMessage(reason));
     else setRefusal(reason);
   };
-  const mutation = useHostMutation({
+  const mutation = useHostMutationWithResponseTimeout({
     client: targetClient,
     method: "chat.continueHere",
+    signalFor: null,
+    responseTimeoutMs: ({ worktreeIntent }) =>
+      worktreeIntent?.entries.some((entry) => entry.kind === "worktree")
+        ? HOST_METHOD_POLL_TABLE["chat.continueHere"].joinResponseTimeoutMs
+        : null,
     mapVariables: (variables: {
       readonly operationId: string;
       readonly press: number;
