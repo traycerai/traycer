@@ -203,6 +203,8 @@ for (const data of ["", "あ"]) {
         await expect(lines(page)).toHaveText([first, second]);
         await expect(state).toHaveAttribute("data-status", "clean");
         await expect(state).toHaveAttribute("data-saved", "");
+        await page.keyboard.type("x");
+        await checkFile(page, "x\n" + second);
       }
     },
   );
