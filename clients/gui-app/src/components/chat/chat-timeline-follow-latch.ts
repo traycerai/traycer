@@ -1536,13 +1536,15 @@ function heldFieldBelowPx(typed: TypedField): number {
 
 /** How far down from where the browser shows it a held field's place is: the
  *  part of a pixel lost to rounding. An anchor taken without it would add the
- *  rounding of the next write to this one. */
+ *  rounding of the next write to this one. Zoomed out, a field may be left a
+ *  part of a pixel off (`keepTypedFieldInPlace`), and is held where it shows. */
 function heldFieldOffsetPx(
   typed: TypedField | null,
   node: HTMLElement,
 ): number {
   const field = focusedField(typed);
   if (typed?.held !== true || field === null) return 0;
+  if (window.devicePixelRatio < 1) return 0;
   const offsetPx =
     node.clientHeight -
     fieldFootFromEdge(field, node) -

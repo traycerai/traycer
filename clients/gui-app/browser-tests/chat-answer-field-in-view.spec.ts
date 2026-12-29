@@ -403,6 +403,10 @@ function loadedRows(page: Page): Promise<number> {
   );
 }
 
+function scrollHeight(page: Page): Promise<number> {
+  return page.locator(SCROLL).evaluate((node) => node.scrollHeight);
+}
+
 async function prepareAnswer(
   page: Page,
   options: string,
@@ -466,11 +470,13 @@ test.describe("answer field stays in view while the chat grows", () => {
     await page.keyboard.type("Ship it Friday");
     // The rows come in shorter than the list expected, and the card settles by
     // a pixel. The reply must not add its own rounding to that.
+    await nextFrames(page, 2);
+    const stop = await checkBaseline(page);
     const rowsBefore = await loadedRows(page);
+    const heightBefore = await scrollHeight(page);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
     await expect.poll(() => loadedRows(page)).toBeGreaterThan(rowsBefore);
-    await nextFrames(page, 4);
-    const stop = await checkBaseline(page);
+    await expect.poll(() => scrollHeight(page)).toBeLessThan(heightBefore);
     await streamUntilGrowth(page);
     await page.keyboard.type(", shipped soon");
     await nextFrames(page, 8);
