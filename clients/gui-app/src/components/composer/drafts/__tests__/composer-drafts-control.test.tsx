@@ -176,6 +176,32 @@ function listedRowIds(): ReadonlyArray<string> {
   ).map((element) => element.dataset.draftRowId ?? "");
 }
 
+function highlightedRowId(): string | undefined {
+  return document.querySelector<HTMLElement>(
+    '[data-draft-row-id][data-selected="true"]',
+  )?.dataset.draftRowId;
+}
+
+/**
+ * Four other drafts, listed newest first, under a `deleteRow` that takes the
+ * row out of the store before it returns, as the real action does.
+ */
+function openListOfFour(): void {
+  useLandingDraftStore.setState({
+    drafts: ["landing-a", "landing-b", "landing-c", "landing-d"].map(
+      (id, index) => landingTab({ id, lastTouchedAt: 4_000 - index }),
+    ),
+    activeDraftId: null,
+  });
+  actions.deleteRow.mockImplementation((row) => {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((draft) => draft.id !== row.id),
+    }));
+  });
+  renderLandingControl(null);
+  openList();
+}
+
 describe("ComposerDraftsControl", () => {
   beforeEach(() => {
     window.innerWidth = 1024;
@@ -492,6 +518,42 @@ describe("ComposerDraftsControl", () => {
     expect(actions.deleteRow.mock.calls[0]?.[0].id).toBe("landing-a");
     expect(actions.deleteRow.mock.calls[0]?.[1]).toBe("keyboard");
     expect(listedRowIds()).toEqual(["landing-a"]);
+  });
+
+  it("highlights the row after the one D deletes, so a second D deletes that one", () => {
+    openListOfFour();
+    pressKey("ArrowDown");
+
+    pressKey("d");
+
+    expect(listedRowIds()).toEqual(["landing-a", "landing-c", "landing-d"]);
+    expect(highlightedRowId()).toBe("landing-c");
+
+    pressKey("d");
+
+    expect(listedRowIds()).toEqual(["landing-a", "landing-d"]);
+    expect(highlightedRowId()).toBe("landing-d");
+  });
+
+  it("highlights the previous row when D deletes the last one", () => {
+    openListOfFour();
+    pressKey("ArrowDown");
+    pressKey("ArrowDown");
+    pressKey("ArrowDown");
+    expect(highlightedRowId()).toBe("landing-d");
+
+    pressKey("d");
+
+    expect(highlightedRowId()).toBe("landing-c");
+  });
+
+  it("deletes one draft for a held D", () => {
+    openListOfFour();
+
+    pressKey("d");
+    fireEvent.keyDown(window, { key: "d", repeat: true });
+
+    expect(listedRowIds()).toEqual(["landing-b", "landing-c", "landing-d"]);
   });
 
   // The row's own key buttons read a real click's `event.detail` (nonzero)

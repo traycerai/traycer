@@ -21,10 +21,8 @@ import type { ComposerPickerStore } from "@/components/chat/composer/picker/comp
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
 import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
-import {
-  DRAFT_ROW_SELECTOR,
-  DraftRow,
-} from "@/components/composer/drafts/draft-row";
+import { DraftRow } from "@/components/composer/drafts/draft-row";
+import { findDraftRowElement } from "@/components/composer/drafts/draft-row-element";
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandList } from "@/components/ui/command";
 import {
@@ -153,13 +151,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     }
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null;
-      const elements =
-        listRef.current?.querySelectorAll<HTMLElement>(DRAFT_ROW_SELECTOR) ??
-        [];
-      const element = Array.from(elements).find(
-        (candidate) => candidate.dataset.draftRowId === rowId,
-      );
-      element?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      findDraftRowElement(listRef.current, rowId)?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
     });
   }, []);
   useEffect(
@@ -195,10 +190,12 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   // leave the projection), so a run of deletions needs one keystroke each.
   const handleDeleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
-      setHighlightedId(neighbourRowId(rows, row.id));
+      const nextId = neighbourRowId(rows, row.id);
+      setHighlightedId(nextId);
+      if (nextId !== null) scrollRowIntoView(nextId);
       deleteRow(row, input);
     },
-    [deleteRow, rows],
+    [deleteRow, rows, scrollRowIntoView],
   );
 
   const claimCopyKey = useBareKeyClaimer("c", (event) => {
@@ -210,6 +207,8 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const claimDeleteKey = useBareKeyClaimer("d", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    // One press, one draft: a held key must not run through the list.
+    if (event.repeat) return;
     if (selectedRow === undefined || !canDeleteRow(selectedRow)) return;
     handleDeleteRow(selectedRow, "keyboard");
   });
@@ -243,6 +242,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       // keyCode browsers report for a key an IME has swallowed.
       // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
       if (event.isComposing || event.keyCode === 229) return;
+      // A notice with the focus has its own keys: Enter there is its Undo, not
+      // the highlighted draft.
+      if (isInNotice(event.target)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -407,10 +409,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[calc(100vw-2rem)] max-w-lg overflow-hidden"
           onOpenAutoFocus={(event) => event.preventDefault()}
           // The editor is where this list keeps focus while it is open, so
-          // focus arriving there is not leaving. A toast returns focus to it
-          // when it goes (sonner refocuses whatever held focus before the
-          // toast took it), and that closed the list right after its Undo
-          // put the row back.
+          // focus arriving there is not leaving. A toast worked from the
+          // keyboard returns focus to it when it goes (sonner refocuses
+          // whatever held focus before), and that closed the list right after
+          // its Undo put the row back.
           onFocusOutside={(event) => {
             if (editorRef.current?.hasFocus() === true) event.preventDefault();
           }}
@@ -464,6 +466,13 @@ function nextRowIndex(
   return (
     ((currentIndex < 0 ? fallbackIndex : currentIndex) + offset + length) %
     length
+  );
+}
+
+function isInNotice(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest('[data-slot="toaster-branch"]') !== null
   );
 }
 
