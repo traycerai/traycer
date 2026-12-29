@@ -834,26 +834,29 @@ function useList(
   };
 }
 
-/**
- * Brings the row of a chat into sight that was just changed, or refused. In the
- * next frame, before anything is painted: a field scrolls itself into sight right
- * after each key, and on a phone that takes the row out of it again.
- */
+/** Brings the row of a chat into sight that was just changed, or refused. */
 function useShowsSought(
   viewRef: RefObject<HTMLElement | null>,
   sought: BeforeNowState["sought"],
 ): void {
   useLayoutEffect(() => {
     if (sought === null) return;
-    const frame = requestAnimationFrame(() => {
+    const show = (): void => {
       const row = viewRef.current?.querySelector<HTMLButtonElement>(
         `[data-now-row="${CSS.escape(sought.chatId)}"]`,
       );
       if (row) scrollIntoSight(row);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
     };
+    // A field scrolls itself into sight right after each key, and on a phone that
+    // takes the row out of it again. In the next frame that is over, and nothing
+    // is painted yet.
+    if (document.activeElement instanceof HTMLInputElement) {
+      const frame = requestAnimationFrame(show);
+      return () => {
+        cancelAnimationFrame(frame);
+      };
+    }
+    show();
   }, [viewRef, sought]);
 }
 

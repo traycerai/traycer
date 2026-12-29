@@ -648,7 +648,7 @@ describe("<BeforeNowView />", () => {
       { ...chat("moved-worker", "worker", null), isUnder: "worker-bot" },
       chat("worker-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will work for worker-bot")).toBeTruthy();
   });
 
@@ -661,7 +661,7 @@ describe("<BeforeNowView />", () => {
       },
       chat("thread-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will be a thread of thread-bot")).toBeTruthy();
   });
 
