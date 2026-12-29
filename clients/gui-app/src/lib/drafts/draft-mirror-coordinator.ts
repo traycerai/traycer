@@ -1486,7 +1486,7 @@ interface ApplyQueue extends ListingRowContext {
 }
 
 interface HostDocumentApplyContext {
-  readonly landingConflict?: AbortSignal;
+  readonly keepLandingView?: (install: () => boolean) => Promise<boolean>;
   readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -2010,21 +2010,6 @@ function queueHostDocument(
   });
 }
 
-// Keep the peer document and blob hold through the editor's last write.
-async function installAfterEditorWork(
-  document: Parameters<typeof applyLandingViewConflict>[0],
-  current: () => boolean,
-  signal: AbortSignal,
-): Promise<boolean> {
-  return (
-    (await draftRuntimeRegistry.afterEditorWork(
-      document.draftId,
-      signal,
-      () => current() && applyLandingViewConflict(document),
-    )) ?? false
-  );
-}
-
 function dispatchAppliedHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
@@ -2044,14 +2029,12 @@ function dispatchAppliedHostDocument(
     // A listing can establish a different numbering line. A stream in
     // an already bound store continues that listing's line.
     const incoming =
-      context.landingConflict || queue !== null
+      context.keepLandingView || queue !== null
         ? { ...document, mirrorStoreId: context.storeId }
         : document;
-    if (context.landingConflict)
-      return installAfterEditorWork(
-        incoming,
-        stillCurrent,
-        context.landingConflict,
+    if (context.keepLandingView)
+      return context.keepLandingView(
+        () => stillCurrent() && applyLandingViewConflict(incoming),
       );
     return installLandingHostDocument(incoming, stillCurrent, queue);
   }

@@ -264,7 +264,7 @@ export interface DraftMirrorSink {
       readonly stillCurrent: () => boolean;
       readonly sessionOwner: string | null;
       readonly storeId: string;
-      readonly landingConflict: AbortSignal;
+      readonly keepLandingView: (install: () => boolean) => Promise<boolean>;
     },
   ): Promise<boolean>;
   openListing(input: {
@@ -385,7 +385,11 @@ type PendingFlush = {
 /** One active write and at most one latest, not-yet-started snapshot. */
 type CollectedWrite = DraftDirtyWrite & { readonly changed: Set<string> };
 type PendingSend = {
-  readonly landing: AbortController | null;
+  readonly landing: {
+    readonly controller: AbortController;
+    readonly deferred: PromiseWithResolvers<void>;
+    sweep?: Promise<void>;
+  } | null;
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
@@ -785,7 +789,8 @@ export class DraftMirrorSession {
       const pending = this.sendChain.get(id);
       // A delivered Send can itself be waiting for this drain. Cancel
       // editor waits only, leaving any dispatched write in the chain.
-      if (pending?.landing && this.writeIsRetired(id)) pending.landing.abort();
+      if (pending?.landing && this.writeIsRetired(id))
+        pending.landing.controller.abort();
       return pending === undefined ? [] : [pending.promise];
     });
     await Promise.all(writes);
@@ -2173,11 +2178,27 @@ export class DraftMirrorSession {
         )
           continue;
         if (!this.isCurrentWrite(signal)) return;
-        await this.sendUpsert({ ...entry, changed: view.changed }, signal);
+        const saving = this.sendUpsert(
+          { ...entry, changed: view.changed },
+          signal,
+        );
+        await (wanted === null
+          ? this.sweepProgress(entry.write.draftId, saving)
+          : saving);
       }
     } finally {
       view.close();
     }
+  }
+
+  // A reconnect can move on to the next ID once this editor defers.
+  // Explicit flushes and drains still wait for the same per-ID worker.
+  private sweepProgress(id: string, saving: Promise<void>): Promise<void> {
+    const pending = this.sendChain.get(id);
+    if (!pending?.landing || pending.promise !== saving) return saving;
+    const { landing } = pending;
+    landing.sweep ??= Promise.race([saving, landing.deferred.promise]);
+    return landing.sweep;
   }
 
   /**
@@ -2242,7 +2263,13 @@ export class DraftMirrorSession {
       return outstanding.promise;
     }
     const pending: PendingSend = {
-      landing: entry.write.kind === "landing" ? new AbortController() : null,
+      landing:
+        entry.write.kind === "landing"
+          ? {
+              controller: new AbortController(),
+              deferred: Promise.withResolvers<void>(),
+            }
+          : null,
       promise: Promise.resolve(),
       highestGeneration: entry.generation,
       signal,
@@ -2412,8 +2439,20 @@ export class DraftMirrorSession {
     return AbortSignal.any([
       signal,
       this.landingInstalls.signal,
-      ...(editor ? [editor.signal] : []),
+      ...(editor ? [editor.controller.signal] : []),
     ]);
+  }
+
+  private async afterLandingEditor<T>(
+    id: string,
+    lifetime: AbortSignal,
+    checked: boolean,
+    run: () => T | Promise<T>,
+  ): Promise<T | undefined> {
+    if (!checked) return run();
+    if (draftRuntimeRegistry.workInFlight(id))
+      this.sendChain.get(id)?.landing?.deferred.resolve();
+    return draftRuntimeRegistry.afterEditorWork(id, lifetime, run);
   }
 
   private separateLandingEdit(
@@ -2451,7 +2490,7 @@ export class DraftMirrorSession {
     const pending = this.sendChain.get(draftId);
     if (!pending) return;
     pending.next = null;
-    pending.landing?.abort();
+    pending.landing?.controller.abort();
   }
 
   private stopLandingWrite(draftId: string) {
@@ -2611,40 +2650,45 @@ export class DraftMirrorSession {
       !lifetime.aborted &&
       this.isCurrentWrite(signal) &&
       !this.writeIsRetired(draftId);
-    await draftRuntimeRegistry.afterEditorWork(draftId, lifetime, async () => {
-      if (!current()) return;
-      const local = entry.readLanding?.();
-      if (!local) return;
-      if (facts.storeId !== this.listedStoreId) {
-        this.recollectLandingWrite(draftId, signal);
-        return;
-      }
-      const decision = decideLandingWrite({
-        ...facts,
-        local,
-        supersededView:
-          facts.phase === "reply" &&
-          !!facts.incoming &&
-          supersededLandingView(
-            local,
-            this.hostId,
-            facts.storeId,
-            facts.incoming.revision,
-          ),
-      });
-      if (decision.kind === "take") {
-        if (await this.retryLandingView(entry, facts.incoming, signal)) return;
-        if (!facts.checked && this.held.get(draftId)?.kind !== "tombstone")
+    await this.afterLandingEditor(
+      draftId,
+      lifetime,
+      facts.checked,
+      async () => {
+        if (!current()) return;
+        const local = entry.readLanding?.();
+        if (!local) return;
+        if (facts.storeId !== this.listedStoreId) {
+          this.recollectLandingWrite(draftId, signal);
           return;
-      } else if (decision.kind !== "separate") {
-        this.recollectLandingWrite(draftId, signal);
-        return;
-      }
-      if (!current()) return;
-      if (draftRuntimeRegistry.workInFlight(draftId))
-        return this.finishLandingConflict(entry, facts, signal, refusal);
-      this.separateLandingEdit(entry, refusal);
-    });
+        }
+        const decision = decideLandingWrite({
+          ...facts,
+          local,
+          supersededView:
+            facts.phase === "reply" &&
+            !!facts.incoming &&
+            supersededLandingView(
+              local,
+              this.hostId,
+              facts.storeId,
+              facts.incoming.revision,
+            ),
+        });
+        if (decision.kind === "take") {
+          if (await this.retryLandingView(entry, facts, signal)) return;
+          if (!facts.checked && this.held.get(draftId)?.kind !== "tombstone")
+            return;
+        } else if (decision.kind !== "separate") {
+          this.recollectLandingWrite(draftId, signal);
+          return;
+        }
+        if (!current()) return;
+        if (facts.checked && draftRuntimeRegistry.workInFlight(draftId))
+          return this.finishLandingConflict(entry, facts, signal, refusal);
+        this.separateLandingEdit(entry, refusal);
+      },
+    );
   }
 
   private readyLandingWrite(
@@ -3040,9 +3084,10 @@ export class DraftMirrorSession {
       });
       return;
     }
-    await draftRuntimeRegistry.afterEditorWork(
+    await this.afterLandingEditor(
       draftId,
       this.editorSignal(draftId, signal),
+      entry.write.kind === "landing",
       () => {
         if (
           !this.isCurrentWrite(signal) ||
@@ -3058,9 +3103,10 @@ export class DraftMirrorSession {
 
   private async retryLandingView(
     entry: CollectedWrite,
-    stored: DraftDocument | undefined,
+    facts: LandingWriteFacts,
     signal: AbortSignal,
   ): Promise<boolean> {
+    const { incoming: stored } = facts;
     const { draftId } = entry.write;
     const storeId = this.listedStoreId;
     if (
@@ -3082,7 +3128,13 @@ export class DraftMirrorSession {
       stillCurrent: current,
       sessionOwner: this.sessionOwner,
       storeId,
-      landingConflict: this.editorSignal(draftId, signal),
+      keepLandingView: async (install) =>
+        (await this.afterLandingEditor(
+          draftId,
+          this.editorSignal(draftId, signal),
+          facts.checked,
+          install,
+        )) ?? false,
     });
     if (!current()) {
       this.recollectLandingWrite(draftId, signal);
@@ -3239,7 +3291,7 @@ export class DraftMirrorSession {
       await this.acknowledgeChanged(ready, response, signal, storeId);
       return;
     }
-    this.finishSave(ready, response.draft, storeId);
+    await this.finishSave(ready, response.draft, storeId, signal);
   }
 
   private async acknowledgeChanged(
@@ -3263,14 +3315,15 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return;
     }
-    this.finishSave(ready, response.draft, storeId);
+    await this.finishSave(ready, response.draft, storeId, signal);
   }
 
-  private finishSave(
+  private async finishSave(
     ready: CollectedWrite,
     document: DraftDocument,
     storeId: string | null,
-  ): void {
+    signal: AbortSignal,
+  ): Promise<void> {
     const draftId = ready.write.draftId;
     this.rememberUpsert(ready, document, storeId);
     // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
@@ -3288,7 +3341,20 @@ export class DraftMirrorSession {
       held?.kind === "tombstone" &&
       held.revision > document.revision
     ) {
-      this.applyTombstone({ draftId, revision: held.revision }, held.storeSeq);
+      // This deletion was held behind our own save. Its answer may
+      // arrive before a local drop has reached the stored draft.
+      await this.afterLandingEditor(
+        draftId,
+        this.editorSignal(draftId, signal),
+        this.keptInCloud() || !!this.checkedStoreFor(ready),
+        () => {
+          if (this.held.get(draftId) === held && !this.writeIsRetired(draftId))
+            this.applyTombstone(
+              { draftId, revision: held.revision },
+              held.storeSeq,
+            );
+        },
+      );
     }
   }
 

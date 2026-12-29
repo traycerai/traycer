@@ -471,6 +471,53 @@ describe("two devices editing one Start draft", () => {
     return { open, reopen, remote, closePeer, put };
   }
 
+  it("does not hold the reconnect sweep behind a busy landing editor", async () => {
+    negotiate(1);
+    bindLandingAdoptionHost(COMPUTER);
+    const second = "second-start";
+    const other = startDraft(second, 1, "second", 10);
+    computer.rows = [startDraft(id, 1, "first", 20), other];
+    const { session } = await openOnStreamingComputer({
+      debounceMs: 5000,
+      maxWaitMs: 10000,
+    });
+    const state = useLandingDraftStore.getState;
+    state().openDraft(id);
+    state().setDraftContent(id, typed("first edit"), null);
+    state().setDraftContent(second, typed("second edit"), null);
+    const runtime = draftRuntimeRegistry.attach(id);
+    if (!runtime) throw new Error("missing draft runtime");
+    const release = runtime.beginWork();
+    computer.rows = [startDraft(id, 2, "peer", 30), other];
+    const done = vi.fn();
+    const sweep = session.refresh().then(done);
+    try {
+      // Neither debounce has fired. Only the listing can send B.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(computer.upserts).toMatchObject([
+        { draftId: second, portable: { content: typed("second edit") } },
+      ]);
+      expect(done).toHaveBeenCalledOnce();
+      expect(textOf(id)).toContain("first edit");
+      state().setDraftContent(id, typed("finished edit"), null);
+      // A second sweep joins the same pending decision.
+      const again = session.refresh().then(done);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(done).toHaveBeenCalledTimes(2);
+      await again;
+    } finally {
+      release();
+    }
+    await sweep;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(textOf(id)).toContain("peer");
+    expect(computer.upserts).toMatchObject([
+      { draftId: second },
+      { portable: { content: typed("finished edit") } },
+    ]);
+    expect(computer.upserts[1]?.draftId).not.toBe(id);
+  });
+
   it.each(["other", "distinct"])(
     "checks the installed words after learning the store before retrying over %s",
     async (words) => {
