@@ -4,6 +4,7 @@ import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import {
+  publishedRowOwners,
   releaseScreenForJump,
   rememberDrawnScreen,
   screenFor,
@@ -445,6 +446,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type SyntheticEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -4044,7 +4046,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
   );
   const {
-    rows: projectedRows,
+    rows: incomingRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
     pieces: activityPieces,
@@ -4083,7 +4085,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     key: string;
   } | null>(null);
   const movingInPicture = useRef(false);
-  const savedPresentation = useMemo(() => {
+  const picture = useMemo(() => {
     // An ordinary picture would append the first folded arrivals as bubbles.
     if (activityLines.size && !screenFor(screenOwner, identity)?.hasActivity)
       return null;
@@ -4092,7 +4094,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       movedReader,
       identity,
       window: transcriptWindow,
-      rows: projectedRows,
+      rows: incomingRows,
       rendered: renderedMessages,
       height: window.innerHeight,
     });
@@ -4101,10 +4103,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     screenOwner,
     identity,
     transcriptWindow,
-    projectedRows,
+    incomingRows,
     renderedMessages,
     movedReader,
   ]);
+  // A manifest repair retains only affected models. Continue reporting
+  // ordinary scroll demand and keep pending sends live on the same list.
+  const projectedRows = picture?.published ? picture.rows : incomingRows;
+  const savedPresentation = picture?.published ? null : picture;
   const openedActivity = useRetainActivity(
     activityGroupOpenStore,
     activityLines,
@@ -4644,6 +4650,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () =>
       readerSession?.store.subscribe((next, previous) => {
+        const layout = next.transcriptWindow.turnLayout;
+        if (
+          layout &&
+          layout.rows !== previous.transcriptWindow.turnLayout?.rows
+        ) {
+          const visible = new Set(
+            layout.rows.filter((row) => !row.hidden).map((row) => row.rowId),
+          );
+          followLatchRef.current?.captureBeforeTurnPublication((id) =>
+            visible.has(id),
+          );
+          return;
+        }
         if (
           next.history !== previous.history ||
           next.chatRole !== previous.chatRole ||
@@ -10532,23 +10551,41 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly extended: boolean;
   } | null>(null);
 
+  const frozen = transcriptWindow?.turns?.frozen;
+  const seats = transcriptWindow?.turnLayout?.rows;
+  // Keep the measured controls in place but never send an action for a
+  // model awaiting proof. Wheel and touch scrolling stay on the live list.
+  const guardFrozenAction = useCallback(
+    (event: SyntheticEvent) => {
+      if (!frozen || !seats || !(event.target instanceof Element)) return;
+      if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
+      const row = event.target.closest<HTMLElement>(
+        "[data-message-id][data-row-key]",
+      );
+      const id = row?.dataset.messageId;
+      const turn = id && publishedRowOwners(seats).get(id);
+      if (turn && frozen.has(turn)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    [frozen, seats],
+  );
+
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const canRememberScreen =
     visible &&
+    transcriptWindow !== null &&
+    (transcriptWindow.turns !== undefined || transcriptWindow.rowCount > 0) &&
     (activityLines.size === 0 ||
-      (transcriptWindow?.skeletonComplete && !transcriptWindow.invalidated));
+      (transcriptWindow.skeletonComplete && !transcriptWindow.invalidated));
+  const preservePartialScreen =
+    transcriptWindow &&
+    !transcriptWindow.turns &&
+    (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated);
   const rememberScreen = useCallback(() => {
-    if (
-      !canRememberScreen ||
-      !transcriptWindow?.rowCount ||
-      chatRows !== projectedRows
-    )
-      return;
-    if (
-      (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated) &&
-      screenFor(screenOwner, identity)
-    )
-      return;
+    if (!canRememberScreen || chatRows !== projectedRows) return;
+    if (preservePartialScreen && screenFor(screenOwner, identity)) return;
     const state = chatTimelineRef.current?.getState();
     if (
       !state ||
@@ -10560,6 +10597,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     const tail = chatRows.at(-1);
     rememberDrawnScreen({
+      window: transcriptWindow,
       rowStart: rowStartRef.current,
       owner: screenOwner,
       pinned: fullscreenPinnedRowKeysRef.current,
@@ -10578,6 +10616,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     listRows,
     canRememberScreen,
+    preservePartialScreen,
     screenOwner,
     transcriptWindow,
     chatRows,
@@ -11471,6 +11510,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   subagentDrillIn.openId === null ? "" : undefined
                 }
                 onPointerDown={handleTranscriptPointerDown}
+                onClickCapture={frozen?.size ? guardFrozenAction : undefined}
+                onKeyDownCapture={frozen?.size ? guardFrozenAction : undefined}
+                onSubmitCapture={frozen?.size ? guardFrozenAction : undefined}
                 className={cn(
                   "relative flex-1 overflow-hidden",
                   activityLines.size > 0 &&

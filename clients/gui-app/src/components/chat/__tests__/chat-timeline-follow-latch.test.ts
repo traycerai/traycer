@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -12068,6 +12068,36 @@ describe("useChatTimelineFollowLatch", () => {
     }): ChatTimelineReaderAnchorCapture | null {
       return result.current.readerAnchor.getSnapshot().capture;
     }
+
+    it("takes a measured neighbour when the sole visible published message is deleted", () => {
+      const { result, node } = mountDetached(
+        [
+          { ...ROW_A, screenTop: -100, height: 900 },
+          { ...ROW_B, screenTop: 800 },
+        ],
+        {},
+      );
+      settleView(node);
+      expect(captureOf(result)?.rows.map((row) => row.rowId)).toEqual(["a"]);
+      act(() =>
+        result.current.captureBeforeTurnPublication((id) => id === "b"),
+      );
+      expect(captureOf(result)?.rows.at(-1)).toMatchObject({
+        rowId: "b",
+        screenTop: 800,
+      });
+    });
+
+    it("does not capture a reader while following through a turn publication", () => {
+      const { result, node } = mountDetached([ROW_A, ROW_B], {
+        following: true,
+      });
+      settleView(node);
+      act(() =>
+        result.current.captureBeforeTurnPublication((id) => id === "b"),
+      );
+      expect(captureOf(result)).toBeNull();
+    });
 
     it.each([
       {
