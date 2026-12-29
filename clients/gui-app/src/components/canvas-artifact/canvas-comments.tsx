@@ -33,9 +33,11 @@ import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import {
   finishRevealedThread,
+  isStillAt,
   registerCommentEditor,
   revealedThread,
   subscribeToRevealedThreads,
+  type RevealedThread,
 } from "@/lib/comments/comment-editor-registry";
 import {
   deriveFrameCommentPositions,
@@ -247,6 +249,7 @@ export function CanvasCommentPins(props: {
   const activeThread = threads.find(
     (thread) => thread.threadId === activeThreadId,
   );
+  const isOpenHere = activeThread !== undefined;
   const targetId = activeThread?.data.elementId;
   const revealed = useSyncExternalStore(subscribeToRevealedThreads, () =>
     revealedThread(props.scope.epicId),
@@ -254,7 +257,7 @@ export function CanvasCommentPins(props: {
   // Depend on the board fields the reveal reads, not the registry's whole
   // entry object: geometry updates rebuild that object on every size or
   // frame change and must not re-run the reveal.
-  const { bridge, readyDocument } = entry;
+  const { bridge, readyDocument, crashed } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
   const source = useMemo(
@@ -264,10 +267,9 @@ export function CanvasCommentPins(props: {
   const { epicId } = props.scope;
   const sourceSha256 = document.data?.sha256 ?? null;
   // The page on show can be read later than the board's text, or before it.
-  const quoteIsRead =
-    source !== null &&
-    sourceSha256 === entry.sha256 &&
-    activeThread !== undefined;
+  const canLookForPlace =
+    targetId !== undefined ||
+    (source !== null && sourceSha256 === entry.sha256);
   // A pending comment knows its element's place while the page is still the
   // one it was picked in, as after a failed save. A quote is looked up in the
   // text of the page that is on show, and in no other.
@@ -291,6 +293,10 @@ export function CanvasCommentPins(props: {
     [registry, boardPath, epicId, threads, source, sourceSha256],
   );
   const placeOf = useEffectEvent(locateWithoutId);
+  const onScreen = useTileBodyVisible();
+  const isStillHere = useEffectEvent(
+    (opened: RevealedThread) => onScreen && isStillAt(opened),
+  );
   const noteUnplaced = useCallback(
     (threadIds: readonly string[]): void =>
       registry.setUnplacedComments(boardPath, threadIds),
@@ -298,65 +304,67 @@ export function CanvasCommentPins(props: {
   );
   // An opened thread brings its element into view in the tile that shows it,
   // once each time it is opened. A page that gives way to another before it has
-  // answered leaves that to the next one.
+  // answered leaves that to the next one, and one that fails ends it.
   // Comment mode also selects the element, which it draws as an outline;
   // outside comment mode a selection would raise the edit bar over the board,
   // so the opened pin's ring marks the spot instead.
   useEffect(() => {
     if (
       !shown ||
-      activeThreadId === null ||
-      revealed?.threadId !== activeThreadId ||
+      !isOpenHere ||
+      revealed === null ||
+      revealed.threadId !== activeThreadId ||
       revealed.tileInstanceId !== tileInstanceId ||
-      (targetId === undefined && !quoteIsRead) ||
-      bridge === null ||
-      readyDocument === null ||
-      !served
+      bridge === null
     )
       return;
+    // The page before this one can have failed too.
+    if (crashed && bridge.status !== "loading") finishRevealedThread(revealed);
+    if (!canLookForPlace || readyDocument === null || !served) return;
     let active = true;
-    // Not once another page is on show, or the person has opened, closed or
-    // picked something since.
-    const isCurrent = (): boolean => {
+    const isPageOnShow = (): boolean => {
       const onShow = registry.get(boardPath);
-      return (
-        active &&
-        revealedThread(epicId) === revealed &&
-        onShow.bridge === bridge &&
-        onShow.readyDocument === readyDocument
-      );
+      return onShow.bridge === bridge && onShow.readyDocument === readyDocument;
     };
-    /** The element it brought into view, `null` for a quote or no place. */
-    const bringIntoView = async (): Promise<CanvasElementLocator | null> => {
+    const isCurrent = (): boolean =>
+      active && revealedThread(epicId) === revealed && isPageOnShow();
+    /** What it brought into view, `null` for nothing. */
+    const bringIntoView = async (): Promise<
+      CanvasElementLocator | "quote" | null
+    > => {
       if (targetId !== undefined) {
         const byId = { tid: targetId };
         if (await bridge.revealElement(byId)) return byId;
       }
-      const place = isCurrent() ? placeOf(activeThreadId) : null;
+      const place = isCurrent() ? placeOf(revealed.threadId) : null;
       if (place === null) return null;
       if (place.kind === "passage") {
-        await bridge.passageBox(place.passage, true);
-        return null;
+        const box = await bridge.passageBox(place.passage, true);
+        return box === null ? null : "quote";
       }
       const byPlace = { marker: place.marker };
-      await bridge.revealElement(byPlace);
-      return byPlace;
+      return (await bridge.revealElement(byPlace)) ? byPlace : null;
     };
-    const showOpened = async (): Promise<void> => {
-      const locator = await bringIntoView();
+    const select = async (locator: CanvasElementLocator): Promise<void> => {
       // The revision the page describes the element on.
       const { page, sha256 } = registry.get(boardPath);
-      const element =
-        locator !== null && registry.view?.commenting === true && isCurrent()
-          ? await bridge.describeElement(locator)
-          : null;
-      if (!isCurrent()) return;
-      finishRevealedThread(epicId, revealed);
-      const { selection, select } = useCanvasSelectionStore.getState();
+      const { generation } = useCanvasSelectionStore.getState();
       // Opening the thread let go of what was selected then. The page can answer
-      // much later, and must not take what is selected by now.
-      if (element === null || sha256 === null || selection !== null) return;
-      select({
+      // much later, and must not take what the person does by now.
+      const maySelect = (): boolean => {
+        const now = useCanvasSelectionStore.getState();
+        return (
+          now.selection === null &&
+          now.generation === generation &&
+          registry.view?.commenting === true &&
+          isPageOnShow() &&
+          isStillHere(revealed)
+        );
+      };
+      if (sha256 === null || !maySelect()) return;
+      const element = await bridge.describeElement(locator);
+      if (element === null || !maySelect()) return;
+      useCanvasSelectionStore.getState().select({
         artifactId: props.scope.artifactId,
         boardPath,
         page,
@@ -365,18 +373,26 @@ export function CanvasCommentPins(props: {
         textRange: null,
       });
     };
+    const showOpened = async (): Promise<void> => {
+      const inView = await bringIntoView();
+      if (inView === null ? !isCurrent() : !isPageOnShow()) return;
+      if (!finishRevealedThread(revealed)) return;
+      if (inView !== null && inView !== "quote") await select(inView);
+    };
     void showOpened().catch(() => undefined);
     return () => {
       active = false;
     };
   }, [
     shown,
+    isOpenHere,
     targetId,
-    quoteIsRead,
+    canLookForPlace,
     activeThreadId,
     revealed,
     bridge,
     readyDocument,
+    crashed,
     served,
     registry,
     boardPath,

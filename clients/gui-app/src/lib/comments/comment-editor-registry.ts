@@ -67,15 +67,12 @@ const pendingReveals = new Map<string, PendingReveal>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
 
+/** A new one each time, also for the same thread in the same tile. */
+export type RevealedThread = PendingReveal;
+
 /** By task, the opened thread its tile has turned to. */
 const revealedThreads = new Map<string, RevealedThread>();
 const revealListeners = new Set<() => void>();
-
-/** A new one each time, also for the same thread in the same tile. */
-export interface RevealedThread {
-  readonly threadId: string;
-  readonly tileInstanceId: string;
-}
 
 /**
  * What the page in that tile still has to bring into view. The first page that
@@ -87,12 +84,22 @@ export function revealedThread(epicId: string): RevealedThread | null {
   return revealedThreads.get(epicId) ?? null;
 }
 
-/** The page has brought it into view, or has no place for it. */
-export function finishRevealedThread(
-  epicId: string,
-  revealed: RevealedThread,
-): void {
-  if (revealedThreads.get(epicId) === revealed) retireRevealed(epicId);
+/**
+ * The page has brought it into view, has no place for it or has failed. `false`
+ * for one that had ended before.
+ */
+export function finishRevealedThread(revealed: RevealedThread): boolean {
+  if (revealedThreads.get(revealed.epicId) !== revealed) return false;
+  retireRevealed(revealed.epicId);
+  return true;
+}
+
+/** Whether the thread is still the open one, and the person still at its tile. */
+export function isStillAt(revealed: RevealedThread): boolean {
+  return (
+    isOpenThread(revealed.epicId, revealed.threadId) &&
+    !wentToAnotherTile(revealed)
+  );
 }
 
 export function subscribeToRevealedThreads(listener: () => void): () => void {
@@ -205,19 +212,28 @@ function isOpenThread(epicId: string, threadId: string): boolean {
 }
 
 /**
- * Whether the person opened another thread or closed this one, went to another
- * tile of the view, or the tile is gone. A tile that comes to the front by
- * itself, as one can while a task loads, ends nothing, and neither does
- * choosing this tile again.
+ * Whether the person went to another tile of the view since. A tile that comes
+ * to the front by itself, as one can while a task loads, is no such choice, and
+ * neither is choosing this tile again.
  */
-function isOver(pending: PendingReveal): boolean {
+function wentToAnotherTile(pending: PendingReveal): boolean {
   const { epicId, viewTabId, tileInstanceId } = pending;
-  if (!isOpenThread(epicId, pending.threadId)) return true;
-  if (!isInView(viewTabId, tileInstanceId)) return true;
   if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
     return false;
   const chosen = lastExplicitlyChosenTile(epicId, viewTabId);
   return chosen !== null && chosen.tileInstanceId !== tileInstanceId;
+}
+
+/**
+ * Whether the person opened another thread or closed this one, went to another
+ * tile of the view, or the tile is gone.
+ */
+function isOver(pending: PendingReveal): boolean {
+  return (
+    !isOpenThread(pending.epicId, pending.threadId) ||
+    !isInView(pending.viewTabId, pending.tileInstanceId) ||
+    wentToAnotherTile(pending)
+  );
 }
 
 function stopWatchingOnceIdle(): void {
@@ -287,10 +303,12 @@ function tryPendingReveal(
 ): void {
   const pending = pendingIn(place, editor.tileInstanceId);
   if (pending === undefined || !editor.isOnScreen) return;
-  const { threadId, tileInstanceId } = pending;
-  if (!editor.reveal(threadId) || pendingReveals.get(place.epicId) !== pending)
+  if (
+    !editor.reveal(pending.threadId) ||
+    pendingReveals.get(place.epicId) !== pending
+  )
     return;
-  revealedThreads.set(place.epicId, { threadId, tileInstanceId });
+  revealedThreads.set(place.epicId, pending);
   retirePending(place.epicId);
   for (const listener of revealListeners) listener();
 }
