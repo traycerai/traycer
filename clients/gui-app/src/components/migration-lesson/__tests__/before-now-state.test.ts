@@ -399,6 +399,106 @@ describe("before and now list state", () => {
     expect(shownRows(state, list).rows).toHaveLength(10);
   });
 
+  it("keeps an archived ancestor with a changed worker after the first ten", () => {
+    const chats = [
+      chat("bot", "bot", null),
+      ...Array.from({ length: 60 }, (_, index) =>
+        chat(`worker-${String(index + 1)}`, "worker", "bot"),
+      ),
+      { ...chat("archived", "worker", "bot"), isArchived: true },
+      chat("live", "worker", "archived"),
+    ];
+    const pairs = beforeNowPairs(chats);
+    const parent = firstGroup(pairs);
+    const now = workersOf(parent.now[0]);
+    const state = withChanged(NOTHING_LIT_OR_OPEN, pairs, "live");
+    const expected = [
+      ...Array.from(
+        { length: 10 },
+        (_, index) => `worker-${String(index + 1)}`,
+      ),
+      "archived",
+      "live",
+    ];
+    const beforeShown = shownRows(state, oldChatsInside(parent));
+    const nowShown = shownRows(state, now);
+
+    expect(ids(beforeShown)).toEqual(expected);
+    expect(beforeShown.rows.map(({ depth }) => depth)).toEqual([
+      ...Array.from({ length: 10 }, () => 1),
+      1,
+      2,
+    ]);
+    expect(beforeShown.more).toBe(50);
+    expect(ids(nowShown)).toEqual(expected);
+    expect(nowShown.rows.map(({ depth }) => depth)).toEqual([
+      ...Array.from({ length: 10 }, () => 0),
+      0,
+      1,
+    ]);
+    expect(nowShown.more).toBe(50);
+    expect(
+      beforeShown.rows.filter(({ chat: row }) => !row.isArchived),
+    ).toHaveLength(11);
+    expect(
+      nowShown.rows.filter(({ chat: row }) => !row.isArchived),
+    ).toHaveLength(11);
+  });
+
+  it("keeps every ancestor of a pressed deep worker without keeping other rows", () => {
+    const chats = [
+      chat("bot", "bot", null),
+      ...Array.from({ length: 60 }, (_, index) =>
+        chat(`worker-${String(index + 1)}`, "worker", "bot"),
+      ),
+      chat("live", "worker", "bot"),
+      chat("deep", "worker", "live"),
+      chat("deeper", "worker", "deep"),
+    ];
+    const pairs = beforeNowPairs(chats);
+    const parent = firstGroup(pairs);
+    const now = workersOf(parent.now[0]);
+    const state = withLit(NOTHING_LIT_OR_OPEN, pairs, {
+      chatId: "deeper",
+      from: "now",
+    });
+    const expected = [
+      ...Array.from(
+        { length: 10 },
+        (_, index) => `worker-${String(index + 1)}`,
+      ),
+      "live",
+      "deep",
+      "deeper",
+    ];
+    const beforeShown = shownRows(state, oldChatsInside(parent));
+    const nowShown = shownRows(state, now);
+    const withoutKeptRow = shownRows(
+      { ...NOTHING_LIT_OR_OPEN, open: new Map([[now.topId, JUST_OPENED]]) },
+      now,
+    );
+
+    expect(ids(nowShown)).toEqual(expected);
+    expect(nowShown.rows.map(({ depth }) => depth)).toEqual([
+      ...Array.from({ length: 10 }, () => 0),
+      0,
+      1,
+      2,
+    ]);
+    expect(nowShown.more).toBe(50);
+    expect(ids(beforeShown)).toEqual(expected);
+    expect(beforeShown.rows.map(({ depth }) => depth)).toEqual([
+      ...Array.from({ length: 10 }, () => 1),
+      1,
+      2,
+      3,
+    ]);
+    expect(beforeShown.more).toBe(50);
+    expect(ids(withoutKeptRow)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `worker-${String(index + 1)}`),
+    );
+  });
+
   it("keeps twelve visible workers when two of forty are grey", () => {
     const pairs = beforeNowPairs([chat("bot", "bot", null)]);
     const rows = [
