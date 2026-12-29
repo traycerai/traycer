@@ -88,14 +88,14 @@ describe.each(["Detailed", "worker", "Focused"])(
     const focused = view === "Focused";
     const markdown = "Alpha chart\n\n![chart](/chart.png)";
 
-    function openChart(stored: boolean) {
+    function openChart(stored: boolean | "split" | "streaming") {
       const h = createWindowedHarness();
       onTestFinished(() => h.handle.dispose());
       const c = h.callbacks();
       const assistant = assistantWithBlocks("Alpha", 110, "t", [
         {
           type: "text",
-          status: "completed",
+          status: stored === "streaming" ? "streaming" : "completed",
           timestamp: 110,
           blockId: "Alpha",
           providerNotice: null,
@@ -107,13 +107,51 @@ describe.each(["Detailed", "worker", "Focused"])(
       ]);
       if (assistant.role !== "assistant")
         throw new Error("Expected an assistant");
+      const tail = stored
+        ? [{ ...assistant, imageResolutions: [chart("b")] }]
+        : [];
+      const rowIds = stored ? ["assistant:t"] : [];
+      const continuation =
+        stored === "split"
+          ? [
+              userMessage("u", 120),
+              assistantWithBlocks("B", 130, "t", [
+                {
+                  type: "steer",
+                  blockId: "steer:queue",
+                  queueItemId: "queue",
+                  messageId: "u",
+                  timestamp: 120,
+                  status: "completed",
+                  mode: "safe_point",
+                  sender: null,
+                  content: CONTENT,
+                },
+                {
+                  type: "text",
+                  status: "completed",
+                  blockId: "Bravo",
+                  timestamp: 130,
+                  text: "Bravo",
+                  providerNotice: null,
+                },
+              ]),
+            ]
+          : [];
+      if (stored === "split") {
+        rowIds.splice(
+          0,
+          1,
+          "assistant:t:part:0",
+          "steer:queue",
+          "assistant:t:part:1",
+        );
+      }
       const frame = windowedSnapshot({
         epoch: 1,
-        rowCount: stored ? 1 : 0,
+        rowCount: rowIds.length,
         tailFromOrdinal: 0,
-        tailMessages: stored
-          ? [{ ...assistant, imageResolutions: [chart("b")] }]
-          : [],
+        tailMessages: [...tail, ...continuation],
         accumulatedFileChangeCount: 0,
       });
       c.onConnectionStatus("open", null, null, null);
@@ -126,7 +164,7 @@ describe.each(["Detailed", "worker", "Focused"])(
             : {}),
           tail: {
             ...frame.snapshot.tail,
-            rowIds: stored ? ["assistant:t"] : [],
+            rowIds,
           },
           runStatus: "running",
           activeTurn: runningTurn("t"),
@@ -163,10 +201,8 @@ describe.each(["Detailed", "worker", "Focused"])(
         const messages = renderHook(() =>
           useRenderedMessages(
             {
-              ...renderedInput(
-                state.messages.map((m) => messageSchema.parse(m)),
-                state,
-              ),
+              ...renderedInput([], state),
+              messages: state.messages,
               liveAssistantMessage: state.liveAssistantMessage,
             },
             DISPLAY,
@@ -181,24 +217,24 @@ describe.each(["Detailed", "worker", "Focused"])(
           .flatMap((m) => m.segments)
           .filter((s) => s.kind === "text");
       }
-      function steer() {
+      function steer(id: string, body: string) {
         c.onBlockDelta({
           ...address,
           kind: "blockDelta",
           event: {
             type: "steer.submitted",
             timestamp: 120,
-            blockId: "steer:queue",
-            queueItemId: "queue",
-            messageId: "steer",
+            blockId: "steer:queue" + id,
+            queueItemId: "queue" + id,
+            messageId: "steer" + id,
             mode: "safe_point",
             content: CONTENT,
             sender: null,
           },
         });
-        text("Bravo", "Bravo chart\n\n![chart](/chart.png)", 130);
+        text(id, body, 130);
       }
-      text("Alpha", markdown, 110);
+      if (stored !== "split") text("Alpha", markdown, 110);
       return {
         draw,
         steer,
@@ -208,9 +244,26 @@ describe.each(["Detailed", "worker", "Focused"])(
       };
     }
 
+    const bravo = "Bravo chart\n\n![chart](/chart.png)";
+
+    it("keeps the original image through a plain continuation and finish", () => {
+      const { draw, steer, resolve, finish } = openChart(false);
+      resolve("A", "a", 115);
+      steer("Bravo", "plain text");
+      const expected = [[{ messageId: "A", entry: chart("a") }], []];
+      expect(draw().map((s) => s.assistantImageContext?.resolutions)).toEqual(
+        expected,
+      );
+      cleanup();
+      finish();
+      expect(draw().map((s) => s.assistantImageContext?.resolutions)).toEqual(
+        expected,
+      );
+    });
+
     it("keeps a resolution after a steer off the earlier same-path image", () => {
       const { draw, steer, resolve } = openChart(false);
-      steer();
+      steer("Bravo", bravo);
       resolve("B", "b", 140);
       const segments = draw();
       expect(segments.map((s) => s.id)).toEqual(["Alpha", "Bravo"]);
@@ -220,11 +273,12 @@ describe.each(["Detailed", "worker", "Focused"])(
     });
 
     it("keeps a late watcher update with the pre-steer message", () => {
-      const { draw, steer, resolve } = openChart(false);
+      const { draw, steer, resolve, finish } = openChart(false);
       resolve("A", "a", 115);
-      steer();
+      steer("Bravo", bravo);
       resolve("B", "b", 140);
       resolve("A", "c", 150);
+      finish();
       expect(draw().map((s) => s.assistantImageContext?.resolutions)).toEqual([
         [{ messageId: "A", entry: chart("c") }],
         [{ messageId: "B", entry: chart("b") }],
@@ -233,7 +287,7 @@ describe.each(["Detailed", "worker", "Focused"])(
 
     it("keeps the same boundary until stored messages replace the finished turn", () => {
       const { draw, steer, resolve, finish } = openChart(false);
-      steer();
+      steer("Bravo", bravo);
       resolve("B", "b", 140);
       finish();
       expect(
@@ -251,6 +305,47 @@ describe.each(["Detailed", "worker", "Focused"])(
       expect(segments[0].assistantImageContext?.resolutions).toEqual([
         { messageId: "Alpha", entry: chart("b") },
       ]);
+    });
+
+    it("ignores a completed chart replay routed to an earlier stored message", () => {
+      const { draw, text } = openChart("split");
+      const initial = draw();
+      expect(initial.map((s) => s.markdown)).toEqual([markdown, "Bravo"]);
+      expect(
+        initial[0].assistantImageContext?.resolutions.map((r) => r.entry),
+      ).toEqual([chart("b")]);
+      cleanup();
+      text("Alpha", markdown, 110);
+      expect(draw().map((s) => s.markdown)).toEqual([markdown, "Bravo"]);
+    });
+
+    it("keeps the same-time repeat of a streaming block", () => {
+      expect(
+        openChart("streaming")
+          .draw()
+          .map((s) => s.markdown),
+      ).toEqual([markdown + markdown]);
+    });
+
+    it("keeps an identical picture in a different block", () => {
+      const { draw, text } = openChart(false);
+      text("other", markdown, 110);
+      expect(draw().map((s) => s.markdown)).toEqual([markdown, markdown]);
+    });
+
+    it("keeps three owners through a middle watcher update", () => {
+      const { draw, steer, resolve } = openChart(false);
+      resolve("A", "a", 115);
+      steer("Bravo", bravo);
+      resolve("B", "b", 140);
+      steer("Charlie", markdown);
+      resolve("C", "c", 145);
+      resolve("B", "d", 150);
+      expect(
+        draw().map((s) =>
+          s.assistantImageContext?.resolutions.map((r) => r.entry),
+        ),
+      ).toEqual([[chart("a")], [chart("d")], [chart("c")]]);
     });
 
     it("still accepts the same markdown in a later delta", () => {

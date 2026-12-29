@@ -115,6 +115,11 @@ import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-n
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
+  liveMessageImages,
+  transientMessageImages,
+  type MessageImages,
+} from "./assistant-message-images";
+import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
@@ -4099,25 +4104,19 @@ function addAssistantMessageToAccumulator(
   turnAccumulator.set(turnKey, created);
 }
 
-interface MessageImages {
-  readonly current: readonly AssistantMarkdownImageResolution[];
-  readonly beforeSteer?: readonly (readonly AssistantMarkdownImageResolution[])[];
-}
-
-function storedImageProjection(message: OpenAssistantMessage): MessageImages {
-  const current = assistantImageResolutions(message).map((entry) => ({
-    messageId: message.messageId,
-    entry,
-  }));
-  if (!isTransientLiveAssistantMessageId(message.messageId)) return { current };
-  // The local stand-in made when streaming ends retains only the final
-  // message's resolutions. A real stored message already owns its blocks.
-  return {
-    current,
-    beforeSteer: message.blocks
-      .filter((block) => block.type === "steer")
-      .map(() => NO_IMAGE_RESOLUTIONS),
-  };
+function storedImageProjection(
+  message: OpenAssistantMessage & {
+    readonly [transientMessageImages]?: MessageImages;
+  },
+): MessageImages {
+  return (
+    message[transientMessageImages] ?? {
+      current: assistantImageResolutions(message).map((entry) => ({
+        messageId: message.messageId,
+        entry,
+      })),
+    }
+  );
 }
 
 function addAssistantImageProjection(
@@ -4274,34 +4273,13 @@ function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
 ): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
-  );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
-  }
-  const forOwner = (id: string | null) =>
-    id === null
-      ? NO_IMAGE_RESOLUTIONS
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === id,
-        );
   addAssistantImageProjection(
     acc,
     liveAssistant.blocks,
-    {
-      current: forOwner(ownerMessageId),
-      beforeSteer: liveAssistant.imageOwnersBeforeSteer?.map(forOwner),
-    },
+    liveMessageImages(
+      liveAssistant,
+      isTransientLiveAssistantMessageId(acc.messageId) ? null : acc.messageId,
+    ),
     undefined,
   );
 }

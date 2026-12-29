@@ -424,6 +424,10 @@ import {
   type SetupCardRow,
 } from "@/stores/chats/setup-card-rows";
 import {
+  liveMessageImages,
+  transientMessageImages,
+} from "./assistant-message-images";
+import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
@@ -26602,6 +26606,29 @@ function assistantMessageOwnsBlock(
   );
 }
 
+// A tail can already contain the complete image block when its original
+// delta arrives. Appending the replay would duplicate the Markdown itself.
+function replaysImageBlock(
+  blocks: readonly OpenContentBlock[],
+  event: OpenRuntimeEvent,
+): boolean {
+  return (
+    event.type === "text.delta" &&
+    event.delta.includes("![") &&
+    event.browserSession === undefined &&
+    event.answersEvent === undefined &&
+    blocks.some(
+      (block) =>
+        block.type === "text" &&
+        block.blockId === event.blockId &&
+        block.status === "completed" &&
+        block.timestamp >= event.timestamp &&
+        block.text === event.delta &&
+        (block.parentBlockId ?? null) === (event.parentBlockId ?? null),
+    )
+  );
+}
+
 // Applies a block event to the frozen pre-split row of the active turn that
 // owns it, when a steer split left that block still streaming there. A child
 // event whose parent lives in such a row follows its parent (the accumulator
@@ -26630,6 +26657,7 @@ function applySteerSplitCarryoverEvent(
   if (siblingIndex < 0) return null;
   const sibling = state.messages[siblingIndex];
   if (sibling.role !== "assistant") return null;
+  if (replaysImageBlock(sibling.blocks, event)) return {};
   const content = accumulateTurnContent(
     { blocks: sibling.blocks, blocksVersion: sibling.blocksVersion ?? 0 },
     event,
@@ -26900,24 +26928,7 @@ function reduceContentBlockDelta(
     if (target.role !== "assistant") {
       return state;
     }
-    // A tail can already contain the complete image block when its original
-    // delta arrives. Appending the replay would duplicate the Markdown itself.
-    if (
-      event.type === "text.delta" &&
-      event.delta.includes("![") &&
-      event.browserSession === undefined &&
-      event.answersEvent === undefined &&
-      target.blocks.some(
-        (block) =>
-          block.type === "text" &&
-          block.blockId === event.blockId &&
-          block.status === "completed" &&
-          block.timestamp >= event.timestamp &&
-          block.text === event.delta &&
-          (block.parentBlockId ?? null) === (event.parentBlockId ?? null),
-      )
-    )
-      return state;
+    if (replaysImageBlock(target.blocks, event)) return state;
     // The ACTIVE TURN's row - the highest-frequency writer in the store, and
     // the one the consumer sweep missed. It goes through the same window
     // write-through as the row-targeted appliers: `state.messages` is DERIVED
@@ -27242,13 +27253,12 @@ function assistantMessageFromLiveAssistant(
       fallbackStatus,
     ),
   );
-  const ownerMessageId = liveAssistant.imageResolutionOwnerMessageId;
-  const imageResolutions =
-    ownerMessageId === undefined
-      ? liveAssistant.imageResolutions.map((resolution) => resolution.entry)
-      : liveAssistant.imageResolutions
-          .filter((resolution) => resolution.messageId === ownerMessageId)
-          .map((resolution) => resolution.entry);
+  const images = liveMessageImages(liveAssistant, null);
+  const retained =
+    images.beforeSteer ||
+    liveAssistant.imageResolutionOwnerMessageId === undefined
+      ? liveAssistant.imageResolutions
+      : images.current;
   return {
     role: "assistant",
     // This frozen row is a transient safety-net placeholder that the host's
@@ -27270,7 +27280,8 @@ function assistantMessageFromLiveAssistant(
     // authoritative snapshot that replaces this row carries the real value, and
     // a wrong `null` here would only ever be visible for the moment before it.
     envCredentialVar: null,
-    imageResolutions,
+    imageResolutions: retained.map(({ entry }) => entry),
+    ...(images.beforeSteer ? { [transientMessageImages]: images } : {}),
   };
 }
 
