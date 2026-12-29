@@ -151,6 +151,99 @@ describe("manifest window", () => {
     expect(partial.turnLayout?.rows).toEqual(start.turnLayout?.rows);
   });
 
+  it("preserves chains, independent roots, indexed rows and shared anchors through random partial checks", () => {
+    let seed = 401;
+    function random(max: number) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 4294967296) * max);
+    }
+    const group = (
+      id: string,
+      anchor: string | null,
+      ordinal: number | null,
+    ) => {
+      const value = selection(id, ordinal, tagged(turnMessage(id, id), id));
+      value.manifest.placement.afterRowId = anchor;
+      return value;
+    };
+    const groups = [
+      group("parent", null, null),
+      group("a", "parent", null),
+      group("b", "parent", null),
+      group("c", "parent", null),
+      group("child", "a", null),
+      group("leaf", "child", null),
+      group("other", null, null),
+      group("first", null, 0),
+      group("x", "first", null),
+      group("y", "first", null),
+      group("last", null, 1),
+    ];
+    let window = installTurnPublication(
+      { ...emptyTranscriptWindow(), rowCount: 2 },
+      publish(...groups),
+    );
+    const expected = [
+      "parent",
+      "a",
+      "child",
+      "leaf",
+      "b",
+      "c",
+      "other",
+      "first",
+      "x",
+      "y",
+      "last",
+    ];
+    for (let i = 0; i < 32; i++) {
+      const waiting = new Set(groups.map((group) => group.manifest.turnId));
+      const checks = [...groups];
+      do {
+        window = installTurnPublication(window, {
+          ...publish(...groups),
+          frozen: new Set(waiting),
+        });
+        expect(window.turnLayout?.rows.map((row) => row.rowId)).toEqual(
+          expected,
+        );
+        expect(
+          hydratedRecords(window).messages.map((message) => message.messageId),
+        ).toEqual(expected);
+        if (!checks.length) break;
+        const [checked] = checks.splice(random(checks.length), 1);
+        waiting.delete(checked.manifest.turnId);
+        groups.splice(groups.indexOf(checked), 1);
+        groups.push(checked);
+      } while (i % 2 === 0 || waiting.size === 0 || random(8) !== 1);
+    }
+  });
+
+  it("inserts behind existing siblings, moves only the changed row and keeps children of a removed anchor", () => {
+    const anchored = (id: string, anchor: string | null) => {
+      const value = selection(id, null);
+      value.manifest.placement.afterRowId = anchor;
+      return value;
+    };
+    const p = anchored("p", null),
+      a = anchored("a", "p"),
+      b = anchored("b", "p"),
+      c = anchored("c", "p"),
+      x = anchored("x", null);
+    let current = installTurnPublication(
+      emptyTranscriptWindow(),
+      publish(p, a, b, x),
+    );
+    const order = (...groups: TurnSelection[]) => {
+      current = installTurnPublication(current, publish(...groups));
+      return current.turnLayout?.rows.map((row) => row.rowId);
+    };
+    expect(order(c, b, p, x, a)).toEqual(["p", "a", "b", "c", "x"]);
+    const moved = anchored("b", "x");
+    expect(order(c, a, x, moved, p)).toEqual(["p", "a", "c", "x", "b"]);
+    expect(order(x, c, moved, a)).toEqual(["a", "c", "x", "b"]);
+  });
+
   it("evicts an unseen staged group while preserving demanded targets and offers", () => {
     const cold = tagged(turnMessage("a", "a".repeat(9 * 1024 * 1024)), "10");
     const hot = tagged(turnMessage("b", "waiting"), "11");
@@ -178,7 +271,7 @@ describe("manifest window", () => {
     const publication = {
       ...publish(),
       targets,
-      offers: [offer],
+      offers: [offer].values(),
       staged: [offer, cold, hot],
       frozen: new Set(targets.keys()),
     };
