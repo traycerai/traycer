@@ -512,6 +512,7 @@ import {
   lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
+  recordProjection,
   useRenderedMessages,
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
@@ -7129,6 +7130,7 @@ function useChatTileSessionViewModel(
   );
   const renderedMessages = useRenderedMessages(
     {
+      ...recordProjection(transcript.transcriptWindow, props.courierSkin),
       messages: transcript.messages,
       events: transcript.events,
       // Published in the same `set` as `messages`, so the rows and what they

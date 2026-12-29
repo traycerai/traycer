@@ -1,3 +1,4 @@
+import { waitingInterview } from "./windowed-session-fixtures";
 import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -5572,6 +5573,211 @@ describe("useRenderedMessages head/tail partition", () => {
       liveAssistantMessage: live,
     });
   }
+
+  it("draws only published records and announces their completion once", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const first = {
+      ...assistantMessage("foreground", 2000),
+      blocks: [turnTextBlock("one", 2001, "Same")],
+    };
+    const second = {
+      ...first,
+      messageId: "second",
+      blocks: [turnTextBlock("two", 2002, "Same")],
+    };
+    const background = {
+      ...assistantMessage("background", 1000),
+      blocks: [turnTextBlock("other", 1001, "Background")],
+    };
+    const driver = renderRenderedMessages({
+      messages: [background, first, second],
+      recordView: "detailed",
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "foreground" },
+      runStatus: "running",
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("old", 2003, "Old copy")],
+        2000,
+      ),
+    });
+    expect(driver.result.current.map((row) => row.runState)).toEqual([
+      null,
+      "running",
+    ]);
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame",
+    );
+    const announcement = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: driver.result.current } },
+    );
+    const listen = () => {
+      announcement.rerender({ messages: driver.result.current });
+      act(() => {
+        vi.runAllTicks();
+      });
+      return announcement.result.current;
+    };
+    driver.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      liveAssistantMessage: null,
+    });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({ messages: [background, first, { ...second }] });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({
+      recordView: null,
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("two", 2002, "Same and more")],
+        2000,
+      ),
+    });
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame and more",
+    );
+  });
+
+  it.each(["focused", "detailed"] as const)(
+    "keeps the settled head out of %s draft updates",
+    (recordView) => {
+      let touches = 0;
+      const head = Array.from({ length: 500 }, (_, i) => ({
+        ...assistantMessage("settled-" + i, i),
+        get blocks() {
+          touches++;
+          return [turnTextBlock("past", i, "History")];
+        },
+      }));
+      const base = assistantMessage("current", 1000);
+      const draft = (text: string) => ({
+        ...base,
+        blocks: [
+          {
+            ...turnTextBlock("draft", 1000, text),
+            status: "streaming" as const,
+          },
+        ],
+      });
+      const driver = renderRenderedMessages({
+        recordView,
+        activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "current" },
+        runStatus: "running",
+        messages: [...head, draft("A")],
+      });
+      const initial = driver.result.current;
+      expect(touches).toBeGreaterThan(0);
+      touches = 0;
+      driver.patch({
+        messages: [...head, draft("A draft")],
+        messageUpdate: { turnId: "current", rest: {}, indices: [head.length] },
+      });
+      let headReads = 0;
+      const messages = [...head, draft("AB")];
+      Object.defineProperty(messages, 0, {
+        get() {
+          headReads++;
+          return head[0];
+        },
+      });
+      driver.patch({ messages });
+      expect(headReads).toBe(0);
+      expect(touches).toBe(0);
+      if (recordView === "focused") expect(driver.result.current).toBe(initial);
+      else
+        expect(driver.result.current.at(-1)?.segments).toMatchObject([
+          { markdown: "AB" },
+        ]);
+      driver.patch({
+        messages: [
+          ...head,
+          { ...base, blocks: [turnTextBlock("draft", 1002, "Done")] },
+        ],
+      });
+      expect(driver.result.current.at(-1)?.segments).toMatchObject([
+        { markdown: "Done", isStreaming: false },
+      ]);
+    },
+  );
+
+  it("keeps command and approval with a shared id and the published answer", () => {
+    const commands: ContentBlock[] = [
+      {
+        type: "command",
+        blockId: "cmd",
+        command: "pwd",
+        cwd: "/repo",
+        exitCode: 0,
+        status: "completed",
+        timestamp: 2002,
+        backgroundTask: null,
+        stopped: false,
+      },
+      {
+        type: "approval",
+        blockId: "cmd",
+        status: "completed",
+        timestamp: 2001,
+        toolName: "Shell",
+        description: "Run command",
+        ...approvalInputFields("Shell", { command: "pwd" }),
+        decision: null,
+        request: null,
+      },
+    ];
+    const base = assistantMessage("tools", 2000);
+    const answer = (value: string) => ({
+      ...base,
+      blocks: [
+        ...commands,
+        {
+          ...waitingInterview,
+          status: "completed" as const,
+          outcome: "answered" as const,
+          answers: [
+            {
+              questionId: null,
+              question: "Which database?",
+              values: [value],
+              notes: null,
+              selection: null,
+            },
+          ],
+        },
+      ],
+    });
+    const driver = renderRenderedMessages({
+      recordView: "focused",
+      messages: [answer("PostgreSQL")],
+      liveAssistantMessage: liveTurn("tools", [waitingInterview], 2000),
+    });
+    expect(driver.result.current[0]?.segments).toMatchObject([
+      { kind: "command", id: "cmd" },
+      { kind: "approval", id: "cmd" },
+      {
+        kind: "interview",
+        outcome: "answered",
+        answers: [{ values: ["PostgreSQL"] }],
+      },
+    ]);
+    driver.patch({ messages: [answer("SQLite")] });
+    expect(driver.result.current[0]?.segments.at(-1)).toMatchObject({
+      kind: "interview",
+      answers: [{ values: ["SQLite"] }],
+    });
+  });
 
   it("keeps settled rows referentially stable across a streaming delta into a multi-record turn", () => {
     const settledAssistant = {

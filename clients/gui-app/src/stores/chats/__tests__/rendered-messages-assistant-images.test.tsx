@@ -1,3 +1,4 @@
+import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -473,6 +474,82 @@ describe("useRenderedMessages assistant image echo dedup", () => {
 });
 
 describe("useRenderedMessages image resolution stable-row identity", () => {
+  it("keeps a reused block id scoped to its record across a steer and an owner change", () => {
+    const source = "/workspace/chart 1.png";
+    const chart = textBlock(
+      "chart",
+      2001,
+      "![chart](/workspace/chart%201.png)",
+    );
+    const first = {
+      ...assistantMessage("charts", 2000),
+      messageId: "first",
+      blocks: [chart],
+    };
+    const second: Message = {
+      ...assistantMessage("charts", 2000),
+      messageId: "second",
+      blocks: [
+        {
+          type: "steer",
+          blockId: "steer",
+          status: "completed",
+          timestamp: 2002,
+          queueItemId: "queue",
+          messageId: "prompt",
+          mode: "safe_point",
+          sender: null,
+          content: CONTENT,
+        },
+        { ...chart, timestamp: 2003 },
+      ],
+      imageResolutions: [
+        resolvedEntry("./chart.png", "hash-b", { canonicalSource: source }),
+      ],
+    };
+    // No accompanying event or user row. The steer carries its own content.
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [first, second],
+    });
+    const pictures = () =>
+      driver.result.current.flatMap((row) =>
+        textSegmentContexts(row.segments).map(({ resolutions }) => {
+          const picture = findAssistantImageResolution(
+            resolutions,
+            "/workspace/chart%201.png",
+            (item) => item.entry,
+          );
+          return picture && [picture.messageId, picture.entry.attachmentHash];
+        }),
+      );
+    expect(driver.result.current.map((row) => row.role)).toEqual([
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(pictures()).toEqual([null, ["second", "hash-b"]]);
+    const resolved = {
+      ...first,
+      imageResolutions: [resolvedEntry(source, "hash-a", {})],
+    };
+    driver.patch({ messages: [resolved, second] });
+    expect(pictures()).toEqual([
+      ["first", "hash-a"],
+      ["second", "hash-b"],
+    ]);
+    driver.patch({ messages: [{ ...resolved, messageId: "moved" }, second] });
+    expect(pictures()).toEqual([
+      ["moved", "hash-a"],
+      ["second", "hash-b"],
+    ]);
+    driver.patch({
+      recordView: "focused",
+      messages: [first, { ...second, blocks: [chart] }],
+    });
+    expect(pictures()).toEqual([null, ["second", "hash-b"]]);
+  });
+
   it("keeps same-source resolutions scoped to their owning message", () => {
     const source = "/workspace/shared.png";
     const first: Message = {
