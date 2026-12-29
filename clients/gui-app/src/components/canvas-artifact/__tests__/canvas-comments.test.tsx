@@ -57,8 +57,12 @@ import {
 import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
 } from "@/lib/comments/comment-editor-registry";
+import {
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   CONTENT,
@@ -160,11 +164,41 @@ function viewOf(
     revealBoard,
     notePages: new Map(),
     placedBoards: new Map(),
-    placedNotesOn: () => new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
     ...extra,
   };
+}
+
+const PLACE = {
+  epicId: EPIC_ID,
+  artifactId: ARTIFACT_ID,
+  viewTabId: "tab-1",
+  tileInstanceId: "tile-1",
+};
+
+/** A thread opened from a pin or the list, for tile-1 to show. */
+function openPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
+    requestCommentThreadAnchorReveal(PLACE, threadId);
+  });
+}
+
+function inTile(tileInstanceId: string, children: ReactNode) {
+  return (
+    <TileFindContext
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      {children}
+    </TileFindContext>
+  );
+}
+
+/** Comment surfaces drawn in the tile {@link putTileInFront} puts in front. */
+function inFrontTile(children: ReactNode) {
+  return inTile("tile-1", children);
 }
 
 let registry: CanvasFrameRegistry;
@@ -179,11 +213,13 @@ function wrap(children: ReactNode) {
 
 function tree(frameRegistry: CanvasFrameRegistry) {
   return wrap(
-    <CanvasCommentIndex
-      scope={scope}
-      registry={frameRegistry}
-      draftOwner={draftOwner}
-    />,
+    inFrontTile(
+      <CanvasCommentIndex
+        scope={scope}
+        registry={frameRegistry}
+        draftOwner={draftOwner}
+      />,
+    ),
   );
 }
 
@@ -200,6 +236,7 @@ beforeEach(() => {
   mocks.threads = null;
   useCommentThreadsStore.setState({ activeByEpicId: {} });
   useAnchorPositionsStore.setState({ mapByKey: {} });
+  putTileInFront("tab-1", "tile-1");
 });
 
 afterEach(() => {
@@ -211,7 +248,7 @@ afterEach(() => {
 describe("<CanvasCommentIndex /> anchor reveal", () => {
   it("completes a deep link requested before the threads and the view existed, once", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    requestCommentThreadAnchorReveal(PLACE, THREAD_ID);
     const view = render(tree(registry));
 
     // The thread list has not arrived: nothing to reveal yet.
@@ -246,22 +283,55 @@ describe("<CanvasCommentIndex /> anchor reveal", () => {
     secondRegistry.setView(viewWith(secondReveal, false));
     render(tree(registry));
     const second = render(tree(secondRegistry));
-    const reveal = () =>
-      revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
-
-    expect(reveal()).toBe(true);
+    openPlace(THREAD_ID);
     expect(secondReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
     second.unmount();
     firstReveal.mockClear().mockReturnValue(true);
 
-    expect(reveal()).toBe(true);
+    openPlace(THREAD_ID);
     expect(firstReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
     expect(secondReveal).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a thread's place to the front tile until that tile has its view", () => {
+    mocks.threads = [boardThread];
+    const behind = new CanvasFrameRegistry();
+    const behindReveal = vi.fn(() => true);
+    behind.setView(viewWith(behindReveal, false));
+    render(
+      wrap(
+        <>
+          {[
+            { tileId: "tile-1", frames: registry },
+            { tileId: "tile-2", frames: behind },
+          ].map(({ tileId, frames }) => (
+            <div key={tileId}>
+              {inTile(
+                tileId,
+                <CanvasCommentIndex
+                  scope={scope}
+                  registry={frames}
+                  draftOwner={{ tileId }}
+                />,
+              )}
+            </div>
+          ))}
+        </>,
+      ),
+    );
+    openPlace(THREAD_ID);
+    expect(behindReveal).not.toHaveBeenCalled();
+
+    const frontReveal = vi.fn(() => true);
+    act(() => registry.setView(viewWith(frontReveal, false)));
+
+    expect(frontReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
+    expect(behindReveal).not.toHaveBeenCalled();
+  });
+
   it("does not reveal for a thread the user has since moved off", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    requestCommentThreadAnchorReveal(PLACE, THREAD_ID);
     mocks.threads = [boardThread];
     render(tree(registry));
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
@@ -278,19 +348,21 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
     older: CanvasFrameRegistry,
     current: CanvasFrameRegistry,
   ) {
-    return (
-      <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentIndex
-          scope={scope}
-          registry={older}
-          draftOwner={draftOwner}
-        />
-        <CanvasCommentIndex
-          scope={scope}
-          registry={current}
-          draftOwner={draftOwner}
-        />
-      </QueryClientProvider>
+    return wrap(
+      inFrontTile(
+        <>
+          <CanvasCommentIndex
+            scope={scope}
+            registry={older}
+            draftOwner={draftOwner}
+          />
+          <CanvasCommentIndex
+            scope={scope}
+            registry={current}
+            draftOwner={draftOwner}
+          />
+        </>,
+      ),
     );
   }
 
@@ -312,10 +384,7 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
       }),
     );
 
-    act(() => {
-      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
-      requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
-    });
+    openPlace(THREAD_ID);
 
     expect(useCanvasSelectionStore.getState().selection).toBeNull();
   });
@@ -481,6 +550,52 @@ describe("<CanvasCommentPointPins />", () => {
       "point-1",
     );
   });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: ARTIFACT_ID },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    ({ artifactInA }) => {
+      mocks.threads = [POINT_THREAD];
+      showTiles("tab-1", ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      registerShownSurface(
+        { epicId: EPIC_ID, artifactId: artifactInA, tileInstanceId: "A" },
+        inA,
+      );
+      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+        () => true,
+      );
+      act(() =>
+        registry.setView(viewOf(() => true, false, { revealCanvasPin })),
+      );
+      render(
+        inTile(
+          "B",
+          <>
+            {wrap(
+              <CanvasCommentIndex
+                scope={scope}
+                registry={registry}
+                draftOwner={{ tileId: "B" }}
+              />,
+            )}
+            {pinsTree("flow")}
+          </>,
+        ),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open comment/ }));
+
+      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+        "flow",
+        expect.objectContaining({ box: { x: 100, y: 50 } }),
+        null,
+      );
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /** A comment on the spot (20, 30) of `BOARD`, clicked at (100, 50). */
@@ -583,41 +698,57 @@ describe("<CanvasCommentPointPins /> on a spot of a board", () => {
   });
 });
 
-describe("<CanvasCommentIndex /> opening a comment on a spot of a board", () => {
+describe("<CanvasCommentIndex /> opening a comment on a spot of the canvas", () => {
   it.each([
-    { playing: "no board", playedBoard: null, turnedOn: [] },
-    { playing: "its board", playedBoard: BOARD, turnedOn: [[true]] },
-    { playing: "another board", playedBoard: "boards/b.html", turnedOn: [] },
-  ])(
-    "goes to the spot where the board is now, with $playing tried out",
-    ({ playedBoard, turnedOn }) => {
-      mocks.threads = [BOARD_SPOT_THREAD];
-      const setCommenting = vi.fn<(commenting: boolean) => void>();
-      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
-        () => true,
-      );
-      act(() =>
-        registry.setView(
-          viewOf(() => true, false, {
-            playedBoard,
-            setCommenting,
-            revealCanvasPin,
-            placedBoards: boardAt(500, 300, "details", 200),
-          }),
-        ),
-      );
-      render(tree(registry));
-
-      expect(revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, "spot")).toBe(
-        true,
-      );
-      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
-        "details",
-        expect.objectContaining({ box: { x: 520, y: 330 } }),
-      );
-      expect(setCommenting.mock.calls).toEqual(turnedOn);
+    {
+      on: "a board, where the board is now",
+      thread: BOARD_SPOT_THREAD,
+      box: { x: 920, y: 730 },
+      board: BOARD,
     },
-  );
+    {
+      on: "no board",
+      thread: {
+        ...BOARD_SPOT_THREAD,
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "canvas-point" as const,
+          page: "details",
+          x: 5,
+          y: 6,
+        },
+      },
+      box: { x: 5, y: 6 },
+      board: null,
+    },
+  ])("asks for the pin of a spot on $on", ({ thread, box, board }) => {
+    mocks.threads = [thread];
+    const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+      () => true,
+    );
+    act(() =>
+      registry.setView(
+        viewOf(() => true, false, {
+          revealCanvasPin,
+          placedBoards: boardAt(500, 300, "details", 200),
+          // Someone else is dragging the board away from that place.
+          placedOn: () => ({
+            notes: new Map(),
+            boards: boardAt(900, 700, "details", 200),
+          }),
+        }),
+      ),
+    );
+    render(tree(registry));
+
+    openPlace("spot");
+
+    expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+      "details",
+      expect.objectContaining({ box }),
+      board,
+    );
+  });
 });
 
 describe("<CanvasCommentPins /> comment mode", () => {
@@ -1021,17 +1152,20 @@ describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
 });
 
 describe("<CanvasCommentIndex /> opening a thread", () => {
-  function reveal(view: CanvasCommentView): boolean {
+  function reveal(view: CanvasCommentView): void {
     mocks.threads = [boardThread];
     act(() => registry.setView(view));
     render(tree(registry));
-    return revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+    openPlace(THREAD_ID);
   }
 
   it("leaves comment mode as it was in the canvas view", () => {
     const setCommenting = vi.fn<(commenting: boolean) => void>();
+    const revealBoard = vi.fn(() => true);
 
-    expect(reveal(viewOf(() => true, false, { setCommenting }))).toBe(true);
+    reveal(viewOf(revealBoard, false, { setCommenting }));
+
+    expect(revealBoard).toHaveBeenCalledWith(BOARD);
 
     expect(setCommenting).not.toHaveBeenCalled();
   });

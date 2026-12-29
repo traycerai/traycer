@@ -529,10 +529,14 @@ describe("a move to another page in the middle of a zoom", () => {
   };
   const revealSpot = (mounted: Mounted): void => {
     act(() => {
-      viewOf(mounted).revealCanvasPin("page-2", {
-        box: { x: 5000, y: 3000 },
-        stacked: 0,
-      });
+      viewOf(mounted).revealCanvasPin(
+        "page-2",
+        {
+          box: { x: 5000, y: 3000 },
+          stacked: 0,
+        },
+        null,
+      );
     });
   };
   const revealBoard = (mounted: Mounted): void => {
@@ -606,10 +610,14 @@ describe("revealing a comment's spot on a canvas without pages", () => {
       const before = drawnCamera();
 
       act(() => {
-        viewOf(mounted).revealCanvasPin(page, {
-          box: { x: 5000, y: 3000 },
-          stacked: 0,
-        });
+        viewOf(mounted).revealCanvasPin(
+          page,
+          {
+            box: { x: 5000, y: 3000 },
+            stacked: 0,
+          },
+          null,
+        );
       });
       act(() => {
         vi.advanceTimersByTime(1000);

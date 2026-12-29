@@ -48,10 +48,7 @@ export function useNativeQuoteRequest(params: {
     if (container === null) return;
 
     const handleRequest = (): void => {
-      const selection = window.getSelection();
-      if (selection === null || selection.rangeCount === 0) return;
-      if (!container.contains(selection.getRangeAt(0).startContainer)) return;
-      const snapshot = resolveLiveQuoteSelection();
+      const snapshot = resolveLiveQuoteSelection(container);
       if (snapshot === null) return;
       onQuoteRef.current(snapshot);
     };

@@ -193,12 +193,20 @@ const chatMessagesFixture = vi.hoisted(
     captureCallbacks: boolean;
     drawnRows: number;
     readerMoved: (() => void) | null;
+    viewport: Parameters<
+      typeof import("@/components/chat/chat-messages").ChatMessages
+    >[0]["conversationViewport"];
+    scrollRequest: Parameters<
+      typeof import("@/components/chat/chat-messages").ChatMessages
+    >[0]["scrollRequest"];
     firstMessageId: string | null;
     onTopMessageChange: ((messageId: string | null) => void) | null;
   } => ({
     captureCallbacks: false,
     drawnRows: 0,
     readerMoved: null,
+    viewport: undefined,
+    scrollRequest: null,
     firstMessageId: null,
     onTopMessageChange: null,
   }),
@@ -409,6 +417,8 @@ vi.mock("@/components/chat/chat-messages", async (importOriginal) => {
     ChatMessages: (props: Parameters<typeof actual.ChatMessages>[0]) => {
       chatMessagesFixture.drawnRows = props.messages.length;
       chatMessagesFixture.readerMoved = props.onReaderMoved;
+      chatMessagesFixture.viewport = props.conversationViewport;
+      chatMessagesFixture.scrollRequest = props.scrollRequest;
       chatMessagesFixture.firstMessageId = props.messages.at(0)?.id ?? null;
       chatMessagesFixture.onTopMessageChange = props.onTopMessageChange ?? null;
       if (chatMessagesFixture.captureCallbacks) {
@@ -1097,6 +1107,8 @@ beforeEach(() => {
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.drawnRows = 0;
   chatMessagesFixture.readerMoved = null;
+  chatMessagesFixture.viewport = undefined;
+  chatMessagesFixture.scrollRequest = null;
   chatMessagesFixture.firstMessageId = null;
   chatMessagesFixture.onTopMessageChange = null;
   useAgentConversationFocus.getState().focus(NODE.id, null);

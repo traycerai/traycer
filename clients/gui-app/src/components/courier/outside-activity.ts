@@ -45,6 +45,7 @@ export interface Conversation {
   answered: number;
   resolved: number;
   unanswered: number;
+  firstUnansweredIndex?: number;
   held?: number;
   active: number;
   failed: number;
@@ -351,12 +352,15 @@ function countMessage(
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
+    count > 0 &&
     replyable &&
     !active &&
     activity === "ended" &&
     !hasReplyFor(index.failed, arrival)
-  )
+  ) {
+    group.firstUnansweredIndex ??= group.parts.length - 1;
     group.unanswered += count;
+  }
 }
 
 interface Interval {

@@ -44,7 +44,7 @@ interface ChatCardProbe {
   readonly releaseBlocker: () => void;
   readonly failNextCreate: () => void;
   readonly openedArtifacts: () => readonly string[];
-  readonly revealThread: (artifactId: string) => boolean;
+  readonly revealThread: (artifactId: string) => void;
 }
 interface ProbeWindow extends Window {
   __chatCardProbe?: ChatCardProbe;
@@ -1075,13 +1075,11 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openCutCard(page, 200);
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (window as ProbeWindow).__chatCardProbe?.revealThread("report-a"),
-        ),
-      )
-      .toBe(true);
+    await page.evaluate(() => {
+      const probe = (window as ProbeWindow).__chatCardProbe;
+      if (probe === undefined) throw new Error("no chat card probe");
+      probe.revealThread("report-a");
+    });
     await expect(raisedCard(page, CARD_A)).toBeVisible();
     await pageFrame(page, CARD_A)
       .locator("body")

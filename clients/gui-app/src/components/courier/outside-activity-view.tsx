@@ -84,15 +84,25 @@ function WorkerAnswer({ chatId }: { readonly chatId: string }): ReactNode {
 
 function ConversationRow(props: {
   readonly group: Conversation;
+  readonly filter: OutsideActivityFilter;
   readonly heading: boolean;
   readonly expanded: boolean;
   readonly toggle: () => void;
   readonly onDemand: HoldRows;
 }): ReactNode {
   const { group, expanded, onDemand } = props;
+  const question =
+    props.filter === "unanswered" &&
+    !expanded &&
+    group.firstUnansweredIndex !== undefined
+      ? group.parts[group.firstUnansweredIndex]
+      : undefined;
+  const preview = question
+    ? { ...group, parts: [question], active: 0, held: 0 }
+    : group;
   // Only mounted previews hold rows. A thread can span disjoint parts of the chat.
   const ordinals = useStableValue(
-    conversationDemand(group, expanded),
+    conversationDemand(preview, expanded),
     (a, b) => a.length === b.length && a.every((value, i) => value === b[i]),
   );
   useEffect(
@@ -102,7 +112,7 @@ function ConversationRow(props: {
   return (
     <div className="min-w-0">
       <ConversationPreview
-        group={group}
+        group={preview}
         expanded={expanded}
         heading={props.heading}
         toggle={props.toggle}
@@ -300,6 +310,7 @@ export function OutsideActivityView(props: {
                       return (
                         <ConversationRow
                           group={item}
+                          filter={filter}
                           heading={heading}
                           expanded={opened.has(item.id)}
                           toggle={() =>

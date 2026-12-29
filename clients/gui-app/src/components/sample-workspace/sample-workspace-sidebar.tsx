@@ -497,6 +497,7 @@ function SampleCommentsBody(): ReactNode {
       laneDroppedAt={null}
       commentRoomAvailability={{ kind: "available" }}
       anchorPositions={SAMPLE_ANCHOR_POSITIONS}
+      anchorsRead
       currentUserId={null}
       canModerate={false}
       onActivateThread={sampleNoop}

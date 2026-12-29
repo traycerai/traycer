@@ -903,6 +903,65 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 
+  describe("over the saved copy of a chat whose computer is offline", () => {
+    const OFFLINE_COPY = "This bot lives on Studio, which is offline.";
+    const copyAccess = {
+      ownerHostId: "owner-computer",
+      isCopy: true,
+      isViewer: true,
+      sandboxesReadOnly: true,
+      canAct: false,
+      readOnlyNotice: OFFLINE_COPY,
+    };
+
+    it("offers Change host beside Clone and opens its dialog for this chat", () => {
+      moveHarness.mayMove = true;
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ ...copyAccess, noticeOffersMove: true })}
+        />,
+      );
+      expect(screen.getByText(OFFLINE_COPY)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+
+      expect(
+        useChangeHostDialogStore.getState().byTabId["tab-1"],
+      ).toMatchObject({
+        chat: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          tabId: "tab-1",
+          sourceHostId: "owner-computer",
+        },
+        name: "Review chat",
+        pickedHostId: null,
+      });
+    });
+
+    it.each([
+      ["someone who may not move the chat", false, true, OFFLINE_COPY],
+      ["a copy whose banner offers the move", true, false, OFFLINE_COPY],
+      ["a viewer told nothing about the computer", true, true, null],
+    ])(
+      "offers only Clone for %s",
+      (_, mayMove, noticeOffersMove, readOnlyNotice) => {
+        moveHarness.mayMove = mayMove;
+        render(
+          <ChatLowerInteractionSurfaces
+            {...props({ ...copyAccess, noticeOffersMove, readOnlyNotice })}
+          />,
+        );
+
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Change host" }),
+        ).toBeNull();
+      },
+    );
+  });
+
   it("leaves Change host to the state line above the pool's actions", () => {
     moveHarness.mayMove = true;
     mountColdChatOwner("remote");

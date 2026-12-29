@@ -59,6 +59,20 @@ export const sandboxQueryKeys = {
     userId,
     sandboxId,
   ],
+  revokedHost: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string | null,
+    sandboxId: string | null,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "revoked-host",
+    auth,
+    userId,
+    hostId,
+    sandboxId,
+  ],
   // One sandbox's live lifecycle row during start and delivery. Not under
   // `registeredHostsAll`: directory ticks must not fan out per sandbox.
   row: (

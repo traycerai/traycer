@@ -1,3 +1,4 @@
+import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
@@ -13398,6 +13399,19 @@ function buildChatSessionStore(
       });
     };
 
+    const focusedTurn = (
+      view: TranscriptWindow["outsideView"],
+      turnId: string | null,
+    ): FocusedTurn | undefined => {
+      if (view !== "focused" || turnId === null) return undefined;
+      const { transcriptWindow, liveAssistantMessage: live } = get();
+      return {
+        turnId,
+        held: (id) => heldMessageCopy(transcriptWindow, id),
+        live: live?.turnId === turnId ? live.blocks : [],
+      };
+    };
+
     /** An indexed repair may replace a live copy under its own current write mark. */
     const rangeHeldCopyTurn = (input: {
       readonly window: TranscriptWindow;
@@ -13630,6 +13644,10 @@ function buildChatSessionStore(
       }
       return {
         activeTurnId: preferredTurnId,
+        focusedTurn: focusedTurn(
+          get().transcriptWindow.outsideView,
+          writingTurnId(),
+        ),
         writtenTurns,
         interviewObservations,
         unconfirmedInterviewRows,
@@ -15041,6 +15059,8 @@ function buildChatSessionStore(
         tail,
       } = snapshot;
       const evidence = snapshotInterviewEvidence(before, snapshot);
+      const view = outsideViewOf(snapshot);
+      const turn = snapshot.activeTurn?.turnId ?? null;
       const window = applyWindowedSnapshot(
         snapshot.indexSuffix?.base && suffixStream !== connectionEpoch
           ? { ...before, indexRevisionRebuilding: true }
@@ -15053,9 +15073,10 @@ function buildChatSessionStore(
           indexRevision,
           tail,
           interviewAuthority: evidence?.authority,
+          focusedTurn: focusedTurn(view, turn),
         },
         isReplacementSnapshot(state, snapshot)
-          ? (snapshot.activeTurn?.turnId ?? null)
+          ? turn
           : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
       );

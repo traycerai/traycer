@@ -590,9 +590,10 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   };
 
   const setFreeText = (text: string) => {
-    if (isBusy) return;
+    if (isBusy || !question || !allowsCustomAnswer) return;
     updateDraft({
       ...draft,
+      selected: question.multiSelect ? draft.selected : new Set<number>(),
       selectionEvidenceExact: true,
       otherText: text,
       otherSelected: true,
@@ -710,7 +711,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   // This is defense in depth, not a live bug - every writer of
   // `otherSelected` is already gated (`draftFromStoredAnswer` scrubs a
   // restored one, `toggleOther` and `selectByDigit` refuse, `setFreeText`
-  // needs the textarea that is not rendered). What it buys is locality: this
+  // checks the question permits it). What it buys is locality: this
   // predicate now decides from the question in front of it instead of
   // trusting an invariant maintained by four other functions, so a fifth
   // writer cannot silently reopen a focus black hole that presents as "the
@@ -786,6 +787,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     answeredCount,
     canAdvance,
     canSubmit,
+    allowsCustomAnswer,
     canSkip,
     goNext,
     goPrevious,

@@ -389,7 +389,7 @@ function HtmlArtifactCommentFrame(
         return true;
       },
       notePages: NOTHING_DRAWN,
-      placedNotesOn: () => NOTHING_DRAWN,
+      placedOn: () => ({ notes: NOTHING_DRAWN, boards: NOTHING_DRAWN }),
       placedBoards: NOTHING_DRAWN,
       revealCanvasPin: () => false,
       clearNodeSelection: noop,
