@@ -88,7 +88,7 @@ export function PersonalArtifactShareControls(props: {
             Invite by email
           </h3>
           <p className="text-ui-xs text-muted-foreground">
-            They sign in with this address to view it.
+            People sign in with the invited address.
           </p>
         </div>
         <InviteCard {...inviteCardProps} />
