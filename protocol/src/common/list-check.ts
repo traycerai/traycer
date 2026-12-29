@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { hexToBytes } from "../crypto/noise/bytes";
 import { canonicalJsonSha256 } from "../environment/canonical-sha256";
 import { lazySchema } from "../framework/lazy-schema";
 
@@ -187,8 +186,11 @@ function fingerprint(
     query,
     value,
   ]);
-  const bytes = hexToBytes(purpose === "answer" ? hex : hex.slice(0, 24));
-  return btoa(String.fromCharCode(...bytes))
+  const digestHex = purpose === "answer" ? hex : hex.slice(0, 24);
+  const bytes = digestHex.replace(/../g, (pair) =>
+    String.fromCharCode(Number.parseInt(pair, 16)),
+  );
+  return btoa(bytes)
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
