@@ -78,27 +78,6 @@ function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
 
 const READS_IN_FLIGHT = 32;
 
-/**
- * The scan reads every production gui-app source (about 7,700 files, 70 MB).
- * On a runner that has none of them in its file cache, reading them one after
- * another took the test past its 5s budget, whether or not each read was
- * awaited. A few at a time, the disk serves them side by side.
- */
-async function readAll(
-  filePaths: readonly string[],
-): Promise<ReadonlyMap<string, string>> {
-  const contents = new Map<string, string>();
-  const queue = filePaths.values();
-  await Promise.all(
-    Array.from({ length: READS_IN_FLIGHT }, async () => {
-      for (const filePath of queue) {
-        contents.set(filePath, await readText(filePath));
-      }
-    }),
-  );
-  return contents;
-}
-
 const IMPORT_REGEX =
   /\b(?:import|export)[^'"]*?\bfrom\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']/g;
 
@@ -109,6 +88,29 @@ function extractImportSpecifiers(source: string): string[] {
     if (specifier !== undefined) specifiers.push(specifier);
   }
   return specifiers;
+}
+
+/**
+ * The scan reads every production gui-app source, thousands of files. Reading
+ * them one after another took most of the test's time, so up to
+ * `READS_IN_FLIGHT` reads overlap.
+ */
+async function readImportSpecifiers(
+  filePaths: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const specifiersByFile = new Map<string, readonly string[]>();
+  const queue = filePaths.values();
+  await Promise.all(
+    Array.from({ length: READS_IN_FLIGHT }, async () => {
+      for (const filePath of queue) {
+        specifiersByFile.set(
+          filePath,
+          extractImportSpecifiers(await readText(filePath)),
+        );
+      }
+    }),
+  );
+  return specifiersByFile;
 }
 
 function crossesWorkspaceBoundary(specifier: string): boolean {
@@ -182,12 +184,12 @@ describe("vite renderer alias coverage", () => {
       "vite.renderer.config.ts resolve.alias block parsed to zero entries - parser is broken.",
     ).toBeGreaterThan(0);
 
-    const sources = await readAll(
+    const specifiersByFile = await readImportSpecifiers(
       walkFiles(path.join(GUI_APP_ROOT, "src"), new Set([".ts", ".tsx"])),
     );
     const unaliased = new Map<string, string[]>();
-    for (const [source, contents] of sources) {
-      for (const specifier of extractImportSpecifiers(contents)) {
+    for (const [source, specifiers] of specifiersByFile) {
+      for (const specifier of specifiers) {
         if (!crossesWorkspaceBoundary(specifier)) continue;
         if (findMatchingAlias(specifier, aliasKeys) !== null) continue;
         const relSource = path.relative(GUI_APP_ROOT, source);
