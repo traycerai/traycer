@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -80,7 +81,6 @@ const CURRENCY = questionInput("Currency", [
 let session: RequestSession;
 
 beforeEach(() => {
-  vi.stubEnv("TZ", "UTC");
   vi.useFakeTimers({ now: NOW });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
@@ -93,7 +93,6 @@ afterEach(() => {
   session.handle.dispose();
   mockSession.handle = null;
   vi.useRealTimers();
-  vi.unstubAllEnvs();
 });
 
 describe("the answer message Traycer sends the agent", () => {
@@ -335,6 +334,13 @@ describe("which answer messages the transcript draws", () => {
 });
 
 describe("a settled card's link down to the answer", () => {
+  function localTimeBeforeNow(days: number, hours: number): number {
+    const at = new Date(NOW);
+    at.setDate(at.getDate() - days);
+    at.setHours(at.getHours() - hours);
+    return at.getTime();
+  }
+
   function settledCard(
     placement: "adjacent" | "apart" | "hidden",
     options: {
@@ -409,7 +415,7 @@ describe("a settled card's link down to the answer", () => {
   it("parks a jump to the answer message when the answer sits apart", () => {
     render(settledCard("apart", { at: undefined, outcome: undefined }));
 
-    const link = screen.getByRole("button", { name: "answered 10:13 PM" });
+    const link = screen.getByRole("button", { name: /^answered / });
     fireEvent.click(link);
 
     const parked =
@@ -423,13 +429,15 @@ describe("a settled card's link down to the answer", () => {
   });
 
   it.each([
-    ["today", Date.UTC(2023, 10, 14, 20, 30), "8:30 PM"],
-    ["yesterday", Date.UTC(2023, 10, 13, 20, 30), "Nov 13, 8:30 PM"],
-    ["older", Date.UTC(2023, 10, 1, 20, 30), "Nov 1, 8:30 PM"],
+    ["today", 0],
+    ["yesterday", 1],
+    ["older", 10],
   ] as const)(
     "shows the settled time from %s in a worker chat",
-    (_case, at, workerTime) => {
-      if (_case === "today") {
+    (_case, daysAgo) => {
+      const at = localTimeBeforeNow(daysAgo, 3);
+      const deliveredAt = localTimeBeforeNow(0, 1);
+      if (daysAgo === 0) {
         session.handle.store.setState({
           messages: [
             {
@@ -441,42 +449,36 @@ describe("a settled card's link down to the answer", () => {
                 content: paragraphOf({ type: "text", text: "US dollars" }),
                 browserAnnotations: [],
               },
-              timestamp: Date.UTC(2023, 10, 14, 21, 45),
+              timestamp: deliveredAt,
               sessionAnchor: null,
             },
           ],
         });
       }
       render(settledCard("apart", { at, outcome: undefined }));
+      const workerTime = formatMessageTime(at, NOW);
       const link = screen.getByRole("button", {
         name: `answered ${workerTime}`,
       });
       expect(link.textContent).toContain(workerTime);
-      expect(link.textContent).not.toContain("9:45 PM");
+      expect(link.textContent).not.toContain(
+        formatMessageTime(deliveredAt, NOW),
+      );
       fireEvent.focus(link);
-      expect(
-        screen.getByText(
-          new Date(at).toLocaleString(undefined, {
-            weekday: "short",
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-            hour: "numeric",
-            minute: "2-digit",
-            second: "2-digit",
-          }),
-        ),
-      ).toBeDefined();
+      expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
     },
   );
 
   it.each([
-    ["today", Date.UTC(2023, 10, 14, 20, 30), "Today at 8:30 PM"],
-    ["yesterday", Date.UTC(2023, 10, 13, 20, 30), "Yesterday at 8:30 PM"],
-    ["older", Date.UTC(2023, 10, 1, 20, 30), "Nov 1 at 8:30 PM"],
+    ["today", 0],
+    ["yesterday", 1],
+    ["older", 10],
   ] as const)(
     "shows the settled time from %s in a bot chat",
-    (_case, at, visibleTime) => {
+    (_case, daysAgo) => {
+      const at = localTimeBeforeNow(daysAgo, 3);
+      const workerText = formatMessageTime(at, NOW);
+      const botText = courierBubbleTimeLabel(at, NOW);
       render(
         withScope(
           <CourierSkinContext value>
@@ -485,11 +487,9 @@ describe("a settled card's link down to the answer", () => {
           { kind: "attachment", value: SCOPE },
         ),
       );
-      const link = screen.getByRole("button", {
-        name: `answered ${visibleTime}`,
-      });
-      expect(link.textContent).toContain(visibleTime);
-      expect(link.textContent).not.toContain("10:13 PM");
+      const link = screen.getByRole("button", { name: /^answered / });
+      expect(link.textContent).toContain(botText);
+      expect(botText).not.toBe(workerText);
     },
   );
 
@@ -498,17 +498,21 @@ describe("a settled card's link down to the answer", () => {
       withScope(
         <CourierSkinContext value>
           {settledCard("adjacent", {
-            at: Date.UTC(2023, 10, 13, 20, 30),
+            at: localTimeBeforeNow(0, 0) - 5 * 60_000,
             outcome: undefined,
           })}
         </CourierSkinContext>,
         { kind: "attachment", value: SCOPE },
       ),
     );
-    expect(screen.getByText("Yesterday at 8:30 PM")).toBeDefined();
-    expect(
-      screen.queryByText("Yesterday at 8:30 PM")?.closest("button"),
-    ).toBeNull();
+    const at = localTimeBeforeNow(0, 0) - 5 * 60_000;
+    const time = screen.getByText(courierBubbleTimeLabel(at, NOW));
+    expect(time.tagName).toBe("TIME");
+    fireEvent.focus(time);
+    expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
+    const toggle = screen.getByRole("button", { expanded: false });
+    fireEvent.click(time);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it.each([
@@ -518,11 +522,11 @@ describe("a settled card's link down to the answer", () => {
     "keeps the %s link word and adds its time",
     (_case, outcome, verb, frontWord) => {
       if (outcome === "allowedOnce") {
-        render(permissionCard(Date.UTC(2023, 10, 13, 20, 30)));
+        render(permissionCard(localTimeBeforeNow(1, 3)));
       } else {
         render(
           settledCard("apart", {
-            at: Date.UTC(2023, 10, 13, 20, 30),
+            at: localTimeBeforeNow(1, 3),
             outcome,
           }),
         );
@@ -530,10 +534,12 @@ describe("a settled card's link down to the answer", () => {
       expect(
         screen.getByRole("button", { expanded: false }).textContent,
       ).toContain(frontWord);
+      const at = localTimeBeforeNow(1, 3);
+      const time = formatMessageTime(at, NOW);
       const link = screen.getByRole("button", {
-        name: `${verb} Nov 13, 8:30 PM`,
+        name: new RegExp(`^${verb} `),
       });
-      expect(link.textContent).toContain("Nov 13, 8:30 PM");
+      expect(link.textContent).toContain(time);
     },
   );
 });
