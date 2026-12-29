@@ -259,6 +259,24 @@ it("lists an unanswered Telegram direct message and Slack mention but skips an o
   ).toEqual(["dm", "mention"]);
 });
 
+it("lists a Jira issue assigned by a person without a comment or answer", () => {
+  const assignment = priya("assigned:42:23", DAY_ONE);
+  const row = placeArrival({
+    ...assignment,
+    provider: "jira",
+    place: {
+      ...assignment.place,
+      kind: "project",
+      id: "10001",
+      name: "Engineering",
+      thread: "42",
+      threadReference: "ENG-42",
+    },
+  });
+  const [line] = foldOutsideActivity(inputFor([row])).lines.values();
+  expect(line).toMatchObject({ counts: ["1 issue"], unanswered: 1 });
+});
+
 it("counts actual Discord deliveries without treating silent messages as unanswered", () => {
   const messages = ["sent", "quiet", "failed", "checking"].map((id, i) => {
     const arrival = priya(id, DAY_ONE + i);

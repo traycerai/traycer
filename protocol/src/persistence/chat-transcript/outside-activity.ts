@@ -187,7 +187,7 @@ export function outsideArrival(
           (incident ? incidentId : messageId)),
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
-    // A direct message or mention can be answered by posting to the place
+    // A post to the place can answer a direct message, mention or assignment
     // even when the service has no direct reply route.
     replyable:
       message.replyable ||

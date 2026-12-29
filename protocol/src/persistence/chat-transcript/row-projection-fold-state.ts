@@ -349,7 +349,7 @@ export function transcriptMessageFoldFactsEqual(
  * 4: rederive row body digests and byte lengths after block defaults changed.
  * 5: include starting inputs in turn dependencies and outside activity in index rows.
  * 6: distinguish plain outside batches from slices that need their body.
- * 7: count direct messages and mentions as replyable in outside activity.
+ * 7: count direct messages, mentions and assignments as replyable in outside activity.
  * Bump this version and refresh row-body-digest-frozen.test.ts whenever
  * decoding or projecting stored records changes a persisted row, including
  * its body digest or the byte lengths used to serve it.
