@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSyncExternalStore } from "react";
 import {
   act,
   cleanup,
@@ -52,6 +53,15 @@ function dueLesson(
 
 const unknownWords = vi.hoisted(() => ({
   openThere: "Open this task there to update it." as string | null,
+  listeners: new Set<() => void>(),
+  subscribe: (listener: () => void) => {
+    unknownWords.listeners.add(listener);
+    return () => unknownWords.listeners.delete(listener);
+  },
+  change: (openThere: string | null) => {
+    unknownWords.openThere = openThere;
+    for (const listener of unknownWords.listeners) listener();
+  },
 }));
 
 vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
@@ -59,11 +69,13 @@ vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
 }));
 
 vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
-  useNotUpdatedWords: () => ({
-    line: "Not updated yet",
-    notice: "",
-    openThere: unknownWords.openThere,
-  }),
+  useNotUpdatedWords: () => {
+    const openThere = useSyncExternalStore(
+      unknownWords.subscribe,
+      () => unknownWords.openThere,
+    );
+    return { line: "Not updated yet", notice: "", openThere };
+  },
 }));
 
 beforeEach(() => {
@@ -76,7 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   useWhatsNewStore.getState().close();
-  unknownWords.openThere = "Open this task there to update it.";
+  unknownWords.change("Open this task there to update it.");
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -1042,9 +1054,12 @@ describe("the migration lesson window", () => {
       screen.getAllByText("Open this task there to update it."),
     ).toHaveLength(1);
 
-    unknownWords.openThere = null;
-    task.renderAgain({});
-    expect(screen.queryByText("Open this task there to update it.")).toBeNull();
+    unknownWords.change(null);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Open this task there to update it."),
+      ).toBeNull(),
+    );
     expect(screen.getByText("Not updated yet")).not.toBeNull();
   });
 

@@ -83,7 +83,7 @@ export function waitPairs(
       const group = groups.get(chat);
       if (group !== undefined) return [group];
       return chat.kind === "not-known"
-        ? [{ top: chat, threads: [], workers: [] }]
+        ? [{ top: chat, threads: [], workers: [], archivedWorkers: 0 }]
         : [];
     });
     return {
