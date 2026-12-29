@@ -2214,6 +2214,7 @@ describe("route focus opens the requested artifact", () => {
 describe("a link to a thread of the artifact in a phone's second tile", () => {
   const FRONT_ID = "artifact-front";
   const SECOND_ID = "artifact-second";
+  const THIRD_ID = "artifact-third";
   const originalWidth = window.innerWidth;
   const link = baseIntent({
     focusArtifactId: SECOND_ID,
@@ -2241,6 +2242,85 @@ describe("a link to a thread of the artifact in a phone's second tile", () => {
   const activeThread = () =>
     useCommentThreadsStore.getState().activeByEpicId[EPIC_ID] ?? null;
 
+  function choose(artifactId: string): void {
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), false),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(artifactId, `inst-${artifactId}`),
+        "user",
+      );
+    });
+  }
+
+  /** As the first tile's close button does: the second takes its place. */
+  function moveSecondToFirst(): void {
+    const canvas = useEpicCanvasStore.getState();
+    const root = canvas.canvasByTabId[TAB_ID]?.root ?? null;
+    const [pane] = collectPanes(root);
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), false),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        () =>
+          canvas.prepareSetActiveTileTabFocusTarget(
+            TAB_ID,
+            pane.id,
+            `inst-${SECOND_ID}`,
+          ),
+        "user",
+      );
+    });
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+    });
+  }
+
+  const sideGivenUp = [
+    {
+      how: "another tile takes it",
+      giveUp: () => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+          instanceId: `inst-${THIRD_ID}`,
+          transient: false,
+        });
+      },
+    },
+    {
+      how: "it is closed",
+      giveUp: () => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+      },
+    },
+  ];
+
+  function mountWaiting() {
+    snapshotLoadedState.loaded = false;
+    return mountHook(link);
+  }
+
+  function snapshotArrives(hook: {
+    readonly rerender: (props: EpicRouteFocusIntent) => void;
+  }): void {
+    snapshotLoadedState.loaded = true;
+    hook.rerender(link);
+  }
+
+  function expectNothingOpened(): void {
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    expect(activeArtifactId(TAB_ID)).toBe(FRONT_ID);
+  }
+
+  function expectOpened(slot: "primary" | "secondary", front: string): void {
+    expect(activeThread()).toBe("thread-1");
+    expect(useMobileTaskPanelStore.getState()).toMatchObject({
+      openTabId: TAB_ID,
+      openedFrom: slot,
+    });
+    expect(activeArtifactId(TAB_ID)).toBe(front);
+  }
+
   beforeEach(() => {
     window.innerWidth = 390;
     viewport.twoTilesFit = true;
@@ -2253,6 +2333,7 @@ describe("a link to a thread of the artifact in a phone's second tile", () => {
     canvas.openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
     seedActiveHeaderTab(TAB_ID);
     canvas.openTileInTab(TAB_ID, tile(SECOND_ID));
+    canvas.openTileInTab(TAB_ID, tile(THIRD_ID));
     canvas.openTileInTab(TAB_ID, tile(FRONT_ID));
     showSecondTile();
     recordsStore.set([record({ id: FRONT_ID }), record({ id: SECOND_ID })]);
@@ -2330,5 +2411,65 @@ describe("a link to a thread of the artifact in a phone's second tile", () => {
 
     expect(activeThread()).toBeNull();
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it.each(sideGivenUp)(
+    "stays ended once the second side is given up while it waits, as $how, until a new tap",
+    ({ giveUp }) => {
+      const hook = mountWaiting();
+      act(giveUp);
+      act(showSecondTile);
+      snapshotArrives(hook);
+      expectNothingOpened();
+
+      hook.rerender({ ...link, focusedAt: 3000 });
+
+      expectOpened("secondary", FRONT_ID);
+    },
+  );
+
+  it.each(sideGivenUp)(
+    "brings nothing to the front once the second side is given up while it waits, as $how",
+    ({ giveUp }) => {
+      const hook = mountWaiting();
+      act(giveUp);
+
+      snapshotArrives(hook);
+
+      expectNothingOpened();
+    },
+  );
+
+  it("follows its tile to the first place while it waits", () => {
+    const hook = mountWaiting();
+    moveSecondToFirst();
+
+    snapshotArrives(hook);
+
+    expectOpened("primary", SECOND_ID);
+  });
+
+  it("ends when the person chooses another tile after its own took the first place", () => {
+    const hook = mountWaiting();
+    moveSecondToFirst();
+    choose(FRONT_ID);
+    choose(SECOND_ID);
+
+    snapshotArrives(hook);
+
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("waits through a turn of the phone", () => {
+    const hook = mountWaiting();
+    viewport.twoTilesFit = false;
+    hook.rerender(link);
+    viewport.twoTilesFit = true;
+    hook.rerender(link);
+
+    snapshotArrives(hook);
+
+    expectOpened("secondary", FRONT_ID);
   });
 });

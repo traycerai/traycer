@@ -141,6 +141,38 @@ export function slotShowing(
     : null;
 }
 
+/**
+ * The phone's second tile while that is the one that shows the artifact, also
+ * while the phone is turned.
+ */
+export function secondTileShowing(
+  viewTabId: string,
+  artifactId: string,
+): string | null {
+  const second = tilesOf(viewTabId).second?.ref.instanceId;
+  return second !== undefined && tileShowing(viewTabId, artifactId) === second
+    ? second
+    : null;
+}
+
+/**
+ * Whether the tile was a phone's second in `previous` and is on neither side
+ * now: that side was closed or shows another tile.
+ */
+export function hasLeftSecondSide(
+  previous: EpicCanvasStore,
+  viewTabId: string,
+  tileInstanceId: string,
+): boolean {
+  const held = previous.mobileSecondaryTileByTabId[viewTabId];
+  if (held?.instanceId !== tileInstanceId) return false;
+  const { front, second } = tilesOf(viewTabId);
+  return (
+    front?.ref.instanceId !== tileInstanceId &&
+    second?.ref.instanceId !== tileInstanceId
+  );
+}
+
 function isInView(viewTabId: string, tileInstanceId: string): boolean {
   const { canvasByTabId } = useEpicCanvasStore.getState();
   const root = canvasByTabId[viewTabId]?.root ?? null;
@@ -182,24 +214,13 @@ function retireOver(): void {
     if (isOver(pending)) retirePending(epicId);
 }
 
-/**
- * Ends the wait of a phone's second tile once that side is closed or shows
- * another tile, unless the tile is in front now.
- */
 function retireLeftSecond(
   _state: EpicCanvasStore,
   previous: EpicCanvasStore,
 ): void {
-  for (const [epicId, { viewTabId, tileInstanceId }] of pendingReveals) {
-    const held = previous.mobileSecondaryTileByTabId[viewTabId];
-    if (held?.instanceId !== tileInstanceId) continue;
-    const { front, second } = tilesOf(viewTabId);
-    if (
-      front?.ref.instanceId !== tileInstanceId &&
-      second?.ref.instanceId !== tileInstanceId
-    )
+  for (const [epicId, { viewTabId, tileInstanceId }] of pendingReveals)
+    if (hasLeftSecondSide(previous, viewTabId, tileInstanceId))
       retirePending(epicId);
-  }
 }
 
 function watchPending(): () => void {
