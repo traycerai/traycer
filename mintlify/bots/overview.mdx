@@ -16,7 +16,7 @@ For example, you could keep a bot called **Review** in your project. Tell it wha
 | Have someone check the tests while Review reads the changes | Ask Review to start a worker. |
 | Give documentation its own instructions and conversations | Choose **Add a bot** in the Task. |
 
-The bot keeps its name and job across threads. The [coding agent](/agents-and-models/coding-agents) you choose in the message box runs that conversation. A bot, a thread, and a worker each have their own chat history. A new bot can use the Task's files, terminals, and artifacts, but it starts without reading the other chats. Point it to the decision or artifact it needs.
+The bot keeps its name and job across threads. The [coding agent](/agents-and-models/coding-agents) you choose in the message box runs that conversation. A bot, a thread, and a worker each have their own chat history. A new bot can use the Task's files and artifacts and read terminal output. It starts without reading the other chats. Point it to the decision or artifact it needs.
 
 <CardGroup cols={2}>
   <Card title="Create a bot" href="/bots/create">
