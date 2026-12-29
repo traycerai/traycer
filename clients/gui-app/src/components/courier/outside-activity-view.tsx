@@ -32,6 +32,7 @@ import {
   type Conversation,
 } from "./outside-activity";
 import { ActivityTabContentContext } from "./outside-activity-context";
+import { CourierButtonsFitContext } from "./use-courier-action-room";
 import {
   ConversationPreview,
   OutsideConversationMessage,
@@ -279,35 +280,40 @@ export function OutsideActivityView(props: {
         <ChatOpenStoreScopeProvider value={instanceId}>
           <ChatFindForceStoreProvider tileInstanceId={instanceId}>
             <A2AOpenStoreProvider store={null}>
-              <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
-                <LegendList<Conversation>
-                  key={filter}
-                  data={groups}
-                  extraData={opened}
-                  keyExtractor={(group) => group.id}
-                  estimatedItemSize={52}
-                  maintainVisibleContentPosition={{ data: true, size: true }}
-                  renderItem={({ item, index }) => {
-                    const previous = groups[index - 1];
-                    const heading =
-                      severalPlaces &&
-                      (index === 0 || previous.place !== item.place);
-                    return (
-                      <ConversationRow
-                        group={item}
-                        heading={heading}
-                        expanded={opened.has(item.id)}
-                        toggle={() =>
-                          choices
-                            .getState()
-                            .setOpen(item.id, !opened.has(item.id))
-                        }
-                        onDemand={hold}
-                      />
-                    );
-                  }}
-                />
-              </div>
+              {/* A message can be as wide as the list, with no free room at its
+                  right, so its actions are behind the three dots, and what
+                  reaches the list's edge makes the room they take. */}
+              <CourierButtonsFitContext value={false}>
+                <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]">
+                  <LegendList<Conversation>
+                    key={filter}
+                    data={groups}
+                    extraData={opened}
+                    keyExtractor={(group) => group.id}
+                    estimatedItemSize={52}
+                    maintainVisibleContentPosition={{ data: true, size: true }}
+                    renderItem={({ item, index }) => {
+                      const previous = groups[index - 1];
+                      const heading =
+                        severalPlaces &&
+                        (index === 0 || previous.place !== item.place);
+                      return (
+                        <ConversationRow
+                          group={item}
+                          heading={heading}
+                          expanded={opened.has(item.id)}
+                          toggle={() =>
+                            choices
+                              .getState()
+                              .setOpen(item.id, !opened.has(item.id))
+                          }
+                          onDemand={hold}
+                        />
+                      );
+                    }}
+                  />
+                </div>
+              </CourierButtonsFitContext>
             </A2AOpenStoreProvider>
           </ChatFindForceStoreProvider>
         </ChatOpenStoreScopeProvider>

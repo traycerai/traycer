@@ -1,6 +1,6 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
 import type { CanvasLayoutStorePort } from "./canvas-layout-store";
-import type { CommentedNote, PlacedNote } from "./canvas-model";
+import type { CommentedNote, PlacedBoard, PlacedNote } from "./canvas-model";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
@@ -69,12 +69,14 @@ export interface CanvasFrameEvents {
     readonly page: string;
     readonly on: CommentedNote | null;
   }) => void;
-  /** The canvas-space comment pins laid over the page, outside every board.
-   * `notes` is the page's drawn items by id: a pin on one goes where it goes. */
+  /** The canvas-space comment pins laid over the page. `notes` is the page's
+   * drawn items by id, and `boards` its boards by path: a pin on one goes
+   * where it goes. */
   readonly renderCanvasPins?: (
     page: string,
     viewport: { readonly x: number; readonly y: number; readonly zoom: number },
     notes: ReadonlyMap<string, PlacedNote>,
+    boards: ReadonlyMap<string, PlacedBoard>,
   ) => ReactNode;
   /** Laid over a drawn item, to show that a comment goes, or is going, on it. */
   readonly renderNoteOutline?: (item: {

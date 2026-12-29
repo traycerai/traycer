@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { MessageSquarePlus } from "lucide-react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { boardSpot } from "@traycer/protocol/comments/canvas-comment-places";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
@@ -76,11 +77,12 @@ import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import {
   adoptedFrameText,
   boardPinsShown,
+  type CanvasCommentView,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { notePinSpot } from "./canvas-geometry";
 import { useTitleWidths, type TitleWidths } from "./canvas-title-fit";
-import type { CanvasPoint, PlacedNote } from "./canvas-model";
+import type { CanvasPoint, PlacedBoard, PlacedNote } from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -384,18 +386,27 @@ export function CanvasCommentPins(props: {
   );
 }
 
+interface CanvasPinPage {
+  readonly page: string;
+  readonly notes: ReadonlyMap<string, PlacedNote>;
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
+  readonly widths: TitleWidths | undefined;
+}
+
 /**
  * Where a thread's pin goes on the canvas page being shown, if it has one
- * there. A comment on a drawn item is wherever the item is now, and has no pin
- * once the item is deleted.
+ * there. A comment on a drawn item or a board is wherever that is now, and has
+ * no pin once it is deleted.
  */
 function canvasPinSpot(
   { data }: CommentThreadWire,
-  page: string,
-  notes: ReadonlyMap<string, PlacedNote>,
-  widths: TitleWidths | undefined,
+  { page, notes, boards, widths }: CanvasPinPage,
 ): CanvasPoint | null {
   if (data.anchorKind !== "canvas-point") return null;
+  if (data.board !== undefined) {
+    const placed = boards.get(data.board);
+    return placed?.page === page ? boardSpot(placed.frame, data) : null;
+  }
   if (data.noteId !== undefined) {
     const placed = notes.get(data.noteId);
     return placed === undefined
@@ -408,44 +419,38 @@ function canvasPinSpot(
 }
 
 /**
- * The pins of a canvas page outside its boards, each where it is drawn. A
- * resolved thread has one only while it is the open one.
+ * The pins of a canvas page that are on no element of a board, each where it is
+ * drawn. A resolved thread has one only while it is the open one.
  */
 function canvasPins(
   ordered: readonly OrderedFrameThread[],
   openThreadId: string | null,
-  {
-    page,
-    notes,
-    widths,
-  }: {
-    readonly page: string;
-    readonly notes: ReadonlyMap<string, PlacedNote>;
-    readonly widths: TitleWidths | undefined;
-  },
+  shown: CanvasPinPage,
 ) {
   return stackPinsOnOneSpot(
     ordered.flatMap(({ thread, number }) => {
       const { threadId, resolved, data } = thread;
       if (resolved && threadId !== openThreadId) return [];
-      const spot = canvasPinSpot(thread, page, notes, widths);
+      const spot = canvasPinSpot(thread, shown);
       if (spot === null) return [];
       // A pin hangs left from its spot, over what it is on. Over a Text that
       // would hide the last letters, so there it stands after them.
       const after =
         data.noteId !== undefined &&
-        notes.get(data.noteId)?.note.type === "title";
+        shown.notes.get(data.noteId)?.note.type === "title";
       return [{ threadId, number, box: spot, after }];
     }),
   );
 }
 
 /**
- * The canvas-space pins outside every board, on the page being shown, in
- * either mode. Full screen shows none of them (`canvas-artifact-editor.tsx`).
+ * The canvas-space pins on the page being shown, in either mode, except those
+ * of a board being tried out (`boardPinsShown`). Full screen shows none of them
+ * (`canvas-artifact-editor.tsx`).
  */
 export function CanvasCommentPointPins(props: {
   readonly scope: CanvasAnnotationScope;
+  readonly registry: CanvasFrameRegistry;
   readonly page: string;
   readonly viewport: {
     readonly x: number;
@@ -454,8 +459,11 @@ export function CanvasCommentPointPins(props: {
   };
   /** The page's drawn items, by id. */
   readonly notes: ReadonlyMap<string, PlacedNote>;
+  /** The page's boards, by path. */
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
 }) {
-  const { scope, page, viewport, notes } = props;
+  const { scope, registry, page, viewport, notes, boards } = props;
+  const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const ordered = useOrderedFrameThreads(
     scope.epicId,
     scope.artifactId,
@@ -487,10 +495,13 @@ export function CanvasCommentPointPins(props: {
     [ordered, activeThreadId, notes],
   );
   const widths = useTitleWidths(titles);
-  const pins = useMemo(
-    () => canvasPins(ordered ?? [], activeThreadId, { page, notes, widths }),
-    [ordered, activeThreadId, page, notes, widths],
-  );
+  const pins = useMemo(() => {
+    const shown = (ordered ?? []).filter(
+      ({ thread: { data } }) =>
+        data.board === undefined || boardPinsShown(view, data.board),
+    );
+    return canvasPins(shown, activeThreadId, { page, notes, boards, widths });
+  }, [ordered, view, activeThreadId, page, notes, boards, widths]);
   return (
     <div
       // The stage clips the pins. Clipping here too would cut off a pin by
@@ -574,6 +585,39 @@ export function CanvasCommentPointPins(props: {
   );
 }
 
+/** The page a comment on the canvas itself is on, with what it is on. */
+function canvasPointPage(
+  { data: { board, noteId, page } }: CommentThreadWire,
+  view: CanvasCommentView,
+): string | undefined {
+  if (board !== undefined) return view.placedBoards.get(board)?.page;
+  return noteId === undefined ? page : view.notePages.get(noteId);
+}
+
+/** Brings a comment on the canvas itself into view, if it has a pin there. */
+function revealCanvasPoint(
+  thread: CommentThreadWire,
+  threads: readonly CommentThreadWire[],
+  view: CanvasCommentView,
+): boolean {
+  const { threadId } = thread;
+  const { board } = thread.data;
+  const page = canvasPointPage(thread, view);
+  if (page === undefined) return false;
+  const pin = canvasPins(orderFrameThreads(threads), threadId, {
+    page,
+    notes: view.placedNotesOn(page),
+    boards: view.placedBoards,
+    widths: undefined,
+  }).find((candidate) => candidate.threadId === threadId);
+  if (pin === undefined || !view.revealCanvasPin(page, pin)) return false;
+  // The pins of a board being tried out wait for comment mode, and someone who
+  // asked to see a comment on it is no longer trying it out.
+  if (board !== undefined && view.playedBoard === board)
+    view.setCommenting(true);
+  return true;
+}
+
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
 export function CanvasCommentIndex(props: {
   readonly scope: CanvasAnnotationScope;
@@ -645,6 +689,7 @@ export function CanvasCommentIndex(props: {
       };
     }),
     view?.notePages ?? new Map<string, string>(),
+    view?.placedBoards ?? new Map<string, PlacedBoard>(),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the
@@ -671,20 +716,8 @@ export function CanvasCommentIndex(props: {
           (candidate) => candidate.threadId === threadId,
         );
         if (threads === null || thread === undefined) return false;
-        if (thread.data.anchorKind === "canvas-point") {
-          const { noteId } = thread.data;
-          const page =
-            noteId === undefined
-              ? thread.data.page
-              : view.notePages.get(noteId);
-          if (page === undefined) return false;
-          const pin = canvasPins(orderFrameThreads(threads), threadId, {
-            page,
-            notes: view.placedNotesOn(page),
-            widths: undefined,
-          }).find((candidate) => candidate.threadId === threadId);
-          return pin !== undefined && view.revealCanvasPin(page, pin);
-        }
+        if (thread.data.anchorKind === "canvas-point")
+          return revealCanvasPoint(thread, threads, view);
         if (thread.data.artboard === undefined) {
           if (
             useCanvasSelectionStore.getState().selection?.artifactId ===

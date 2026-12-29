@@ -123,7 +123,8 @@ import { TaskShell } from "./task-shell";
  * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
- * theme. `?uneven=<turns>` makes the chat long, `?held` keeps its host's
+ * theme. `?start=person` gives a thread a real person-authored start message.
+ * `?uneven=<turns>` makes the chat long, `?held` keeps its host's
  * answer back until `__eyeProbe.answer()`, and `?leftAt=<row key>` is the row
  * the person was reading when they last left the chat. `?ahead=<rows>` is a
  * host that sends the rows a page at a time, the newest `<rows>` first:
@@ -205,6 +206,8 @@ const lateRecord = PARAMS.get("lateRecord");
 const peer = lateRecord === "peer" ? "synthetic-peer" : null;
 /** `?thread=1`: the tile is a thread of the bot, a second chat the task lists. */
 const THREAD = PARAMS.get("thread") === "1";
+/** `?start=person`: the thread starts from a real person-authored message. */
+const PERSON_THREAD_START = PARAMS.get("start") === "person";
 const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
 /** `?empty`: the chat's host lists no message yet, as for a new bot. */
 const EMPTY = PARAMS.has("empty");
@@ -1208,7 +1211,12 @@ function chatRecord(
   chatId: string,
   title: string,
   revision: number,
-  extra: { readonly threadOf?: string; readonly oldHistory?: ChatOldHistory },
+  extra: {
+    readonly threadOf?: string;
+    readonly oldHistory?: ChatOldHistory;
+    readonly anchorMessageId?: string;
+    readonly anchorAt?: number;
+  },
 ) {
   return {
     chatId,
@@ -1248,6 +1256,9 @@ function listChat(state: HistoryParam, revision: number): void {
           ...chatRecord(CHAT_ID, "A thread", revision, {
             threadOf: BOT_ID,
             ...history,
+            ...(PERSON_THREAD_START
+              ? { anchorMessageId: "thread-start-anchor", anchorAt: 1 }
+              : {}),
           }),
           chatKind: "thread" as const,
         },
@@ -1444,6 +1455,22 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "agent.gui.listHarnesses": () => ({ harnesses: [HARNESS] }),
       "agent.gui.listModels": () => ({ harnessId: "claude", models: [MODEL] }),
       "providers.list": () => ({ providers: [], native: null }),
+      "epic.readThreadStarts": () => ({
+        threads:
+          PERSON_THREAD_START && THREAD
+            ? [
+                {
+                  chatId: CHAT_ID,
+                  ownerUserId: OWNER_ID,
+                  start: "present",
+                  message: {
+                    from: "person",
+                    text: "Can you check the rollout plan?",
+                  },
+                },
+              ]
+            : [],
+      }),
     },
   });
 

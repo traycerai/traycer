@@ -17,14 +17,13 @@ import {
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bubble's actions stand on its top edge without covering its first text
-// line (fixture `src/__tests__/browser/courier-bubble-line-room.tsx`: the
-// real list under the bubble view's skin, bubbles ending in each kind of
-// content and followed by each kind of item). Off a phone the capsule takes
-// no room: no row moves when it shows, and it stays clear of its own bubble's
-// content. On a phone a tap shows the
-// actions over the list, in a layer outside the rows, so no row moves for
-// them either. Boxes and real input, so a real browser.
+// Off a phone, a bubble's actions stand beside its right edge without changing
+// row height or covering its content (fixture
+// `src/__tests__/browser/courier-bubble-line-room.tsx`: the real list under the
+// bubble view's skin, bubbles ending in each kind of content and followed by
+// each kind of item). On a phone a tap shows the actions over the list, in a
+// layer outside the rows, so no row moves for them either. Boxes and real
+// input, so a real browser.
 
 declare global {
   interface Window {
@@ -498,7 +497,6 @@ function nextOf(subject: Subject): Locator {
 
 interface PillReading {
   readonly pillHeight: number;
-  readonly topOffset: number;
   readonly sideGap: number;
   readonly firstLineOverlap: boolean;
   readonly authorElements: number;
@@ -522,10 +520,6 @@ async function readPill(subject: Subject): Promise<PillReading> {
       throw new Error("no pill or bubble");
     const p = pill.getBoundingClientRect();
     const b = bubble.getBoundingClientRect();
-    const groupRect = pillGroup.getBoundingClientRect();
-    const bubbleStartsAtColumnStart =
-      b.left - groupRect.left < groupRect.right - b.right;
-    const fitsInside = b.width >= p.width + 40;
     const textRects = (root: Element, requireFirstLine: boolean): DOMRect[] => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const rects: DOMRect[] = [];
@@ -590,10 +584,7 @@ async function readPill(subject: Subject): Promise<PillReading> {
       : Number.NaN;
     return {
       pillHeight: p.height,
-      topOffset: p.top - b.top,
-      sideGap: bubbleStartsAtColumnStart
-        ? b.right - (fitsInside ? p.right : p.left)
-        : (fitsInside ? p.left : p.right) - b.left,
+      sideGap: p.left - b.right,
       firstLineOverlap,
       authorElements: authors.length,
       authorIntersections,
@@ -603,7 +594,7 @@ async function readPill(subject: Subject): Promise<PillReading> {
   });
 }
 
-async function expectTopPill(
+async function expectSidePill(
   subject: Subject,
   bubbleCase: BubbleCase,
   testInfo: TestInfo,
@@ -615,8 +606,7 @@ async function expectTopPill(
   });
   expect(reading.firstLineOverlap, JSON.stringify(reading)).toBe(false);
   expect(Math.abs(reading.pillHeight - 32)).toBeLessThanOrEqual(1);
-  expect(Math.abs(reading.topOffset + 19)).toBeLessThanOrEqual(1);
-  expect(Math.abs(reading.sideGap - 20)).toBeLessThanOrEqual(1);
+  expect(Math.abs(reading.sideGap - 6)).toBeLessThanOrEqual(1);
   if (bubbleCase.onItsWay) {
     // While held by the host, the corner shows the waiting bar in place of the time
     // (no "waiting for" text); the bar is drawn over the bubble.
@@ -656,8 +646,8 @@ async function setTheme(page: Page, mode: "light" | "dark"): Promise<void> {
   await nextFrames(page, 4);
 }
 
-/** Makes room for the pill to rise into view without covering the bubble. */
-async function makeRoomAbove(subject: Subject): Promise<void> {
+/** Keeps the bubble's actions away from the list's clipped top edge. */
+async function keepActionsBelowListTop(subject: Subject): Promise<void> {
   await subject.bubble.evaluate((bubble) => {
     const scroller = document.querySelector<HTMLElement>(
       '[data-testid="chat-messages-scroll"]',
@@ -671,7 +661,7 @@ async function makeRoomAbove(subject: Subject): Promise<void> {
   await nextFrames(subject.group.page(), 4);
 }
 
-/** Hovers the bubble's text area below the top pill. */
+/** Hovers the bubble's text area to show its side actions. */
 async function hoverBubble(subject: Subject): Promise<void> {
   await subject.bubble.hover({ position: { x: 30, y: 20 } });
 }
@@ -717,14 +707,14 @@ test.describe("desktop 1000x900", () => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       await expect(subject.pill).toHaveCSS("position", "sticky");
-      await makeRoomAbove(subject);
+      await keepActionsBelowListTop(subject);
       const rowsBefore = await rowBoxes(page);
 
       await hoverBubble(subject);
       await expectActionsShown(subject.actions);
       await nextFrames(page, 4);
 
-      await expectTopPill(subject, bubbleCase, testInfo);
+      await expectSidePill(subject, bubbleCase, testInfo);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
       if (bubbleCase === FOOTER_CASE) {
         await picture(page, testInfo, "pill-review-footer");
@@ -735,12 +725,13 @@ test.describe("desktop 1000x900", () => {
     });
   }
 
-  test("keyboard focus: the answered question's bubble opens its pill clear of the card", async ({
+  test("keyboard focus: the answered question's bubble reaches its right-side actions clear of the card", async ({
     page,
   }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    await makeRoomAbove(subject);
+    await keepActionsBelowListTop(subject);
     const rowsBefore = await rowBoxes(page);
 
     // From the bubble, which is not in the tab order itself, real Tab presses
@@ -750,7 +741,7 @@ test.describe("desktop 1000x900", () => {
     await expectActionsShown(subject.actions);
     await nextFrames(page, 4);
 
-    await expectTopPill(subject, ANSWERED_CASE, testInfo);
+    await expectSidePill(subject, ANSWERED_CASE, testInfo);
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
 
@@ -764,12 +755,12 @@ test.describe("desktop 1000x900", () => {
         await setTheme(page, mode);
         const subject = await subjectOf(page, bubbleCase);
 
-        await makeRoomAbove(subject);
+        await keepActionsBelowListTop(subject);
         await hoverBubble(subject);
         await expectActionsShown(subject.actions);
         await nextFrames(page, 4);
 
-        await expectTopPill(subject, bubbleCase, testInfo);
+        await expectSidePill(subject, bubbleCase, testInfo);
         await picture(page, testInfo, `pill-${label}-${mode}`);
       });
     }
@@ -815,11 +806,11 @@ test.describe("desktop 1000x900", () => {
     ];
     for (const bubbleCase of afterCases) {
       const part = await subjectOf(page, bubbleCase);
-      await makeRoomAbove(part);
+      await keepActionsBelowListTop(part);
       await hoverBubble(part);
       await expectActionsShown(part.actions);
       await nextFrames(page, 4);
-      await expectTopPill(part, bubbleCase, testInfo);
+      await expectSidePill(part, bubbleCase, testInfo);
       await page.mouse.move(1, 1);
     }
   });
@@ -873,7 +864,7 @@ test.describe("group chat, desktop 1000x900", () => {
       await expectActionsShown(subject.actions);
       await nextFrames(page, 4);
 
-      const reading = await expectTopPill(subject, bubbleCase, testInfo);
+      const reading = await expectSidePill(subject, bubbleCase, testInfo);
       expect(reading.authorElements).toBeGreaterThan(0);
       expect(reading.authorIntersections).toBe(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
@@ -1097,7 +1088,7 @@ test.describe("tablet 820x1180, touch", () => {
     isMobile: true,
   });
 
-  test("the touch overlay opens without drawing a top pill or moving the rows", async ({
+  test("the touch overlay opens without drawing desktop message actions or moving the rows", async ({
     page,
   }) => {
     await openFixture(page);

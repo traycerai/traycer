@@ -92,6 +92,7 @@ import {
   listCommentThreadsResponseSchemaPreCanvasPoint,
   listCommentThreadsResponseSchemaPreNoteId,
   listCommentThreadsResponseSchemaPreBesideQuote,
+  listCommentThreadsResponseSchemaPreBoardSpot,
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
@@ -1653,7 +1654,7 @@ export const epicListCommentThreadsV15 = defineRpcContract({
   method: "epic.listCommentThreads",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: listCommentThreadsRequestSchema,
-  responseSchema: listCommentThreadsResponseSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBoardSpot,
 });
 export const epicListCommentThreadsUpgradeV14ToV15 = defineUpgradePath<
   typeof epicListCommentThreadsV14,
@@ -1661,6 +1662,23 @@ export const epicListCommentThreadsUpgradeV14ToV15 = defineUpgradePath<
 >({
   from: epicListCommentThreadsV14.schemaVersion,
   to: epicListCommentThreadsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const epicListCommentThreadsV16 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchema,
+});
+export const epicListCommentThreadsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListCommentThreadsV15,
+  typeof epicListCommentThreadsV16
+>({
+  from: epicListCommentThreadsV15.schemaVersion,
+  to: epicListCommentThreadsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
