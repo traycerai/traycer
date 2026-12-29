@@ -26,6 +26,7 @@ import {
 import {
   activityArrival,
   activityNote,
+  activityPost,
   indexedIssue,
   ROWS_BEFORE_ACTIVITY,
 } from "./chat-activity-navigation-fixtures";
@@ -262,13 +263,17 @@ describe("revealing activity inside the chat", () => {
     expect(rowOf("message-0")).not.toBeNull();
   });
 
-  it("keeps original minimap entries and reveals the selected arrival", async () => {
-    mount(scene(null, [...arrivals, userRow(6, "My question", 200)]));
+  it("lists what people wrote, not events, and reveals a folded message", async () => {
+    mount(
+      scene(null, [
+        arrivals[0],
+        activityPost(1),
+        ...arrivals.slice(2),
+        userRow(6, "My question", 200),
+      ]),
+    );
     await settle();
-    expect(railEntries()).toEqual([
-      ...arrivals.map((row) => row.content),
-      "My question",
-    ]);
+    expect(railEntries()).toEqual(["Incident 1", "My question"]);
     const rail = within(screen.getByTestId("chat-turn-minimap-card"));
     fireEvent.click(rail.getByText("Incident 1"));
     await settle();
@@ -324,7 +329,8 @@ describe("revealing activity inside the chat", () => {
     "holds a cold %s target until its own row mounts, then releases it",
     async (source) => {
       const tail = userRow(6, "My question", CUT_AT);
-      const skeleton = arrivals.map(indexedIssue);
+      const target = activityPost(0);
+      const skeleton = [target, ...arrivals.slice(1)].map(indexedIssue);
       skeleton.push({
         ...skeletonEntry(tail.id),
         createdAt: CUT_AT,
@@ -338,7 +344,7 @@ describe("revealing activity inside the chat", () => {
           skeletonComplete: true,
           invalidated: false,
           spans: loaded
-            ? [span(0, [arrivals[0].id]), span(6, [tail.id])]
+            ? [span(0, [target.id]), span(6, [tail.id])]
             : [span(6, [tail.id])],
         });
       const release = vi.fn();
@@ -378,7 +384,7 @@ describe("revealing activity inside the chat", () => {
       expect(release).not.toHaveBeenCalled();
       expect(rowOf("message-0")).toBeNull();
       view.update({
-        messages: [arrivals[0], tail],
+        messages: [target, tail],
         transcriptWindow: window(true),
       });
       await settle();

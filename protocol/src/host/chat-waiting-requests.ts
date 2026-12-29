@@ -104,7 +104,10 @@ export const waitingRequestActionSchema = lazySchema(() =>
     z
       .object({
         kind: z.literal("answer"),
-        values: z.record(z.string(), chatRequestFieldValueSchema),
+        values: z.record(
+          z.string(),
+          z.union([chatRequestFieldValueSchema, z.string()]),
+        ),
       })
       .strict(),
     z.object({ kind: z.literal("skip") }).strict(),
