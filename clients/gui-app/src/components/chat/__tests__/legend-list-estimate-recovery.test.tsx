@@ -1459,18 +1459,31 @@ describe("LegendList estimate recovery", () => {
 
       expect(list.getState().scroll).toBe(commandOffset);
       expect(scrollNode.scrollTop).toBe(commandOffset);
+
+      // Row 66 is below the reader's, and growth there is not theirs to follow.
+      act(() => {
+        list.setItemSize("row-66", { height: 2 * ITEM_HEIGHT_PX, width: 800 });
+      });
+      expect(list.getState().scroll).toBe(commandOffset);
+      expect(scrollNode.scrollTop).toBe(commandOffset);
     });
 
-    it("leaves a reader where they are when their scroll is not reported yet", async () => {
-      const { list, give, scrollNode, held } = await mountUnderEndCommand();
-      held.mockImplementation(writeScrollTop(scrollNode));
-      scrollNode.scrollTop = 0;
+    it.each([
+      { name: "gone", data: rows(48) },
+      { name: "kept", data: [...foldedRows, ...rows(70).slice(62)] },
+    ])(
+      "leaves a reader whose scroll is not reported yet, with its row $name",
+      async ({ data }) => {
+        const { list, give, scrollNode, held } = await mountUnderEndCommand();
+        held.mockImplementation(writeScrollTop(scrollNode));
+        scrollNode.scrollTop = 0;
 
-      give(rows(48));
+        give(data);
 
-      expect(scrollNode.scrollTop).toBe(0);
-      expect(list.getState().start).toBe(0);
-    });
+        expect(scrollNode.scrollTop).toBe(0);
+        expect(list.getState().start).toBe(0);
+      },
+    );
 
     it("goes to the new end when the rows after it are dropped", async () => {
       const { list, give, scrollNode, held } = await mountUnderEndCommand();
@@ -1564,6 +1577,23 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().scroll).toBe(29 * ITEM_HEIGHT_PX);
       expect(document.querySelector('[data-index="row-51"]')).toBe(next);
     });
+
+    it.each([
+      { name: "kept", data: [...rows(28), ...rows(70).slice(50)] },
+      { name: "gone", data: [...rows(30), ...rows(70).slice(51)] },
+    ])(
+      "leaves a reader at the top whose scroll is not reported yet, with its row $name",
+      async ({ data }) => {
+        const { list, give } = await mountUnderRowCommand();
+        const scrollNode = list.getScrollableNode();
+        scrollNode.scrollTop = 0;
+
+        give(data);
+
+        expect(scrollNode.scrollTop).toBe(0);
+        expect(list.getState().start).toBe(0);
+      },
+    );
 
     it("stays within the content when the rows above the view are dropped", async () => {
       const { list, give } = await mountUnderRowCommand();
