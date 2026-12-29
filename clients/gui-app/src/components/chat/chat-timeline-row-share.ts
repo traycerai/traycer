@@ -1,4 +1,5 @@
 import {
+  type SyntheticEvent,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -13,6 +14,7 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 export interface ChatTimelineRowSharedState {
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
+  readonly canActOnRow?: ((id: string) => boolean) | undefined;
   readonly getMessageActions: (
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
@@ -35,6 +37,7 @@ export interface ChatTimelineRowSharedStore {
 
 /** What one row draws from the shared state. */
 export interface ChatTimelineRowShare {
+  readonly guardAction?: ((event: SyntheticEvent) => void) | undefined;
   readonly actions: ChatMessageActions | null;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
   readonly nextStepActions: NextStepActionHandler | null;
@@ -123,6 +126,7 @@ function shareOf(
   const { nextStepActions, backgroundToolBlockIds, onRowMount } = state;
   if (
     previous !== null &&
+    previous.sources.state.canActOnRow === state.canActOnRow &&
     sameActions(previous.sources.actions, actions, message) &&
     sameData(previous.sources.nextStepActions, nextStepActions) &&
     sameSet(previous.share.backgroundToolBlockIds, backgroundToolBlockIds) &&
@@ -135,13 +139,24 @@ function shareOf(
     return previous;
   }
   const sources = { state, message, actions, nextStepActions };
+  const allowed = () => sources.state.canActOnRow?.(sources.message.id) ?? true;
+  // React dispatch reaches the owning row even from a portal. Suppress the
+  // control's own response as well as its callback while proof is missing.
+  function guardAction(event: SyntheticEvent) {
+    if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
+    if (allowed()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
   return {
     sources,
     share: {
-      actions: callingLatest(actions, () => sources.actions),
+      guardAction: state.canActOnRow ? guardAction : undefined,
+      actions: callingLatest(actions, () => sources.actions, allowed),
       nextStepActions: callingLatest(
         nextStepActions,
         () => sources.nextStepActions,
+        allowed,
       ),
       backgroundToolBlockIds:
         previous !== null &&
@@ -223,17 +238,27 @@ function containsFunction(value: unknown): boolean {
  * same place in `latest()`. Data, and every part holding no function, is
  * kept as it is, so a document or a list keeps its identity.
  */
-function callingLatest<T>(value: T, latest: () => unknown): T {
-  return rebuilt(value, latest, []) as T;
+function callingLatest<T>(
+  value: T,
+  latest: () => unknown,
+  allowed: () => boolean,
+): T {
+  return rebuilt(value, latest, [], allowed) as T;
 }
 
 function rebuilt(
   value: unknown,
   latest: () => unknown,
   path: ReadonlyArray<string | number>,
+  allowed: () => boolean,
 ): unknown {
   if (typeof value === "function") {
     return (...args: unknown[]): unknown => {
+      // Pending is a render-time query. Every mutation, including next
+      // steps and actions retained by a dialog, checks the current owner.
+      const name = path.at(-1);
+      if (name !== "isPending" && !allowed())
+        return name === "onSend" ? false : undefined;
       const current = valueAt(latest(), path);
       return typeof current === "function"
         ? Reflect.apply(current, undefined, args)
@@ -243,14 +268,14 @@ function rebuilt(
   if (!containsFunction(value)) return value;
   if (Array.isArray(value)) {
     return value.map((item: unknown, index) =>
-      rebuilt(item, latest, [...path, index]),
+      rebuilt(item, latest, [...path, index], allowed),
     );
   }
   if (!isPlainRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      rebuilt(item, latest, [...path, key]),
+      rebuilt(item, latest, [...path, key], allowed),
     ]),
   );
 }

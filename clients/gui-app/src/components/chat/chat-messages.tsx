@@ -4,6 +4,7 @@ import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import {
+  publishedRowOwners,
   releaseScreenForJump,
   rememberDrawnScreen,
   screenFor,
@@ -63,6 +64,7 @@ import {
   resolveReaderAnchorNode,
   foldTookReading,
   placeChatReaderAnchor,
+  publishedReadingRecord,
   placeInActivityLine,
   placeInDrawnPart,
   placeInOtherView,
@@ -4043,7 +4045,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
   );
   const {
-    rows: projectedRows,
+    rows: incomingRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
     pieces: activityPieces,
@@ -4082,7 +4084,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     key: string;
   } | null>(null);
   const movingInPicture = useRef(false);
-  const savedPresentation = useMemo(() => {
+  const picture = useMemo(() => {
     // An ordinary picture would append the first folded arrivals as bubbles.
     if (activityLines.size && !screenFor(screenOwner, identity)?.hasActivity)
       return null;
@@ -4091,7 +4093,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       movedReader,
       identity,
       window: transcriptWindow,
-      rows: projectedRows,
+      rows: incomingRows,
       rendered: renderedMessages,
       height: window.innerHeight,
     });
@@ -4100,10 +4102,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     screenOwner,
     identity,
     transcriptWindow,
-    projectedRows,
+    incomingRows,
     renderedMessages,
     movedReader,
   ]);
+  // A manifest repair retains only affected models. Continue reporting
+  // ordinary scroll demand and keep pending sends live on the same list.
+  const projectedRows = picture?.published ? picture.rows : incomingRows;
+  const savedPresentation = picture?.published ? null : picture;
   const openedActivity = useRetainActivity(
     activityGroupOpenStore,
     activityLines,
@@ -4643,6 +4649,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () =>
       readerSession?.store.subscribe((next, previous) => {
+        const layout = next.transcriptWindow.turnLayout;
+        if (
+          layout &&
+          layout.rows !== previous.transcriptWindow.turnLayout?.rows
+        ) {
+          const visible = new Set(
+            layout.rows.filter((row) => !row.hidden).map((row) => row.rowId),
+          );
+          followLatchRef.current?.captureBeforeTurnPublication(
+            (id) => visible.has(id),
+            (rowId, blockId, head) =>
+              publishedReadingRecord(
+                previous.transcriptWindow,
+                rowId,
+                blockId,
+                head,
+              ),
+          );
+          return;
+        }
         if (
           next.history !== previous.history ||
           next.chatRole !== previous.chatRole ||
@@ -10528,23 +10554,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly extended: boolean;
   } | null>(null);
 
+  // Menus and editors can outlive the render that opened them. Resolve
+  // permission at dispatch against the publication of this tile.
+  const canActOnRow = useCallback((id: string) => {
+    const window = transcriptWindowRef.current;
+    if (!window?.turns || !window.turnLayout) return false;
+    const turn = publishedRowOwners(window.turnLayout.rows).get(id);
+    return turn === undefined || !window.turns.frozen.has(turn);
+  }, []);
+
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const canRememberScreen =
     visible &&
+    transcriptWindow !== null &&
+    (transcriptWindow.turns !== undefined || transcriptWindow.rowCount > 0) &&
     (activityLines.size === 0 ||
-      (transcriptWindow?.skeletonComplete && !transcriptWindow.invalidated));
+      (transcriptWindow.skeletonComplete && !transcriptWindow.invalidated));
+  const preservePartialScreen =
+    transcriptWindow &&
+    !transcriptWindow.turns &&
+    (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated);
   const rememberScreen = useCallback(() => {
-    if (
-      !canRememberScreen ||
-      !transcriptWindow?.rowCount ||
-      chatRows !== projectedRows
-    )
-      return;
-    if (
-      (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated) &&
-      screenFor(screenOwner, identity)
-    )
-      return;
+    if (!canRememberScreen || chatRows !== projectedRows) return;
+    if (preservePartialScreen && screenFor(screenOwner, identity)) return;
     const state = chatTimelineRef.current?.getState();
     if (
       !state ||
@@ -10556,6 +10588,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     const tail = chatRows.at(-1);
     rememberDrawnScreen({
+      window: transcriptWindow,
       rowStart: rowStartRef.current,
       owner: screenOwner,
       pinned: fullscreenPinnedRowKeysRef.current,
@@ -10574,6 +10607,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     listRows,
     canRememberScreen,
+    preservePartialScreen,
     screenOwner,
     transcriptWindow,
     chatRows,
@@ -11394,6 +11428,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
           taskTitle={taskTitle}
           backgroundToolBlockIds={backgroundToolBlockIds}
+          canActOnRow={transcriptWindow?.turns ? canActOnRow : undefined}
           getMessageActions={getMessageActions}
           nextStepActions={nextStepActions}
           listRef={chatTimelineRef}

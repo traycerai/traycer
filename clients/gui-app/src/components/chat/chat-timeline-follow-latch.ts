@@ -604,6 +604,10 @@ export interface ChatTimelineFollowLatch {
   readonly noteRestoreLanded: () => void;
   readonly noteRestoreEnded: () => void;
   readonly captureBeforeTranscriptChange: () => void;
+  readonly captureBeforeTurnPublication: (
+    survives: (id: string) => boolean,
+    recordFor: ReadingRecord | null,
+  ) => void;
   /** Whether the tile is concealed. A detached reader's scroll reports and
    *  maintenance there neither retire their anchor, take one, nor follow:
    *  nothing the reader did moved that view. */
@@ -625,12 +629,20 @@ interface ChatTimelineReaderAnchorRow {
   readonly screenTop: number;
 }
 
+type ReadingRecord = (
+  rowId: string,
+  blockId: string,
+  head: string,
+) => string | null;
+
 /** Where the reader was reading: the row the reading line falls in, the block
  *  at that line inside it with the first characters of its text, and that
  *  block's top (the line's, when the row has no block there) in the row and
  *  down from the viewport's top; and the row's width, which laid that block
  *  out where it is in the row. */
 interface ChatTimelineReaderAnchorReading {
+  /** Assigned at a turn publication, before the old row can disappear. */
+  readonly recordId?: string | null;
   readonly holdRowTop?: true;
   readonly row: ChatTimelineReaderAnchorRow;
   readonly element: Element | null;
@@ -2658,6 +2670,29 @@ function capturedView(view: ReaderView | undefined, top: number) {
   return view ? { view: { ...view, top } } : {};
 }
 
+function nearestPublishedNeighbour(
+  list: LegendListRef,
+  survives: (id: string) => boolean,
+): ChatTimelineReaderAnchorRow | null {
+  const state = list.getState();
+  const top = list.getScrollableNode().getBoundingClientRect().top;
+  let nearest: ChatTimelineReaderAnchorRow | null = null;
+  for (let index = state.startBuffered; index <= state.endBuffered; index++) {
+    const item: unknown = state.data[index];
+    if (!isTranscriptListRow(item) || item.kind !== "hydrated") continue;
+    const identity = readerAnchorRowIdentity(item);
+    if (!identity || !survives(identity.rowId)) continue;
+    const element: unknown = state.elementAtIndex(index);
+    if (!(element instanceof HTMLElement)) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    const screenTop = rect.top - top;
+    if (!nearest || Math.abs(screenTop) <= Math.abs(nearest.screenTop))
+      nearest = { ...identity, screenTop };
+  }
+  return nearest;
+}
+
 interface ReaderAnchorStore {
   readonly source: ChatTimelineReaderAnchorSource;
   readonly publish: (snapshot: ChatTimelineReaderAnchorSnapshot) => void;
@@ -3257,6 +3292,48 @@ export function useChatTimelineFollowLatch(
     }
     if (readerAnchorMayCapture()) captureReaderAnchorNow();
   }, [captureReaderAnchorNow, readerAnchorMayCapture]);
+
+  // A single tall message can fill the entire viewport. When it is really
+  // deleted there is no surviving visible candidate. Keep the nearest
+  // mounted neighbour at its measured offset under the same generation.
+  const captureBeforeTurnPublication = useCallback(
+    (
+      survives: (id: string) => boolean,
+      recordFor: ReadingRecord | null,
+    ): void => {
+      captureReaderAnchorIfFree();
+      const capture = readerAnchorStore.source.getSnapshot().capture;
+      const list = listRef.current;
+      if (
+        !list ||
+        !capture ||
+        permissionRef.current ||
+        capture.generation !== ownerGenerationRef.current
+      )
+        return;
+      let { reading, rows } = capture;
+      // The row may survive with a different paragraph. Preserve the old
+      // owner once, even through a second publication before the next paint.
+      if (reading?.blockId && reading.recordId === undefined) {
+        const recordId = recordFor?.(
+          reading.row.rowId,
+          reading.blockId,
+          reading.head,
+        );
+        reading = { ...reading, recordId: recordId ?? null };
+      }
+      if (!rows.some((row) => survives(row.rowId))) {
+        const neighbour = nearestPublishedNeighbour(list, survives);
+        if (neighbour) rows = [...rows, neighbour];
+      }
+      if (reading !== capture.reading || rows !== capture.rows)
+        readerAnchorStore.publish({
+          detached: true,
+          capture: { ...capture, reading, rows },
+        });
+    },
+    [captureReaderAnchorIfFree, listRef, readerAnchorStore],
+  );
 
   // A detached reader with no anchor under this generation: the view may
   // still be moving. Their anchor is taken once a whole frame passes with no
@@ -6785,6 +6862,7 @@ export function useChatTimelineFollowLatch(
       noteRestoreLanded,
       noteRestoreEnded: noteReaderAnchorActivity,
       captureBeforeTranscriptChange: captureReaderAnchorIfFree,
+      captureBeforeTurnPublication,
       setConcealed,
     }),
     [
@@ -6808,6 +6886,7 @@ export function useChatTimelineFollowLatch(
       noteRestoreLanded,
       noteReaderAnchorActivity,
       captureReaderAnchorIfFree,
+      captureBeforeTurnPublication,
       observeLiveGeometry,
       openStructuralHold,
       readerAnchorStore,

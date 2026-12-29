@@ -1,3 +1,4 @@
+import { publishedRowOwners } from "./drawn-screen";
 import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -1757,16 +1758,20 @@ export function transcriptListRows(input: {
   readonly oldHistory: OldHistoryFold | null;
 }): readonly TranscriptListRow[] {
   const { window, rendered, splitLongTurns, oldHistory } = input;
-  return foldOldHistory(
-    unfoldedTranscriptListRows(
-      window,
-      rendered,
-      input.projected ?? rendered,
-      splitLongTurns,
-    ),
-    oldHistory,
-    window,
-  );
+  const rows = window?.turnLayout
+    ? publishedTranscriptRows(
+        window,
+        window.turnLayout.rows,
+        rendered,
+        splitLongTurns,
+      )
+    : unfoldedTranscriptListRows(
+        window,
+        rendered,
+        input.projected ?? rendered,
+        splitLongTurns,
+      );
+  return foldOldHistory(rows, oldHistory, window);
 }
 
 /** {@link transcriptListRows}' `oldHistory`. */
@@ -1864,6 +1869,103 @@ function foldedTurnKey(
   const turn = assistantRowTurnKey("rowId" in row ? row.rowId : row.id);
   foldedTurnKeys.set(row, turn);
   return turn;
+}
+
+// The next index can already split a reply whose old single row is
+// still published. Its slices and the steers between them occupy that
+// one seat until the manifest commits, even at the end of the screen.
+const splitEndsBySeats = new WeakMap<
+  NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+  ReadonlyMap<number, number>
+>();
+function frozenSplitEnds(
+  window: TranscriptWindow,
+  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+): ReadonlyMap<number, number> {
+  const previous = splitEndsBySeats.get(seats);
+  if (previous) return previous;
+  const ends = new Map<number, number>();
+  splitEndsBySeats.set(seats, ends);
+  const turns = window.turns;
+  if (!turns?.frozen.size) return ends;
+  const index = skeletonOrdinalByRowId(window.skeleton);
+  for (const id of turns.frozen) {
+    const rows = turns.published.get(id)?.manifest.placement.rows;
+    if (!rows) continue;
+    for (const { rowId } of rows) {
+      const key = assistantRowTurnKey(rowId);
+      if (key === null || index.has(rowId)) continue;
+      const start = index.get(assistantSliceRowId(key, 0, true));
+      if (start === undefined) continue;
+      let end = start;
+      for (let part = 1; ; part++) {
+        const at = index.get(assistantSliceRowId(key, part, true));
+        if (at === undefined || at <= end) break;
+        end = at;
+      }
+      ends.set(start, end + 1);
+    }
+  }
+  return ends;
+}
+
+// The published manifest already names every slice of the turn and every
+// steer. Only holes need the index. In particular a replacement index cannot
+// move a frozen row to the tail or turn it into two placeholders.
+function publishedTranscriptRows(
+  window: TranscriptWindow,
+  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+  rendered: readonly ChatMessageModel[],
+  splitLongTurns: boolean,
+): readonly TranscriptListRow[] {
+  const models = new Map(rendered.map((model) => [model.id, model]));
+  const names = publishedRowOwners(seats);
+  const splits = frozenSplitEnds(window, seats);
+  const placeholderAt = placeholderRowsFor(window, (id) => names.has(id));
+  const greetingEnd = courierGreetingEndRowId(window);
+  const rows: TranscriptListRow[] = [];
+  const append = (model: ChatMessageModel, ordinal: number | null) => {
+    rows.push({ kind: "hydrated", key: model.id, model, ordinal, part: null });
+  };
+  const dependents = new Map<string, ChatMessageModel[]>();
+  const pending: ChatMessageModel[] = [];
+  for (const model of rendered) {
+    if (names.has(model.id)) continue;
+    const owner = rowBeforeRowBetweenTurns(model.id);
+    if (owner !== null && names.has(owner)) {
+      const following = dependents.get(owner) ?? [];
+      following.push(model);
+      dependents.set(owner, following);
+    } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
+      pending.push(model);
+  }
+  let next = 0;
+  const fill = (end: number) => {
+    while (next < end && next < window.rowCount) {
+      const ordinal = next++;
+      const afterSplit = splits.get(ordinal);
+      if (afterSplit !== undefined) {
+        next = afterSplit;
+        continue;
+      }
+      const indexed = window.skeleton[ordinal]?.rowId;
+      if (indexed !== undefined && names.has(indexed)) continue;
+      if (!omitsReactionPlaceholder(window, ordinal, greetingEnd))
+        rows.push(placeholderAt(ordinal));
+    }
+  };
+  for (const { at, rowId, ordinal, hidden } of seats) {
+    fill(at);
+    if (ordinal !== null)
+      next = Math.max(next, splits.get(ordinal) ?? ordinal + 1);
+    if (hidden) continue;
+    const model = models.get(rowId);
+    if (model) append(model, ordinal);
+    for (const extra of dependents.get(rowId) ?? []) append(extra, null);
+  }
+  fill(window.rowCount);
+  for (const model of pending) append(model, null);
+  return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
 /** Whether a described row is a person's reaction, drawn or only described. */
