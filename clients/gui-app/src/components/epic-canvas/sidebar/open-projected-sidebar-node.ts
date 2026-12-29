@@ -40,10 +40,12 @@ export function createdArtifactPublication(
   authorityEpoch: string | null,
   committedSeq: number | null,
 ): CreatedArtifactPublication | null {
+  const mode = handle.store.getState().artifactRecordDisplayMode;
   return handle.hostId === POOL_HOST_ID &&
-    authorityEpoch !== null &&
+    mode?.pair === "state2Read1" &&
+    mode.authorityEpoch === authorityEpoch &&
     committedSeq !== null
-    ? { authorityEpoch, committedSeq }
+    ? { authorityEpoch: mode.authorityEpoch, committedSeq }
     : null;
 }
 

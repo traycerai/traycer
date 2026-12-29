@@ -520,7 +520,13 @@ describe("a write drawn only on the artifact it was made on", () => {
     rig.load(ROOT_LEVEL, 0, 10);
     rig.load(under("parent"), 0, 10);
     const shown = rig.layout(
-      { ...NO_INDEX_WRITES, deletedIds: new Set(["parent", "child"]) },
+      {
+        ...NO_INDEX_WRITES,
+        deletedIds: new Map([
+          ["parent", 2],
+          ["child", 2],
+        ]),
+      },
       "parent",
     );
     expect(outline(shown)).toEqual(["other"]);

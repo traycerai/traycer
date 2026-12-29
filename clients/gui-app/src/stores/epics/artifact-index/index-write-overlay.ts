@@ -15,6 +15,10 @@
  * made on the artifact it shows: another artifact once under the same id
  * draws none of them.
  */
+import {
+  artifactCopyPublication,
+  artifactPublicationCovers,
+} from "./artifact-page-cache";
 import { compareEpicIndexArtifacts } from "@traycer/protocol/host/epic/index-order";
 import type {
   EpicIndexArtifact,
@@ -43,10 +47,10 @@ import {
 export interface IndexWrites extends PendingFieldWrites {
   /** Each write's target and the value it was stamped against, in stamp order. */
   readonly overlay: PendingMetadataOverlay;
-  readonly awaitingPublication: ReadonlySet<string>;
-  /** The open pin still draws these writes after the list has caught up. */
-  readonly pinOnly: ReadonlySet<string>;
-  readonly deletedIds: ReadonlySet<string>;
+  readonly awaitingPublication: ReadonlyMap<string, number>;
+  readonly deletedIds: ReadonlyMap<string, number>;
+  readonly deletedFrom: ReadonlyMap<string, HeldDelete>;
+
   /**
    * The artifact each write was made on, by write: a write is drawn only on
    * a row of that artifact, never on another under the same id.
@@ -65,11 +69,16 @@ export interface IndexWrites extends PendingFieldWrites {
   readonly childDeltas: ReadonlyMap<string, number>;
 }
 
+export interface HeldDelete {
+  readonly parentId: string | null;
+  readonly committedSeq: number;
+}
+
 export const NO_INDEX_WRITES: IndexWrites = {
   overlay: EMPTY_PENDING_OVERLAY,
-  awaitingPublication: new Set(),
-  pinOnly: new Set(),
-  deletedIds: new Set(),
+  awaitingPublication: new Map(),
+  deletedIds: new Map(),
+  deletedFrom: new Map(),
   confirmed: new Map(),
   identities: new Map(),
   pinnedRows: new Map(),
@@ -119,17 +128,21 @@ function asTicketStatus(value: unknown): TicketStatus | null {
 function writesOn(
   artifact: EpicIndexArtifact,
   writes: IndexWrites,
+  publication: number | null,
 ): PendingFieldWrites {
   const drawsOn = ([requestId, mutation]: [
     string,
     PendingMetadataMutation,
   ]): boolean => {
+    if (mutationNodeId(mutation) !== artifact.id) return true;
+    const sequence = writes.awaitingPublication.get(requestId);
     const identity = writes.identities.get(requestId);
     return (
-      mutationNodeId(mutation) !== artifact.id ||
-      (identity !== undefined &&
-        identity.kind === artifact.kind &&
-        identity.createdAt === artifact.createdAt)
+      (sequence === undefined ||
+        !artifactPublicationCovers(publication, sequence)) &&
+      identity !== undefined &&
+      identity.kind === artifact.kind &&
+      identity.createdAt === artifact.createdAt
     );
   };
   // Run for every drawn row: a new overlay only where a write is left out.
@@ -151,7 +164,16 @@ export function drawnIndexArtifact(
   writes: IndexWrites,
 ): EpicIndexArtifact {
   if (writes.overlay.size === 0) return artifact;
-  const drawsOn = writesOn(artifact, writes);
+  return artifactAfterWrites(
+    artifact,
+    writesOn(artifact, writes, artifactCopyPublication(artifact)),
+  );
+}
+
+function artifactAfterWrites(
+  artifact: EpicIndexArtifact,
+  drawsOn: PendingFieldWrites,
+): EpicIndexArtifact {
   let drawn = artifact;
   const title = resolvePendingField(
     drawsOn,
@@ -298,17 +320,76 @@ function wholeAndCurrent(level: IndexLevel): boolean {
 function drawnRow(
   row: EpicIndexLevelRow,
   writes: IndexWrites,
-  deltas: ReadonlyMap<string, number>,
+  publication: number | null,
 ): EpicIndexLevelRow {
   if (row.row !== "artifact") return row;
-  const artifact = drawnIndexArtifact(row.artifact, writes);
-  const delta = deltas.get(row.artifact.id) ?? 0;
-  if (artifact === row.artifact && delta === 0) return row;
+  const artifact = artifactAfterWrites(
+    row.artifact,
+    writesOn(row.artifact, writes, publication),
+  );
+  const childCount = drawnIndexChildCount(
+    row.artifact.id,
+    row.childCount,
+    publication,
+    writes,
+  );
+  if (artifact === row.artifact && childCount === row.childCount) return row;
   return {
     ...row,
     artifact,
-    childCount: Math.max(0, row.childCount + delta),
+    childCount,
   };
+}
+
+export function publishedChildDelta(
+  artifactId: string,
+  publication: number | null,
+  writes: IndexWrites,
+): number {
+  let delta = 0;
+  for (const { parentId, committedSeq } of writes.deletedFrom.values())
+    if (
+      parentId === artifactId &&
+      !artifactPublicationCovers(publication, committedSeq)
+    )
+      delta -= 1;
+  for (const [id, move] of writes.overlay) {
+    const sequence = writes.awaitingPublication.get(id);
+    if (
+      move.kind !== "reparent" ||
+      sequence === undefined ||
+      artifactPublicationCovers(publication, sequence)
+    )
+      continue;
+    if (move.baseline === artifactId) delta -= 1;
+    if (move.parentId === artifactId) delta += 1;
+  }
+  return delta;
+}
+
+function drawnIndexChildCount(
+  artifactId: string,
+  raw: number,
+  publication: number | null,
+  writes: IndexWrites,
+): number {
+  return Math.max(
+    0,
+    raw +
+      (writes.childDeltas.get(artifactId) ?? 0) +
+      publishedChildDelta(artifactId, publication, writes),
+  );
+}
+
+function deletedInCopy(
+  artifactId: string,
+  publication: number | null,
+  writes: IndexWrites,
+): boolean {
+  const sequence = writes.deletedIds.get(artifactId);
+  return (
+    sequence !== undefined && !artifactPublicationCovers(publication, sequence)
+  );
 }
 
 interface InsertedRow {
@@ -327,9 +408,10 @@ function hiddenOffsets(
   for (const range of level.ranges) {
     range.rows.forEach((row, index) => {
       if (row.row !== "artifact") return;
-      if (!writes.deletedIds.has(row.artifact.id)) {
+      const publication = artifactCopyPublication(row.artifact);
+      if (!deletedInCopy(row.artifact.id, publication, writes)) {
         const parent = resolvePendingField(
-          writesOn(row.artifact, writes),
+          writesOn(row.artifact, writes, publication),
           "reparent",
           row.artifact.id,
           row.artifact.parentId,
@@ -381,16 +463,23 @@ function insertedRows(
   }
   const inserted: (InsertedRow & { readonly artifact: EpicIndexArtifact })[] =
     [];
+  const publication = level.published ?? null;
   for (const id of reparentedIds(writes.overlay)) {
     const pinned = writes.pinnedRows.get(id);
-    if (pinned === undefined || listed.has(id) || writes.deletedIds.has(id))
+    if (
+      pinned === undefined ||
+      listed.has(id) ||
+      deletedInCopy(id, publication, writes)
+    )
       continue;
-    const parentId = movedParent(id, pinned, writesOn(pinned.artifact, writes));
+    const drawsOn = writesOn(pinned.artifact, writes, publication);
+    if (!reparentedIds(drawsOn.overlay).includes(id)) continue;
+    const parentId = movedParent(id, pinned, drawsOn);
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
     if (!samePosition(position, level.key.position)) continue;
     const artifact = {
-      ...drawnIndexArtifact(pinned.artifact, writes),
+      ...artifactAfterWrites(pinned.artifact, drawsOn),
       parentId,
     };
     const after = artifacts.find(
@@ -400,7 +489,19 @@ function insertedRows(
     inserted.push({
       before: after?.offset ?? level.total,
       artifact,
-      row: { row: "artifact", artifact, childCount: pinned.childCount },
+      row: {
+        row: "artifact",
+        artifact,
+        childCount: Math.max(
+          0,
+          pinned.childCount +
+            publishedChildDelta(
+              id,
+              artifactCopyPublication(pinned.artifact),
+              writes,
+            ),
+        ),
+      },
     });
   }
   // Rows moved into the same gap are drawn in the level's own order.
@@ -417,25 +518,13 @@ function insertedRows(
  */
 export function drawnIndexLevel(
   level: IndexLevel,
-  indexWrites: IndexWrites,
+  writes: IndexWrites,
 ): DrawnIndexLevel {
-  const writes =
-    indexWrites.pinOnly.size === 0
-      ? indexWrites
-      : {
-          ...indexWrites,
-          overlay: new Map(
-            [...indexWrites.overlay].filter(
-              ([id]) => !indexWrites.pinOnly.has(id),
-            ),
-          ),
-        };
   const moving = writes.overlay.size > 0;
   const cuts =
     moving || writes.deletedIds.size > 0 ? hiddenOffsets(level, writes) : null;
   const hiddenList = cuts?.shifted ?? [];
   const hidden = cuts?.hidden ?? new Set<number>();
-  const deltas = writes.childDeltas;
   const hiddenBelow = (offset: number): number =>
     hiddenList.filter((cut) => cut < offset).length;
   // An inserted row is drawn just before the lane row it precedes, after
@@ -481,7 +570,13 @@ export function drawnIndexLevel(
           ? null
           : indexLevelRowAt(level, laneOffset);
       if (at === null) return null;
-      const row = drawnRow(at.row, writes, deltas);
+      const row = drawnRow(
+        at.row,
+        writes,
+        at.row.row === "artifact"
+          ? artifactCopyPublication(at.row.artifact)
+          : null,
+      );
       return row === at.row ? at : { row, current: at.current };
     },
     loadedRows: () => {
@@ -497,7 +592,16 @@ export function drawnIndexLevel(
           if (offset === null) return;
           rows.push({
             offset,
-            at: { row: drawnRow(row, writes, deltas), current },
+            at: {
+              row: drawnRow(
+                row,
+                writes,
+                row.row === "artifact"
+                  ? artifactCopyPublication(row.artifact)
+                  : null,
+              ),
+              current,
+            },
           });
         });
       }

@@ -1,3 +1,4 @@
+import { oldestArtifactCopy } from "@/stores/epics/artifact-index/artifact-page-cache";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type {
   EpicIndexReadRequest,
@@ -8295,16 +8296,18 @@ export function createOpenEpicStore(
             authorityEpoch,
             committedSeq,
           ) => {
+            const mode = get().artifactRecordDisplayMode;
             if (
               hostId === POOL_HOST_ID &&
-              authorityEpoch !== null &&
+              mode?.pair === "state2Read1" &&
+              mode.authorityEpoch === authorityEpoch &&
               committedSeq !== undefined &&
               sessionEndedReason === null
             )
               laneWrites?.noteCommitted(
                 commandId,
                 intent,
-                authorityEpoch,
+                mode.authorityEpoch,
                 committedSeq,
               );
           },
@@ -9041,13 +9044,11 @@ export function createOpenEpicStore(
       ? null
       : createLaneWriteOverlay({
           records: options.artifactRecords,
-          pinnedPublication: (artifactId) => {
-            const pinned = artifactPages?.store
-              .getState()
-              .cache.ids.get(artifactId);
-            return pinned?.kind === "answer" && pinned.answer.result === "live"
-              ? pinned.revision.published
-              : null;
+          oldestCopy: (artifactId) => {
+            const pages = artifactPages?.store.getState();
+            return pages === undefined
+              ? null
+              : oldestArtifactCopy(pages.cache, artifactId);
           },
           scheduler: bodyScheduler,
           scope: () => {
@@ -9069,7 +9070,7 @@ export function createOpenEpicStore(
         if (
           scope !== null &&
           cache.revision !== null &&
-          cache.received > previous.cache.received
+          cache !== previous.cache
         )
           laneWrites?.notePublication(
             scope.authorityEpoch,

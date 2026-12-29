@@ -66,9 +66,13 @@ import type {
 import {
   drawnIndexArtifact,
   NO_INDEX_WRITES,
+  type HeldDelete,
   type IndexWrites,
 } from "@/stores/epics/artifact-index/index-write-overlay";
-import { artifactPublicationCovers } from "@/stores/epics/artifact-index/artifact-page-cache";
+import {
+  artifactCopyPublication,
+  artifactPublicationCovers,
+} from "@/stores/epics/artifact-index/artifact-page-cache";
 import type { ArtifactRecordPort } from "./artifact-record";
 import {
   createLaneWriteEvidence,
@@ -115,7 +119,7 @@ interface DrawnWrite<Mutation extends LaneMutation> {
 interface ArtifactMoves {
   readonly identity: LaneArtifactIdentity;
   readonly moves: DrawnWrite<PendingReparent>[];
-  awaitingPublication: boolean;
+  committedParent: string | null | undefined;
 }
 
 interface LaneWrite {
@@ -287,8 +291,8 @@ export interface LaneWriteOverlay {
 
 export interface LaneWriteOverlaySources {
   readonly records: ArtifactRecordPort;
-  /** The publication of a drawable cached ID, even when its pin awaits refresh. */
-  readonly pinnedPublication?: (artifactId: string) => number | null;
+  /** The oldest publication that can still draw this artifact. */
+  readonly oldestCopy?: (artifactId: string) => number | null;
   readonly scheduler: RuntimeScheduler;
   /** Called with {@link LaneWriteOverlay.writes} whenever it changes. */
   readonly publish: (writes: IndexWrites) => void;
@@ -451,7 +455,7 @@ export function createLaneWriteOverlay(
   const { records, scheduler } = sources;
   /** In stamp order, which the chain rule reads. */
   const held = new Map<string, LaneWrite>();
-  const deletes = new Map<string, number>();
+  const deletes = new Map<string, HeldDelete>();
   let pagedAuthority: string | null = null;
   let publishedSequence: number | null = null;
   /** Chains whose settled value the pin has shown, by chain key. */
@@ -504,13 +508,31 @@ export function createLaneWriteOverlay(
       if (write.committedSeq === null) drop(commandId);
   }
 
-  function coversMetadata(artifactId: string, committedSeq: number): boolean {
+  function allCopiesCover(artifactId: string, committedSeq: number): boolean {
     if (!artifactPublicationCovers(publishedSequence, committedSeq))
       return false;
-    // Reduced ID batches can leave an open tab drawing its older pin after
-    // the windows advance. Keep the patch until that retained copy catches up.
-    const pinned = sources.pinnedPublication?.(artifactId) ?? null;
-    return pinned === null || artifactPublicationCovers(pinned, committedSeq);
+    const oldest = sources.oldestCopy?.(artifactId) ?? null;
+    return oldest === null || artifactPublicationCovers(oldest, committedSeq);
+  }
+
+  function anchorLaterWrites(
+    key: string,
+    commandId: string,
+    value: PendingMetadataValue,
+  ): void {
+    const chain = chainOf(key);
+    const stamped = chain.findIndex(([id]) => id === commandId);
+    for (const [, later] of chain.slice(stamped + 1))
+      anchorOnEcho(later, value);
+  }
+
+  function releasePublished(commandId: string, write: LaneWrite): void {
+    anchorLaterWrites(
+      chainKeyOf(write.intent, write.authorityEpoch),
+      commandId,
+      targetOf(write.intent),
+    );
+    drop(commandId);
   }
 
   function receivedMutation(
@@ -521,6 +543,30 @@ export function createLaneWriteOverlay(
     return baseline === null
       ? null
       : laneMutation(commandId, intent, baseline.value);
+  }
+
+  function receiptMutation(
+    key: string,
+    mutation: LaneMutation | null,
+  ): LaneMutation | null {
+    if (mutation?.kind !== "reparent") return mutation;
+    const previous = chainOf(key).findLast(
+      ([id, write]) => id !== mutation.requestId && write.committedSeq !== null,
+    )?.[1].mutation;
+    return previous?.kind === "reparent"
+      ? { ...mutation, baseline: previous.parentId }
+      : mutation;
+  }
+
+  function writeIsCovered(write: LaneWrite, committedSeq: number): boolean {
+    if (!allCopiesCover(write.intent.artifactId, committedSeq)) return false;
+    const move = write.mutation;
+    return (
+      move?.kind !== "reparent" ||
+      ((move.baseline === null ||
+        allCopiesCover(move.baseline, committedSeq)) &&
+        (move.parentId === null || allCopiesCover(move.parentId, committedSeq)))
+    );
   }
 
   function noteMetadataReceipt(
@@ -535,15 +581,17 @@ export function createLaneWriteOverlay(
     if ((previous?.authorityEpoch ?? lane.authorityEpoch) !== authorityEpoch)
       return;
     const identity = previous?.identity ?? lane.identity;
-    const mutation =
-      previous?.mutation ?? receivedMutation(commandId, intent, lane.baseline);
-    if (identity === null || mutation === null) return;
+    const key = chainKeyOf(intent, authorityEpoch);
+    const mutation = receiptMutation(
+      key,
+      previous?.mutation ?? receivedMutation(commandId, intent, lane.baseline),
+    );
     previous?.timer?.cancel();
     held.set(commandId, {
       intent,
       authorityEpoch,
       identity,
-      mutation: { ...mutation, landed: true },
+      mutation: mutation === null ? null : { ...mutation, landed: true },
       unknownOutcome: false,
       timer: null,
       committedSeq,
@@ -552,13 +600,23 @@ export function createLaneWriteOverlay(
       echoAnchor: null,
       anchors: [],
     });
-    compactCommittedChain(commandId, chainKeyOf(intent, authorityEpoch));
+    compactCommittedChain(commandId, key, targetOf(intent));
   }
 
-  function compactCommittedChain(commandId: string, key: string): void {
+  function compactCommittedChain(
+    commandId: string,
+    key: string,
+    target: PendingMetadataValue,
+  ): void {
     // The durable reply succeeds the earlier settled values of this field.
+    anchorLaterWrites(key, commandId, target);
     for (const [id, write] of chainOf(key))
-      if (id !== commandId && write.mutation?.landed === true) drop(id);
+      if (
+        id !== commandId &&
+        write.committedSeq === null &&
+        write.mutation?.landed === true
+      )
+        drop(id);
     echoed.delete(key);
     answered.delete(key);
   }
@@ -642,6 +700,30 @@ export function createLaneWriteOverlay(
     return records.read(artifactId)?.state === "deleted";
   }
 
+  function takeWriteBaseline(commandId: string, write: LaneWrite): boolean {
+    const artifactId = write.intent.artifactId;
+    const pinned = records.pinnedRow(artifactId)?.artifact;
+    const row =
+      pinned ??
+      (write.committedSeq === null ? null : records.listedArtifact(artifactId));
+    if (row === null) return false;
+    // A late baseline comes only from the artifact the write was made on;
+    // the chain's judgement drops it for another one.
+    const identity = identityOf(row);
+    if (write.identity !== null && !sameLaneIdentity(write.identity, identity))
+      return false;
+    write.identity = identity;
+    write.mutation = laneMutation(
+      commandId,
+      write.intent,
+      fieldOf(mutationKindOf(write.intent), row),
+    );
+    if (write.committedSeq !== null && write.mutation !== null)
+      write.mutation = { ...write.mutation, landed: true };
+    if (write.unknownOutcome) land(commandId, write);
+    return true;
+  }
+
   /** Takes waiting baselines and judges each chain against its pin. */
   function sweep(): boolean {
     let changed = false;
@@ -653,29 +735,12 @@ export function createLaneWriteOverlay(
       ) {
         continue;
       }
-      if (isDeleted(write.intent.artifactId)) {
+      if (write.committedSeq === null && isDeleted(write.intent.artifactId)) {
         drop(commandId);
         changed = true;
         continue;
       }
-      const pinned = records.pinnedRow(write.intent.artifactId);
-      if (pinned === null) continue;
-      // A late baseline comes only from the artifact the write was made on;
-      // the chain's judgement drops it for another one.
-      const identity = identityOf(pinned.artifact);
-      if (
-        write.identity !== null &&
-        !sameLaneIdentity(write.identity, identity)
-      )
-        continue;
-      write.identity = identity;
-      write.mutation = laneMutation(
-        commandId,
-        write.intent,
-        fieldOf(mutationKindOf(write.intent), pinned.artifact),
-      );
-      if (write.unknownOutcome) land(commandId, write);
-      changed = true;
+      if (takeWriteBaseline(commandId, write)) changed = true;
     }
     const keys = new Set(
       [...held.values()].map((write) =>
@@ -928,8 +993,7 @@ export function createLaneWriteOverlay(
       if (
         mutation?.kind !== "reparent" ||
         identity === null ||
-        authorityEpoch !== current ||
-        windowAlreadyCovers(write)
+        authorityEpoch !== current
       ) {
         continue;
       }
@@ -941,10 +1005,11 @@ export function createLaneWriteOverlay(
       const group = moves.get(key) ?? {
         identity,
         moves: [],
-        awaitingPublication: false,
+        committedParent: undefined,
       };
-      group.moves.push({ mutation, confirmed: write.anchors });
-      group.awaitingPublication ||= write.committedSeq !== null;
+      if (write.committedSeq === null)
+        group.moves.push({ mutation, confirmed: write.anchors });
+      else group.committedParent = mutation.parentId;
       moves.set(key, group);
     }
     return [...moves.values()];
@@ -965,7 +1030,7 @@ export function createLaneWriteOverlay(
     const add = (id: string | null, by: number): void => {
       if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
     };
-    for (const { identity, moves, awaitingPublication } of drawnMoves()) {
+    for (const { identity, moves, committedParent } of drawnMoves()) {
       const first = moves.at(0)?.mutation;
       const last = moves.at(-1)?.mutation;
       if (first === undefined || last === undefined) continue;
@@ -975,9 +1040,10 @@ export function createLaneWriteOverlay(
       if (holder !== null && !sameLaneIdentity(identityOf(holder), identity)) {
         continue;
       }
-      const shown = holder === null ? first.baseline : holder.parentId;
+      const rawParent = holder === null ? first.baseline : holder.parentId;
+      const shown = committedParent === undefined ? rawParent : committedParent;
       if (
-        (!awaitingPublication &&
+        (committedParent === undefined &&
           judgeValue(moves, "reparent", first.nodeId, shown) === "peer") ||
         shown === last.parentId ||
         records.listedUnder(first.nodeId, last.parentId, identity)
@@ -999,10 +1065,6 @@ export function createLaneWriteOverlay(
     );
   }
 
-  function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-    return a.size === b.size && [...a].every((id) => b.has(id));
-  }
-
   function movePin(write: LaneWrite): EpicIndexPinnedRow | null {
     if (write.intent.kind !== "reparent-artifact") return null;
     const id = write.intent.artifactId;
@@ -1016,25 +1078,57 @@ export function createLaneWriteOverlay(
     );
   }
 
-  function hiddenDeletes(): ReadonlySet<string> {
+  function effectiveParents(): Map<string, string | null> {
+    const parents = new Map(
+      records.drawableParents?.() ?? records.knownParents?.() ?? [],
+    );
+    for (const [, { intent, committedSeq }] of orderedWrites()) {
+      if (intent.kind !== "reparent-artifact" || committedSeq === null)
+        continue;
+      const row =
+        records.pinnedRow(intent.artifactId)?.artifact ??
+        records.listedArtifact(intent.artifactId);
+      if (
+        row === null ||
+        !artifactPublicationCovers(artifactCopyPublication(row), committedSeq)
+      )
+        parents.set(intent.artifactId, intent.parentId);
+    }
+    return parents;
+  }
+
+  function hiddenDeletes(): ReadonlyMap<string, number> {
     if (deletes.size === 0) return NO_INDEX_WRITES.deletedIds;
-    const ids = new Set(deletes.keys());
+    const ids = new Map(
+      [...deletes].map(([id, receipt]) => [id, receipt.committedSeq]),
+    );
     const children = new Map<string, string[]>();
-    for (const [id, parent] of records.knownParents?.() ?? []) {
+    for (const [id, parent] of effectiveParents()) {
       if (parent === null) continue;
       const siblings = children.get(parent) ?? [];
       siblings.push(id);
       children.set(parent, siblings);
     }
-    for (const id of ids)
-      for (const child of children.get(id) ?? []) ids.add(child);
+    for (const [id, sequence] of ids)
+      for (const child of children.get(id) ?? [])
+        if (!ids.has(child)) ids.set(child, sequence);
     return ids;
   }
 
-  function windowAlreadyCovers(write: LaneWrite): boolean {
-    return (
-      write.committedSeq !== null &&
-      artifactPublicationCovers(publishedSequence, write.committedSeq)
+  function deleteIsCovered(
+    id: string,
+    receipt: HeldDelete,
+    hidden: ReadonlyMap<string, number>,
+  ): boolean {
+    if (!allCopiesCover(id, receipt.committedSeq)) return false;
+    if (
+      receipt.parentId !== null &&
+      !allCopiesCover(receipt.parentId, receipt.committedSeq)
+    )
+      return false;
+    return [...hidden].every(
+      ([child, sequence]) =>
+        sequence !== receipt.committedSeq || allCopiesCover(child, sequence),
     );
   }
 
@@ -1044,8 +1138,7 @@ export function createLaneWriteOverlay(
     const identities = new Map<string, LaneArtifactIdentity>();
     const pinnedRows = new Map<string, EpicIndexPinnedRow>();
     const current = records.authorityEpoch();
-    const awaitingPublication = new Set<string>();
-    const pinOnly = new Set<string>();
+    const awaitingPublication = new Map<string, number>();
     const deletedIds = hiddenDeletes();
     for (const [commandId, write] of orderedWrites()) {
       // Drawn from its baseline on, which names its artifact, and only under
@@ -1058,8 +1151,8 @@ export function createLaneWriteOverlay(
         continue;
       }
       overlay.set(commandId, write.mutation);
-      if (write.committedSeq !== null) awaitingPublication.add(commandId);
-      if (windowAlreadyCovers(write)) pinOnly.add(commandId);
+      if (write.committedSeq !== null)
+        awaitingPublication.set(commandId, write.committedSeq);
       if (write.anchors.length > 0) confirmed.set(commandId, write.anchors);
       identities.set(commandId, write.identity);
       const pinned = movePin(write);
@@ -1069,8 +1162,8 @@ export function createLaneWriteOverlay(
     return {
       overlay,
       awaitingPublication,
-      pinOnly,
       deletedIds,
+      deletedFrom: new Map(deletes),
       confirmed,
       identities,
       pinnedRows,
@@ -1083,9 +1176,9 @@ export function createLaneWriteOverlay(
     const next = collectIndexWrites();
     if (
       sameEntries(next.overlay, published.overlay) &&
-      sameIds(next.awaitingPublication, published.awaitingPublication) &&
-      sameIds(next.pinOnly, published.pinOnly) &&
-      sameIds(next.deletedIds, published.deletedIds) &&
+      sameEntries(next.awaitingPublication, published.awaitingPublication) &&
+      sameEntries(next.deletedIds, published.deletedIds) &&
+      sameEntries(next.deletedFrom, published.deletedFrom) &&
       sameEntries(next.confirmed, published.confirmed) &&
       sameEntries(next.identities, published.identities) &&
       sameEntries(next.pinnedRows, published.pinnedRows) &&
@@ -1207,7 +1300,7 @@ export function createLaneWriteOverlay(
               first,
               mutationKindOf(intent),
             );
-          held.set(commandId, {
+          const next: LaneWrite = {
             intent,
             authorityEpoch,
             identity: gathered.identity,
@@ -1222,7 +1315,19 @@ export function createLaneWriteOverlay(
             confirmed: [],
             echoAnchor: null,
             anchors: [],
-          });
+          };
+          const preceding = chainOf(
+            chainKeyOf(intent, authorityEpoch),
+          ).findLast(
+            ([, write]) =>
+              write.committedSeq !== null &&
+              write.identity !== null &&
+              next.identity !== null &&
+              sameLaneIdentity(write.identity, next.identity),
+          );
+          if (preceding !== undefined)
+            anchorOnEcho(next, targetOf(preceding[1].intent));
+          held.set(commandId, next);
           sweep();
           republish();
         },
@@ -1321,17 +1426,26 @@ export function createLaneWriteOverlay(
     noteCommitted(commandId, intent, authorityEpoch, committedSeq) {
       if (disposed || authorityEpoch !== pagedAuthority) return;
       if (intent.kind === "delete-artifact") {
-        if (!artifactPublicationCovers(publishedSequence, committedSeq)) {
-          const existing = deletes.get(intent.artifactId);
-          deletes.set(
-            intent.artifactId,
-            Math.max(existing ?? committedSeq, committedSeq),
-          );
-        }
+        const id = intent.artifactId;
+        const existing = deletes.get(id);
+        const receipt = {
+          committedSeq: Math.max(
+            existing?.committedSeq ?? committedSeq,
+            committedSeq,
+          ),
+          parentId:
+            existing === undefined
+              ? (effectiveParents().get(id) ?? null)
+              : existing.parentId,
+        };
+        deletes.set(id, receipt);
+        if (deleteIsCovered(id, receipt, hiddenDeletes())) deletes.delete(id);
       } else if (isLaneWriteIntent(intent)) {
-        if (coversMetadata(intent.artifactId, committedSeq)) drop(commandId);
-        else
-          noteMetadataReceipt(commandId, intent, authorityEpoch, committedSeq);
+        noteMetadataReceipt(commandId, intent, authorityEpoch, committedSeq);
+        const write = held.get(commandId);
+        if (write !== undefined && writeIsCovered(write, committedSeq))
+          releasePublished(commandId, write);
+        else sweep();
       }
       republish();
     },
@@ -1341,18 +1455,18 @@ export function createLaneWriteOverlay(
       for (const [id, write] of held)
         if (
           write.committedSeq !== null &&
-          coversMetadata(write.intent.artifactId, write.committedSeq)
+          writeIsCovered(write, write.committedSeq)
         )
-          drop(id);
-      for (const [id, seq] of deletes)
-        if (artifactPublicationCovers(publishedSequence, seq))
-          deletes.delete(id);
+          releasePublished(id, write);
+      const hidden = hiddenDeletes();
+      for (const [id, receipt] of deletes)
+        if (deleteIsCovered(id, receipt, hidden)) deletes.delete(id);
       republish();
     },
     usePagedAuthority(authorityEpoch) {
+      publishedSequence = null;
       if (authorityEpoch === pagedAuthority) return;
       pagedAuthority = authorityEpoch;
-      publishedSequence = null;
       for (const [id, write] of held) if (write.committedSeq !== null) drop(id);
       deletes.clear();
       republish();

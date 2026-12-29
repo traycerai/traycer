@@ -11,6 +11,7 @@ import {
   identityRowsInSession,
   listedArtifactsInSession,
   readLaggingArtifactCopies,
+  readDrawableArtifactParents,
   readKnownArtifactParents,
 } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 
@@ -187,6 +188,12 @@ export function createArtifactRecordPort(
     knownParents() {
       const session = laneSession();
       return session === null ? new Map() : readKnownArtifactParents(session);
+    },
+    drawableParents() {
+      const session = laneSession();
+      return session === null
+        ? new Map()
+        : readDrawableArtifactParents(session);
     },
     drawnPin(artifactId) {
       const session = laneSession();

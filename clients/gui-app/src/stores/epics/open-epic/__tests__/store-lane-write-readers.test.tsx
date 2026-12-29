@@ -416,7 +416,7 @@ describe("the readers of a lane write made through the store", () => {
     await reply(await arrivals[3].promise, 4, 1, "mine");
     expect(titleAt()).toBe("mine again");
     expect([
-      ...rig.handle.store.getState().indexWrites.awaitingPublication,
+      ...rig.handle.store.getState().indexWrites.awaitingPublication.keys(),
     ]).toEqual(["c2"]);
 
     announce(6, 1);

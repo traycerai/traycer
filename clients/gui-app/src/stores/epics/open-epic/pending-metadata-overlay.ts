@@ -349,7 +349,7 @@ function chainFor(
 export interface PendingFieldWrites {
   readonly overlay: PendingMetadataOverlay;
   /** Writes backed by a receipt and still waiting for its publication. */
-  readonly awaitingPublication?: ReadonlySet<string>;
+  readonly awaitingPublication?: ReadonlyMap<string, number>;
   /**
    * By write, the values its field may show from writes committed before it
    * that its baseline does not show. See {@link resolvePendingChain}.
