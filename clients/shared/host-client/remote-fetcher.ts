@@ -131,6 +131,7 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
 
 export interface HostRegistryCheck {
   reader: ListCheckReader;
+  order?: number;
   authority: ListCheckScope["authority"];
   current(): boolean;
   fallback(reason: ListCheckFallback): void;
@@ -171,6 +172,7 @@ export async function fetchRegisteredHostsUnpinned(
         authority: check.authority,
         query: { include: HOSTS_INCLUDE },
       },
+      ...(check.order === undefined ? {} : { order: check.order }),
       current: () => !abort.signal.aborted && check.current(),
       decode: (body) => hostListResponseSchema.parse(body),
       fallback: check.fallback,

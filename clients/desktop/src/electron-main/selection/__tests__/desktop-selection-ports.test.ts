@@ -642,6 +642,47 @@ describe("conditional desktop registry reads", () => {
     clearHostKeyPinStore();
   });
 
+  it.each(["valid", "malformed"])(
+    "orders a %s check by refresh start even when local identity finishes out of order",
+    async (answer) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const before = [base[0]];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+          disk.promise,
+        );
+        const older = fleet.refresh("desktop-fleet:timer");
+        const newerReply = queue(after, {
+          base,
+          order: [answer === "valid" ? 1 : 2],
+        });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        queue(before, { base, order: [0] }).release();
+        disk.resolve(null);
+        await older;
+        if (answer === "malformed") queue(after, null).release();
+        newerReply.release();
+        await newer;
+        expect(published.map((p) => p.response.hosts)).toEqual([
+          base,
+          before,
+          after,
+        ]);
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
   it.each(["older", "newer"])(
     "matches full reads when the %s answer lands first across deregistration and loss of a team seat",
     async (first) => {

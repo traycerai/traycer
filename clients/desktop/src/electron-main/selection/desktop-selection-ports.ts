@@ -865,6 +865,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
           ? undefined
           : {
               reader: this.checks,
+              // Local identity I/O may reverse the order of HTTP dispatch.
+              order: seq,
               authority: [
                 "bearer",
                 identity.identityKey,
