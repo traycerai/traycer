@@ -87,8 +87,15 @@ function serviceWithWorkspace(
   };
 }
 
-describe("a service that takes only the apps on its own list", () => {
-  const closed = ["vercel", "figma", "intercom", "circleci", "dropbox"];
+describe("a service closed to new connections", () => {
+  const closed = [
+    "vercel",
+    "figma",
+    "intercom",
+    "circleci",
+    "dropbox",
+    "pagerduty",
+  ];
   const page = async (standing: "absent" | "unfinished" | "connected") => {
     const added = standing !== "absent";
     const connected = standing === "connected";
@@ -123,7 +130,10 @@ describe("a service that takes only the apps on its own list", () => {
           return {
             catalogueId,
             tools,
-            events: null,
+            events:
+              catalogueId === "pagerduty"
+                ? { status: "disconnected", installs: [] }
+                : null,
             actionSnapshot: {
               tools:
                 tools.serverId === null
@@ -152,6 +162,11 @@ describe("a service that takes only the apps on its own list", () => {
     expect(tiles).toContain("Square");
     for (const id of closed)
       expect(tiles).not.toContain(catalogueEntryById(id).name);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+      { target: { value: "pagerduty" } },
+    );
+    expect(connectorsNamed("PagerDuty")).toEqual([]);
     fireEvent.change(
       screen.getByRole("searchbox", { name: "Search connectors" }),
       { target: { value: "vercel" } },

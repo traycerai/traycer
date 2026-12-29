@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import {
+  connectorCatalogueIdForProvider,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingDetails,
@@ -72,8 +76,13 @@ export function TriggerList(props: {
   return (
     <>
       {ended.map((service) => {
+        const { provider } = service;
+        const offered = connectorOffered(
+          connectorCatalogueIdForProvider(provider) ?? provider,
+        );
+        if (!offered && !disconnected.lost.has(provider)) return null;
         const { serviceName } = serviceLabels(service);
-        const byPerson = disconnected.has(service.provider);
+        const byPerson = offered && disconnected.byPerson.has(provider);
         const action = byPerson ? "Connect" : "Reconnect";
         return (
           <div

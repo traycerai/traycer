@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { act, render } from "@testing-library/react";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -13,7 +13,7 @@ import type {
 } from "@traycer-clients/shared/platform/connector-return";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import * as catalogue from "@traycer/protocol/environment/connector-catalogue";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { retireSignedOutConnections } from "../connector-return-broker";
@@ -23,6 +23,15 @@ import {
   teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+
+/** Exercise first sign-in with the PagerDuty app open to new accounts. */
+export function offerPagerDuty(): void {
+  const offered = catalogue.connectorOffered;
+  const offer = vi
+    .spyOn(catalogue, "connectorOffered")
+    .mockImplementation((id) => id === "pagerduty" || offered(id));
+  onTestFinished(() => offer.mockRestore());
+}
 
 const TEAM_ENVIRONMENT_PATH = "/api/v3/environments/env-a";
 const RETURNS_PATH = `${TEAM_ENVIRONMENT_PATH}/connector-returns`;
@@ -264,7 +273,7 @@ const WIRE_PROVIDERS = [
 const WIRE_DEFAULTS: ConnectorReturnWireOptions = {
   environmentPath: TEAM_ENVIRONMENT_PATH,
   providers: WIRE_PROVIDERS,
-  fixedMcpCatalogueIds: CONNECTOR_CATALOGUE.filter(
+  fixedMcpCatalogueIds: catalogue.CONNECTOR_CATALOGUE.filter(
     (entry) => entry.signIn === "browser_fixed_client",
   ).map((entry) => entry.id),
   capabilities: null,

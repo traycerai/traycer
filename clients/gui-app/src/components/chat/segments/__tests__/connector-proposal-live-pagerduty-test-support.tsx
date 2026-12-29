@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { offerPagerDuty } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import {
   CONNECTOR_ACCESS_ENDED,
   type EnvironmentConnectorsResponse,
@@ -89,6 +90,7 @@ vi.mock(
 
 export function installPagerDutyStage(): void {
   beforeEach(() => {
+    offerPagerDuty();
     const task = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
