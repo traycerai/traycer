@@ -6,7 +6,11 @@ import {
   chatRequestInputSchema,
   chatRequestSettlementSchema,
 } from "../persistence/epic/content-blocks";
-import { chatRequestSchema } from "./agent/gui/subscribe";
+import {
+  chatRequestSchema,
+  permissionRequestAllowScopeSchema,
+  relayedApprovalFingerprintSchema,
+} from "./agent/gui/subscribe";
 
 const idSchema = lazySchema(() => z.string().min(1));
 
@@ -105,7 +109,12 @@ export const waitingRequestActionSchema = lazySchema(() =>
       .strict(),
     z.object({ kind: z.literal("skip") }).strict(),
     z.object({ kind: z.literal("deny"), note: z.string().nullable() }).strict(),
-    z.object({ kind: z.literal("allow") }).strict(),
+    z
+      .object({
+        kind: z.literal("allow"),
+        scope: permissionRequestAllowScopeSchema.optional(),
+      })
+      .strict(),
   ]),
 );
 export type WaitingRequestAction = z.infer<typeof waitingRequestActionSchema>;
@@ -118,6 +127,8 @@ const chatSettleWaitingRequestInputSchema = lazySchema(() =>
       requestId: idSchema,
       requestKey: z.string().min(1).max(256),
       action: waitingRequestActionSchema,
+      /** Set by the assistant's host after the person confirms this card. */
+      confirmedFingerprint: relayedApprovalFingerprintSchema.optional(),
     })
     .strict(),
 );
@@ -146,6 +157,8 @@ const chatSettleWaitingRequestResultSchema = lazySchema(() =>
         "on-screen-only",
         "wrong-kind",
         "allow-requires-confirmation",
+        "allow-on-screen",
+        "approval-changed",
       ]),
     }),
     z.object({

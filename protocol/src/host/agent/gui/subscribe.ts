@@ -2306,6 +2306,44 @@ const chatRequestFields = {
   settlement: lazySchema(() => chatRequestSettlementSchema.nullable()),
 } as const;
 
+const permissionRequestApprovalSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("tool"), card: chatApprovalStateSchema }),
+    z.object({
+      kind: z.literal("fileEdit"),
+      card: chatFileEditApprovalStateSchema,
+    }),
+  ]),
+);
+
+export const permissionRequestAllowScopeSchema = lazySchema(() =>
+  z.enum(["once", "chat", "always"]),
+);
+
+export const relayedApprovalFingerprintSchema = lazySchema(() =>
+  z.string().regex(/^[a-f0-9]{64}$/),
+);
+
+const relayedChatPermissionSchema = lazySchema(() =>
+  z.object({
+    approval: permissionRequestApprovalSchema,
+    allowScopes: z.array(permissionRequestAllowScopeSchema),
+    source: z.object({
+      epicId: z.string(),
+      epicTitle: z.string().nullable(),
+      chatId: z.string(),
+      agentId: z.string(),
+      agentName: z.string().nullable(),
+    }),
+    target: z.object({
+      hostId: z.string(),
+      requestId: z.string(),
+      fingerprint: relayedApprovalFingerprintSchema,
+    }),
+  }),
+);
+export type RelayedChatPermission = z.infer<typeof relayedChatPermissionSchema>;
+
 /**
  * A request an agent raised for a person (`chat.subscribe@1.54`): a question,
  * a permission or a secret. It is open while `settlement` is null. A settled
@@ -2331,22 +2369,15 @@ export const chatRequestSchema = lazySchema(() =>
       ...chatRequestFields,
       kind: z.literal("permission"),
       payload: z.object({
-        approval: z.discriminatedUnion("kind", [
-          z.object({
-            kind: z.literal("tool"),
-            card: chatApprovalStateSchema,
-          }),
-          z.object({
-            kind: z.literal("fileEdit"),
-            card: chatFileEditApprovalStateSchema,
-          }),
-        ]),
-        allowScopes: z.array(z.enum(["once", "chat", "always"])),
+        approval: permissionRequestApprovalSchema,
+        allowScopes: z.array(permissionRequestAllowScopeSchema),
         linkedRequestId: z.string().nullable(),
         /** A change in a service. The card draws its words, not the approval's. */
         change: chatRequestChangeSchema.optional().catch(undefined),
         /** More to hear in a place. The card draws it, not the approval. */
         listening: chatRequestListeningSchema.optional().catch(undefined),
+        /** The owning host's approval card for a confirmation through Tracy. */
+        relayed: relayedChatPermissionSchema.optional().catch(undefined),
       }),
     }),
     z.object({
