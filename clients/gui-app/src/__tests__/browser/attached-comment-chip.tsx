@@ -1,11 +1,17 @@
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  CommentThreadWire,
+  EditCommentRequest,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicMobileSwitcherTrigger } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -55,11 +61,13 @@ import "../../../../mobile/src/web/index.native.css";
 /**
  * A COMMENT ATTACHED TO A BOT'S MESSAGE, in real Chrome: the task's real shell
  * with a bot's real chat in it, beside a canvas of two boards that lie far
- * apart and an HTML artifact of two long pages, neither open yet. `?phone=1` is
- * the installed app on a phone.
+ * apart and an HTML artifact of two long pages, neither open yet. `?column=1`
+ * puts the task's left column beside them, and `?phone=1` is the installed app
+ * on a phone.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const PHONE = PARAMS.has("phone");
+const COLUMN = PARAMS.has("column");
 const CHAT_ID = "release-helper";
 const TAB_ID = "attached-comment-tab";
 const CHAT_NODE = {
@@ -145,6 +153,34 @@ const canvasStore = openProofCanvas(canvas.id, {
   extra: {},
 });
 
+/** Lists one comment, on Ada's row of the HTML artifact, with this text. */
+function listComment(content: JsonContent, updatedAt: number | null): void {
+  const thread: CommentThreadWire = {
+    threadId: "approver-comment",
+    resolved: false,
+    createdAt: 1,
+    comments: [
+      {
+        commentId: "approver-comment-1",
+        content,
+        createdAt: 1,
+        updatedAt,
+        author: { userId: OWNER_ID, fallbackHandle: "You" },
+      },
+    ],
+    data: {
+      createdByUserId: OWNER_ID,
+      anchorKind: "element",
+      artboard: "index.html",
+      elementId: "row-Ada",
+      label: "Ada",
+    },
+  };
+  OPEN_SESSION.store.setState({
+    commentThreads: { byArtifactId: { page: [thread] } },
+  });
+}
+
 function setArtifacts(artifacts: readonly ArtifactProjection[]): void {
   OPEN_SESSION.store.setState({
     durabilityStatus: "local",
@@ -224,6 +260,8 @@ declare global {
       readonly removeArtifact: (id: string) => void;
       /** Writes the first page anew, its two approvers the other way round. */
       readonly swapApprovers: () => Promise<void>;
+      /** What the one comment on the page says from now on. */
+      readonly commentSays: (text: string) => void;
     };
   }
 }
@@ -247,12 +285,24 @@ window.__attachedCommentProbe = {
     setArtifacts(ARTIFACTS.filter((artifact) => artifact.id !== id)),
   swapApprovers: async () =>
     setArtifacts([canvas, await releasePlan(["Bob", "Ada"])]),
+  commentSays: (text) =>
+    listComment(
+      {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      Date.now(),
+    ),
 };
 
 const queryClient = createPageQueryClient();
 const messengerFactory = newBotMessengerFactory("attached-comment", {
   "epic.readArtifactObject": readStoredObject,
   "epic.listCommentThreads": () => ({ threads: [] }),
+  "epic.editComment": ({ content }: EditCommentRequest) => {
+    listComment(content, Date.now());
+    return { ok: true };
+  },
 });
 
 mountFixturePage(() => (
@@ -284,6 +334,13 @@ mountFixturePage(() => (
                         </header>
                       ) : null}
                       <div className="flex min-h-0 flex-1">
+                        {COLUMN ? (
+                          <EpicSidebarColumn
+                            epicId={EPIC_ID}
+                            tabId={TAB_ID}
+                            side="left"
+                          />
+                        ) : null}
                         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
                         <StableTileSurfaceHost
                           renderRecordBody={renderHostedChatSurfaceBody}

@@ -80,6 +80,8 @@ export interface CommentThreadPlace {
  */
 interface OwedReveal extends CommentThreadPlace {
   readonly tileInstanceId: string;
+  /** The press that asked for it. */
+  readonly press: symbol;
   /** The person's last choice of a tile in that view before this. */
   readonly chosenSeq: number;
 }
@@ -100,6 +102,8 @@ type PendingReveal = PendingThread | PendingAttached;
 
 /** By task: what is opened later replaces the one before. */
 const pendingReveals = new Map<string, PendingReveal>();
+/** By task, the last press, whatever became of it. */
+const lastPresses = new Map<string, symbol>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
 
@@ -131,13 +135,17 @@ export function finishRevealedThread(revealed: RevealedThread): boolean {
 }
 
 /**
- * Whether no thread was opened or closed since, and the person is still at its
+ * Whether nothing was opened or closed since, and the person is still at its
  * tile.
  */
 export function isStillAt(
   shown: RevealedThread | AwaitedAttachedComment,
 ): boolean {
-  return isThreadUnchanged(shown) && !wentToAnotherTile(shown);
+  return (
+    lastPresses.get(shown.epicId) === shown.press &&
+    isThreadUnchanged(shown) &&
+    !wentToAnotherTile(shown)
+  );
 }
 
 /** Hears {@link revealedThread} and {@link awaitedAttachedComment} change. */
@@ -448,6 +456,8 @@ function requestReveal(
   pendingOf: (owed: OwedReveal) => PendingReveal,
 ): void {
   const { epicId, artifactId, viewTabId, tileInstanceId } = place;
+  const press = Symbol("press");
+  lastPresses.set(epicId, press);
   retireRevealed(epicId);
   if (tileInstanceId === null) {
     retirePending(epicId);
@@ -460,6 +470,7 @@ function requestReveal(
       artifactId,
       viewTabId,
       tileInstanceId,
+      press,
       chosenSeq: lastExplicitNestedFocusIntentSeq(epicId, viewTabId),
     }),
   );
@@ -666,6 +677,7 @@ export function clearCommentEditorRegistryForTests(): void {
   editorsByArtifact.clear();
   pendingReveals.clear();
   revealedThreads.clear();
+  lastPresses.clear();
   unsubscribePending?.();
   unsubscribePending = null;
 }

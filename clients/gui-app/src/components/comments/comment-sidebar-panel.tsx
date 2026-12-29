@@ -71,16 +71,17 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
 
   // A thread's card goes when something else opens its place, and the panel
   // with it when that is on another artifact.
-  const drafts =
-    hostClient !== null
-      ? threadDraftStore(
-          hostClient,
-          JSON.stringify([viewTabId, epicId, activeArtifactId]),
-        )
-      : null;
+  const drafts = threadDraftStore({
+    userId: currentUserId,
+    viewTabId,
+    epicId,
+    artifactId: activeArtifactId,
+  });
   return (
     <ThreadDraftContext value={drafts}>
       <CommentSidebar
+        // An editor can undo back to what another person wrote in it.
+        key={currentUserId}
         epicId={epicId}
         hostClient={hostClient}
         artifactType={artifactKind}

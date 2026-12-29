@@ -18,6 +18,7 @@ import {
   awaitedAttachedComment,
   clearCommentEditorRegistryForTests,
   finishAttachedComment,
+  isStillAt,
   requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
@@ -886,4 +887,58 @@ describe("requestAttachedCommentReveal", () => {
     expect(finishAttachedComment(earlier)).toBe(false);
     expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
   });
+
+  it.each<{
+    readonly later: string;
+    readonly request: () => void;
+    readonly isStillThere: boolean;
+  }>([
+    {
+      later: "another attached comment",
+      request: () => requestAttachedCommentReveal(PLACE, ON_BOARD),
+      isStillThere: false,
+    },
+    {
+      later: "an attached comment outside every tile",
+      request: () =>
+        requestAttachedCommentReveal(
+          { ...PLACE, tileInstanceId: null },
+          ON_ELEMENT,
+        ),
+      isStillThere: false,
+    },
+    {
+      later: "a thread that was closed again",
+      request: () => {
+        activate("thread-a");
+        requestCommentThreadAnchorReveal(PLACE, "thread-a");
+        activate(null);
+      },
+      isStillThere: false,
+    },
+    {
+      later: "an attached comment of another task",
+      request: () =>
+        requestAttachedCommentReveal(
+          { ...PLACE, epicId: "epic-b" },
+          ON_ELEMENT,
+        ),
+      isStillThere: true,
+    },
+  ])(
+    "counts the person as still at an earlier one after $later: $isStillThere",
+    ({ request, isStillThere }) => {
+      requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+      attachedSurface("A", true, "shown").unregister();
+      const earlier = awaitedInA();
+      if (earlier === null) throw new Error("no awaited comment");
+      // Its element is being brought into view, so it no longer waits.
+      finishAttachedComment(earlier);
+      expect(isStillAt(earlier)).toBe(true);
+
+      request();
+
+      expect(isStillAt(earlier)).toBe(isStillThere);
+    },
+  );
 });

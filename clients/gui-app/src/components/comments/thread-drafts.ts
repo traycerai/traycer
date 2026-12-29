@@ -1,8 +1,7 @@
 import { createContext } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@/lib/host";
+import type { WrittenEdit } from "@/lib/comments/newer-comment-text";
 
 export interface SharedCommentComposerDraft {
   readonly content: JsonContent | null;
@@ -11,43 +10,30 @@ export interface SharedCommentComposerDraft {
   readonly onChange: (content: JsonContent, empty: boolean) => void;
 }
 
+export interface CommentEditDraft {
+  readonly commentId: string;
+  /** `null` until something is typed: the box then shows the comment as it is. */
+  readonly typed: WrittenEdit | null;
+}
+
 interface ThreadDraft {
   readonly reply: JsonContent | null;
-  readonly edit: {
-    readonly commentId: string;
-    readonly content: JsonContent;
-    readonly dirty: boolean;
-  } | null;
+  readonly edit: CommentEditDraft | null;
 }
 export const EMPTY_THREAD_DRAFT: ThreadDraft = {
   reply: null,
   edit: null,
 };
+export type ThreadDrafts = Readonly<Record<string, ThreadDraft | undefined>>;
 interface ThreadDraftState {
-  readonly threads: Readonly<Record<string, ThreadDraft | undefined>>;
+  readonly threads: ThreadDrafts;
   readonly update: (threadId: string, draft: ThreadDraft) => void;
 }
 export type ThreadDraftStore = StoreApi<ThreadDraftState>;
 export const ThreadDraftContext = createContext<ThreadDraftStore | null>(null);
 
-// The normal and fullscreen sidebars belong to the same Epic session client.
-// Weak ownership releases drafts with that session; panel unmounts do not.
-const sessions = new WeakMap<
-  HostClient<HostRpcRegistry>,
-  Map<string, ThreadDraftStore>
->();
-export function threadDraftStore(
-  client: HostClient<HostRpcRegistry>,
-  scope: string,
-): ThreadDraftStore {
-  let scopes = sessions.get(client);
-  if (scopes === undefined) {
-    scopes = new Map();
-    sessions.set(client, scopes);
-  }
-  const existing = scopes.get(scope);
-  if (existing !== undefined) return existing;
-  const store = createStore<ThreadDraftState>((set) => ({
+export function createThreadDraftStore(): ThreadDraftStore {
+  return createStore<ThreadDraftState>((set) => ({
     threads: {},
     update: (threadId, draft) =>
       set((state) => {
@@ -58,6 +44,32 @@ export function threadDraftStore(
         return { threads };
       }),
   }));
-  scopes.set(scope, store);
+}
+
+/** Whose drafts they are, and which threads they are in. */
+interface ThreadDraftScope {
+  readonly userId: string | null;
+  readonly viewTabId: string;
+  readonly epicId: string;
+  readonly artifactId: string;
+}
+
+const stores = new Map<string, ThreadDraftStore>();
+
+/**
+ * The replies and edits being written there. The normal and the fullscreen
+ * panel share them, and they outlast both, and the task's session too, which
+ * can be replaced while a panel is open.
+ */
+export function threadDraftStore(scope: ThreadDraftScope): ThreadDraftStore {
+  const { userId, viewTabId, epicId, artifactId } = scope;
+  const key = JSON.stringify([userId, viewTabId, epicId, artifactId]);
+  const store = stores.get(key) ?? createThreadDraftStore();
+  stores.set(key, store);
   return store;
+}
+
+/** Drops every draft of the account that signed out. */
+export function clearThreadDrafts(): void {
+  stores.clear();
 }

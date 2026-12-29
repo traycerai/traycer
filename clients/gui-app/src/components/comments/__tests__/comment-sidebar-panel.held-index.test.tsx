@@ -2,15 +2,26 @@
  * The comments panel and what is being typed in it, across a hold of the task's
  * index and while an attached comment's place is shown over the thread.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
+import { clearThreadDrafts } from "@/components/comments/thread-drafts";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { requestAttachedCommentReveal } from "@/lib/comments/comment-editor-registry";
@@ -36,8 +47,12 @@ const EPIC_ID = "epic-held-comments";
 const TAB_ID = "tab-held-comments";
 const THREAD_ID = "thread-1";
 
-// The threads reach the panel from the state lane; one array for every render.
-const laneThreads = vi.hoisted((): CommentThreadWire[] => [
+// The threads reach the panel from the state lane; one array until a case
+// changes what the lane lists.
+const lane = vi.hoisted((): { threads: CommentThreadWire[] } => ({
+  threads: [],
+}));
+const firstThreads = vi.hoisted((): CommentThreadWire[] => [
   {
     threadId: "thread-1",
     resolved: false,
@@ -69,7 +84,7 @@ vi.mock(
     >()),
     // One artifact here has no comments, for the panel to go to.
     useEpicLaneCommentThreads: (artifactId: string) =>
-      artifactId === "uncommented" ? noThreads : laneThreads,
+      artifactId === "uncommented" ? noThreads : lane.threads,
     useEpicLaneCommentThreadsDroppedAt: () => null,
   }),
 );
@@ -105,6 +120,7 @@ function WhenTaskOpen(props: { readonly children: ReactNode }): ReactNode {
 }
 
 beforeEach(() => {
+  lane.threads = firstThreads;
   // Comments of a cloud-backed task are reachable only to a signed-in person.
   useAuthStore
     .getState()
@@ -119,6 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearThreadDrafts();
   useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
   useNewConversationModalOpenStore.getState().close();
   useNewConversationModalStore.getState().resetForTests();
@@ -292,4 +309,199 @@ describe("a reply and an edit being typed when an attached comment's chip closes
       expect(typed()).toEqual(["half an edit", "half a reply"]),
     );
   });
+});
+
+type ThreadComment = CommentThreadWire["comments"][number];
+
+function comment(commentId: string, text: string): ThreadComment {
+  return {
+    commentId,
+    content: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    },
+    createdAt: 1,
+    updatedAt: null,
+    author: { userId: "user-1", fallbackHandle: "someone" },
+  };
+}
+
+function threadOf(comments: ThreadComment[]): CommentThreadWire {
+  return { ...firstThreads[0], comments };
+}
+
+/** The lane lists these from the panel's next render on. */
+function listThreads(
+  view: RenderResult,
+  threads: CommentThreadWire[],
+  kind: EpicArtifactKind,
+): void {
+  lane.threads = threads;
+  view.rerender(panelOn("commented", kind));
+}
+
+async function chooseEdit(): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(
+    screen.getAllByRole("button", { name: "Comment actions" })[0],
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await waitFor(() => expect(composerEditors()).toHaveLength(2));
+}
+
+function typeOver(editorIndex: number, text: string): void {
+  const editor = composerEditorAt(editorIndex);
+  act(() => {
+    editor.commands.selectAll();
+    editor.commands.insertContent(text);
+  });
+}
+
+function notice(): Element | null {
+  return document.querySelector('[data-slot="changed-comment-notice"]');
+}
+
+const KINDS = [
+  { what: "an HTML page", kind: "html", path: "index.html" },
+  { what: "a Markdown artifact", kind: "spec", path: "index.md" },
+  { what: "a file", kind: "file", path: "report.pdf" },
+  { what: "a canvas", kind: "canvas", path: "index.html" },
+] as const;
+
+describe("a comment changed while its edit is off the screen", () => {
+  beforeEach(() => {
+    session.hostClient = rig.questions.hostClient;
+    lane.threads = [threadOf([comment("comment-1", "Use 10 units")])];
+  });
+
+  it.each(KINDS)(
+    "shows the newer text above the typed one, in $what",
+    async ({ kind, path }) => {
+      rig.lane.upsert([entryOf("commented", { kind, relativePath: path })]);
+      const view = await openThread("commented", kind);
+      await chooseEdit();
+      typeOver(0, "Use 30 units");
+
+      pressChip("commented", path);
+      expect(composerEditors()).toHaveLength(0);
+      listThreads(
+        view,
+        [threadOf([comment("comment-1", "Use 20 units")])],
+        kind,
+      );
+      await pressThread();
+
+      await waitFor(() => expect(typed()).toEqual(["Use 30 units", ""]));
+      expect(notice()?.textContent).toContain(
+        "This comment was changed while you were editing",
+      );
+      expect(notice()?.textContent).toContain("Use 20 units");
+    },
+  );
+
+  it.each(KINDS)(
+    "shows the newer text in an untouched edit box, in $what",
+    async ({ kind, path }) => {
+      rig.lane.upsert([entryOf("commented", { kind, relativePath: path })]);
+      const view = await openThread("commented", kind);
+      await chooseEdit();
+
+      pressChip("commented", path);
+      expect(composerEditors()).toHaveLength(0);
+      listThreads(
+        view,
+        [threadOf([comment("comment-1", "Use 20 units")])],
+        kind,
+      );
+      await pressThread();
+
+      await waitFor(() => expect(typed()).toEqual(["Use 20 units", ""]));
+      expect(notice()).toBeNull();
+    },
+  );
+});
+
+describe("what is being typed, under a change around the panel", () => {
+  beforeEach(() => {
+    session.hostClient = rig.questions.hostClient;
+    rig.lane.upsert([entryOf("commented", { kind: "spec" })]);
+  });
+
+  async function typeReply(): Promise<void> {
+    typeIntoEditor(await waitFor(() => composerEditorAt(0)), "half a reply");
+  }
+
+  it("keeps a reply when the session's host client is replaced", async () => {
+    const view = await openThread("commented", "spec");
+    await typeReply();
+
+    session.hostClient = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: () => mockLocalHostEntry,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-replaced",
+        handlers: {},
+      }),
+    });
+    view.rerender(panelOn("commented", "spec"));
+
+    expect(typed()).toEqual(["half a reply"]);
+  });
+
+  it("shows nothing of it to the next person who signs in", async () => {
+    await openThread("commented", "spec");
+    await typeReply();
+
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-2", userName: "V", email: "v@example.com" },
+          { userId: "user-2", username: "V" },
+          [],
+        );
+    });
+    await pressThread();
+
+    await waitFor(() => expect(typed()).toEqual([""]));
+  });
+
+  it.each([
+    { from: "with its whole thread", left: [] },
+    {
+      from: "from a thread that keeps another comment",
+      left: [threadOf([comment("comment-2", "Another one")])],
+    },
+  ])(
+    "shows the typed edit of a comment deleted $from, until Discard",
+    async ({ left }) => {
+      lane.threads = [
+        threadOf([
+          comment("comment-1", "Use 10 units"),
+          comment("comment-2", "Another one"),
+        ]),
+      ];
+      const view = await openThread("commented", "spec");
+      await chooseEdit();
+      typeOver(0, "Use 30 units");
+      expect(notice()).toBeNull();
+
+      listThreads(view, left, "spec");
+
+      expect(notice()?.textContent).toContain(
+        "This comment was deleted while you were editing",
+      );
+      expect(notice()?.textContent).toContain("Use 30 units");
+      expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Discard" }));
+
+      expect(notice()).toBeNull();
+      expect(screen.queryByText("Use 30 units")).toBeNull();
+    },
+  );
 });

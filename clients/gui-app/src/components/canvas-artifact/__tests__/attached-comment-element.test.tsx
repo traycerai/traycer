@@ -764,6 +764,61 @@ describe("after the element of an attached comment was shown", () => {
     expect(selection()?.element.marker).toBe(other.marker);
   });
 
+  it("is not selected by a late description once another element was asked for", async () => {
+    const { page } = await openBoard([paragraph({})]);
+    page.keepDescriptionsAfterScroll();
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+    expect(page.scrolls()).toHaveLength(1);
+    expect(page.keptDescriptions()).toBe(1);
+
+    press(attachedParagraph({ tid: "gone" }), REVISION);
+    await pass(page, 100);
+    page.answerKept();
+    await pass(page, 100);
+    // Before the later press gives up, which would clear it as well.
+    expect(notices()).toEqual([]);
+    expect(selection()).toBeNull();
+
+    await pass(page, 1_500);
+    expect(notices()).toEqual([CHANGED]);
+    expect(selection()).toBeNull();
+    expect(page.scrolls()).toHaveLength(1);
+  });
+
+  it("is no longer selected once a later press finds its element gone", async () => {
+    const { page } = await openBoard([paragraph({})]);
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+    expect(selection()?.element.marker).toBe(OFFSET);
+
+    press(attachedParagraph({ tid: "gone" }), REVISION);
+    await pass(page, 1_500);
+
+    expect(notices()).toEqual([CHANGED]);
+    expect(selection()).toBeNull();
+    expect(page.scrolls()).toHaveLength(1);
+  });
+
+  it("leaves the person's own later pick selected when a press finds its element gone", async () => {
+    const other = paragraph({
+      marker: BOARD_HTML.indexOf("<p>One"),
+      selector: FIRST_SELECTOR,
+      text: "One",
+    });
+    const { boards, page } = await openBoard([other, paragraph({})]);
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+    expect(selection()?.element.marker).toBe(OFFSET);
+    pickFirstParagraph(boards);
+
+    press(attachedParagraph({ tid: "gone" }), REVISION);
+    await pass(page, 1_500);
+
+    expect(notices()).toEqual([CHANGED]);
+    expect(selection()?.element.marker).toBe(other.marker);
+  });
+
   it("is shown by the page that replaces one that had not answered, once", async () => {
     const { boards } = await openBoard([]);
     const old = boards.page(BOARD);

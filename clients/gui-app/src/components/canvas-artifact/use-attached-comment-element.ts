@@ -125,13 +125,16 @@ export function useAttachedCommentElement({
   );
   /** The generation of the selection this made last. */
   const selected = useRef<number | null>(null);
+  /** What this selected and nobody has touched since. */
+  const ownSelection = useEffectEvent((): CanvasSelection | null => {
+    const { generation, selection } = useCanvasSelectionStore.getState();
+    return generation === selected.current ? selection : null;
+  });
   // Without an id, what is selected is another element on another page.
   useEffect(
     () => () => {
-      const { generation, selection, clear } =
-        useCanvasSelectionStore.getState();
-      if (generation === selected.current && selection?.element.tid === null)
-        clear();
+      if (ownSelection()?.element.tid === null)
+        useCanvasSelectionStore.getState().clear();
     },
     [bridge, readyDocument],
   );
@@ -154,7 +157,10 @@ export function useAttachedCommentElement({
     const giveUp = (notice: string): void => {
       missingSince ??= performance.now();
       if (performance.now() - missingSince < PATIENCE_MS) return;
-      if (finishAttachedComment(awaitedHere)) toast.error(notice);
+      if (!finishAttachedComment(awaitedHere)) return;
+      // What an earlier press outlined would look like the one not found.
+      if (ownSelection() !== null) useCanvasSelectionStore.getState().clear();
+      toast.error(notice);
     };
     /** The element as the page draws it now, or what to tell the reader. */
     const find = async (): Promise<FoundElement | string> => {

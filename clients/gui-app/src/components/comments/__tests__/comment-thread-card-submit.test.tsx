@@ -35,10 +35,16 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { createAppQueryClient } from "@/lib/query-client";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  handleHostClients,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import {
   ThreadDraftContext,
+  clearThreadDrafts,
   threadDraftStore,
 } from "@/components/comments/thread-drafts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
@@ -289,10 +295,12 @@ afterEach(async () => {
   act(() => {
     usePendingThreadChangeStore.getState().clear();
   });
+  clearThreadDrafts();
   for (const call of [...replies, ...edits]) call.answer.resolve({ ok: true });
   for (const answer of resolves) answer.resolve({ ok: true });
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   cleanup();
+  getOpenEpicRegistry().disposeAll();
   epicHandle.dispose();
   queryClient.clear();
   useAuthStore.getState().setSignedOut();
@@ -366,10 +374,16 @@ async function renderCard(
 ) {
   const view = render(cardElement(threadToRender, true, observeThreadRead));
   await screen.findByRole("button", { name: /^Reply/ });
+  let listed = threadToRender;
   return {
     async setExpanded(isExpanded: boolean) {
-      view.rerender(cardElement(threadToRender, isExpanded, false));
+      view.rerender(cardElement(listed, isExpanded, false));
       if (isExpanded) await screen.findByRole("button", { name: /^Reply/ });
+    },
+    /** The thread list now has the thread as `next`. */
+    setThread(next: CommentThreadWire) {
+      listed = next;
+      view.rerender(cardElement(listed, true, false));
     },
   };
 }
@@ -703,6 +717,147 @@ describe("<CommentThreadCard /> edit submit", () => {
   });
 });
 
+/** The thread with its comment rewritten to `text` by someone else. */
+function rewritten(text: string): CommentThreadWire {
+  return {
+    ...thread,
+    comments: [
+      {
+        ...thread.comments[0],
+        content: {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        },
+        updatedAt: 5,
+      },
+    ],
+  };
+}
+
+function changedNotice(): Element | null {
+  return document.querySelector('[data-slot="changed-comment-notice"]');
+}
+
+function typeOver(editorIndex: number, text: string): void {
+  const editor = composerEditorAt(editorIndex);
+  act(() => {
+    editor.commands.selectAll();
+    editor.commands.insertContent(text);
+  });
+}
+
+describe("<CommentThreadCard /> a comment changed while it is being edited", () => {
+  it("shows the newer text above what was typed, and Save sends the typed text once", async () => {
+    const card = await renderCard(thread, false);
+    await chooseEdit(0);
+    typeOver(0, "Use 30 units");
+    expect(changedNotice()).toBeNull();
+
+    card.setThread(rewritten("Use 20 units"));
+
+    expect(composerEditorAt(0).getText()).toBe("Use 30 units");
+    expect(changedNotice()?.textContent).toContain(
+      "This comment was changed while you were editing",
+    );
+    expect(changedNotice()?.textContent).toContain("Use 20 units");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(edits).toHaveLength(1));
+    expect(JSON.stringify(editAt(0).request.content)).toContain("Use 30 units");
+    editAt(0).answer.resolve({ ok: true });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(edits).toHaveLength(1);
+  });
+
+  it("drops what was typed on Cancel, shows the newer text and sends nothing", async () => {
+    const card = await renderCard(thread, false);
+    await chooseEdit(0);
+    typeOver(0, "Use 30 units");
+    card.setThread(rewritten("Use 20 units"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(composerEditors()).toHaveLength(1);
+    expect(screen.getByText("Use 20 units")).toBeDefined();
+    expect(screen.queryByText("Use 30 units")).toBeNull();
+    expect(changedNotice()).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(edits).toHaveLength(0);
+  });
+
+  it("shows the newer text in an untouched box, and Save closes it and sends nothing", async () => {
+    const card = await renderCard(thread, false);
+    await chooseEdit(0);
+
+    card.setThread(rewritten("Use 20 units"));
+
+    await waitFor(() =>
+      expect(composerEditorAt(0).getText()).toBe("Use 20 units"),
+    );
+    expect(changedNotice()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => expect(composerEditors()).toHaveLength(1));
+    // A sent edit shows as saving from the press.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(edits).toHaveLength(0);
+  });
+
+  it("shows no notice when the comment gets exactly the typed text", async () => {
+    const card = await renderCard(thread, false);
+    await chooseEdit(0);
+    typeOver(0, "Use 20 units");
+
+    card.setThread(rewritten("Use 20 units"));
+
+    expect(composerEditorAt(0).getText()).toBe("Use 20 units");
+    expect(changedNotice()).toBeNull();
+  });
+
+  it("shows the newer text above an edit that came back from a failed save", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.editComment";
+    const card = await renderCard(thread, false);
+    await saveEdit(" (pool edit)");
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+
+    card.setThread(rewritten("Use 20 units"));
+
+    expect(composerEditorAt(0).getText()).toBe("original comment (pool edit)");
+    expect(changedNotice()?.textContent).toContain("Use 20 units");
+  });
+
+  it("puts the edit back in its box on Retry instead of sending it, and the next Save sends it", async () => {
+    // The check before a send asks the registered session's computer.
+    getOpenEpicRegistry().acquireMounted(EPIC_ID, () => epicHandle);
+    handleHostIds.set(epicHandle, mockLocalHostEntry.hostId);
+    handleHostClients.set(epicHandle, hostClient);
+    const card = await renderCard(thread, false);
+    await saveEdit(" with more");
+    await waitFor(() => expect(edits).toHaveLength(1));
+    editAt(0).answer.reject(writeNotStartedWireAnswer("epic.editComment"));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+
+    threadListResponse = rewritten("Use 20 units");
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+    card.setThread(threadListResponse);
+    expect(composerEditorAt(0).getText()).toBe("original comment with more");
+    expect(changedNotice()?.textContent).toContain("Use 20 units");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(edits).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => expect(edits).toHaveLength(2));
+    expect(JSON.stringify(editAt(1).request.content)).toContain(
+      "original comment with more",
+    );
+  });
+});
+
 describe("<CommentThreadCard /> resolve", () => {
   it("flips the thread at the press and flips it back when refused", async () => {
     await renderExpandedCard(thread, false);
@@ -969,7 +1124,12 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   // looking at. The host is real, same as the suites above - only the
   // outcome of the one in-flight request is what the test decides.
   function pairElement(showFirst: boolean) {
-    const drafts = threadDraftStore(hostClient, "shared-pair");
+    const drafts = threadDraftStore({
+      userId: "user-1",
+      viewTabId: "tab-1",
+      epicId: EPIC_ID,
+      artifactId: ARTIFACT_ID,
+    });
     const card = (
       <ShownThreadCard
         epicId={EPIC_ID}

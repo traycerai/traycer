@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   createDeferred,
@@ -14,12 +18,18 @@ import {
   settleListedThreadChanges,
   withPendingThreadChanges,
 } from "@/lib/comments/pending-thread-changes";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readPendingThreadChanges,
   usePendingThreadChangeStore,
   type PendingThreadChange,
 } from "@/stores/comments/pending-thread-change-store";
+import {
+  EPIC_ID as SESSION_EPIC_ID,
+  openCommentSession,
+  type CommentSession,
+} from "./pending-comment-test-support";
 
 const TARGET = {
   epicId: "epic-1",
@@ -79,9 +89,28 @@ async function answer(index: number): Promise<void> {
   await flush();
 }
 
-async function refuse(index: number): Promise<void> {
-  sends[index].answer.reject(new Error("refused"));
+async function reject(index: number, error: Error): Promise<void> {
+  sends[index].answer.reject(error);
   await flush();
+}
+
+/** A failure that says nothing about whether the write was made. */
+async function refuse(index: number): Promise<void> {
+  await reject(index, new Error("refused"));
+}
+
+/** The computer's answer that the write never started. */
+function writeNotStarted(): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code: "E_WRITE_NOT_STARTED",
+      message: "The authoritative write did not start.",
+    },
+    "refused-edit",
+    "epic.editComment",
+  );
+  markTargetAnswer(error);
+  return error;
 }
 
 function reply(text: string): void {
@@ -91,7 +120,7 @@ function reply(text: string): void {
 function edit(text: string): void {
   sendPendingEdit(
     { ...TARGET, commentId: first.commentId, content: paragraph(text) },
-    first.updatedAt,
+    first,
     save,
   );
 }
@@ -172,19 +201,35 @@ describe("withPendingThreadChanges", () => {
     ]);
   });
 
-  it("leaves a comment the list changed since to the list, unless the edit failed", async () => {
-    edit("mine");
-    const later: CommentThreadWire = {
-      ...listed,
-      comments: [{ ...first, content: paragraph("theirs"), updatedAt: 5 }],
-    };
+  it.each([
+    {
+      failure: "was refused",
+      error: writeNotStarted,
+      kept: "keeps its text in the thread",
+      after: "mine",
+    },
+    {
+      failure: "went back to its box",
+      error: () => new Error("no answer"),
+      kept: "leaves the thread to the list",
+      after: "theirs",
+    },
+  ])(
+    "leaves a comment the list changed since to the list; an edit that $failure $kept",
+    async ({ error, after }) => {
+      edit("mine");
+      const later: CommentThreadWire = {
+        ...listed,
+        comments: [{ ...first, content: paragraph("theirs"), updatedAt: 5 }],
+      };
 
-    expect(texts(later)).toEqual([JSON.stringify(paragraph("theirs"))]);
+      expect(texts(later)).toEqual([JSON.stringify(paragraph("theirs"))]);
 
-    await refuse(0);
+      await reject(0, error());
 
-    expect(texts(later)).toEqual([JSON.stringify(paragraph("mine"))]);
-  });
+      expect(texts(later)).toEqual([JSON.stringify(paragraph(after))]);
+    },
+  );
 
   it("gives each of the viewer's new listed comments the place of one reply, in order", () => {
     reply("one");
@@ -482,5 +527,136 @@ describe("saving a change", () => {
     discardPendingThreadChange(edited);
 
     expect(changes()).toEqual([resolved]);
+  });
+});
+
+describe("an edit checked against its comment before it is sent", () => {
+  let session: CommentSession;
+  const target = { ...TARGET, epicId: SESSION_EPIC_ID };
+
+  beforeEach(() => {
+    session = openCommentSession();
+    vi.spyOn(toast, "error");
+  });
+
+  afterEach(() => {
+    getOpenEpicRegistry().disposeAll();
+    resetNegotiatedManifests();
+    vi.restoreAllMocks();
+  });
+
+  function withText(text: string): CommentThreadWire {
+    return {
+      ...listed,
+      comments: [{ ...first, content: paragraph(text), updatedAt: 5 }],
+    };
+  }
+
+  function pushList(threads: CommentThreadWire[]): void {
+    const handle = getOpenEpicRegistry().peek(SESSION_EPIC_ID);
+    if (handle === null) throw new Error("the session is not registered");
+    handle.store.setState({
+      recordsTransportStatus: "open",
+      commentThreads: { byArtifactId: { [target.artifactId]: threads } },
+    });
+  }
+
+  async function pressSave(): Promise<void> {
+    sendPendingEdit(
+      { ...target, commentId: first.commentId, content: paragraph("mine") },
+      first,
+      save,
+    );
+    await flush();
+  }
+
+  function outcomes() {
+    return readPendingThreadChanges(SESSION_EPIC_ID).map((change) =>
+      change.kind === "edit"
+        ? { status: change.status, returned: change.returned }
+        : null,
+    );
+  }
+
+  describe.each([
+    {
+      source: "the list the task's stream pushes",
+      serve: (threads: CommentThreadWire[]) => {
+        // Asked instead, the computer would give the opposite answer.
+        const unchanged = threads.some((thread) =>
+          thread.comments.some(
+            ({ content }) =>
+              JSON.stringify(content) === JSON.stringify(first.content),
+          ),
+        );
+        session.list = () => ({ threads: unchanged ? [] : [listed] });
+        pushList(threads);
+      },
+    },
+    {
+      source: "the list the session's computer answers",
+      serve: (threads: CommentThreadWire[]) => {
+        session.list = () => ({ threads });
+      },
+    },
+  ])("by $source", ({ serve }) => {
+    it.each([
+      { comment: "has the text the person saw", threads: [listed] },
+      { comment: "already has the edit's text", threads: [withText("mine")] },
+    ])("is sent when the comment $comment", async ({ threads }) => {
+      serve(threads);
+
+      await pressSave();
+
+      expect(sends).toHaveLength(1);
+      expect(outcomes()).toEqual([{ status: "saving", returned: false }]);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        comment: "was changed",
+        threads: [withText("theirs")],
+        returned: true,
+      },
+      { comment: "was deleted", threads: [], returned: false },
+    ])(
+      "is not sent when the comment $comment",
+      async ({ threads, returned }) => {
+        serve(threads);
+
+        await pressSave();
+
+        expect(sends).toHaveLength(0);
+        expect(outcomes()).toEqual([{ status: "failed", returned }]);
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't update comment.",
+        );
+      },
+    );
+  });
+
+  it("is not sent while the list can't be read, and a Retry that reads it sends it", async () => {
+    session.list = () => {
+      throw new Error("the list could not be read");
+    };
+
+    await pressSave();
+
+    expect(sends).toHaveLength(0);
+    expect(outcomes()).toEqual([{ status: "failed", returned: false }]);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't update comment.",
+    );
+
+    session.list = () => ({ threads: [listed] });
+    retryPendingThreadChange(
+      readPendingThreadChanges(SESSION_EPIC_ID)[0],
+      [first],
+      save,
+    );
+    await flush();
+
+    expect(sends).toHaveLength(1);
   });
 });

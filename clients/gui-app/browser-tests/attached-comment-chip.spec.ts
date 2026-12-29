@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   boxOf,
@@ -41,6 +41,7 @@ interface ProbeWindow extends Window {
     readonly openArtifact: (id: string) => void;
     readonly removeArtifact: (id: string) => void;
     readonly swapApprovers: () => Promise<void>;
+    readonly commentSays: (text: string) => void;
   };
   __photograph?: (clip: Box) => Promise<string>;
 }
@@ -52,6 +53,7 @@ interface Framed {
 }
 
 type Press = (page: Page, at: Point) => Promise<void>;
+type PressOn = (target: Locator) => Promise<void>;
 
 const click: Press = (page, at) => page.mouse.click(at.x, at.y);
 const tap: Press = (page, at) => page.touchscreen.tap(at.x, at.y);
@@ -99,7 +101,7 @@ async function open(page: Page, query: string): Promise<void> {
 }
 
 /** A desktop window, which Send to photographs the element through. */
-async function openDesktop(page: Page): Promise<void> {
+async function openDesktop(page: Page, query: string): Promise<void> {
   await page.exposeFunction("__photograph", async (clip: Box) =>
     (await page.screenshot({ clip })).toString("base64"),
   );
@@ -119,7 +121,7 @@ async function openDesktop(page: Page): Promise<void> {
       },
     });
   });
-  await open(page, "");
+  await open(page, query);
 }
 
 async function writeInChat(page: Page): Promise<void> {
@@ -271,7 +273,7 @@ async function panAway(page: Page): Promise<void> {
 test("on a canvas the chip brings the commented element back into view, by click and by Enter, and leaves the chat as it was", async ({
   page,
 }) => {
-  await openDesktop(page);
+  await openDesktop(page, "");
   await attachFromCanvas(page, click);
   await commentsOff(page);
   await panAway(page);
@@ -304,7 +306,7 @@ test("on a canvas the chip brings the commented element back into view, by click
 test("on a page the chip goes to the commented paragraph on its own page, in comment mode", async ({
   page,
 }) => {
-  await openDesktop(page);
+  await openDesktop(page, "");
   const title = await attachFromPage(page);
   const framed = page.frameLocator(`iframe[title="${title}"]`);
   await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -328,7 +330,7 @@ test("on a page the chip goes to the commented paragraph on its own page, in com
 test("an unsent comment box on the page stays open with its text when the chip is pressed", async ({
   page,
 }) => {
-  await openDesktop(page);
+  await openDesktop(page, "");
   const title = await attachFromPage(page);
   await commentOn(
     page,
@@ -345,8 +347,12 @@ test("an unsent comment box on the page stays open with its text when the chip i
 });
 
 /** Attaches a comment on `selector` of the first page and shows its place. */
-async function showApprover(page: Page, selector: string): Promise<void> {
-  await openDesktop(page);
+async function showApprover(
+  page: Page,
+  query: string,
+  selector: string,
+): Promise<void> {
+  await openDesktop(page, query);
   await writeInChat(page);
   await openArtifact(page, "page");
   await expect(approver(page, 1)).toHaveText("Ada Open");
@@ -367,7 +373,7 @@ async function swapApprovers(page: Page): Promise<void> {
 test("a button without an id is not outlined once its row changes places with one alike", async ({
   page,
 }) => {
-  await showApprover(page, "li:nth-of-type(1) button");
+  await showApprover(page, "", "li:nth-of-type(1) button");
 
   await swapApprovers(page);
   await expect(pageSelection(page)).toHaveCount(0);
@@ -380,7 +386,7 @@ test("a button without an id is not outlined once its row changes places with on
 });
 
 test("a row with a Traycer id is outlined where it went", async ({ page }) => {
-  await showApprover(page, "li:nth-of-type(1)");
+  await showApprover(page, "", "li:nth-of-type(1)");
   const expectAdaOutlined = async (): Promise<void> => {
     await expect(pageSelection(page)).toHaveCount(1);
     await expect
@@ -402,10 +408,71 @@ test("a row with a Traycer id is outlined where it went", async ({ page }) => {
   await expectAdaOutlined();
 });
 
+const commentsPanel = (page: Page) =>
+  page.locator('[data-slot="comment-sidebar"]');
+
+const editBox = (page: Page) =>
+  commentsPanel(page).getByRole("textbox", { name: "Edit comment…" });
+
+const changedNotice = (page: Page) =>
+  commentsPanel(page).locator('[data-slot="changed-comment-notice"]');
+
+async function commentSays(page: Page, text: string): Promise<void> {
+  await page.evaluate((said) => {
+    (window as ProbeWindow).__attachedCommentProbe?.commentSays(said);
+  }, text);
+}
+
+const commentPin = (page: Page) =>
+  page.getByRole("button", { name: "Open comment 1" });
+
+/**
+ * Opens the comment on the page's first row by its pin, and types an edit of it.
+ */
+async function editListedComment(page: Page, press: PressOn): Promise<void> {
+  await commentSays(page, "Use 10 units");
+  await press(commentPin(page));
+  await press(page.getByRole("button", { name: "Comment actions" }));
+  await press(page.getByRole("menuitem", { name: "Edit" }));
+  await expect(editBox(page)).toHaveText("Use 10 units");
+  await editBox(page).press("End");
+  await page.keyboard.insertText(" of the new kind");
+}
+
+/** What was typed is still in its box, under the comment's newer text. */
+async function expectNewerText(page: Page, text: string): Promise<void> {
+  await expect(editBox(page)).toHaveText("Use 10 units of the new kind");
+  await expect(changedNotice(page)).toContainText(
+    "This comment was changed while you were editing",
+  );
+  await expect(changedNotice(page)).toContainText(text);
+}
+
+test("an edit that a chip closed is there again under the comment's newer text, and Save sends it", async ({
+  page,
+}) => {
+  await showApprover(page, "?column=1", "li:nth-of-type(2)");
+  await editListedComment(page, (target) => target.click());
+
+  await chip(page, "Release plan").click();
+  await expect(editBox(page)).toHaveCount(0);
+  await commentSays(page, "Use 20 units");
+  await commentPin(page).click();
+
+  await expectNewerText(page, "Use 20 units");
+  await commentsPanel(page).getByRole("button", { name: "Save" }).click();
+
+  await expect(editBox(page)).toHaveCount(0);
+  await expect(commentsPanel(page)).toContainText(
+    "Use 10 units of the new kind",
+  );
+  await expect(commentsPanel(page)).not.toContainText("Use 20 units");
+});
+
 test("the chip of a comment on an artifact that left the task says so and stays", async ({
   page,
 }) => {
-  await openDesktop(page);
+  await openDesktop(page, "");
   await attachFromCanvas(page, click);
   await page.evaluate(() => {
     (window as ProbeWindow).__attachedCommentProbe?.removeArtifact("canvas");
@@ -445,6 +512,23 @@ test.describe("on a phone", () => {
 
     await expect(chatInput(page)).toHaveText(TYPED);
     await expect(card(page)).toBeVisible();
+  });
+
+  test("a comment that changes while it is edited shows its newer text over what was typed", async ({
+    page,
+  }) => {
+    await open(page, "?phone=1");
+    await openArtifact(page, "page");
+    await commentsButton(page).tap();
+    await editListedComment(page, (target) => target.tap());
+
+    await commentSays(page, "Use 20 units");
+
+    await expectNewerText(page, "Use 20 units");
+    await expect(changedNotice(page)).toBeInViewport({ ratio: 1 });
+    await expect(
+      commentsPanel(page).getByRole("button", { name: "Save" }),
+    ).toBeInViewport({ ratio: 1 });
   });
 
   test("sideways, the chip shows the element beside the chat", async ({
