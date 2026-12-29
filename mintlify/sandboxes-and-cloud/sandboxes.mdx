@@ -12,7 +12,7 @@ A **sandbox** is a computer Traycer runs for you. Start a bot there if you want 
     In the composer for a new Task, open the computer picker. Choose **New Personal sandbox** to use your own settings and credits. For a team sandbox, choose the row with your team's name.
   </Step>
   <Step title="Check the size and price">
-    Click the gear beside the new sandbox to change **System**, **Region**, **Size** or **Disk**. Check the **Awake** and **Asleep** rates and **Paid from**, then click **Use these settings**.
+    Click the gear beside the new sandbox to choose **System**, **Region** and **Size**. Some sizes set **Disk** for you. Check the **Awake** and **Asleep** rates and **Paid from**, then click **Use these settings**.
   </Step>
   <Step title="Send your message">
     Traycer starts the sandbox and delivers your message when it's ready. If you already started it while [drafting in Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), **Send** uses that same sandbox.
@@ -36,7 +36,7 @@ If you see **Waiting for room**, there isn't space for the sandbox yet. You can 
 
 ## Suspend, Stop or Destroy
 
-Open **Settings**, choose the [environment](/sandboxes-and-cloud/environments), then open **Sandboxes → Your sandboxes**. Check what's running before you interrupt a sandbox.
+In **Settings**, select the [environment](/sandboxes-and-cloud/environments) and open **Sandboxes**. Choose **Your sandboxes** for Personal or the tab named for your team. Check what's running before you interrupt a sandbox.
 
 | Action | What happens | To work again |
 |---|---|---|
@@ -55,13 +55,13 @@ A disk snapshot keeps saved files when the sandbox sleeps. It doesn't guarantee 
 Open the sandbox's menu and choose **Idle settings…**.
 
 - **Suspend when idle for** defaults to 10 minutes and has a minimum of 2 minutes. An active bot turn, a running command, a forwarded port in use or a browser tab on screen can keep the sandbox awake.
-- **Destroy when asleep for** defaults to 7 days suspended or stopped. Choose **never** to turn off this cleanup. Storage charges continue. A sandbox that runs out of credits can still be removed.
+- **Destroy when asleep for** defaults to 7 days suspended or stopped. Choose **never** to turn off this cleanup. Storage charges continue. If a sandbox runs out of credits and stays frozen for 30 days, Traycer deletes it and its files even if you chose **never**. When you add credits, you may be charged for storage during the freeze.
 
-Your environment can have different defaults. To change them for new sandboxes, open **Sandboxes → Defaults**, choose the size and times, then click **Save defaults**. Existing sandboxes keep their own settings.
+Your environment can have different defaults. To change them for new sandboxes, open **Sandboxes → Defaults**, choose the size and times, then click **Save defaults**. On a team, only Admins and Editors can do this. Existing sandboxes keep their own settings.
 
 ## What Costs Credits
 
-Closing the tab leaves the sandbox running. The awake rate applies even if you started a sandbox for a draft and never sent it. Suspended and stopped sandboxes use credits for storage. Check the rate on the sandbox before leaving it asleep.
+Closing the tab leaves the sandbox running. Opening a file or terminal on a suspended or stopped sandbox can wake it and restart awake charges. The awake rate applies even if you started a sandbox for a draft and never sent it. Suspended and stopped sandboxes use credits for storage. Check the rate on the sandbox before leaving it asleep.
 
 Check **Paid from** to see whether you or the team pays. To start or wake a sandbox, that account or team needs enough credits to cover one hour for all of the following at their starting rates.
 

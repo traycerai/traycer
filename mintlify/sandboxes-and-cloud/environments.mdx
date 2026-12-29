@@ -41,19 +41,19 @@ Follow the instructions for the button you see.
 
 <AccordionGroup>
   <Accordion title="Add secret">
-    Enter a name and value. Choose **Limit domains** to restrict where the secret can be sent, then click **Save secret**.
+    Enter a name and value. Choose **Limit domains** to restrict where sandboxes can send the secret, then click **Save secret**.
 
     The secret is available to all sandboxes in this environment. Without a domain limit, it can be used with any domain the environment allows.
   </Accordion>
   <Accordion title="Add a secret">
-    For an HTTPS service, choose **API key or token** and enter the **Server address** the key should go to. For a database, choose **Database login** and enter the connection details. Check the variable names and destination. Click **Continue**, review how Traycer handles the secret, then click **Save**.
+    For an HTTPS service, choose **API key or token** and enter the name, value and **Server address**. For a database, choose **Database login**, enter the name and connection details, then read the notice about queries and results passing through Traycer in plaintext. Check **I understand** if you agree. Check the variable names and destination, click **Continue**, review how Traycer handles the secret, then click **Save**.
   </Accordion>
 </AccordionGroup>
 
 On a sandbox, the bot can use a secret without seeing its value. Give it a login with only the permissions it needs.
 
 <Warning>
-  Check the secret's entry to see whether computers also receive it. If they do, programs on those computers can read the value. On a team computer, that includes programs run by other team members.
+  Check the secret's entry to see whether computers receive its value. Domain limits don't apply to programs on those computers. On a team computer, anyone who can run work there can read the value.
 </Warning>
 
 Replacing a secret changes the copy stored in that environment. If a credential leaked, revoke or replace it at the service that issued it too.
