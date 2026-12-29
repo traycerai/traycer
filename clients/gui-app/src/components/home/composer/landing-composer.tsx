@@ -1410,23 +1410,8 @@ function ComputerLandingComposer(
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId === null) return;
-    const fork = () =>
-      forkWithStartPageOpening(draftId, () => forkWithDraftSettings(draftId));
-    // A synchronous fork flushes a keystroke, but cannot flush an image
-    // still being decoded. Leave that editor mounted until its input lands.
-    if (!runtime?.inputInFlight()) {
-      fork();
-      return;
-    }
-    void draftRuntimeRegistry.afterEditorWork(
-      draftId,
-      draftRuntimeRegistry.operationLifetime(),
-      () => {
-        if (draftRuntimeRegistry.isCurrentRuntime(runtime) && isForeignDraft())
-          fork();
-      },
-    );
-  }, [draftId, runtime, isForeignDraft]);
+    forkWithStartPageOpening(draftId, () => forkWithDraftSettings(draftId));
+  }, [draftId]);
   const { noteEdit } = useDraftAuthorityControl({
     isForeign: isForeignDraft,
     fork: forkDraft,

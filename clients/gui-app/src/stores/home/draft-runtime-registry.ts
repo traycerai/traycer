@@ -757,15 +757,11 @@ export class DraftRuntime {
    * editor's snapshot, which can be ahead of the stored draft.
    */
   workInFlight(): boolean {
-    return (
-      this.attempt !== null || this.pending !== null || this.inputInFlight()
-    );
-  }
-
-  inputInFlight(): boolean {
     const { content } = this.store.getState();
     return (
       this.workHolds > 0 ||
+      this.attempt !== null ||
+      this.pending !== null ||
       containsPendingInlineImageNode(content) ||
       containsPendingFileAttachment(content)
     );
@@ -1119,10 +1115,6 @@ export class DraftRuntimeRegistry {
   }
 
   /** Whether draft `draftId` has work in flight that a close would cut short. */
-  inputInFlight(id: string): boolean {
-    return this.runtimes.get(id)?.inputInFlight() ?? false;
-  }
-
   workInFlight(draftId: string): boolean {
     return this.runtimes.get(draftId)?.workInFlight() ?? false;
   }
