@@ -3568,10 +3568,6 @@ export class RemoteSession<
     return nextSeq;
   }
 
-  receivingFrame(streamId: number): boolean {
-    return this.reassemblyWatchdogs.has(streamId);
-  }
-
   reopenAfterHandlerFailure(streamId: number): void {
     const stream = this.subscriptions.get(streamId);
     if (stream === undefined || this.phase === "closed") return;

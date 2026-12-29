@@ -174,10 +174,6 @@ class FallbackStreamSession implements IStreamSession {
     else this.requestReconnect();
   }
 
-  receivingFrame(): boolean {
-    return this.current?.receivingFrame?.() ?? false;
-  }
-
   captureFirstSubscribeDial(capture: StreamDialCapture): void {
     if (this.sent) return;
     this.firstDial = capture;

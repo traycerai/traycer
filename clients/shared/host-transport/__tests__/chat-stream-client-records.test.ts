@@ -1,3 +1,8 @@
+import type {
+  IStreamSession,
+  StatusChangeHandler,
+  StreamFrameEnvelope,
+} from "../i-stream-session";
 import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
 import {
   MAX_MUX_MESSAGE_BYTES,
@@ -262,16 +267,21 @@ it("bounds per-part overhead for tiny fragments", () => {
   expect(reconnect).toHaveBeenCalledOnce();
 });
 
-function pooled() {
+function transport(kind: "direct" | "pooled") {
   const version = { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR };
-  const { wsStreamClient } = stubClientAtVersion(version);
+  const { wsStreamClient, session: direct } = stubClientAtVersion(version);
+  const socket: IStreamSession = direct;
+  let notify: StatusChangeHandler = () => {};
+  socket.onStatusChange = (handler) => {
+    notify = handler;
+  };
+  const reconnect = vi.spyOn(direct, "requestReconnect");
   const port = {
     requestSessionReconnect: vi.fn(),
     reopenAfterHandlerFailure: vi.fn(),
     sendStreamFrame: vi.fn(),
     closeStream: vi.fn(),
     streamOutboundDebtBytes: () => 0,
-    receivingFrame: vi.fn(() => false),
   };
   let subscribe = () => {};
   const session = new LogicalStream({
@@ -298,7 +308,7 @@ function pooled() {
           provider(version);
         };
         subscribe();
-        return session;
+        return kind === "direct" ? socket : session;
       },
     },
     callbacks: noopCallbacks({ onRecordFrame, onRecordTransferBytes }),
@@ -310,6 +320,24 @@ function pooled() {
     onRecordFrame,
     onRecordTransferBytes,
     subscribe,
+    reconnect,
+    deliver(frame: StreamFrameEnvelope) {
+      if (kind === "direct") direct.deliver(frame);
+      else session.deliverServerFrame(frame, null);
+    },
+    disconnect() {
+      if (kind === "direct") notify("reconnecting", null, null, null);
+      else session.notifyStatus("reconnecting", null, null);
+    },
+    reattach() {
+      if (kind === "pooled") {
+        session.adoptStreamIdForReopen(2);
+        session.updateSchemaVersion(version);
+      }
+      subscribe();
+      if (kind === "direct") notify("open", null, null, null);
+      else session.notifyStatus("open", null, null);
+    },
   };
 }
 
@@ -323,7 +351,7 @@ it.each([true, false])(
       onRecordFrame,
       onRecordTransferBytes,
       subscribe,
-    } = pooled();
+    } = transport("pooled");
     const [first, last] = split();
     session.deliverServerFrame(first, null);
     if (held) session.notifyHeld();
@@ -345,23 +373,43 @@ it.each([true, false])(
   },
 );
 
-it("waits through a hold and receiving mux chunks, then releases an abandoned prefix", () => {
-  vi.useFakeTimers();
-  try {
-    const { session, port, onRecordTransferBytes, client } = pooled();
-    session.deliverServerFrame(split()[0], null);
-    session.notifyHeld();
-    vi.advanceTimersByTime(3600000);
-    session.notifyContinued();
-    port.receivingFrame.mockReturnValue(true);
-    vi.advanceTimersByTime(120000);
-    expect(port.reopenAfterHandlerFailure).not.toHaveBeenCalled();
-    port.receivingFrame.mockReturnValue(false);
-    vi.advanceTimersByTime(60000);
-    expect(port.reopenAfterHandlerFailure).toHaveBeenCalledOnce();
-    expect(onRecordTransferBytes).toHaveBeenLastCalledWith(0);
-    client.close();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+it.each(["pooled", "direct"] as const)(
+  "allows a ten minute gap behind other traffic on %s",
+  (kind) => {
+    vi.useFakeTimers();
+    const chat = transport(kind);
+    try {
+      const [first, last] = split();
+      chat.deliver(first);
+      vi.advanceTimersByTime(600_000);
+      chat.deliver(last);
+      expect(chat.port.reopenAfterHandlerFailure).not.toHaveBeenCalled();
+      expect(chat.reconnect).not.toHaveBeenCalled();
+      expect(chat.onRecordFrame).toHaveBeenCalledExactlyOnceWith(notice);
+      expect(chat.onRecordTransferBytes).toHaveBeenLastCalledWith(0);
+    } finally {
+      chat.client.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["pooled", "direct"] as const)(
+  "releases an interrupted %s transfer before the new subscription",
+  (kind) => {
+    const chat = transport(kind);
+    try {
+      const [first, last] = split();
+      chat.deliver(first);
+      expect(chat.onRecordTransferBytes.mock.calls[0][0]).toBeGreaterThan(0);
+      chat.disconnect();
+      expect(chat.onRecordTransferBytes).toHaveBeenLastCalledWith(0);
+      chat.reattach();
+      chat.deliver(first);
+      chat.deliver(last);
+      expect(chat.onRecordFrame).toHaveBeenCalledExactlyOnceWith(notice);
+    } finally {
+      chat.client.close();
+    }
+  },
+);
