@@ -219,7 +219,7 @@ describe("manifest window", () => {
     }
   });
 
-  it("inserts behind existing siblings, moves only the changed row and keeps children of a removed anchor", () => {
+  it("inserts directly after the named row and never replays old anchors", () => {
     const anchored = (id: string, anchor: string | null) => {
       const value = selection(id, null);
       value.manifest.placement.afterRowId = anchor;
@@ -238,10 +238,117 @@ describe("manifest window", () => {
       current = installTurnPublication(current, publish(...groups));
       return current.turnLayout?.rows.map((row) => row.rowId);
     };
-    expect(order(c, b, p, x, a)).toEqual(["p", "a", "b", "c", "x"]);
+    expect(order(c, b, p, x, a)).toEqual(["p", "c", "a", "b", "x"]);
     const moved = anchored("b", "x");
-    expect(order(c, a, x, moved, p)).toEqual(["p", "a", "c", "x", "b"]);
-    expect(order(x, c, moved, a)).toEqual(["a", "c", "x", "b"]);
+    expect(order(c, a, x, moved, p)).toEqual(["p", "c", "a", "x", "b"]);
+    expect(order(x, c, moved, a)).toEqual(["c", "a", "x", "b"]);
+  });
+
+  it("moves A after a frozen B immediately without reapplying B's old anchor", () => {
+    const a = selection("a", null);
+    const b = selection("b", null);
+    b.manifest.placement.afterRowId = "a";
+    const start = installTurnPublication(
+      emptyTranscriptWindow(),
+      publish(a, b),
+    );
+    const frozen = installTurnPublication(start, {
+      ...publish(a, b),
+      frozen: new Set(["t/a", "t/b"]),
+    });
+    const moved = selection("a", null);
+    moved.manifest.placement.afterRowId = "b";
+    const next = installTurnPublication(frozen, {
+      ...publish(b, moved),
+      frozen: new Set(["t/b"]),
+    });
+    expect(next.turnLayout?.rows.map((row) => row.rowId)).toEqual(["b", "a"]);
+    const unknown = selection("a", null);
+    unknown.manifest.placement.afterRowId = "unknown";
+    const orphaned = installTurnPublication(next, publish(unknown, b));
+    expect(orphaned.turnLayout?.rows.map((row) => row.rowId)).toEqual([
+      "b",
+      "a",
+    ]);
+  });
+
+  it("never loses a row between random partial moves, reconnects and a replacement index", () => {
+    let seed = 13149;
+    function random(max: number) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 4294967296) * max);
+    }
+    const ids = ["a", "b", "c", "d", "x"];
+    function chain(order: string[]) {
+      return order.map((id, index) => {
+        const group = selection(id, null, tagged(turnMessage(id, id), id));
+        group.manifest.placement.afterRowId = order[index - 1] ?? null;
+        return group;
+      });
+    }
+    for (let iteration = 0; iteration < 80; iteration++) {
+      const desired = [...ids];
+      for (let i = desired.length - 1; i > 0; i--) {
+        const j = random(i + 1);
+        [desired[i], desired[j]] = [desired[j], desired[i]];
+      }
+      const groups = chain(ids);
+      const checks = chain(desired);
+      const waiting = new Set(groups.map((g) => g.manifest.turnId));
+      const start = installTurnPublication(
+        { ...emptyTranscriptWindow(), rowCount: ids.length },
+        publish(...groups),
+      );
+      let window = installTurnPublication(start, {
+        ...publish(...groups),
+        frozen: new Set(waiting),
+      });
+      const indexAt = random(checks.length + 1);
+      for (let i = 0; i <= ids.length; i++) {
+        if (i === indexAt) {
+          window = applySkeletonChunk(window, {
+            epoch: 0,
+            fromOrdinal: 0,
+            isFinal: true,
+            entries: desired.map((rowId) => ({
+              rowId,
+              role: "assistant",
+              createdAt: 0,
+              byteLength: 1,
+              bodyDigest: rowId,
+            })),
+          });
+          expect(window.turnLayout?.rows.map((row) => row.rowId)).toEqual(
+            desired,
+          );
+        }
+        if (checks.length) {
+          const [group] = checks.splice(random(checks.length), 1);
+          const id = group.manifest.turnId;
+          waiting.delete(id);
+          groups.splice(
+            groups.findIndex((g) => g.manifest.turnId === id),
+            1,
+          );
+          groups.push(group);
+          window = installTurnPublication(window, {
+            ...publish(...groups),
+            frozen: new Set(waiting),
+          });
+        }
+        const order = window.turnLayout?.rows.map((row) => row.rowId) ?? [];
+        expect([...order].sort()).toEqual(ids);
+        expect(
+          hydratedRecords(window).messages.map((message) => message.messageId),
+        ).toEqual(order);
+        const unchanged = installTurnPublication(window, {
+          ...publish(...groups),
+          frozen: new Set(waiting),
+        });
+        expect(unchanged.turnLayout?.rows).toEqual(window.turnLayout?.rows);
+      }
+      expect(window.turnLayout?.rows.map((row) => row.rowId)).toEqual(desired);
+    }
   });
 
   it("evicts an unseen staged group while preserving demanded targets and offers", () => {
