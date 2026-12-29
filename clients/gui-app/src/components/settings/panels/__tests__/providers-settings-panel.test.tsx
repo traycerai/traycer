@@ -5777,17 +5777,76 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(action("Sign in").disabled).toBe(true);
   });
 
-  function renderKiroAccounts() {
+  it.each([
+    { kind: "ambient", profileId: "ambient", target: null },
+    { kind: "managed", profileId: "managed-1", target: "managed-1" },
+  ] as const)(
+    "opens a focused Kiro terminal on the selected computer for the $kind account",
+    async ({ kind, profileId, target }) => {
+      const hostId = hostScopeMocks.hostId;
+      useProvidersFocusStore.getState().setProfileFocus({
+        harnessId: "kiro",
+        hostId,
+        profileId,
+        startSignIn: true,
+      });
+      const { messenger } = renderKiroAccounts({
+        ...kiroWithManagedAccount(),
+        loginCapability: {
+          oauthArgs: ["login"],
+          terminalLogin: {},
+          remoteSafe: null,
+          codePaste: null,
+          token: null,
+          selfOpensBrowser: null,
+        },
+        profiles: [
+          profile({
+            kind,
+            profileId,
+            label: "Work",
+            email: null,
+            tier: null,
+            authStatus: "authenticated",
+            duplicateOfProfileId: null,
+            ambientDriftNotice: null,
+          }),
+        ],
+      });
+      const dialog = await screen.findByRole("dialog", {
+        name: "Sign in on dev-box",
+      });
+      await within(dialog).findByRole("button", { name: "Try again" });
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "providers.startTerminalLogin")
+          .map((call) => call.params),
+      ).toEqual([
+        expect.objectContaining({ providerId: "kiro", profileId: target }),
+      ]);
+      expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
+    },
+  );
+
+  function renderKiroAccounts(state: ProviderCliState) {
+    const creating = Promise.withResolvers<void>();
     const sent = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
     recordNegotiatedHostManifest(hostScopeMocks.hostId, {
       "providers.createKiroProfile": { major: 1, minor: 0 },
+      "providers.startTerminalLogin": { major: 3, minor: 0 },
       "providers.setProfileApiKey": { major: 1, minor: 0 },
     });
     const { client, messenger } = buildEnvironmentClient({
       hostId: hostScopeMocks.hostId,
       handlers: {
-        "providers.createKiroProfile": () => ({ profileId: "managed-2" }),
+        "providers.startTerminalLogin": () => {
+          throw new Error("Test terminal unavailable");
+        },
+        "providers.createKiroProfile": async () => {
+          await creating.promise;
+          return { profileId: "managed-2" };
+        },
         "providers.setProfileApiKey": async ({ profileId }) => {
           sent.resolve();
           await held.promise;
@@ -5797,32 +5856,44 @@ describe("<ProvidersSettingsPanel />", () => {
     });
     providerMocks.liveClient = client;
     providerMocks.realStartLogin = true;
-    providerMocks.listResult.data = { providers: [kiroWithManagedAccount()] };
+    providerMocks.listResult.data = { providers: [state] };
     const queryClient = new QueryClient();
     queryClient.setQueryData(
       providersListQueryKey(hostScopeMocks.hostId),
       providerMocks.listResult.data,
     );
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <TooltipProvider>
+            <ProvidersSettingsPanel />
+          </TooltipProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
     rtlRender(
       <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <ProvidersSettingsPanel />
-        </TooltipProvider>
+        <RouterProvider router={router} />
       </QueryClientProvider>,
     );
-    openProfilesTab();
-    const openAccount = (value: string) => {
+    const openAccount = async (value: string) => {
+      fireEvent.mouseDown(
+        await screen.findByRole("tab", { name: "Profiles & Limits" }),
+      );
       fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
       fireEvent.change(screen.getByLabelText("Account name"), {
         target: { value },
       });
     };
-    return { openAccount, queryClient, sent, held, messenger };
+    return { openAccount, queryClient, sent, held, messenger, creating };
   }
 
   it("rechecks the Kiro host report before dispatching from a stale dialog", async () => {
-    const { openAccount, queryClient, messenger } = renderKiroAccounts();
-    openAccount("Work two");
+    const { openAccount, queryClient, messenger, creating } =
+      renderKiroAccounts(kiroWithManagedAccount());
+    creating.resolve();
+    await openAccount("Work two");
     // The host report arrives before the panel redraws.
     queryClient.setQueryData(providersListQueryKey(hostScopeMocks.hostId), {
       providers: [{ ...kiroWithManagedAccount(), cliBinaryResolved: false }],
@@ -5838,17 +5909,31 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("preserves a second Kiro draft when a dismissed account's key save finishes", async () => {
-    const { openAccount, queryClient, sent, held } = renderKiroAccounts();
-    openAccount("First");
-    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+    const { openAccount, queryClient, sent, held, creating } =
+      renderKiroAccounts(kiroWithManagedAccount());
+    await openAccount("First");
+    expect(screen.getByText(/This account stays on dev-box/)).toBeDefined();
+    const add = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Add account",
+    });
+    fireEvent.click(add);
+    await waitFor(() => expect(add.getAttribute("aria-busy")).toBe("true"));
+    expect(add.disabled).toBe(true);
+    creating.resolve();
     fireEvent.change(
       await within(screen.getByRole("dialog")).findByLabelText("API key"),
       { target: { value: "synthetic-profile-api-key" } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(screen.getByText(/API key.*dev-box/)).toBeDefined();
+    const save = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Save key",
+    });
+    fireEvent.click(save);
     await sent.promise;
+    await waitFor(() => expect(save.getAttribute("aria-busy")).toBe("true"));
+    expect(save.disabled).toBe(true);
     fireEvent.keyDown(document, { key: "Escape" });
-    openAccount("Second");
+    await openAccount("Second");
     const listKey = providersListQueryKey(hostScopeMocks.hostId);
     queryClient.setQueryData(listKey, providerMocks.listResult.data);
     held.resolve();

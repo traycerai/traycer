@@ -9,6 +9,10 @@ import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { providersMutationKeys } from "@/lib/query-keys";
+import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { computerNameFromLabel } from "@/lib/host/host-name";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -50,6 +54,15 @@ function useKiroProfileAdmission(
     });
 }
 
+function useKiroComputerName(hostId: string): string {
+  const pick = useEnvironmentPick();
+  const personalName = usePersonalHostName();
+  return computerNameFromLabel(
+    pick.kind === "local" ? pick.hostName : personalName,
+    hostId,
+  );
+}
+
 interface KiroSignInProps {
   readonly canStart: boolean;
   readonly hostId: string;
@@ -58,13 +71,14 @@ interface KiroSignInProps {
 }
 
 export function KiroProfileSignIn(
-  props: KiroSignInProps & { readonly profileId: string },
+  props: KiroSignInProps & { readonly profileId?: string },
 ): ReactNode {
+  const hostName = useKiroComputerName(props.hostId);
   const admitStart = useKiroProfileAdmission(props.hostId);
   return (
     <LocalProviderSignInDialog
       {...props}
-      hostName="this computer"
+      hostName={hostName}
       mode="terminal"
       canRetry={props.canStart}
       admitScopedStart={admitStart}
@@ -78,6 +92,7 @@ export function KiroProfileDialog(
     readonly onCreated: (profileId: string) => void;
   },
 ): ReactNode {
+  const hostName = useKiroComputerName(props.hostId);
   const [label, setLabel] = useState("");
   const [profileId, setProfileId] = useState<string | null>(null);
   const [terminal, setTerminal] = useState(false);
@@ -102,6 +117,7 @@ export function KiroProfileDialog(
     submitted.clear,
     undefined,
   );
+  const error = create.error ?? save.error;
   const busy = !props.canStart || create.isPending || save.isPending;
   if (profileId !== null && terminal)
     return <KiroProfileSignIn {...props} profileId={profileId} />;
@@ -153,8 +169,8 @@ export function KiroProfileDialog(
           </DialogTitle>
           <DialogDescription>
             {profileId === null
-              ? "This account stays on this computer. You can choose it for each chat."
-              : "Sign in through a terminal or save an API key for this account."}
+              ? `This account stays on ${hostName}. You can choose it for each chat.`
+              : `Sign in through a terminal or save an API key on ${hostName}.`}
           </DialogDescription>
         </DialogHeader>
         {profileId === null ? (
@@ -171,7 +187,12 @@ export function KiroProfileDialog(
               }}
             />
             <DialogFooter>
-              <Button onClick={add} disabled={busy || !label.trim()}>
+              <Button
+                onClick={add}
+                aria-busy={create.isPending}
+                disabled={busy || !label.trim()}
+              >
+                {create.isPending ? <MutedAgentSpinner /> : null}
                 Add account
               </Button>
             </DialogFooter>
@@ -201,15 +222,20 @@ export function KiroProfileDialog(
               disabled={busy}
             />
             <DialogFooter>
-              <Button onClick={addKey} disabled={busy || !key.trim()}>
+              <Button
+                onClick={addKey}
+                aria-busy={save.isPending}
+                disabled={busy || !key.trim()}
+              >
+                {save.isPending ? <MutedAgentSpinner /> : null}
                 Save key
               </Button>
             </DialogFooter>
           </>
         )}
-        {create.error || save.error ? (
+        {error ? (
           <p role="alert" className="text-ui-sm text-destructive">
-            {create.error?.message ?? save.error?.message}
+            {error.message}
           </p>
         ) : null}
       </DialogContent>
