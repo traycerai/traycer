@@ -639,9 +639,14 @@ test.describe("message actions at the right", () => {
           await frame();
           const lines = [...document.querySelectorAll<HTMLElement>("[data-testid='courier-bubble-line']")];
           const dots = lines.map((line) => line.querySelector("[data-courier-action-dots]") !== null);
-          const mode = dots.length === 0 || dots.some(Boolean) !== dots.every(Boolean)
-            ? "mixed"
-            : dots[0] === true ? "dots" : "buttons";
+          let mode: "buttons" | "dots" | "mixed";
+          if (dots.length === 0 || dots.some(Boolean) !== dots.every(Boolean)) {
+            mode = "mixed";
+          } else if (dots[0]) {
+            mode = "dots";
+          } else {
+            mode = "buttons";
+          }
           readings.push({ width, mode, overflows: scroller.scrollWidth > scroller.clientWidth });
         }
         return readings;
@@ -662,7 +667,6 @@ test.describe("message actions at the right", () => {
       for (let index = 1; index < readings.length; index += 1) {
         const previous = readings[index - 1];
         const current = readings[index];
-        if (previous === undefined || current === undefined) throw new Error("missing resize reading");
         if (previous.mode !== current.mode) {
           if (previous.mode === "mixed" || current.mode === "mixed") throw new Error("the chat mixed action layouts");
           changes.push({ from: previous.mode, to: current.mode, width: current.width });
@@ -675,7 +679,6 @@ test.describe("message actions at the right", () => {
       expected: "buttons" | "dots",
     ): Promise<void> => {
       const reading = (await modesAt([width]))[0];
-      if (reading === undefined) throw new Error("missing clear-edge reading");
       expect(reading.mode, `clear-edge layout at ${String(width)}px`).toBe(expected);
       expect(reading.overflows, `horizontal overflow at ${String(width)}px`).toBe(false);
       const own = message(page, "btw its better");
@@ -716,7 +719,6 @@ test.describe("message actions at the right", () => {
       expect(upSwitches, `${scrollbar} upward switch count`).toHaveLength(1);
       const downSwitch = downSwitches[0];
       const upSwitch = upSwitches[0];
-      if (downSwitch === undefined || upSwitch === undefined) throw new Error("missing threshold switch");
       expect(downSwitch.from).toBe("buttons");
       expect(downSwitch.to).toBe("dots");
       expect(upSwitch.from).toBe("dots");

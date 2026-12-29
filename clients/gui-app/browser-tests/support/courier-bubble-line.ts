@@ -106,7 +106,7 @@ export async function tabUntilFocused(page: Page, name: string): Promise<void> {
       if (element === null) return { label: null, description: "none" };
       return {
         label: element.getAttribute("aria-label"),
-        description: `${element.tagName.toLowerCase()}[${element.getAttribute("aria-label") ?? ""}]:${element.textContent?.trim().slice(0, 40) ?? ""}`,
+        description: `${element.tagName.toLowerCase()}[${element.getAttribute("aria-label") ?? ""}]:${element.textContent.trim().slice(0, 40)}`,
       };
     });
     seen.push(focused.description);
