@@ -3713,13 +3713,6 @@ const MIN_MOVING_HISTORY_READ_ROWS = 50;
 const HISTORY_READ_STEPS = 5;
 const UPCOMING_READ_SUPPRESS_MS = 750;
 
-/**
- * The most the indexed bodies of one read may add up to. The host charges the
- * envelope, the row ids and their context against the same limit, and a read it
- * has to cut can end before the row it was made for.
- */
-const SINGLE_RANGE_HINT_MAX_BYTES = TRANSCRIPT_RANGE_MAX_BYTES - 64 * 1024;
-
 // A passive read gets one replacement if it is lost or a live write overtakes it.
 const MAX_PASSIVE_READ_ATTEMPTS = 2;
 
@@ -10917,6 +10910,9 @@ function buildChatSessionStore(
       readonly toOrdinal: number;
     } | null = null;
 
+    // The last answer the host cut short of what was asked.
+    let cutRead: (OrdinalRange & { readonly epoch: number }) | null = null;
+
     // A bot row can disappear when its body arrives. Fill a short run
     // starting at the visible gap so each newly exposed row doesn't need
     // another round trip. Leave the live tail alone.
@@ -11200,6 +11196,7 @@ function buildChatSessionStore(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
+      cutRead = null;
       if (interviewEpoch === null) retiredReads.clear();
       for (const [id, mark] of hydrationRequestMarks) {
         if (interviewEpoch !== null && keep.has(id)) {
@@ -11415,7 +11412,7 @@ function buildChatSessionStore(
       let bytes = 0;
       for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
         bytes += transcript.skeleton[ordinal]?.byteLength ?? 0;
-        if (bytes >= SINGLE_RANGE_HINT_MAX_BYTES) return false;
+        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) return false;
       }
       return true;
     };
@@ -12755,6 +12752,19 @@ function buildChatSessionStore(
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
     };
+    // The host serves the first row asked for whatever it weighs. A full window
+    // drops the rows before this one, so after such a cut its page starts at it.
+    const pageCutBefore = (
+      epoch: number,
+      pageStart: number,
+      at: number,
+    ): boolean =>
+      cutRead !== null &&
+      cutRead.epoch === epoch &&
+      cutRead.fromOrdinal >= pageStart &&
+      cutRead.fromOrdinal < at &&
+      cutRead.toOrdinal <= at;
+
     // A tab holds only what is mounted. Fetch a stable page around a missing
     // arrival without crossing a different kind of row or rereading a span.
     const activityPage = (
@@ -12763,7 +12773,8 @@ function buildChatSessionStore(
     ): OrdinalRange => {
       const at = range.fromOrdinal;
       if (window.skeleton[at]?.outside?.kind !== "arrival") return range;
-      const start = at - (at % EAGER_TAIL_ROW_COUNT);
+      const pageStart = at - (at % EAGER_TAIL_ROW_COUNT);
+      const start = pageCutBefore(window.epoch, pageStart, at) ? at : pageStart;
       let fromOrdinal = at;
       let toOrdinal = at + 1;
       while (
@@ -12772,7 +12783,7 @@ function buildChatSessionStore(
       )
         fromOrdinal--;
       while (
-        toOrdinal < start + EAGER_TAIL_ROW_COUNT &&
+        toOrdinal < pageStart + EAGER_TAIL_ROW_COUNT &&
         window.skeleton[toOrdinal]?.outside?.kind === "arrival"
       )
         toOrdinal++;
@@ -13227,6 +13238,11 @@ function buildChatSessionStore(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      cutRead = {
+        epoch: window.epoch,
+        fromOrdinal: response.fromOrdinal,
+        toOrdinal: response.truncatedAtOrdinal,
+      };
       // Rows above the visible gap used up the answer. Ask for the gap alone.
       if (
         visibleTranscriptRange !== null &&

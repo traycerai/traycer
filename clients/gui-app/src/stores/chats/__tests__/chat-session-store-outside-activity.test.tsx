@@ -6,6 +6,7 @@ import {
   reply,
   drawWorker,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { steer } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import {
   createActivityProjection,
   foldOutsideActivity,
@@ -21,6 +22,7 @@ import {
   TRANSCRIPT_RANGE_MAX_BYTES,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { activityReplyReads } from "@/stores/chats/activity-reply-reads";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useStore } from "zustand";
@@ -304,31 +306,24 @@ function coldChat(
   };
 }
 
-it("loads a held arrival when the full page would lose its last row to truncation", () => {
-  const messages = Array.from({ length: 41 }, (_, at) => {
-    const id = `u-${at}`;
-    if (at < 20) return userMessage(id, at);
-    const row = at === 40 ? userMessage(id, at) : outsideRow(priya(id, at));
-    if (row.role !== "user") throw new Error("Expected a user row");
-    // The 20 arrivals fit by record size alone (1,048,400 bytes), but
-    // the host also charges the envelope and the row ids.
-    const length =
-      at === 40
-        ? TRANSCRIPT_WINDOW_MAX_BYTES
-        : 52_420 - recordByteLength(row) + id.length;
-    return {
-      ...row,
-      message: { ...row.message, content: plainContent("x".repeat(length)) },
-    };
-  });
-  const chat = hostChat(messages, () => false);
+function readHeldArrival(messages: readonly Message[], held: number) {
+  const row = userMessage("u-40", 40);
+  if (row.role !== "user") throw new Error("Expected a user row");
+  const tail = {
+    ...row,
+    message: {
+      ...row.message,
+      content: plainContent("x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES)),
+    },
+  };
+  const chat = hostChat([...messages, tail], () => false);
   const fullPage = sliceTranscriptRange(
     chat.rows,
     chat.lookup,
-    { fromOrdinal: 20, toOrdinal: 39, maxBytes: TRANSCRIPT_RANGE_MAX_BYTES },
+    { fromOrdinal: 20, toOrdinal: held, maxBytes: TRANSCRIPT_RANGE_MAX_BYTES },
     null,
   );
-  expect(fullPage.truncatedAtOrdinal).toBe(39);
+  expect(fullPage.truncatedAtOrdinal).toBe(held);
   const { handle, stream } = activitySession("focused", current);
   deliver(stream, "focused", chat, 41);
   answerLastAsk(stream, chat);
@@ -337,13 +332,63 @@ it("loads a held arrival when the full page would lose its last row to truncatio
     TRANSCRIPT_WINDOW_MAX_BYTES,
   );
 
-  const release = getState().holdTranscriptOrdinal(39);
+  const release = getState().holdTranscriptOrdinal(held);
   for (let i = 1; i < stream.ranges.length && i <= 10; i++) {
     answerAsk(stream, chat, askAt(stream, i));
   }
-  expect(stream.ranges.map((r) => r.toOrdinal)).toEqual([40, 39]);
-  expect(isOrdinalSeated(getState().transcriptWindow, 39)).toBe(true);
+  const ranges = stream.ranges
+    .slice(1)
+    .map((r) => [r.fromOrdinal, r.toOrdinal]);
+  const seated = isOrdinalSeated(getState().transcriptWindow, held);
   release();
+  return { ranges, seated };
+}
+
+it("loads a held arrival after the page around it was cut before its row", () => {
+  const messages = Array.from({ length: 40 }, (_, at) => {
+    const id = `u-${at}`;
+    if (at < 20) return userMessage(id, at);
+    const row = outsideRow(priya(id, at));
+    // The 20 arrivals fit by record size alone (1,048,400 bytes), but
+    // the host also charges the envelope and the row ids.
+    const length = 52_420 - recordByteLength(row) + id.length;
+    return {
+      ...row,
+      message: { ...row.message, content: plainContent("x".repeat(length)) },
+    };
+  });
+  const { ranges, seated } = readHeldArrival(messages, 39);
+  expect(ranges).toEqual([
+    [20, 39],
+    [39, 39],
+  ]);
+  expect(seated).toBe(true);
+});
+
+it("loads a held steer when its small index entry brings an oversized turn", () => {
+  const messages = Array.from({ length: 40 }, (_, at) => {
+    const id = `u-${at}`;
+    if (at === 20 || at === 21) return outsideRow(priya(id, at));
+    if (at !== 22) return userMessage(id, at);
+    return turn("answer", 21, [
+      steer("u-21", 21),
+      {
+        type: "text",
+        blockId: "output",
+        timestamp: 22,
+        status: "completed",
+        text: "x".repeat(TRANSCRIPT_RANGE_MAX_BYTES + 1),
+        answersEvent: { messageId: "u-20" },
+        providerNotice: null,
+      },
+    ]);
+  });
+  const { ranges, seated } = readHeldArrival(messages, 21);
+  expect(ranges).toEqual([
+    [20, 21],
+    [21, 21],
+  ]);
+  expect(seated).toBe(true);
 });
 
 it.each([
