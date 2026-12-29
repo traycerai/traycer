@@ -866,15 +866,15 @@ export class MobileRunnerHost implements IRunnerHost {
    * reports `unavailable` without replacing the authority's fleet.
    *
    * Reads overlap (this, the identity edge, and every directory listing -
-   * see `listRegisteredHosts`), and they finish in any order. A read that
-   * finishes after a LATER-started read has already published is dropped as
+   * see `listRegisteredHosts`), and they finish in any order. A successful
+   * read superseded by a LATER-started publication is dropped as
    * `published`: the authority holds the newer fleet (see `publishFleetRead`).
    */
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
     const read = this.startFleetRead();
-    let fleetRead: MobileFleetRead | null;
+    let fleetRead: MobileFleetRead | "discarded" | null;
     try {
       fleetRead = await this.resolveFleetHostIds(credentialVersion, read);
     } catch {
@@ -884,12 +884,11 @@ export class MobileRunnerHost implements IRunnerHost {
       this.selectionIdentity.current().generation !== identity.generation ||
       this.mobileTokenStore.credentialVersion() !== credentialVersion
     ) {
-      fleetRead?.candidate?.discard();
+      if (fleetRead !== "discarded") fleetRead?.candidate?.discard();
       return { kind: "superseded" };
     }
+    if (fleetRead === "discarded") return { kind: "published" };
     if (fleetRead === null) {
-      if (this.fleetHostIds === null && read < this.newestPublishedFleetRead)
-        return { kind: "published" };
       if (read > this.newestPublishedFleetRead) {
         this.fleetReadFailedGeneration = identity.generation;
         this.selectionFleet.publishReadFailed(identity.generation);
@@ -994,7 +993,7 @@ export class MobileRunnerHost implements IRunnerHost {
   private async resolveFleetHostIds(
     credentialVersion: number,
     read: number,
-  ): Promise<MobileFleetRead | null> {
+  ): Promise<MobileFleetRead | "discarded" | null> {
     if (this.fleetHostIds !== null) {
       // The dev entry's discovery: its loopback host plus the registry's.
       const rows = await this.fleetHostIds(await this.tokenStore.get());
@@ -1012,9 +1011,12 @@ export class MobileRunnerHost implements IRunnerHost {
       identity,
       credentialVersion,
       read,
+      "fleet",
       "phone-fleet:reconcile",
     );
     if (result.kind !== "ok") {
+      if (result.discarded && read < this.newestPublishedFleetRead)
+        return "discarded";
       return null;
     }
     return {
@@ -1063,6 +1065,7 @@ export class MobileRunnerHost implements IRunnerHost {
       identity,
       credentialVersion,
       read,
+      "directory",
       trigger ?? "phone-directory:user-action",
     );
     if (result.kind === "ok") {
@@ -1121,6 +1124,7 @@ export class MobileRunnerHost implements IRunnerHost {
     identity: { identityKey: string | null; generation: number },
     credentialVersion: number,
     order: number,
+    consumer: "fleet" | "directory",
     read: ListRead,
   ): Promise<HostRegistryResult> {
     const isCurrent = (): boolean => {
@@ -1148,7 +1152,14 @@ export class MobileRunnerHost implements IRunnerHost {
               identity.generation,
               credentialVersion,
             ],
-            current: () => isCurrent() && matches(),
+            // A newer publication satisfies a fleet refresh. A directory
+            // caller still needs its own listing, even after losing that race.
+            current: () =>
+              isCurrent() &&
+              matches() &&
+              (consumer === "directory" ||
+                order > this.newestPublishedFleetRead),
+            deliverSuperseded: consumer === "directory",
             fallback: () => listVolume.note("hosts", "fallbacks"),
           }
         : undefined,
