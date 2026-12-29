@@ -2908,10 +2908,30 @@ function legacyTranscriptFrame(
     "recordTags" in frame.tail
   )
     return { ...frame, tail: withoutKeys(frame.tail, ["recordTags"]) };
+  if (
+    frame.kind === "skeletonChunk" &&
+    isRecord(frame.chunk) &&
+    "recordIndexRevision" in frame.chunk
+  )
+    return {
+      ...frame,
+      chunk: withoutKeys(frame.chunk, ["recordIndexRevision"]),
+    };
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const snapshot = frame.snapshot;
-  if (!("turns" in snapshot || "liveTurnIds" in snapshot)) return frame;
-  const legacy = withoutKeys(snapshot, ["turns", "liveTurnIds"]);
+  if (
+    !(
+      "turns" in snapshot ||
+      "liveTurnIds" in snapshot ||
+      "recordIndexRevision" in snapshot
+    )
+  )
+    return frame;
+  const legacy = withoutKeys(snapshot, [
+    "turns",
+    "liveTurnIds",
+    "recordIndexRevision",
+  ]);
   if (isRecord(snapshot.tail))
     legacy.tail = withoutKeys(snapshot.tail, ["recordTags"]);
   if (Array.isArray(snapshot.openingRows))

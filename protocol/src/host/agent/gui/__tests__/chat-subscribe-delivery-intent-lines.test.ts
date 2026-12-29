@@ -107,7 +107,7 @@ function snapshotFrame(messageDelivery: unknown, minor: number) {
       transcriptEpoch: 0,
       rowCount: 0,
       indexRevision: null,
-      ...(records && { turns: [], liveTurnIds: [] }),
+      ...(records && { turns: [], recordIndexRevision: 1, liveTurnIds: [] }),
       tail: {
         fromOrdinal: 0,
         messages: [],

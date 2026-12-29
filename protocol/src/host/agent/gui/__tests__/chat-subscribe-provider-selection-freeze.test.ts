@@ -258,6 +258,7 @@ function windowedSnapshot(
         ...(records && { recordTags: eventTags(events) }),
       },
       ...(records && {
+        recordIndexRevision: 1,
         liveTurnIds: [],
         turns: [
           {
@@ -271,8 +272,7 @@ function windowedSnapshot(
             })),
             placement: {
               epoch: 0,
-              indexRevision: null,
-              afterRowId: null,
+              indexRevision: 1,
               rows: [],
             },
           },

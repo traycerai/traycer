@@ -75,8 +75,16 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
 // All other kinds keep their existing control handlers and parser.
 const recordKinds: ReadonlySet<string> = new Set<
-  RecordStreamFrame["kind"] | "part"
->(["part", "snapshot", "openingTranscript", "range", "turn", "record"]);
+  RecordStreamFrame["kind"] | "part" | "skeletonChunk"
+>([
+  "part",
+  "snapshot",
+  "openingTranscript",
+  "range",
+  "turn",
+  "record",
+  "skeletonChunk",
+]);
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
@@ -1324,6 +1332,9 @@ export class ChatStreamClient {
       case "turn":
       case "record":
         this.dispatchRecordFrame(frame);
+        return;
+      case "skeletonChunk":
+        this.callbacks.onSkeletonChunk(frame);
         return;
       case "part":
         break;

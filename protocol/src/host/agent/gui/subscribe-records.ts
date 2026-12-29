@@ -42,15 +42,16 @@ export const turnManifestSchema = lazySchema(() =>
       state: z.enum(["present", "hidden", "removed"]),
       placement: z.object({
         epoch: uint,
-        indexRevision: uint.nullable(),
-        afterRowId: id.nullable(),
+        indexRevision: uint,
         rows: z.array(
-          z.object({
-            rowId: id,
-            ordinal: uint.nullable(),
-            hidden: z.boolean(),
-            context: transcriptRowContextSchema,
-          }),
+          z
+            .object({
+              rowId: id,
+              ordinal: uint.nullable(),
+              hidden: z.boolean(),
+              context: transcriptRowContextSchema,
+            })
+            .refine((row) => row.hidden || row.ordinal !== null),
         ),
       }),
     })
@@ -75,7 +76,10 @@ export const turnListSchema = lazySchema(() =>
   }),
 );
 
+export const recordIndexFields = { recordIndexRevision: uint };
+
 export const turnBatchFields = {
+  ...recordIndexFields,
   turns: turnListSchema,
   liveTurnIds: lazySchema(() => z.array(id)),
 };

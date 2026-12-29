@@ -6,6 +6,7 @@ import {
   exactTags,
   completeRoster,
   turnBatchFields,
+  recordIndexFields,
 } from "./subscribe-records";
 import {
   compactIndexSuffixSchema,
@@ -12524,18 +12525,32 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   ]),
 );
 
-// Keep the relayed permission controls and replace the three body carriers.
+// Only replace the frames carrying record bodies or index parts.
 function controlFrame<T extends { shape: { kind: { value: string } } }>(
   frame: T,
 ): frame is Exclude<
   T,
-  { shape: { kind: { value: "snapshot" | "range" | "openingTranscript" } } }
+  {
+    shape: {
+      kind: {
+        value: "snapshot" | "range" | "openingTranscript" | "skeletonChunk";
+      };
+    };
+  }
 > {
   const kind = frame.shape.kind.value;
   return (
-    kind !== "snapshot" && kind !== "range" && kind !== "openingTranscript"
+    kind !== "snapshot" &&
+    kind !== "range" &&
+    kind !== "openingTranscript" &&
+    kind !== "skeletonChunk"
   );
 }
+const recordSkeletonFrame = lazySchema(() =>
+  chatSubscribeSkeletonChunkServerFrameSchemaV176.extend({
+    chunk: chatSkeletonChunkSchemaV176.extend(recordIndexFields),
+  }),
+);
 const taggedFields = { recordTags: transcriptRecordTagsSchema };
 // A held turn proves neither the owner set nor the projected tags for record subscriptions.
 const recordRangeFields = {
@@ -12566,6 +12581,7 @@ export const openChatSubscribeWindowedServerFrameSchemaV183 = lazySchema(() => {
         .safeExtend(recordRangeFields)
         .refine(exactTags),
     }),
+    recordSkeletonFrame,
     ...openRecordFrames.options,
     ...chatSubscribeV182.serverFrameSchema.options.filter(controlFrame),
   ]);
@@ -12595,6 +12611,7 @@ export const chatSubscribeWindowedServerFrameSchemaV183 = lazySchema(() => {
         .safeExtend(recordRangeFields)
         .refine(exactTags),
     }),
+    recordSkeletonFrame,
     ...closedRecordFrames.options,
     ...chatSubscribeWindowedServerFrameSchema.options.filter(controlFrame),
   ]);

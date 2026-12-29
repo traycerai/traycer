@@ -22,7 +22,7 @@ const group = {
   order: [ref],
   terminal: false,
   state: "present",
-  placement: { epoch: 1, indexRevision: null, afterRowId: null, rows: [] },
+  placement: { epoch: 1, indexRevision: 4, rows: [] },
 };
 const move = {
   ...base,
@@ -151,7 +151,13 @@ const tail = {
 };
 const current = {
   ...old,
-  snapshot: { ...snapshot, tail, turns: [owner], liveTurnIds: [owner.turnId] },
+  snapshot: {
+    ...snapshot,
+    recordIndexRevision: 4,
+    tail,
+    turns: [owner],
+    liveTurnIds: [owner.turnId],
+  },
 };
 const heldTurn = {
   generation: "g",
@@ -269,10 +275,74 @@ it("retires the held-turn shortcut in both directions only on the records line",
     expect(schema.safeParse(coverage).success).toBe(false);
 });
 
+const chunk = { epoch: 1, fromOrdinal: 0, entries: [], isFinal: true };
+const part = {
+  ...base,
+  kind: "skeletonChunk",
+  chunk: { ...chunk, recordIndexRevision: 5 },
+};
+it("keeps index part bytes unchanged for older peers", () => {
+  for (const peer of legacy) {
+    const projected = projectChatServerFrameForVersion(
+      part,
+      peer.schemaVersion,
+    );
+    expect(JSON.stringify(projected)).toBe(JSON.stringify({ ...part, chunk }));
+    expect(peer.serverFrameSchema.parse(projected)).toEqual(projected);
+  }
+});
+
 for (const [name, schema] of [
   ["open", latest.serverFrameSchema],
   ["closed", chatSubscribeWindowedServerFrameSchemaV183],
 ] as const) {
+  it(
+    name +
+      " identifies a rebuilding index and later parts even without manifests",
+    () => {
+      const rebuilding = {
+        ...current,
+        snapshot: {
+          ...current.snapshot,
+          indexRevision: null,
+          turns: [],
+          liveTurnIds: [],
+          tail: { fromOrdinal: 0, ...move.bodies },
+        },
+      };
+      expect(schema.parse(rebuilding)).toMatchObject({
+        snapshot: { indexRevision: null, recordIndexRevision: 4 },
+      });
+      expect(
+        schema.safeParse({
+          ...rebuilding,
+          snapshot: { ...rebuilding.snapshot, recordIndexRevision: undefined },
+        }).success,
+      ).toBe(false);
+      expect(schema.parse(part)).toEqual(part);
+      expect(schema.safeParse({ ...part, chunk }).success).toBe(false);
+    },
+  );
+  it(name + " requires a revision and an ordinal for every visible row", () => {
+    const row = {
+      rowId: "assistant:turn-1",
+      context: {},
+      hidden: false,
+      ordinal: null,
+    };
+    function accepts(placement: unknown) {
+      return schema.safeParse({ ...reply, turns: [{ ...owner, placement }] })
+        .success;
+    }
+    expect(accepts({ ...group.placement, indexRevision: null })).toBe(false);
+    expect(accepts({ ...group.placement, rows: [row] })).toBe(false);
+    expect(
+      accepts({ ...group.placement, rows: [{ ...row, hidden: true }] }),
+    ).toBe(true);
+    expect(
+      accepts({ ...group.placement, rows: [{ ...row, ordinal: 0 }] }),
+    ).toBe(true);
+  });
   it(
     name +
       " requires owners, including the opening runs, but permits older tagged offers",

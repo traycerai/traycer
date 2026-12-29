@@ -40,6 +40,7 @@ function setup(minor: number) {
   const { wsStreamClient, session } = stubClientAtVersion({ major: 1, minor });
   const onRecordFrame = vi.fn();
   const onWindowedSnapshot = vi.fn();
+  const onSkeletonChunk = vi.fn();
   const reconnect = vi.spyOn(session, "requestReconnect");
   const client = new ChatStreamClient({
     wsStreamClient,
@@ -47,9 +48,20 @@ function setup(minor: number) {
     expected: null,
     expectationChecked: false,
     onExpectationChecked: () => undefined,
-    callbacks: noopCallbacks({ onRecordFrame, onWindowedSnapshot }),
+    callbacks: noopCallbacks({
+      onRecordFrame,
+      onSkeletonChunk,
+      onWindowedSnapshot,
+    }),
   });
-  return { client, session, onRecordFrame, onWindowedSnapshot, reconnect };
+  return {
+    client,
+    session,
+    onRecordFrame,
+    onSkeletonChunk,
+    onWindowedSnapshot,
+    reconnect,
+  };
 }
 
 function split() {
@@ -108,6 +120,22 @@ it("rejects an interrupted transfer and never dispatches the suffix", () => {
   expect(onRecordFrame).not.toHaveBeenCalled();
 });
 
+it("forwards the revision of each index part and rejects an unversioned part", () => {
+  const { session, onSkeletonChunk, reconnect } = setup(
+    CHAT_SUBSCRIBE_RECORDS_MINOR,
+  );
+  const chunk = { epoch: 1, fromOrdinal: 0, entries: [], isFinal: true };
+  const frame = {
+    ...base,
+    kind: "skeletonChunk",
+    chunk: { ...chunk, recordIndexRevision: 9 },
+  };
+  session.deliver(frame);
+  expect(onSkeletonChunk).toHaveBeenCalledExactlyOnceWith(frame);
+  session.deliver({ ...frame, chunk });
+  expect(reconnect).toHaveBeenCalledOnce();
+});
+
 it("preserves the roster and rejects an untagged record snapshot", () => {
   const { session, onRecordFrame, onWindowedSnapshot, reconnect } = setup(
     CHAT_SUBSCRIBE_RECORDS_MINOR,
@@ -120,6 +148,7 @@ it("preserves the roster and rejects an untagged record snapshot", () => {
     chatRole: { kind: "bot" },
     accessVerdict: { kind: "allowed" },
     publication: { kind: "published" },
+    recordIndexRevision: 7,
     turns: [],
     liveTurnIds: [],
     tail: {
