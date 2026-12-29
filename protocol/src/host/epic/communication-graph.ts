@@ -820,6 +820,22 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   for one cloud reply alone, the enveloped 404 `ROUTE_NOT_FOUND`. The three
  *   others are the cloud's own answer, handed on as they are. Any other 404, a
  *   denial, and a transient failure stay errors.
+ *
+ * ## Host 2.1 and environment 1.1
+ *
+ * `after` reads strictly newer messages and `around` centers one page on a
+ * receipt or stored position. Set at most one of `before`, `after` and
+ * `around`. Events are oldest first in every mode.
+ *
+ * A receipt yields `not-found` when no readable message in the requested
+ * pairs matches it. The result gives no reason. A supported, authorized
+ * position read always yields a page, including when the position has no
+ * message.
+ *
+ * Use `next` as the next `before` and `newer` as the next `after`.
+ * Either bound can name a message that was removed or could no longer be
+ * given when its payload was read. A page can be empty and still go on in
+ * either direction.
  */
 
 /**
@@ -982,7 +998,14 @@ export type HostCommunicationGraphPairPageRequestV21 = z.infer<
 export const hostCommunicationGraphPairPageResponseSchemaV21 = lazySchema(() =>
   z.discriminatedUnion("result", [
     hostCommunicationGraphPairPageResponseSchemaV20.options[0].extend({
-      /** The next newer page's after, or null. */
+      /** The next older page's before on newest, before and around pages, or
+       * null once the reader has reached the older end in those modes.
+       * Always null on after pages, even if older messages exist. */
+      next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** The next newer page's after on after and around pages, or null once
+       * the reader has reached the newer end in those modes. Always null on
+       * newest and before pages, including upgrades from the previous minor,
+       * even if newer messages exist. */
       newer: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
       /** The position of the receipt or requested position for around. */
       anchor: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
