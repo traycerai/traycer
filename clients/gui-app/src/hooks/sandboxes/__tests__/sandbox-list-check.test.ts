@@ -16,6 +16,9 @@ import {
   makeService,
   setupAuthServiceLifecycleFixture,
 } from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
+import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
+import { listingDirectory } from "@/lib/sandboxes/__tests__/sandbox-listing-fixture";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
@@ -44,6 +47,7 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSentAt,
   sandboxListReadSequence,
+  sandboxRowQueryOptions,
 } from "../use-sandbox-list-query";
 import { setupFor } from "../use-sandbox-setup-held";
 import {
@@ -549,6 +553,72 @@ it.each(["answer", "recovery", "backoff"])(
     });
   },
 );
+
+it("keeps following a creating host when a retired poll reverts to a list from before the open", async () => {
+  const { client, service, options, start, rotate, send, finish } =
+    await reader();
+  vi.useFakeTimers();
+  const earlier = await start();
+  const creating = sandboxSummaryFixture({
+    id: "first-automation",
+    hostId: "new-automation",
+    state: "creating",
+  });
+  const awake = {
+    ...creating,
+    state: "awake" as const,
+    lastTransitionAt: creating.lastTransitionAt + 1,
+  };
+  const { directory } = listingDirectory(() =>
+    sandboxHostEntry(creating.hostId, null),
+  );
+  const wake = { mutationKey: sandboxMutationKeys.wake(creating.hostId) };
+  send
+    .mockImplementationOnce(async () => {
+      await rotate();
+      return response(unchanged, null);
+    })
+    .mockResolvedValueOnce(response({ sandboxes: [awake] }, "sandboxes/1"));
+  followPressedWake({
+    client,
+    binding: { auth: service, directory },
+    row: creating,
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(finish).toHaveBeenCalledWith(2, "discard");
+  expect(client.getQueryData(options.queryKey)).toBe(earlier);
+  expect(client.isMutating(wake)).toBe(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(send.mock.calls[2][1]).toMatchObject({
+    body: null,
+    bearer: "rotated",
+    read: "sandbox-wake:mutation",
+  });
+  expect(client.getQueryData(options.queryKey)).toMatchObject({
+    sandboxes: [{ hostId: creating.hostId, state: "awake" }],
+  });
+  expect(client.isMutating(wake)).toBe(0);
+  await vi.advanceTimersByTimeAsync(300_000);
+});
+
+it("returns no single-row observation when the list fallback retires over an older cache entry", async () => {
+  const { client, service, options, start, rotate, send } = await reader();
+  const previous = await start();
+  vi.spyOn(service, "getSandbox").mockResolvedValue({
+    kind: "network-error",
+    detail: "offline",
+  });
+  send.mockImplementationOnce(async () => {
+    await rotate();
+    return response(unchanged, null);
+  });
+  const result = await client.fetchQuery(
+    sandboxRowQueryOptions(service, DEFAULT_IDENTITY.id, "new-sandbox", true),
+  );
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(result).toBeNull();
+  expect(client.getQueryData(options.queryKey)).toBe(previous);
+});
 
 it("leaves a retired first read pending until the active observer receives a current list", async () => {
   const { client, options, send, rotate, finish } = await reader();

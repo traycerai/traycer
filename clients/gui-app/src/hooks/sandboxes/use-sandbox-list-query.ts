@@ -14,6 +14,7 @@ import {
   replaceEqualDeep,
   useQuery,
   useQueryClient,
+  type FetchQueryOptions,
   type QueryClient,
   type QueryKey,
   type UseQueryOptions,
@@ -209,6 +210,26 @@ function observeSandboxList(
   recordListedDestroys(rows);
   recordSandboxWakes(rows);
   recordListedSandboxStates(rows);
+}
+
+/**
+ * A reverted fetch resolves its initiator with the old cache entry. Keep
+ * that entry for observers, but never use it to prove a row is absent.
+ * A joined read can predate this call, so compare against the observation
+ * already in the cache, not the start of the latest request.
+ */
+export async function fetchSandboxListObservation(
+  client: QueryClient,
+  options: FetchQueryOptions<SandboxListResponse | null>,
+): Promise<SandboxListResponse | null> {
+  const previous = client.getQueryData<SandboxListResponse | null>(
+    options.queryKey,
+  );
+  const sequence = previous && sandboxListReadSequence(previous);
+  const answer = await client.fetchQuery({ ...options, staleTime: 0 });
+  if (answer && previous && sandboxListReadSequence(answer) === sequence)
+    return null;
+  return answer;
 }
 
 export function sandboxListQueryOptions(
@@ -866,9 +887,8 @@ async function fallbackSandboxRowFromList(
   signal.addEventListener("abort", onAbort, { once: true });
   try {
     noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
-    const response = await client.fetchQuery({
+    const response = await fetchSandboxListObservation(client, {
       ...listOptions,
-      staleTime: 0,
       retry: false,
     });
     if (isAborted() || outOfAccount() || response === null) return null;
