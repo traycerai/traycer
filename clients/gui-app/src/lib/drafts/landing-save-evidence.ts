@@ -63,10 +63,10 @@ export function landingSaveDigest(row: LandingDocument | LandingWrite): string {
 
 // Browser generations persist. Desktop restores an edit ID and a dirty
 // bit, so use that ID there. The close bit belongs to the attempted write.
-function editToken(row: LandingDraftTab) {
+function editToken(row: LandingDraftTab, closed: boolean) {
   return JSON.stringify([
     row.localContentEditId ?? row.localContentGeneration ?? 0,
-    row.closed,
+    closed,
   ]);
 }
 
@@ -105,7 +105,9 @@ export function rememberLandingSave(
     storeId,
     revision,
     scope: landingSaveScope(draftId, hostId, owner, { storeId, revision }),
-    ...(local && generation !== null ? { editToken: editToken(local) } : {}),
+    ...(local && generation !== null
+      ? { editToken: editToken(local, local.closed) }
+      : {}),
     digest: landingAuthoredDigest(row),
     ...(generation === null
       ? installedView(row)
@@ -175,8 +177,41 @@ export function installedLandingBase(row: LandingDraftTab, hostId: string) {
   return base?.storeId && !base.outstandingDigest ? base : undefined;
 }
 
-// Only record intent at dispatch: returning to the base words does not
-// make an edit a tab gesture, even if the reply is never received.
+// Use the same evidence when dispatching an attempt and when deciding
+// what a competing row can replace. A deliberate undo remains authored.
+export function landingEditIntent(local: LandingDraftTab, knownView: boolean) {
+  if (local.keepSubmittedContent) return "submitted";
+  if (
+    (local.mirrorOutstanding && !knownView) ||
+    (local.localContentGeneration ?? 0) > local.syncedGeneration ||
+    !local.mirrorBase ||
+    local.mirrorBase.digest !== localLandingAuthoredDigest(local)
+  )
+    return "authored";
+  return "view";
+}
+
+// Acknowledgement matches the complete token below. For authorship the
+// content identity must match, regardless of subsequent tab gestures.
+function pendingView(
+  local: LandingDraftTab,
+  hostId: string,
+  base: LandingMirrorSave,
+) {
+  const pending = local.mirrorOutstanding;
+  if (!pending?.viewOnly || !pending.outstandingDigest) return false;
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  return (
+    !!lifetime &&
+    scoped(local, pending, hostId, lifetime.owner) === pending &&
+    pending.storeId === base.storeId &&
+    pending.revision === base.revision + 1 &&
+    pending.digest === base.digest &&
+    (pending.editToken === editToken(local, false) ||
+      pending.editToken === editToken(local, true))
+  );
+}
+
 function attemptedView(
   local: LandingDraftTab | undefined,
   hostId: string,
@@ -189,30 +224,26 @@ function attemptedView(
     base.storeId === proof.storeId &&
     base.revision + 1 === proof.revision &&
     base.digest === proof.digest &&
-    !local.keepSubmittedContent &&
-    !local.mirrorOutstanding &&
-    (local.localContentGeneration ?? 0) <= local.syncedGeneration &&
+    landingEditIntent(local, pendingView(local, hostId, base)) === "view" &&
     !draftHasWorkInFlight(local)
   );
 }
 
-export function deletedLandingView(
+export function supersededLandingView(
   local: LandingDraftTab,
   hostId: string,
-  deleted: { storeId: string; revision: number },
+  storeId: string | null | undefined,
+  revision: number,
 ) {
+  if (!local.mirrorOutstanding || !storeId) return false;
   const base = installedLandingBase(local, hostId);
-  const pending = restoredLandingSave(local, hostId)?.proof;
   return (
     !!base &&
-    !!pending?.viewOnly &&
-    !!pending.outstandingDigest &&
-    pending.editToken === editToken(local) &&
-    pending.storeId === deleted.storeId &&
-    base.storeId === deleted.storeId &&
-    pending.revision === base.revision + 1 &&
-    pending.revision < deleted.revision &&
-    pending.digest === base.digest
+    base.storeId === storeId &&
+    // The attempt may never have reached the store. Only its installed
+    // base is known to have existed. A peer can take the very next revision.
+    revision > base.revision &&
+    pendingView(local, hostId, base)
   );
 }
 
@@ -235,7 +266,7 @@ export function restoredLandingSave(
     ...saved,
     outstandingDigest,
     generation:
-      proof.editToken === editToken(row) &&
+      proof.editToken === editToken(row, row.closed) &&
       proof.digest === localLandingAuthoredDigest(row)
         ? row.generation
         : 0,

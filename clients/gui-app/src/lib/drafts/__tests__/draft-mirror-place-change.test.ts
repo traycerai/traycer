@@ -992,13 +992,31 @@ describe("two devices editing one Start draft", () => {
       state().setDraftContent(id, typed("changed"), null);
       state().setDraftContent(id, typed("before"), null);
     }
+    if (edit === "missed first request" || edit === "missed close") {
+      computer.refusesUpserts = true;
+      cloud.handlers.save = () => {
+        throw new Error("offline");
+      };
+      state().closeDraft(id);
+      await session.flush([id]);
+      expect(route === "cloud" ? cloud.document(id) : computer.rows[0]).toEqual(
+        initial,
+      );
+      expect(row(id)?.mirrorOutstanding).toMatchObject({
+        viewOnly: true,
+        revision: 2,
+      });
+      computer.refusesUpserts = false;
+      cloud.handlers.save = cloud.serve.save;
+      if (edit === "missed close") return { session, open };
+    }
     computer.loseNextUpsertReply = true;
     cloud.handlers.save = (request) => {
       cloud.handlers.save = cloud.serve.save;
       cloud.serve.save(request);
       throw new Error("lost reply");
     };
-    state().closeDraft(id);
+    if (edit !== "missed first request") state().closeDraft(id);
     await session.flush([id]);
     expect(
       route === "cloud" ? cloud.document(id) : computer.rows[0],
@@ -1008,13 +1026,57 @@ describe("two devices editing one Start draft", () => {
       portable: { closed: true, content: typed("before") },
     });
     expect(row(id)?.mirrorOutstanding?.revision).toBe(2);
+    return { session, open };
+  }
+
+  it.each(routes)(
+    "takes newer peer text after a lost close reply on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const { session, open } = await loseClose(route, "close only");
+      const peer = startDraft(id, 3, "offline edit", 30);
+      if (route === "cloud") cloud.put(peer);
+      else computer.rows = [peer];
+      if (restart) {
+        releaseDraftMirrorSession(COMPUTER);
+        forgetLandingSave(id, COMPUTER);
+        await useLandingDraftStore.persist.rehydrate();
+        await open();
+      } else await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { id, closed: true, content: typed("offline edit"), hostRevision: 3 },
+      ]);
+      expect(computer.upsertAttempts.length + cloud.saves.length).toBe(1);
+      expect(route === "cloud" ? cloud.document(id) : computer.rows[0]).toEqual(
+        peer,
+      );
+    },
+  );
+
+  function deletePeer(route: string, revision: number) {
     if (route === "cloud") cloud.remove(id);
     else {
       computer.rows = [];
-      computer.tombstones.set(id, 3);
+      computer.tombstones.set(id, revision);
     }
-    return { session, open };
   }
+
+  it.each(routes)(
+    "respects a peer deletion when the close never reached the store on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const { open } = await loseClose(route, "missed close");
+      deletePeer(route, 2);
+      if (restart) {
+        releaseDraftMirrorSession(COMPUTER);
+        forgetLandingSave(id, COMPUTER);
+        await useLandingDraftStore.persist.rehydrate();
+        await open();
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(computer.upsertAttempts.length + cloud.saves.length).toBe(1);
+    },
+  );
 
   const lostCloseOrders = ["rc1", "checked", "cloud"].flatMap((route) =>
     ["retry", "listing", "restart"].flatMap((order) =>
@@ -1022,6 +1084,8 @@ describe("two devices editing one Start draft", () => {
         ? ["close only"]
         : [
             "close only",
+            "reopened",
+            "missed first request",
             "typed later",
             "retyped later",
             "author then undo",
@@ -1035,6 +1099,8 @@ describe("two devices editing one Start draft", () => {
     "handles a peer deletion after a lost close reply on $route ($order, $edit)",
     async ({ route, order, edit }) => {
       const { session, open } = await loseClose(route, edit);
+      deletePeer(route, 3);
+      if (edit === "reopened") useLandingDraftStore.getState().openDraft(id);
       const state = useLandingDraftStore.getState;
       if (edit === "typed later" || edit === "retyped later")
         state().setDraftContent(id, typed("later"), null);
@@ -1070,10 +1136,11 @@ describe("two devices editing one Start draft", () => {
         route === "cloud"
           ? cloud.saves.map((r) => r.draft)
           : computer.upsertAttempts;
-      expect(attempts.filter((w) => w.draftId === id)).toHaveLength(1);
-      if (edit === "close only") {
+      const count = edit === "missed first request" ? 2 : 1;
+      expect(attempts.filter((w) => w.draftId === id)).toHaveLength(count);
+      if (["close only", "reopened", "missed first request"].includes(edit)) {
         expect(state().drafts).toEqual([]);
-        expect(attempts).toHaveLength(1);
+        expect(attempts).toHaveLength(count);
         return;
       }
       const words = typed(edit === "typed later" ? "later" : "before");

@@ -2,6 +2,7 @@ import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  supersededLandingView,
   forgetLandingSave,
   rejectLandingSave,
   restoredLandingSave,
@@ -2522,6 +2523,9 @@ export class DraftMirrorSession {
     return {
       ...facts,
       phase: "reply",
+      supersededView:
+        !!incoming &&
+        supersededLandingView(local, this.hostId, storeId, incoming.revision),
       local,
       incoming,
     };

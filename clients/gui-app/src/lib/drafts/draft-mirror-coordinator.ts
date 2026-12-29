@@ -11,7 +11,7 @@ import {
   type DraftPlace,
 } from "./draft-place";
 import {
-  deletedLandingView,
+  supersededLandingView,
   landingSaveFor,
   landingSaveDigest,
 } from "./landing-save-evidence";
@@ -2591,8 +2591,14 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           decideLandingWrite({
             phase: "install",
             local: live,
-            deletedView:
-              deleted !== null && deletedLandingView(live, hostId, deleted),
+            supersededView:
+              deleted !== null &&
+              supersededLandingView(
+                live,
+                hostId,
+                deleted.storeId,
+                deleted.revision,
+              ),
           }).kind === "take" &&
           !draftHasWorkInFlight(live)
         )
