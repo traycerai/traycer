@@ -64,23 +64,23 @@ interface PickerScenario {
   readonly currentVersionNumber: number | null;
 }
 
-const historyOptions = queryOptions<
-  EpicListHtmlArtifactVersionsResponse,
-  HostRpcError
->({
-  queryKey: ["html-artifact-versions-test"],
-  queryFn: () => Promise.resolve(PAGE),
-  initialData: PAGE,
-});
+function historyOptions(page: EpicListHtmlArtifactVersionsResponse) {
+  return queryOptions<EpicListHtmlArtifactVersionsResponse, HostRpcError>({
+    queryKey: ["html-artifact-versions-test", page],
+    queryFn: () => Promise.resolve(page),
+    initialData: page,
+  });
+}
 
 /** The real picker over a real query result, so menu and focus behave as shipped. */
 function PickerHarness(props: {
   readonly scenario: PickerScenario;
+  readonly page: EpicListHtmlArtifactVersionsResponse;
   readonly selectVersion: (
     version: HtmlArtifactVersionSelection | null,
   ) => void;
 }) {
-  const history = useQuery(historyOptions);
+  const history = useQuery(historyOptions(props.page));
   const state: HtmlArtifactVersionState = {
     manifest: null,
     entryPath: null,
@@ -100,11 +100,22 @@ function PickerHarness(props: {
 }
 
 function renderPicker(scenario: PickerScenario) {
+  return renderPickerOver(scenario, PAGE);
+}
+
+function renderPickerOver(
+  scenario: PickerScenario,
+  page: EpicListHtmlArtifactVersionsResponse,
+) {
   const selectVersion =
     vi.fn<(version: HtmlArtifactVersionSelection | null) => void>();
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <PickerHarness scenario={scenario} selectVersion={selectVersion} />
+      <PickerHarness
+        scenario={scenario}
+        page={page}
+        selectVersion={selectVersion}
+      />
     </QueryClientProvider>,
   );
   return { selectVersion, user: userEvent.setup() };
@@ -147,6 +158,27 @@ describe("<HtmlArtifactVersionPicker />", () => {
       expect(textOf(row)).toMatch(TIME_OF_DAY);
     }
     expect(rows[0].getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("says after the time which versions were shown in chat, on the Latest row too", async () => {
+    const { user } = renderPickerOver(LATEST, {
+      ...PAGE,
+      versions: [
+        { ...V3, shownInChat: true },
+        { ...V2, shownInChat: true },
+        V1,
+      ],
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /HTML version history/ }),
+    );
+
+    expect(screen.getAllByRole("menuitemradio").map(textOf)).toEqual([
+      expect.stringMatching(/Latest.*\d:\d{2}(\s[AP]M)? · Shown in chat$/),
+      expect.stringMatching(/Version 2.*\d:\d{2}(\s[AP]M)? · Shown in chat$/),
+      expect.stringMatching(/Version 1.*\d:\d{2}(\s[AP]M)?$/),
+    ]);
   });
 
   it("does not list the current version as its own row when that version is selected", async () => {
