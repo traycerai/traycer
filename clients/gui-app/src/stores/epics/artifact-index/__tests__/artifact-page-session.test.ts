@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readSelectedArtifactLevel } from "@/components/epic-canvas/sidebar/read-selected-artifact-level";
 import { isHeldArtifactLeaf } from "../artifact-index-record-rows";
@@ -3763,6 +3764,381 @@ describe("artifact page store", () => {
     );
     expect(refused.cache.levels.size).toBe(0);
     expect(refused.cache.revision).toBeNull();
+    attachment.close();
+  });
+});
+
+describe("oversized cloud artifact pages", () => {
+  function tooLarge(): HostRpcError {
+    return new HostRpcError({
+      requestId: "page-size",
+      method: "epic.index.read",
+      code: "MESSAGE_TOO_LARGE",
+      message: "Index answer exceeds its size limit",
+      fatalDetails: null,
+    });
+  }
+
+  function setup() {
+    const cloud = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const source = { ...cloud.source, hostId: POOL_HOST_ID };
+    return { cloud, pages, source, attachment: pages.attach(source) };
+  }
+
+  function viewport(start: number, visibleOffset: number) {
+    return {
+      windows: [root(start, 100), root(start + 100, 100)],
+      ids: [],
+      reducedWindows: {
+        withoutReadAhead: [root(start, 100)],
+        visible: [root(visibleOffset, 2)],
+      },
+    };
+  }
+
+  function revision(published: number): ArtifactPageRevision {
+    return { published, edits: 0 };
+  }
+
+  function finish(call: ReadCall, published: number): void {
+    call.answer(
+      answer(revision(published), {
+        windows: call.request.windows.map(
+          ({ offset, limit, position, points }) => ({
+            total: 1000,
+            folderCount: 0,
+            rows: Array.from({ length: limit }, (_, index) =>
+              artifactRow(
+                `${position.kind}-${offset + index}-${published}`,
+                null,
+              ),
+            ),
+            points: points?.map(() => null) ?? [],
+          }),
+        ),
+        ids: call.request.ids.map((id) => idRow(id, null, null)),
+        reveal:
+          call.request.reveal === undefined
+            ? null
+            : {
+                artifactId: call.request.reveal.artifactId,
+                result: "unknown",
+              },
+      }),
+    );
+  }
+
+  it("drops read-ahead inside the refused pages and restores it after scrolling away", async () => {
+    const { cloud, pages, attachment } = setup();
+    const view = Symbol();
+    const initial = viewport(0, 80);
+    pages.setViewportDemand(view, initial);
+    const first = await cloud.nextRead();
+    expect(first.request.windows).toEqual(initial.windows);
+    await first.fail(tooLarge());
+    const smaller = await cloud.nextRead();
+    expect(smaller.request.windows).toEqual(
+      initial.reducedWindows.withoutReadAhead,
+    );
+    finish(smaller, 1);
+    await stateMatching(pages, ({ status }) => status === "ready");
+
+    pages.setViewportDemand(view, viewport(0, 95));
+    attachment.notice(notice(revision(2), [], false));
+    const refresh = await cloud.nextRead();
+    expect(refresh.request.windows).toEqual([root(0, 100)]);
+    finish(refresh, 2);
+    await stateMatching(pages, ({ status }) => status === "ready");
+
+    const away = viewport(300, 380);
+    pages.setViewportDemand(view, away);
+    const normal = await cloud.nextRead();
+    expect(normal.request.windows).toEqual(away.windows);
+    attachment.close();
+  });
+
+  it("keeps shrunken visible windows together across a publication", async () => {
+    const { cloud, pages, attachment } = setup();
+    const view = Symbol();
+    const child = {
+      ...root(0, 100),
+      position: { kind: "artifact", artifactId: "parent" },
+    } as const;
+    const grid = [root(0, 100), child];
+    const visible = [root(80, 2), { ...child, offset: 3, limit: 2 }];
+    pages.setViewportDemand(view, {
+      windows: grid,
+      ids: [],
+      reducedWindows: { withoutReadAhead: grid, visible },
+    });
+    finish(await cloud.nextRead(), 1);
+    const shown = await stateMatching(
+      pages,
+      ({ status }) => status === "ready",
+    );
+    expect(shown.cache.revision).toEqual(revision(1));
+
+    attachment.notice(notice(revision(2), [], false));
+    const wide = await cloud.nextRead();
+    expect(wide.request.windows).toEqual(grid);
+    await wide.fail(tooLarge());
+    const smaller = await cloud.nextRead();
+    expect(smaller.request.windows).toEqual(visible);
+    attachment.notice(notice(revision(3), [], false));
+    finish(smaller, 2);
+    const refresh = await cloud.nextRead();
+    expect(refresh.request.windows).toEqual(visible);
+    const drawn = pages.store.getState().cache;
+    expect(drawn.revision).toEqual(revision(2));
+    expect([...drawn.levels.values()].map(({ revision }) => revision)).toEqual([
+      revision(2),
+      revision(2),
+    ]);
+    finish(refresh, 3);
+    await stateMatching(
+      pages,
+      ({ status, cache }) =>
+        status === "ready" && cache.revision?.published === 3,
+    );
+    const accepted = pages.store.getState().cache;
+    expect(
+      [...accepted.levels.values()].map(({ revision }) => revision),
+    ).toEqual([revision(3), revision(3)]);
+    expect(cloud.read).toHaveBeenCalledTimes(4);
+    attachment.close();
+  });
+
+  it("reads the mounted sidebar's exact visible rows after its grid is refused", async () => {
+    const { cloud, pages, attachment } = setup();
+    const view = {
+      sort: ROOT_LEVEL.sort,
+      expanded: new Set<string>(),
+      writes: NO_INDEX_WRITES,
+    };
+    const mounted = renderHook(() =>
+      useArtifactPageTree(pages, view, "tab", () => undefined),
+    );
+    try {
+      const initial = await cloud.nextRead();
+      await act(async () => {
+        finish(initial, 1);
+        await stateMatching(pages, ({ status }) => status === "ready");
+      });
+      act(() =>
+        mounted.result.current.tree.setWindow({ start: 220, end: 223 }),
+      );
+      const grid = await cloud.nextRead();
+      expect(grid.request.windows).toEqual([root(200, 100)]);
+      await act(async () => grid.fail(tooLarge()));
+      const tight = await cloud.nextRead();
+      expect(tight.request.windows).toEqual([root(220, 3)]);
+      await act(async () => {
+        finish(tight, 1);
+        await stateMatching(pages, ({ status }) => status === "ready");
+      });
+      expect(mounted.result.current.tree.rowAt(222)).toMatchObject({
+        row: artifactRow("root-222-1", null),
+      });
+    } finally {
+      mounted.unmount();
+      attachment.close();
+    }
+  });
+
+  it("accepts the smaller ID batches across revisions and keeps their limit for this attachment", async () => {
+    const { cloud, pages, source, attachment } = setup();
+    const ids = ["a", "b", "c", "d"];
+    pages.setDemand({ windows: [], ids });
+    finish(await cloud.nextRead(), 1);
+    await stateMatching(pages, ({ status }) => status === "ready");
+
+    attachment.notice(notice(revision(2), [], false));
+    const oversized = await cloud.nextRead();
+    expect(oversized.request.ids).toEqual(ids);
+    await oversized.fail(tooLarge());
+    const first = await cloud.nextRead();
+    expect(first.request.ids).toEqual(["a", "b"]);
+    finish(first, 2);
+    const second = await cloud.nextRead();
+    expect(second.request.ids).toEqual(["c", "d"]);
+    finish(second, 2);
+    await stateMatching(pages, ({ status }) => status === "ready");
+    expect([...pages.store.getState().cache.ids.keys()]).toEqual(ids);
+
+    attachment.notice(notice(revision(3), [], false));
+    const next = await cloud.nextRead();
+    expect(next.request.ids).toEqual(["a", "b"]);
+    const renewed = pages.attach(source);
+    expect((await cloud.nextRead()).request.ids).toEqual(ids);
+    expect(next.signal.aborted).toBe(true);
+    renewed.close();
+  });
+
+  it("keeps the drawing and parks an exact viewport until it changes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { cloud, pages, attachment } = setup();
+    const view = Symbol();
+    pages.setViewportDemand(view, viewport(0, 80));
+    finish(await cloud.nextRead(), 1);
+    await stateMatching(pages, ({ status }) => status === "ready");
+    attachment.notice(notice(revision(2), [], false));
+    await (await cloud.nextRead()).fail(tooLarge());
+    await (await cloud.nextRead()).fail(tooLarge());
+    const exact = await cloud.nextRead();
+    expect(exact.request.windows).toEqual([root(80, 2)]);
+    await exact.fail(tooLarge());
+    expect(pages.store.getState().status).toBe("unavailable");
+    expect(rootRows(pages.store.getState())).toContainEqual(
+      artifactRow("root-80-1", null),
+    );
+
+    attachment.notice(notice(revision(3), [], false));
+    attachment.notice(notice(revision(4), [], false));
+    pages.retryMissing();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cloud.read).toHaveBeenCalledTimes(4);
+    expect(pages.store.getState().status).toBe("unavailable");
+
+    pages.setViewportDemand(view, viewport(0, 82));
+    const changed = await cloud.nextRead();
+    expect(changed.request.windows).toEqual([root(82, 2)]);
+    finish(changed, 4);
+    await stateMatching(pages, ({ status }) => status === "ready");
+    attachment.close();
+  });
+
+  it("parks an oversized singleton lookup instead of resending it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { cloud, pages, attachment } = setup();
+    const readers = createArtifactPageReaders("epic", pages);
+    const release = readers.acquirePin("file", "content");
+    try {
+      const lookup = readers.awaitPinAnswer("file", "content", null);
+      const singleton = await cloud.nextRead();
+      expect(singleton.request).toMatchObject({ windows: [], ids: ["file"] });
+      await singleton.fail(tooLarge());
+      expect(await lookup).toEqual({ state: "cancelled" });
+      attachment.notice(notice(revision(2), [], false));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cloud.read).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
+  it("keeps a reveal with its target when the window and ID only fit separately", async () => {
+    const { cloud, pages, attachment } = setup();
+    const view = Symbol();
+    const reveal = { artifactId: "target", sort: ROOT_LEVEL.sort };
+    const windows = [root(0, 2)];
+    pages.setViewportDemand(view, { windows, ids: ["target"], reveal });
+    const initial = await cloud.nextRead();
+    expect(initial.request).toMatchObject({ windows, ids: ["target"] });
+    await initial.fail(tooLarge());
+    const separateView = await cloud.nextRead();
+    expect(separateView.request).toMatchObject({ windows, ids: [] });
+    finish(separateView, 1);
+    const separateReveal = await cloud.nextRead();
+    expect(separateReveal.request).toMatchObject({
+      windows: [],
+      ids: ["target"],
+      reveal,
+    });
+    separateReveal.answer(
+      answer(revision(2), {
+        ids: [{ artifactId: "target", result: "unknown" }],
+        reveal: { artifactId: "target", result: "unknown" },
+      }),
+    );
+    const nextView = await cloud.nextRead();
+    expect(nextView.request).toMatchObject({ windows, ids: [] });
+    expect(pages.store.getState().cache.revision).toEqual(revision(1));
+    finish(nextView, 2);
+    const nextReveal = await cloud.nextRead();
+    expect(nextReveal.request).toMatchObject({
+      windows: [],
+      ids: ["target"],
+      reveal,
+    });
+    nextReveal.answer(
+      answer(revision(2), {
+        ids: [{ artifactId: "target", result: "unknown" }],
+        reveal: { artifactId: "target", result: "unknown" },
+      }),
+    );
+    await stateMatching(pages, ({ status }) => status === "ready");
+    expect(pages.store.getState().cache.reveal?.answer).toEqual({
+      artifactId: "target",
+      result: "unknown",
+    });
+    attachment.close();
+  });
+
+  it("keeps the title and parent of a file without refs and confirms the other pin", async () => {
+    const { cloud, pages, attachment } = setup();
+    const readers = createArtifactPageReaders("epic", pages);
+    const large = idRow("large", "folder", 0);
+    if (large.result !== "live") throw new Error("Expected a live file");
+    const first = readers.awaitPinAnswer("large", "content", null);
+    const sibling = readers.awaitPinAnswer("small", "content", null);
+    try {
+      const call = await cloud.nextRead();
+      expect(call.request.ids).toEqual(["large", "small"]);
+      call.answer(
+        answer(revision(1), {
+          ids: [
+            { ...large, row: { ...large.row, refs: null } },
+            idRow("small", null, null),
+          ],
+          ancestors: [
+            [
+              {
+                step: "artifact",
+                kind: "file",
+                id: "folder",
+                title: "Folder",
+                folderName: "folder",
+                relativePath: null,
+              },
+              null,
+            ],
+          ],
+        }),
+      );
+      expect(await first).toMatchObject({
+        state: "live",
+        row: {
+          artifact: { title: large.row.artifact.title, parentId: "folder" },
+          ancestors: [{ id: "folder" }],
+        },
+        content: { coverage: "unavailable" },
+      });
+      expect(await sibling).toMatchObject({
+        state: "live",
+        content: { coverage: "local" },
+      });
+      expect(cloud.read).toHaveBeenCalledTimes(1);
+    } finally {
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
+  it("keeps the ordinary retry on a computer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const computer = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const attachment = pages.attach({ ...computer.source, hostId: "computer" });
+    pages.setViewportDemand(Symbol(), viewport(0, 80));
+    const original = await computer.nextRead();
+    await original.fail(tooLarge());
+    await stateMatching(pages, ({ status }) => status === "retrying");
+    expect(computer.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await computer.nextRead()).request).toEqual(original.request);
     attachment.close();
   });
 });

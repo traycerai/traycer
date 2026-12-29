@@ -19,6 +19,7 @@ import {
 import {
   mergeArtifactPageDemands,
   planIndexLevelPages,
+  planIndexVisibleRanges,
   STARTING_LEAD_ROWS,
   STARTING_PAGE_ROWS,
 } from "./artifact-index-page-plan";
@@ -467,15 +468,32 @@ export function createArtifactPageReaders(
               STARTING_PAGE_ROWS,
             );
       const points = expansionPoints(cached, offsets);
+      const toWindow = (
+        { start, count }: { start: number; count: number },
+        index: number,
+      ) => ({
+        ...level.key,
+        offset: start,
+        limit: count,
+        ...(index === 0 && points.length > 0 ? { points } : {}),
+      });
+      const grid =
+        windows.length === 0
+          ? planned
+          : planIndexLevelPages(
+              windows.map(({ window }) => ({ window, before: 0, after: 0 })),
+              cached?.total ?? null,
+              STARTING_PAGE_ROWS,
+            );
       return [
         {
           ids: [],
-          windows: planned.map(({ start, count }, index) => ({
-            ...level.key,
-            offset: start,
-            limit: count,
-            ...(index === 0 && points.length > 0 ? { points } : {}),
-          })),
+          windows: planned.map(toWindow),
+          withoutReadAhead: grid.map(toWindow),
+          visible: planIndexVisibleRanges(
+            windows.map(({ window }) => window),
+            grid,
+          ).map(toWindow),
         },
       ];
     });
@@ -499,20 +517,33 @@ export function createArtifactPageReaders(
       reveal === undefined
         ? ids
         : [reveal.artifactId, ...ids.filter((id) => id !== reveal.artifactId)];
-    pages.setViewportDemand(
-      owner,
-      mergeArtifactPageDemands(
-        [
-          {
-            windows: [],
-            ids: wanted,
-            ...(reveal === undefined ? {} : { reveal }),
-          },
-          ...levelPlans,
-        ],
-        [],
-      ),
+    const ordinary = mergeArtifactPageDemands(
+      [
+        {
+          windows: [],
+          ids: wanted,
+          ...(reveal === undefined ? {} : { reveal }),
+        },
+        ...levelPlans,
+      ],
+      [],
     );
+    pages.setViewportDemand(owner, {
+      ...ordinary,
+      reducedWindows: {
+        withoutReadAhead: mergeArtifactPageDemands(
+          levelPlans.map(({ withoutReadAhead }) => ({
+            windows: withoutReadAhead,
+            ids: [],
+          })),
+          [],
+        ).windows,
+        visible: mergeArtifactPageDemands(
+          levelPlans.map(({ visible }) => ({ windows: visible, ids: [] })),
+          [],
+        ).windows,
+      },
+    });
     if (pages.store.getState() === state) pageChanged(state, state);
   }
 

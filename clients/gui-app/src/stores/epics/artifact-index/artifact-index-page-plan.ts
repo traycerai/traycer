@@ -2,6 +2,7 @@ import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
+  EPIC_INDEX_MAX_ROWS_PER_RANGE,
 } from "@traycer/protocol/host/epic/index-shapes";
 import type { EpicIndexRange } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import type { ReaderPosition } from "@/lib/windowing/read-ahead";
@@ -78,6 +79,36 @@ export function planIndexLevelPages(
     .map(([page]) => page)
     .sort((a, b) => a - b)
     .map((page) => ({ start: page * pageRows, count: pageRows }));
+}
+
+/** Use just the required rows when they fit in the level's range budget. */
+export function planIndexVisibleRanges(
+  windows: readonly LeadWindow["window"][],
+  fallback: readonly EpicIndexRange[],
+): readonly EpicIndexRange[] {
+  const spans: { start: number; end: number }[] = [];
+  for (const window of [...windows].sort((a, b) => a.start - b.start)) {
+    if (window.start >= window.end) continue;
+    const last = spans.at(-1);
+    if (last !== undefined && window.start <= last.end)
+      last.end = Math.max(last.end, window.end);
+    else spans.push({ ...window });
+  }
+  const ranges: EpicIndexRange[] = [];
+  for (const { start, end } of spans) {
+    for (
+      let offset = start;
+      offset < end;
+      offset += EPIC_INDEX_MAX_ROWS_PER_RANGE
+    ) {
+      if (ranges.length === EPIC_INDEX_MAX_RANGES_PER_LEVEL) return fallback;
+      ranges.push({
+        start: offset,
+        count: Math.min(end - offset, EPIC_INDEX_MAX_ROWS_PER_RANGE),
+      });
+    }
+  }
+  return ranges.length === 0 ? fallback : ranges;
 }
 
 /** Interleave visible panes before allocating slots to their read-ahead. */
