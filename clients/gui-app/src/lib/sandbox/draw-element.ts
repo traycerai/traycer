@@ -9,6 +9,8 @@ export interface ElementDrawing {
   /** Picture pixels for each page pixel, where the longest edge allows it. */
   readonly scale: number;
   readonly longestEdge: number;
+  /** How much is written into the picture: the page's text and its files. */
+  readonly mostBytes: number;
   /** Ends the drawing, with the files it still reads. */
   readonly signal: AbortSignal;
 }
@@ -30,7 +32,10 @@ export async function drawElement(
   box: CanvasBox,
   drawing: ElementDrawing,
 ): Promise<string> {
+  const refusal = new AbortController();
   const refuse: (why: string) => never = (why) => {
+    // Files still on their way would keep the next ones waiting.
+    refusal.abort();
     throw new Error(`Not drawn: ${why}`);
   };
   interface Area {
@@ -153,14 +158,48 @@ export async function drawElement(
 
   // Files, each as an address that holds it.
 
+  /**
+   * A page that writes large photos into a copy is busy for longer than a
+   * picture may take, and cannot even say where to photograph the element.
+   */
+  let written = 0;
+  const checkRoomFor = (bytes: number): void => {
+    if (written + bytes > drawing.mostBytes) refuse("too much to write");
+  };
+  const countAsWritten = (bytes: number): void => {
+    checkRoomFor(bytes);
+    written += bytes;
+  };
+  const readIfRoom = (response: Response): Promise<Blob> => {
+    // Most files say their size before they come. The others are read up to it.
+    checkRoomFor(Number(response.headers.get("Content-Length")));
+    let read = 0;
+    const body = response.body?.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (part, copy) => {
+          read += part.byteLength;
+          checkRoomFor(read);
+          copy.enqueue(part);
+        },
+      }),
+    );
+    return new Response(body, { headers: response.headers }).blob();
+  };
+  const signal = AbortSignal.any([drawing.signal, refusal.signal]);
   const askedFiles = new Map<string, Promise<Blob>>();
-  const fileAt = (address: string): Promise<Blob> => {
-    const file =
+  const fileAt = async (address: string): Promise<Blob> => {
+    // It is in the page's own text, and counted with that.
+    const isCounted = address.startsWith("data:");
+    const asked =
       askedFiles.get(address) ??
-      fetch(address, { signal: drawing.signal }).then((response) =>
-        response.ok ? response.blob() : refuse(`no file at ${address}`),
-      );
-    askedFiles.set(address, file);
+      fetch(address, { signal }).then((response) => {
+        if (!response.ok) refuse(`no file at ${address}`);
+        return isCounted ? response.blob() : readIfRoom(response);
+      });
+    askedFiles.set(address, asked);
+    const file = await asked;
+    // Each time it is asked for, it is written once more.
+    if (!isCounted) countAsWritten(file.size);
     return file;
   };
   const textAt = async (address: string): Promise<string> =>
@@ -733,6 +772,8 @@ export async function drawElement(
   for (const [node, copy] of copyOf) writeElement(node, copy);
   hideBars();
   writePage();
+  // Its own text, which can hold large photos too.
+  countAsWritten(page.outerHTML.length);
   await writeStyles();
   const markup = markupOfCopy();
   if (!(await isBoxInPlace(markup))) refuse("a box out of its place");

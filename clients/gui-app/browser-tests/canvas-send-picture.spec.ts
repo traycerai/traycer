@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -12,6 +14,7 @@ import {
   wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
+import { photo } from "./support/photo.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, gives the card
 // a picture of the selected element. Its page draws it, wherever the board is.
@@ -80,7 +83,14 @@ const outlines = (page: Page, board: string) =>
 const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
-async function open(page: Page, query: "" | "?undrawable"): Promise<void> {
+/**
+ * With `?photos`, the first board's element also holds two photos, each light
+ * enough for a drawing and together too heavy for one.
+ */
+async function open(
+  page: Page,
+  query: "" | "?undrawable" | "?photos",
+): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
@@ -89,6 +99,15 @@ async function open(page: Page, query: "" | "?undrawable"): Promise<void> {
   await page.route(
     /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
     async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname.endsWith(".png")) {
+        await route.fulfill({
+          contentType: "image/png",
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: photo(1_200_000),
+        });
+        return;
+      }
       const served = await page.evaluate(
         (url) => (window as ProbeWindow).__sendProbe?.serve(url),
         route.request().url(),
@@ -97,10 +116,19 @@ async function open(page: Page, query: "" | "?undrawable"): Promise<void> {
         await route.abort();
         return;
       }
+      const file = Buffer.from(served.base64, "base64");
       await route.fulfill({
         status: served.status,
         contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
+        body:
+          query === "?photos" && pathname.endsWith("/first.html")
+            ? file
+                .toString()
+                .replace(
+                  /<section[^>]*>/,
+                  '$&<img src="one.png" alt=""><img src="other.png" alt="">',
+                )
+            : file,
       });
     },
   );
@@ -320,6 +348,33 @@ test("an element that cannot be drawn, across the pane's edge, is photographed o
       rect.y + rect.height <= pane.y + pane.height,
     panelPixels: await panelPixels(page, base64),
   }).toEqual({ insidePane: true, panelPixels: 0 });
+});
+
+test("an element with more in photos than a drawing takes is photographed, in time", async ({
+  page,
+}) => {
+  await open(page, "?photos");
+  await expect
+    .poll(() =>
+      page
+        .frameLocator('iframe[title="first"]')
+        .locator("section img")
+        .evaluateAll((images: HTMLImageElement[]) =>
+          images.map((image) => image.naturalWidth),
+        ),
+    )
+    .toEqual([1, 1]);
+  await commentOnElement(page);
+
+  await send(page);
+
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect(captures).toHaveLength(1);
+  const photograph = Buffer.from(captures[0].base64, "base64");
+  expect(cards.map((card) => card.imageHash)).toEqual([
+    createHash("sha256").update(photograph).digest("hex"),
+  ]);
 });
 
 test("an element panned out of view, a lookalike in its place, is sent with its own picture", async ({

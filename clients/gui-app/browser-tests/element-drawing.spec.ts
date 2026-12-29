@@ -3,6 +3,7 @@ import { expect, test, type FrameLocator, type Page } from "@playwright/test";
 
 import type { DrawingFixture } from "../src/__tests__/browser/element-drawing-fixture.ts";
 import { fixture } from "./support/fixtures.ts";
+import { photo } from "./support/photo.ts";
 
 // Browser regression: the picture a framed page draws of one of its elements,
 // for the card a person sends to a bot. The drawing is a copy of the page made
@@ -572,6 +573,14 @@ const alone = (html: string): string =>
 const styled = (css: string): string =>
   `<script>document.querySelector("[data-tid]").style.cssText+=";${css}"</script>`;
 
+/** Five pictures, each light enough for a drawing. */
+const HALF_MEGABYTES = ["a", "b", "c", "d", "e"].map(
+  (name) => `500k-${name}.png`,
+);
+/** Adds a style of so many characters, which nothing needs. */
+const longStyle = (characters: number): string =>
+  `<script>const long=document.createElement("style");long.textContent="/*"+"a".repeat(${String(characters)})+"*/";document.head.append(long)</script>`;
+
 /** Every file those pages name, but for one that is not there. */
 async function namedFiles(page: Page): Promise<Record<string, Served>> {
   const webp = await page.evaluate(() => {
@@ -605,6 +614,15 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     "anim.png": { type: "image/png", body: Buffer.from(MOVING_PNG, "base64") },
     "still.png": png,
     "half.png": png,
+    "700k.png": { type: "image/png", body: photo(700_000) },
+    "1000k.png": { type: "image/png", body: photo(1_000_000) },
+    "1200k.png": { type: "image/png", body: photo(1_200_000) },
+    ...Object.fromEntries(
+      HALF_MEGABYTES.map((name) => [
+        name,
+        { type: "image/png", body: photo(500_000) },
+      ]),
+    ),
     "my%20paint(1).png": png,
     "broken.png": { type: "image/png", body: "not a picture" },
   };
@@ -647,6 +665,13 @@ const REFUSED_ALONE: Record<string, string> = {
   "glass over stripes": `<div style="height:100%;background:repeating-linear-gradient(90deg,#000 0 4px,#fff 4px 8px)"><div style="width:100px;height:60px;backdrop-filter:blur(4px)"></div></div>`,
   "a picture that is not there": `<img src="none.png">`,
   "a picture that cannot be shown": `<img src="broken.png">`,
+  "five photos of 0.5 MB": HALF_MEGABYTES.map(
+    (name) => `<img src="${name}">`,
+  ).join(""),
+  "a photo of 0.7 MB shown four times": `<img src="700k.png">`.repeat(4),
+  // Said for its length alone: nothing of it is needed in the picture.
+  "a style of 2 million characters": longStyle(2_020_000),
+  "1.2 MB of text and a photo of 1.2 MB": `${longStyle(1_200_000)}<img src="1200k.png">`,
 };
 
 const DRAWN_ALONE: Record<string, string> = {
@@ -664,6 +689,9 @@ const DRAWN_ALONE: Record<string, string> = {
   "an element below the view": `${styled("margin-top:700px")}x`,
   "a canvas a script drew": `<canvas id="k" width="80" height="40"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a file called paint(1)": `<div style="${BOX};background:url('my paint(1).png')"></div>`,
+  "a photo of 1 MB": `<img src="1000k.png">`,
+  // Counted once, with the text it is in.
+  "a photo of 0.9 MB in the page's own text": `<img src="data:image/png;base64,${photo(900_000).toString("base64")}">`,
   "a font named for old browsers": `<style>@font-face{font-family:q;src:url("nope.eot?#iefix")}</style><div style="${BOX}">x</div>`,
   "an outline away from its box": styled(
     "outline:3px dashed red;outline-offset:5px",
@@ -908,6 +936,134 @@ test("an engine of some versions ago is asked by the names it knows", async ({
   expect(
     await drawOlder(`<div style="${BOX};backdrop-filter:blur(4px)"></div>`),
   ).toBeNull();
+});
+
+test("a heavy photo outside the picture is neither weighed nor asked for", async ({
+  page,
+}) => {
+  const askedAs: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/below.png"))
+      askedAs.push(request.resourceType());
+  });
+  const { frame, draw } = await openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"></head><body><div data-tid="t" style="margin:40px;width:200px;height:60px;background:#0f0"></div><img src="below.png" style="position:absolute;top:300px"></body></html>`,
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: { "below.png": { type: "image/png", body: photo(3_000_000) } },
+  });
+  await expect
+    .poll(() =>
+      frame
+        .locator("img")
+        .evaluate(
+          (image: HTMLImageElement) => image.complete && image.naturalWidth,
+        ),
+    )
+    .toBe(1);
+
+  expect(await read(page, await draw("t", "div"), {})).toEqual({
+    size: size(200 + 2 * MARGIN, 60 + 2 * MARGIN),
+  });
+  // The page's own request, and none by the drawing.
+  expect(askedAs).toEqual(["image"]);
+});
+
+interface BoardWindow extends Window {
+  /** The signal of each request the board answers itself. */
+  asked?: readonly AbortSignal[];
+}
+
+/**
+ * Has the board answer the drawing's request for `own.png` itself, with a body
+ * that never ends: parts of `partBytes`, up to 10 MB, or nothing at all where
+ * that is 0. The body's `data-given` says how much each answer gave. The one
+ * for `waiting.png`, asked for beside it, is never answered.
+ */
+const endlessFile = (
+  headers: Readonly<Record<string, string>>,
+  partBytes: number,
+): string => `<script>
+const given = [];
+const asked = [];
+window.asked = asked;
+const tell = () => (document.body.dataset.given = given.join());
+const fetched = window.fetch.bind(window);
+window.fetch = (address, options) => {
+  const name = String(address).split("/").pop();
+  if (name !== "own.png" && name !== "waiting.png") return fetched(address, options);
+  asked.push(options.signal);
+  if (name === "waiting.png") return new Promise(() => {});
+  const answer = given.push(0) - 1;
+  tell();
+  const body = new ReadableStream({
+    async pull(controller) {
+      if (${partBytes} === 0 || given[answer] >= 10_000_000) await new Promise(() => {});
+      await new Promise((resolve) => setTimeout(resolve));
+      given[answer] += ${partBytes};
+      tell();
+      controller.enqueue(new Uint8Array(${partBytes}));
+    },
+  });
+  return Promise.resolve(new Response(body, { headers: ${JSON.stringify(headers)} }));
+};
+</script><div style="height:40px;background-image:url(own.png)"></div><div style="height:40px;background-image:url(waiting.png)"></div>`;
+
+/**
+ * The drawing of a page with such files, what was given, and which of its
+ * requests were ended.
+ */
+async function drawEndless(
+  page: Page,
+  html: string,
+): Promise<{
+  readonly picture: string | null;
+  readonly given: number[];
+  readonly ended: boolean[];
+}> {
+  const { frame, draw } = await openPage(page, {
+    html: alone(html),
+    kind: "board",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+  const picture = await draw("t", "div");
+  const given = await frame.locator("body").getAttribute("data-given");
+  const ended = await frame
+    .locator("body")
+    .evaluate(() =>
+      ((window as BoardWindow).asked ?? []).map((signal) => signal.aborted),
+    );
+  return { picture, given: (given ?? "").split(",").map(Number), ended };
+}
+
+test("a file that says it is too large is refused without waiting for it", async ({
+  page,
+}) => {
+  const { picture, given, ended } = await drawEndless(
+    page,
+    endlessFile({ "Content-Length": "3000000" }, 0),
+  );
+
+  expect(picture).toBeNull();
+  // It was asked for, and nothing of it ever came.
+  expect(new Set(given)).toEqual(new Set([0]));
+  // A browser opens few connections to a server, so one left open keeps the
+  // next try waiting. Both requests are ended, at both tries.
+  expect(ended).toEqual([true, true, true, true]);
+});
+
+test("a file of no said size is read no further than a picture may weigh", async ({
+  page,
+}) => {
+  const { picture, given } = await drawEndless(page, endlessFile({}, 100_000));
+
+  expect(picture).toBeNull();
+  expect(Math.max(...given)).toBeGreaterThan(1_900_000);
+  // A few parts are read ahead of the one that is weighed.
+  expect(Math.max(...given)).toBeLessThan(2_500_000);
 });
 
 /** The one thing by which the drawing tells WebKit from another engine. */

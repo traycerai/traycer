@@ -118,6 +118,8 @@ export const CANVAS_PICTURE = {
    */
   longestEdge: 2000,
   maxChars: 5_000_000,
+  /** The page's text and files in it: more could not be drawn in time. */
+  mostBytes: 2_000_000,
   /** How long the page works on it, and the app waits for it. */
   timeoutMs: 500,
   /** A page of more elements could not be done in time, and is not begun. */
