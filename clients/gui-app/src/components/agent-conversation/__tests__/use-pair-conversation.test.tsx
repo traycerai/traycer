@@ -84,8 +84,15 @@ function page(
   events: PairPage["events"],
   next: PairPosition | null,
   resumeCursor: HostCommunicationGraphCloudFeedCursor | null,
-): PairPage {
-  return { result: "page", events, next, resumeCursor };
+): Extract<PairResponse, { result: "page" }> {
+  return {
+    result: "page",
+    events,
+    next,
+    newer: null,
+    anchor: null,
+    resumeCursor,
+  };
 }
 
 type Respond = (request: PairRequest) => PairResponse | Promise<PairResponse>;
