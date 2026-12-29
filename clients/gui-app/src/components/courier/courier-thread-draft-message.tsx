@@ -38,7 +38,7 @@ export function CourierThreadDraftMessage(props: {
         message={message}
         className="min-h-0 flex-1 overflow-y-auto"
       />
-      <QuoteSinkContext value={sink}>
+      <QuoteSinkContext value={() => ({ label: null, place: sink })}>
         <QuoteArea
           epicId={epicId}
           chatId={draftId}

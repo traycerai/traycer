@@ -22,13 +22,19 @@ export type QuoteSink = (
   snapshot: QuoteSelectionSnapshot,
 ) => void;
 
-/**
- * The quote sink of the transcripts below. A task chat's draft by default; a
- * bot's channel puts the quote in the box of the conversation it was selected
- * in, the channel's or the open thread's (`bot-channel-view.tsx`), and `null`
- * offers no quote at all, for a view with no box to put it in (a bot's
- * session).
- */
-export const QuoteSinkContext = createContext<QuoteSink | null>(
-  quoteSnapshotIntoDraft,
+export interface QuoteDestination {
+  readonly label: string | null;
+  readonly place: QuoteSink;
+}
+
+/** Resolve only on selection. A worker's destination depends on the current
+ * task membership and on which bot tabs can still be written in. */
+export type ReadQuoteDestination = () => QuoteDestination | null;
+export const chatQuoteDestination: ReadQuoteDestination = () => ({
+  label: null,
+  place: quoteSnapshotIntoDraft,
+});
+
+export const QuoteSinkContext = createContext<ReadQuoteDestination | null>(
+  chatQuoteDestination,
 );

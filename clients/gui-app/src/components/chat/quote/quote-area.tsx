@@ -1,5 +1,7 @@
 import { use, type ReactNode, type RefObject } from "react";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { answerForSelection } from "./question-quote";
+import { clearBrowserSelection } from "./quote-snapshot-into-draft";
 import { QuoteSelectionPopover } from "./quote-selection-popover";
 import { QuoteSinkContext } from "./quote-sink-context";
 import { useNativeQuoteRequest } from "./use-native-quote-request";
@@ -25,7 +27,9 @@ export function QuoteArea(props: {
   /** Whether the region is on screen and not under a system overlay. */
   readonly active: boolean;
   readonly bottomOverlayInsetPx: number;
-  /** Called once a quote is placed, before its button is dismissed. */
+  /** A provider question may temporarily stand in for the message box. */
+  readonly chatLabel?: string;
+  /** Called once a quote is placed in chat. */
   readonly onQuoted: () => void;
 }): ReactNode {
   const {
@@ -39,24 +43,55 @@ export function QuoteArea(props: {
   const quoteReplyEnabled = useSettingsStore(
     (state) => state.quoteReplyEnabled,
   );
-  const quoteSink = use(QuoteSinkContext);
-  const enabled = quoteReplyEnabled && active && quoteSink !== null;
+  const readDestination = use(QuoteSinkContext);
+  const enabled = quoteReplyEnabled && active && readDestination !== null;
   const quoteSelection = useQuoteSelection({ containerRef, enabled });
   useNativeQuoteRequest({
     containerRef,
     enabled,
     onQuote: (snapshot) => {
-      if (quoteSink === null) return;
-      quoteSink({ epicId, chatId }, snapshot);
+      const destination = readDestination?.();
+      if (answerForSelection(snapshot.root)) {
+        quoteSelection.showNative(snapshot);
+        return;
+      }
+      if (!destination) return;
+      destination.place({ epicId, chatId }, snapshot);
       onQuoted();
       quoteSelection.dismiss();
     },
   });
-  if (quoteSink === null || quoteSelection.snapshot === null) return null;
+  const { snapshot } = quoteSelection;
+  if (!snapshot) return null;
+  const destination = readDestination?.();
+  const answer = answerForSelection(snapshot.root);
+  if (!destination && !answer) return null;
   return (
     <QuoteSelectionPopover
-      snapshot={quoteSelection.snapshot}
-      onQuote={(snapshot) => quoteSink({ epicId, chatId }, snapshot)}
+      snapshot={snapshot}
+      chatLabel={
+        destination?.label ??
+        props.chatLabel ??
+        (snapshot.root.closest("[data-question-quote]")
+          ? "Quote in chat"
+          : "Quote")
+      }
+      onQuote={
+        destination
+          ? (quote) => destination.place({ epicId, chatId }, quote)
+          : null
+      }
+      onAnswer={
+        answer
+          ? (quote) => {
+              // A busy, settled or recycled card can lose its editor after mouseup.
+              const current = answerForSelection(quote.root);
+              if (!current) return;
+              clearBrowserSelection();
+              current(quote);
+            }
+          : null
+      }
       onDismiss={quoteSelection.dismiss}
       onQuoted={onQuoted}
       boundaryRef={containerRef}

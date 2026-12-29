@@ -358,6 +358,12 @@ import {
   useJudgingApprovalIds,
 } from "@/components/chat/use-painted-chat-rows";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import {
+  QuoteSinkContext,
+  chatQuoteDestination,
+  type ReadQuoteDestination,
+} from "@/components/chat/quote/quote-sink-context";
+import { workerQuoteDestination } from "@/components/chat/quote/worker-quote";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import {
   ChatQuoteJumpContext,
@@ -5488,7 +5494,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                     >
                       <FirstComposerContext value={paint.reportComposer}>
                         <OpenRequestsShownContext value={requestsSlot}>
-                          {tile}
+                          <QuoteSinkContext value={view.quoteDestination}>
+                            {tile}
+                          </QuoteSinkContext>
                         </OpenRequestsShownContext>
                       </FirstComposerContext>
                     </ChatUnreadScope>
@@ -8542,10 +8550,24 @@ function useChatTileSessionViewModel(
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, readsTeams);
   // An agent's chat takes no person's message. The copy says so in its verdict
   // to the chat's creator only, and names the kind to everyone.
-  const isAgentChat = useStore(
-    drawnSession,
-    (s) => effectiveChatRole(s).kind === "agent",
-  );
+  const chatRole = useStore(drawnSession, (s) => effectiveChatRole(s).kind);
+  const isAgentChat = chatRole === "agent";
+  const quoteInBot =
+    isAgentChat || (chatRole === "pending" && chatKind === "agent");
+  const quoteDestination = useMemo<ReadQuoteDestination | null>(() => {
+    if (!quoteInBot) return inputClosed ? null : chatQuoteDestination;
+    if (!openEpic || !laneHostId || taskMoving) return null;
+    return () =>
+      workerQuoteDestination(openEpic, laneHostId, node.id, chatHostId);
+  }, [
+    quoteInBot,
+    inputClosed,
+    openEpic,
+    laneHostId,
+    taskMoving,
+    node.id,
+    chatHostId,
+  ]);
   const canParkMessage =
     isAtRest &&
     !inputClosed &&
@@ -10096,6 +10118,7 @@ function useChatTileSessionViewModel(
     // would make the merge treat every rendered row as an unplaced tail row.
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
     workerSkillChanges,
+    quoteDestination,
     composerFocused,
     surfaceAttention,
     commandsScope,

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   autoUpdate,
@@ -7,7 +7,7 @@ import {
   offset,
   shift,
 } from "@floating-ui/dom";
-import { TextQuote } from "lucide-react";
+import { PencilLine, TextQuote } from "lucide-react";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { chatBottomOverlayClampedRect } from "@/components/chat/chat-scroll-region-geometry";
 import { cn } from "@/lib/utils";
@@ -17,7 +17,9 @@ import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 interface QuoteSelectionPopoverProps {
   readonly snapshot: QuoteSelectionSnapshot;
   /** Puts the snapshot where this transcript's quotes go (`QuoteSinkContext`). */
-  readonly onQuote: (snapshot: QuoteSelectionSnapshot) => void;
+  readonly onQuote: ((snapshot: QuoteSelectionSnapshot) => void) | null;
+  readonly chatLabel?: string;
+  readonly onAnswer?: ((snapshot: QuoteSelectionSnapshot) => void) | null;
   readonly onDismiss: () => void;
   /** Called once the quote is placed, before the dismissal. */
   readonly onQuoted: () => void;
@@ -39,15 +41,13 @@ interface QuoteSelectionPopoverProps {
  *
  * Focus contract: mounting this must not change `document.activeElement`, and
  * the button's `mousedown` `preventDefault` keeps it from taking focus or
- * collapsing the selection. Within the same active chat pane, the composer
- * focusing on quote (via `appendQuoteToDraft` -> `replaceDraft(null)` when
- * active and focused) is the only focus mutation in the feature; cross-tile
- * quotes update an inactive target draft without stealing focus.
+ * collapsing the selection. Only the chosen destination takes focus.
  */
 export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
   const {
     snapshot,
     onQuote,
+    onAnswer,
     onDismiss,
     onQuoted,
     boundaryRef,
@@ -55,6 +55,28 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
   } = props;
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const paneFocused = usePaneFocused();
+
+  // Once the native menu has closed there may be no live selection left
+  // to collapse. A tap outside the two choices still dismisses them.
+  useEffect(() => {
+    if (!snapshot.fromNativeMenu) return;
+    const onPress = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !floatingRef.current?.contains(event.target)
+      )
+        onDismiss();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onDismiss();
+    };
+    document.addEventListener("pointerdown", onPress, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPress, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [snapshot.fromNativeMenu, onDismiss]);
 
   useLayoutEffect(() => {
     if (!paneFocused) return;
@@ -79,7 +101,10 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
       // open. Dismiss instead of repositioning to a garbage/corner position.
       // Liveness guard: while the setting was off no `selectionchange` listener
       // ran, so a snapshot can outlive its selection (off -> collapse -> on).
-      if (!isRangeAnchored(range) || !isSelectionLiveInRoot(snapshot.root)) {
+      if (
+        !isRangeAnchored(range) ||
+        (!snapshot.fromNativeMenu && !isSelectionLiveInRoot(snapshot.root))
+      ) {
         onDismiss();
         return;
       }
@@ -112,6 +137,8 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
               width: clampedContainerRect.width,
               height: clampedContainerRect.height,
             };
+      if (boundary)
+        floating.style.maxWidth = `${Math.max(0, boundary.width - 16)}px`;
       void computePosition(virtualReference, floating, {
         placement: "top-start",
         middleware: [
@@ -130,13 +157,6 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
     return autoUpdate(virtualReference, floating, reposition);
   }, [snapshot, onDismiss, boundaryRef, paneFocused, bottomOverlayInsetPx]);
 
-  const handleQuote = (): void => {
-    // Consume the mouseup snapshot; NEVER read the live Selection here.
-    onQuote(snapshot);
-    onQuoted();
-    onDismiss();
-  };
-
   if (!paneFocused || typeof document === "undefined") return null;
 
   return createPortal(
@@ -150,29 +170,52 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
       // to the anchor. The app's other floating popovers (FloatingDraftPopover,
       // MentionPreviewPanel) position with transform and add no entrance
       // animation for the same reason; match them.
-      className="absolute top-0 left-0 z-50 rounded-md border border-border bg-popover p-0.5 text-popover-foreground shadow-lg"
+      className="absolute top-0 left-0 z-50 flex max-w-safe-dvw items-center rounded-md border border-border bg-popover p-0.5 text-popover-foreground shadow-lg"
     >
-      <button
-        type="button"
-        // preventDefault keeps focus off the button and stops the browser from
-        // collapsing the selection before the click fires; the quote action
-        // runs on click. Its visible "Quote" label is the accessible name.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={handleQuote}
-        className={cn(
-          "inline-flex items-center gap-1.5 rounded-sm px-2 py-1",
-          "text-xs font-medium text-popover-foreground transition-colors",
-          "hover:bg-accent hover:text-accent-foreground",
-          "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-        )}
-      >
-        <TextQuote className="size-3.5" aria-hidden />
-        Quote
-      </button>
+      {onAnswer ? (
+        <button
+          type="button"
+          className={ACTION_CLASS}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onAnswer(snapshot);
+            onDismiss();
+          }}
+        >
+          <PencilLine className="size-3.5 shrink-0" aria-hidden />
+          Quote in answer
+        </button>
+      ) : null}
+      {onAnswer && onQuote ? (
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
+      ) : null}
+      {onQuote ? (
+        <button
+          type="button"
+          className={ACTION_CLASS}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onQuote(snapshot);
+            onQuoted();
+            onDismiss();
+          }}
+        >
+          <TextQuote className="size-3.5 shrink-0" aria-hidden />
+          <span className="line-clamp-2 max-w-48 text-left wrap-anywhere">
+            {props.chatLabel ?? "Quote"}
+          </span>
+        </button>
+      ) : null}
     </div>,
     document.body,
   );
 }
+
+const ACTION_CLASS = cn(
+  "inline-flex min-w-0 items-center gap-1.5 rounded-sm px-2 py-1 pointer-coarse:min-h-11",
+  "text-xs font-medium text-popover-foreground transition-colors",
+  "hover:bg-foreground/8 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+);
 
 function isRangeAnchored(range: Range): boolean {
   if (!range.startContainer.isConnected || !range.endContainer.isConnected) {

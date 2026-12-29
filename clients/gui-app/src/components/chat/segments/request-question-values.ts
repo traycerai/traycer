@@ -1,3 +1,4 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRequestFieldValue,
   ChatRequestInput,
@@ -124,4 +125,18 @@ export function questionAnswerWords(
           outcomeLook(settlement.outcome).verdict,
         ]
   ).join("\n");
+}
+
+/** Plain text as a composer doc, one paragraph per line. */
+export function docFromText(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: text
+      .split(/\r\n?|\n/)
+      .map((line) =>
+        line.length === 0
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text: line }] },
+      ),
+  };
 }
