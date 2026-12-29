@@ -124,7 +124,7 @@ export interface WaitList extends Pick<
   "beganIn" | "computer" | "view"
 > {
   readonly chats: readonly BeforeNowChat[];
-  /** Whether both lists have answered this try, with what each chat becomes. */
+  /** Whether this try has all the chats, with what each becomes. */
   readonly isWhole: boolean;
   readonly onViewChange: (view: BeforeNowState) => void;
 }
@@ -352,9 +352,14 @@ function useWaitList(
     cloudChats,
     beganIn,
     isNewTry ? Infinity : triedIn,
-    wait !== null,
+    // A new try is kept first: only a read asked for after that is of it.
+    wait !== null && !isNewTry,
   );
-  const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
+  const {
+    isAnswered: rolesCount,
+    hasNoList,
+    ...computer
+  } = useComputerChats(held, {
     tries: held.tries + (isNewTry ? 1 : 0),
     failures: cloudChats.errorUpdateCount,
     mayAsk: now.computerIsAtIt,
@@ -377,7 +382,11 @@ function useWaitList(
     beganIn,
     computer,
     chats,
-    isWhole: isAnswered && rolesCount && rolesAreKnown(chats),
+    // The server's empty list stands where the computer has none to add.
+    isWhole:
+      isAnswered &&
+      (rolesCount || (hasNoList && chats.length === 0)) &&
+      rolesAreKnown(chats),
     view,
     onViewChange: (next) => {
       if (place !== null) changeWait(place, next);

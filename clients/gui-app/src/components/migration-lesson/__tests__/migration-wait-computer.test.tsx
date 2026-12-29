@@ -277,6 +277,33 @@ async function openWait(options: {
   return task;
 }
 
+const NO_CHATS_LINE = "No chats to show for this task.";
+
+/** The migration fails with the connection up, and the person's Retry starts it. */
+async function failAndRetry(task: OpenedTask): Promise<void> {
+  await task.sendFrame(
+    parsed({
+      kind: "migrationFailed",
+      authorityEpoch: NEXT_EPOCH,
+      epicId: task.epicId,
+      reason: "SOURCE",
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(task.retries()).toHaveLength(1));
+  await act(async () => {
+    task.retries()[0].accept();
+    await task.rig.handle.flush();
+  });
+  await task.sendFrame(
+    parsed({
+      kind: "migrationStarted",
+      authorityEpoch: NEXT_EPOCH,
+      epicId: task.epicId,
+    }),
+  );
+}
+
 async function waitForRows(count: number): Promise<void> {
   await waitFor(() => expect(sideRows("Before")).toHaveLength(count));
 }
@@ -327,7 +354,7 @@ describe("migration wait computer chats", () => {
       progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
     });
     await waitForRows(0);
-    await screen.findByText("You have no chats in this task.");
+    await screen.findByText(NO_CHATS_LINE);
     expect(task.computerChatsCalls()).toBe(1);
   });
 
@@ -659,24 +686,25 @@ describe("migration wait computer chats", () => {
       });
       await waitForRows(3);
 
+      const current = deferred<CloudListResponse>();
+      task.setCloudListAnswer(() => current.promise);
+      expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 1);
+      if (clockDirection === "clock moved back before Retry")
+        vi.setSystemTime(new Date(Date.now() - 60 * 60 * 1_000));
       await act(async () => {
         held.resolve(parsedCloud(server.slice(0, 1)));
         await heldRead;
       });
       await waitForRows(2);
+      await waitFor(() =>
+        expect(task.cloudListCalls()).toBe(callsBeforeHeldRead + 2),
+      );
       expect(screen.queryByText("2 chats")).toBeNull();
       expect(screen.queryByText("2 bots")).toBeNull();
-      if (clockDirection === "clock moved back before Retry")
-        vi.setSystemTime(new Date(Date.now() - 60 * 60 * 1_000));
-      task.setCloudListAnswer(() =>
-        Promise.resolve(parsedCloud(server.slice(0, 1))),
-      );
-      const callsBeforeCurrentRead = task.cloudListCalls();
-      const currentRead = task.queryClient.invalidateQueries({ queryKey });
-      await waitFor(() =>
-        expect(task.cloudListCalls()).toBe(callsBeforeCurrentRead + 1),
-      );
-      await currentRead;
+      await act(async () => {
+        current.resolve(parsedCloud(server.slice(0, 1)));
+        await current.promise;
+      });
       await waitForCounts("2 chats", "2 bots");
       expect(sideNames("Before")).toEqual(["Server chat", "Local bot"]);
       expect(sideNames("After")).toEqual(["Server chat", "Local bot"]);
@@ -708,11 +736,11 @@ describe("migration wait computer chats", () => {
       "Server chat",
     ]);
     expect(screen.queryByText("1 chat")).toBeNull();
-    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+    expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
     expect(task.computerChatsCalls()).toBe(1);
   });
 
-  it("keeps grey shapes when the computer has no file and the server is empty", async () => {
+  it("shows the empty line when the server is empty and the computer has no file", async () => {
     const pending = deferred<ComputerChatsResponse>();
     const task = await openWait({
       ...EMPTY_WAIT_OPTIONS,
@@ -730,8 +758,44 @@ describe("migration wait computer chats", () => {
     });
     await waitFor(() => expect(task.queryClient.isFetching()).toBe(0));
     task.renderAgain({});
+    await screen.findByText(NO_CHATS_LINE);
+    expect(greyShapeBars()).toHaveLength(0);
+  });
+
+  it("keeps grey shapes when the server list fails and the computer has no file", async () => {
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      serverAnswer: () =>
+        Promise.reject(rpcError("epic.listCloudChats", "FORBIDDEN")),
+      answer: () => Promise.resolve({ kind: "none", reason: "no-file" }),
+    });
+    await waitFor(() => expect(task.cloudListCalls()).toBe(1));
+    await waitFor(() => expect(task.queryClient.isFetching()).toBe(0));
+    task.renderAgain({});
     expect(greyShapeBars().length).toBeGreaterThan(0);
-    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+    expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
+  });
+
+  it("says nothing of archived chats when the computer has no file", async () => {
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [
+        ownChat({
+          chatId: "archived",
+          createdAt: 0,
+          parentChatId: null,
+          title: "Archived chat",
+          archived: true,
+        }),
+      ],
+      answer: () => Promise.resolve({ kind: "none", reason: "no-file" }),
+    });
+    await waitFor(() => expect(task.computerChatsCalls()).toBe(1));
+    await waitFor(() => expect(task.queryClient.isFetching()).toBe(0));
+    task.renderAgain({});
+    expect(greyShapeBars().length).toBeGreaterThan(0);
+    expect(screen.queryByText("1 archived")).toBeNull();
+    expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
   });
 
   it("shows the empty-task line after both lists answer with no chats", async () => {
@@ -740,7 +804,7 @@ describe("migration wait computer chats", () => {
       server: [],
       computer: [],
     });
-    await screen.findByText("You have no chats in this task.");
+    await screen.findByText(NO_CHATS_LINE);
     expect(
       screen.queryByText("You can change chats when this finishes"),
     ).toBeNull();
@@ -757,12 +821,12 @@ describe("migration wait computer chats", () => {
       serverAnswer: () => pending.promise,
     });
     expect(greyShapeBars().length).toBeGreaterThan(0);
-    expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+    expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
     await act(async () => {
       pending.resolve(parsedCloud([]));
       await pending.promise;
     });
-    await screen.findByText("You have no chats in this task.");
+    await screen.findByText(NO_CHATS_LINE);
     expect(task.cloudListCalls()).toBe(1);
   });
 
@@ -1075,6 +1139,8 @@ describe("migration wait computer chats", () => {
         reason: "SOURCE",
       }),
     );
+    const serverRetry = deferred<CloudListResponse>();
+    task.setCloudListAnswer(() => serverRetry.promise);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(task.retries()).toHaveLength(1));
     await act(async () => {
@@ -1091,6 +1157,7 @@ describe("migration wait computer chats", () => {
       }),
     );
     await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+    await waitFor(() => expect(task.cloudListCalls()).toBe(2));
     expect(sideNames("Before")).toEqual(["Local bot"]);
     expect(sideNames("After")).toEqual(["Local bot"]);
     expect(screen.queryByText("1 chat")).toBeNull();
@@ -1103,8 +1170,13 @@ describe("migration wait computer chats", () => {
     expect(screen.queryByText("1 chat")).toBeNull();
     expect(screen.queryByText("1 bot")).toBeNull();
     expect(screen.getAllByTestId("bot-mascot-bot")).toHaveLength(2);
+    await act(async () => {
+      serverRetry.resolve(parsedCloud([]));
+      await serverRetry.promise;
+    });
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(2);
-    expect(task.cloudListCalls()).toBe(1);
+    expect(task.cloudListCalls()).toBe(2);
   });
 
   it("returns to the failure window with its names and roles when Retry is refused", async () => {
@@ -1165,6 +1237,8 @@ describe("migration wait computer chats", () => {
         reason: "SOURCE",
       }),
     );
+    const serverRetry = deferred<CloudListResponse>();
+    task.setCloudListAnswer(() => serverRetry.promise);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(task.retries()).toHaveLength(1));
     await act(async () => {
@@ -1174,6 +1248,7 @@ describe("migration wait computer chats", () => {
     task.setComputerChatsAnswer(() => second.promise);
     await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+    await waitFor(() => expect(task.cloudListCalls()).toBe(2));
     await act(async () => {
       second.resolve(
         computerAnswer([
@@ -1190,6 +1265,12 @@ describe("migration wait computer chats", () => {
       await second.promise;
     });
     await waitForRows(1);
+    expect(screen.queryByText("1 chat")).toBeNull();
+    await act(async () => {
+      serverRetry.resolve(parsedCloud([]));
+      await serverRetry.promise;
+    });
+    await waitForCounts("1 chat", "1 bot");
     expect(sideNames("Before")).toEqual(["Current retry chat"]);
     expect(sideNames("After")).toEqual(["Current retry chat"]);
     const observed = observeAddedName("Old attempt chat");
@@ -1212,9 +1293,66 @@ describe("migration wait computer chats", () => {
     expect(observed.stop()).toBe(false);
     expect(sideNames("Before")).toEqual(["Current retry chat"]);
     expect(sideNames("After")).toEqual(["Current retry chat"]);
-    expect(screen.queryByText("1 chat")).toBeNull();
-    expect(screen.queryByText("1 bot")).toBeNull();
+    await waitForCounts("1 chat", "1 bot");
     expect(task.computerChatsCalls()).toBe(2);
+    expect(task.cloudListCalls()).toBe(2);
+  });
+
+  it.each([
+    ["an empty list", computerAnswer([])],
+    ["none", { kind: "none", reason: "no-file" }],
+  ] as const)(
+    "shows the empty line again after Retry when the computer answers %s",
+    async (_name, computer: ComputerChatsResponse) => {
+      const task = await openWait({
+        ...EMPTY_WAIT_OPTIONS,
+        server: [],
+        answer: () => Promise.resolve(computer),
+      });
+      await screen.findByText(NO_CHATS_LINE);
+      const server = deferred<CloudListResponse>();
+      const again = deferred<ComputerChatsResponse>();
+      task.setCloudListAnswer(() => server.promise);
+      task.setComputerChatsAnswer(() => again.promise);
+      await failAndRetry(task);
+      await waitFor(() => expect(task.computerChatsCalls()).toBe(2));
+      expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
+      expect(greyShapeBars().length).toBeGreaterThan(0);
+
+      await act(async () => {
+        again.resolve(computer);
+        await again.promise;
+      });
+      expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
+      await act(async () => {
+        server.resolve(parsedCloud([]));
+        await server.promise;
+      });
+      await screen.findByText(NO_CHATS_LINE);
+      expect(greyShapeBars()).toHaveLength(0);
+      expect(task.computerChatsCalls()).toBe(2);
+      expect(task.cloudListCalls()).toBe(2);
+    },
+  );
+
+  it("asks the server once after Retry when that read fails", async () => {
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [],
+      answer: () => Promise.resolve({ kind: "none", reason: "no-file" }),
+    });
+    await screen.findByText(NO_CHATS_LINE);
+    task.setCloudListAnswer(() =>
+      Promise.reject(rpcError("epic.listCloudChats", "FORBIDDEN")),
+    );
+    await failAndRetry(task);
+    await waitFor(() => expect(task.cloudListCalls()).toBe(2));
+    await waitFor(() => expect(task.queryClient.isFetching()).toBe(0));
+    task.renderAgain({});
+    expect(screen.queryByText(NO_CHATS_LINE)).toBeNull();
+    expect(greyShapeBars().length).toBeGreaterThan(0);
+    expect(task.queryClient.isFetching()).toBe(0);
+    expect(task.cloudListCalls()).toBe(2);
   });
 
   it("waits for an unknown method manifest before asking the computer", async () => {

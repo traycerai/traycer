@@ -342,7 +342,7 @@ function PhoneRows(props: {
 function NoChats(): ReactNode {
   return (
     <p className="px-3 py-2 text-muted-foreground @2xl:px-5">
-      You have no chats in this task.
+      No chats to show for this task.
     </p>
   );
 }
@@ -561,7 +561,7 @@ function PhoneSides(props: {
   readonly nowTitle: NowTitle;
   readonly nowSlot: ReactNode;
   readonly showsNumbers: boolean;
-  /** Whether it is known that the person has no chats in the task. */
+  /** Whether the lists have answered, with no chat to show. */
   readonly isEmpty: boolean;
   readonly archived: Archived | null;
   readonly list: List;

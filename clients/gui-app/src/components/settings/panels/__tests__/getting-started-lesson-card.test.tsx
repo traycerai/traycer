@@ -389,6 +389,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   resetNegotiatedManifests();
   resetAccountWidePeerFixture();
   useSettingsEnvironmentPickStore.setState({ pick: null });
@@ -1192,6 +1193,25 @@ describe("Getting started migration lesson card", () => {
 });
 
 describe("Close migration window setting", () => {
+  it("appears after the first migrated task when remounted with the same query client", async () => {
+    const host = createLessonHost(answered(false, "off"));
+    const { peers } = mountLessonHost(host, undefined);
+    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD]));
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    cleanup();
+    host.queueRead(answered(true, "off"));
+    renderCloseMigrationRow(peers);
+    const control = await screen.findByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+      { action: "read" },
+      { action: "read" },
+    ]);
+  });
+
   it("is absent without a migrated task and reflects the saved tick", async () => {
     const absent = mount(migrated(false));
     await waitFor(() => expect(absent.peers.sentMethods()).toEqual([METHOD]));
@@ -1238,6 +1258,7 @@ describe("Close migration window setting", () => {
     );
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
+      { action: "read" },
       { action: "set", hideForOtherTasks: "on" },
       { action: "read" },
     ]);
@@ -1268,4 +1289,31 @@ describe("Close migration window setting", () => {
     });
     expect(control.getAttribute("aria-checked")).toBe("false");
   });
+
+  it.each(["refused", "rejected"] as const)(
+    "shows one error after a %s save finishes after the row unmounts",
+    async (outcome) => {
+      const host = createLessonHost(answered(true, "off"));
+      const { peers } = mountLessonHost(host, undefined);
+      await screen.findByTestId("getting-started-card-lesson");
+      cleanup();
+      renderCloseMigrationRow(peers);
+      const control = await screen.findByRole("switch", {
+        name: "Close the migration window when done",
+      });
+      const save = deferredAnswer();
+      host.queueSet(save.promise);
+      const toastError = vi.spyOn(toast, "error");
+      fireEvent.click(control);
+      await waitFor(() => expect(peers.sentMethods()).toHaveLength(2));
+      cleanup();
+      if (outcome === "refused")
+        save.resolve({ outcome: "refused", reason: "not-saved" });
+      else save.reject(new Error("request failed"));
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Couldn't save. Try again."),
+      );
+      expect(toastError).toHaveBeenCalledTimes(1);
+    },
+  );
 });

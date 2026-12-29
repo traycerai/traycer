@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { toast } from "sonner";
+import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Switch } from "@/components/ui/switch";
@@ -30,12 +31,18 @@ export function CloseMigrationWindowRow(): ReactNode {
           disabled={save.isPending}
           onCheckedChange={(close) => {
             trackSettingChanged("general", "closeMigrationWindowWhenDone");
-            save.mutate(close ? "on" : "off", {
-              onSuccess: (answer) => {
+            // Not callbacks of `mutate`: those end with the row, and the person
+            // can leave the page before the answer.
+            save.mutateAsync(close ? "on" : "off").then(
+              (answer) => {
                 if (answer.outcome === "refused") toast.error(NOT_SAVED);
               },
-              onError: (error) => toastFromHostError(error, NOT_SAVED),
-            });
+              (error: unknown) =>
+                toastFromHostError(
+                  toHostRpcError(error, "epic.migrationLessonSettings"),
+                  NOT_SAVED,
+                ),
+            );
           }}
           aria-label={row.label}
         />

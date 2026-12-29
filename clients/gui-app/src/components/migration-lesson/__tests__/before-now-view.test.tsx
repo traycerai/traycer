@@ -192,7 +192,7 @@ it("shows archived counts instead of grey shapes only while phone chat numbers a
 it("shows the empty line without the change prompt on phone", () => {
   phoneLayout.enabled = true;
   render(<EmptyPhoneWaitView />);
-  expect(screen.getAllByText("You have no chats in this task.")).toHaveLength(
+  expect(screen.getAllByText("No chats to show for this task.")).toHaveLength(
     2,
   );
   expect(
@@ -202,7 +202,7 @@ it("shows the empty line without the change prompt on phone", () => {
 
 it("shows the empty line instead of the change prompt when both lists are empty", () => {
   render(<WaitView pairs={[]} showsNumbers />);
-  expect(screen.getByText("You have no chats in this task.")).toBeTruthy();
+  expect(screen.getByText("No chats to show for this task.")).toBeTruthy();
   expect(
     screen.queryByText("You can change chats when this finishes"),
   ).toBeNull();
@@ -210,7 +210,7 @@ it("shows the empty line instead of the change prompt when both lists are empty"
 
 it("shows no empty line while chat lists are not known", () => {
   render(<WaitView pairs={[]} showsNumbers={false} />);
-  expect(screen.queryByText("You have no chats in this task.")).toBeNull();
+  expect(screen.queryByText("No chats to show for this task.")).toBeNull();
   expect(
     screen.getByText("You can change chats when this finishes"),
   ).toBeTruthy();

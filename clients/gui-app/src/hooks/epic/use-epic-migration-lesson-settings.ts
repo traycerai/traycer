@@ -39,7 +39,11 @@ export function useEpicMigrationLessonSettings(): {
     method: METHOD,
     params: READ,
     cacheKeyIdentity: [viewerUserId],
-    options: { enabled: supported && viewerUserId.length > 0 },
+    options: {
+      enabled: supported && viewerUserId.length > 0,
+      // The person can have got their first migrated task since the last look.
+      refetchOnMount: "always",
+    },
   });
   // After a failed read the answer from before it is still in `data`.
   const hasCard =
