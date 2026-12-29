@@ -1,3 +1,7 @@
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+} from "@traycer/protocol/common/list-check";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
@@ -260,10 +264,14 @@ const INVALID_SANDBOX_ID: SandboxControlFailure = {
 };
 
 function sandboxesUrl(serverBaseUrl: string, path: string): string {
+  return serverUrl(serverBaseUrl, `/api/sandboxes${path}`);
+}
+
+function serverUrl(serverBaseUrl: string, path: string): string {
   const base = serverBaseUrl.endsWith("/")
     ? serverBaseUrl
     : `${serverBaseUrl}/`;
-  return new URL(`api/sandboxes${path}`, base).toString();
+  return new URL(path.slice(1), base).toString();
 }
 
 type RawCall =
@@ -340,6 +348,104 @@ function requestHeaders(
   return headers;
 }
 
+function dispatchSandboxRequest(
+  url: string,
+  init: CallInit,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Response> {
+  return listVolume.dispatch(headers[LIST_READ_HEADER], () =>
+    untilAborted(
+      fetchServer(url, {
+        method: init.method,
+        headers,
+        body: init.body,
+        signal,
+        // The bearer rides in a header: never follow a redirect.
+        redirect: "manual",
+      }),
+      signal,
+    ),
+  );
+}
+
+export type SandboxListExchange =
+  | {
+      readonly kind: "response";
+      readonly status: number;
+      readonly text: string;
+      readonly hint: string | null;
+    }
+  | Extract<SandboxControlFailure, { kind: "network-error" }>;
+
+export interface SandboxListSend {
+  readonly bearer: string;
+  readonly read: ListRead;
+  readonly body: string | null;
+  readonly timeoutMs: number;
+  readonly fallback: boolean;
+}
+
+/** Prepare the proxy before the renderer makes its last authority check.
+ * Each prepared id is good for one physical send and one adoption decision. */
+export interface SandboxListTransport {
+  prepare(): Promise<{ id: number; serverBaseUrl: string }>;
+  send(id: number, request: SandboxListSend): Promise<SandboxListExchange>;
+  finish(
+    id: number,
+    outcome: "discard" | "accept" | "accept-whole",
+  ): Promise<void>;
+}
+
+/** Keep completed invalid JSON distinct from a body interrupted in transit.
+ * The renderer owns validation and adoption for this query. */
+export async function exchangeSandboxList(
+  serverBaseUrl: string,
+  proxyToken: string | null,
+  request: SandboxListSend,
+): Promise<SandboxListExchange> {
+  const { body, bearer, read, timeoutMs } = request;
+  const init = {
+    method: body === null ? "GET" : "POST",
+    body,
+    timeoutMs,
+    listRead: read,
+  };
+  const url =
+    body === null
+      ? sandboxesUrl(serverBaseUrl, "")
+      : serverUrl(serverBaseUrl, LIST_CHECK_ROUTES.sandboxes);
+  const abort = composeRequestAbort(null, timeoutMs);
+  try {
+    if (request.fallback) listVolume.note("sandboxes", "fallbacks");
+    const response = await dispatchSandboxRequest(
+      url,
+      init,
+      requestHeaders(init, bearer, proxyToken),
+      abort.signal,
+    );
+    if (isRedirectAnswer(response.status)) {
+      await response.body?.cancel().catch(() => undefined);
+      return {
+        kind: "response",
+        status: response.status,
+        hint: null,
+        text: "",
+      };
+    }
+    return {
+      kind: "response",
+      status: response.status,
+      hint: response.headers.get(LIST_CHECK_HEADER),
+      text: await untilAborted(response.text(), abort.signal),
+    };
+  } catch (error: unknown) {
+    return neverCompleted(error);
+  } finally {
+    abort.clear();
+  }
+}
+
 async function callWithSignal(
   url: string,
   init: CallInit,
@@ -348,19 +454,7 @@ async function callWithSignal(
 ): Promise<RawCall> {
   let response: Response;
   try {
-    response = await listVolume.dispatch(headers[LIST_READ_HEADER], () =>
-      untilAborted(
-        fetchServer(url, {
-          method: init.method,
-          headers,
-          body: init.body,
-          signal,
-          // The bearer rides in a header: never follow a redirect.
-          redirect: "manual",
-        }),
-        signal,
-      ),
-    );
+    response = await dispatchSandboxRequest(url, init, headers, signal);
   } catch (error: unknown) {
     return neverCompleted(error);
   }
@@ -400,6 +494,8 @@ function filesStillSavingOf(
 ): Pick<SandboxOperation, "filesStillSaving"> {
   return operation?.filesStillSaving === true ? { filesStillSaving: true } : {};
 }
+
+export { failureOf as sandboxControlFailure };
 
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
@@ -481,15 +577,24 @@ export async function listSandboxesViaHttpWithSignal(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
-  const parsed = sandboxListResponseSchema.safeParse(raw.body);
+  const result = decodeSandboxList(raw.status, raw.body);
+  if (result.kind === "ok") listVolume.note("sandboxes", "accepted");
+  return result;
+}
+
+/** The query reports acceptance separately, after the renderer adopts the list. */
+export function decodeSandboxList(
+  status: number,
+  body: unknown,
+): SandboxListFetchResult {
+  if (!isSuccess(status)) return failureOf(status, body);
+  const parsed = sandboxListResponseSchema.safeParse(body);
   if (!parsed.success) {
     return {
       kind: "network-error",
       detail: "the sandbox list did not match the contract",
     };
   }
-  listVolume.note("sandboxes", "accepted");
   return { kind: "ok", response: parsed.data };
 }
 

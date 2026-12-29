@@ -1,0 +1,568 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type {
+  SandboxListExchange,
+  SandboxListTransport,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  listAnswerDigest,
+  listRowTag,
+  canonicalJsonStringify,
+  type ListCheckAnswer,
+} from "@traycer/protocol/common/list-check";
+import { sandboxListResponseSchema } from "@traycer/protocol/host/sandbox-control";
+import {
+  DEFAULT_IDENTITY,
+  makeService,
+  setupAuthServiceLifecycleFixture,
+} from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  endedSandboxHost,
+  forgetEndedSandboxHost,
+} from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import {
+  recordSandboxWakes,
+  useWokenSandboxStore,
+} from "@/stores/sandboxes/woken-sandbox-store";
+import {
+  answeredDestroyState,
+  recordAnsweredDestroyState,
+} from "../record-answered-destroy-state";
+import {
+  recordSandboxRowAnswer,
+  sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSentAt,
+  sandboxListReadSequence,
+} from "../use-sandbox-list-query";
+import { setupFor } from "../use-sandbox-setup-held";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "./sandbox-fixtures";
+
+setupAuthServiceLifecycleFixture();
+
+const row = sandboxSummaryFixture({ guestConfigured: true, phase: "ready" });
+const ending = sandboxSummaryFixture({
+  id: "ending",
+  hostId: "retiring",
+  state: "destroying",
+  operation: sandboxOperationFixture({}),
+});
+const seed = {
+  sandboxes: [
+    { ...row, updating: null, future: { title: "2026-12-29T00:00:00.000Z" } },
+    ending,
+  ],
+};
+const base = listAnswerDigest("sandboxes", {}, seed);
+function proofFor(data: { sandboxes: readonly object[] }) {
+  return canonicalJsonStringify({
+    check: {
+      rev: 1,
+      base: listAnswerDigest("sandboxes", {}, data),
+      map: data.sandboxes.map((r) => listRowTag("sandboxes", {}, r)).join(""),
+    },
+  });
+}
+const proof = proofFor(seed);
+const unchanged: ListCheckAnswer<"sandboxes"> = {
+  rev: 1,
+  base,
+  digest: base,
+  kind: "unchanged",
+};
+
+function response(data: object, hint: string | null): SandboxListExchange {
+  return { kind: "response", status: 200, hint, text: JSON.stringify(data) };
+}
+
+function queryClient() {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+        staleTime: 60_000,
+      },
+    },
+  });
+  onTestFinished(() => client.clear());
+  return client;
+}
+
+async function reader() {
+  const { service, host } = makeService();
+  let id = 0;
+  const prepare = vi.fn<SandboxListTransport["prepare"]>(() =>
+    Promise.resolve({
+      id: ++id,
+      serverBaseUrl: "https://server.test",
+    }),
+  );
+  const send = vi.fn<SandboxListTransport["send"]>();
+  const finish = vi.fn<SandboxListTransport["finish"]>(() => Promise.resolve());
+  Object.assign(host, {
+    sandboxListTransport: {
+      prepare,
+      send,
+      finish,
+    } satisfies SandboxListTransport,
+  });
+  await host.tokenStore.signIn(
+    { token: "initial", refreshToken: "refresh" },
+    DEFAULT_IDENTITY,
+  );
+  await service.start();
+  vi.spyOn(host, "listSandboxes").mockResolvedValue({
+    kind: "ok",
+    response: sandboxListResponseSchema.parse(seed),
+  });
+  const rotate = async () => {
+    const rotated = Promise.withResolvers<void>();
+    const stop = service
+      .getRequestContextProvider()
+      .onBearerRotated(() => rotated.resolve());
+    try {
+      await host.tokenStore.signIn(
+        { token: "rotated", refreshToken: "refresh-2" },
+        DEFAULT_IDENTITY,
+      );
+      await rotated.promise;
+    } finally {
+      stop();
+    }
+  };
+  const client = queryClient();
+  const options = sandboxListQueryOptions(
+    service,
+    DEFAULT_IDENTITY.id,
+    true,
+    "chat-dock:timer",
+  );
+  const read = () => client.fetchQuery({ ...options, staleTime: 0 });
+  const start = async () => {
+    send.mockResolvedValueOnce(response(seed, "sandboxes/1"));
+    const initial = await read();
+    expect(initial).toStrictEqual(sandboxListResponseSchema.parse(seed));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toMatchObject({
+      bearer: "initial",
+      body: null,
+      fallback: false,
+    });
+    if (!initial) throw new Error("Missing first observation");
+    return initial;
+  };
+  return {
+    service,
+    client,
+    read,
+    start,
+    rotate,
+    options,
+    prepare,
+    send,
+    finish,
+  };
+}
+
+it("retires the authority to dispatch across same-user bearer rotation, including after proxy acquisition", async () => {
+  const { service, send, rotate } = await reader();
+  const read = service.beginSandboxListQuery(DEFAULT_IDENTITY.id);
+  if (!read) throw new Error("Missing desktop transport");
+  const { id } = await read.prepare();
+  const attempt = {
+    body: null,
+    timeoutMs: 10000,
+    read: "chat-dock:retry",
+    fallback: true,
+  } as const;
+  await rotate();
+  expect(read.current()).toBe(false);
+  expect(read.send(id, attempt)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("replays every account effect on a fresh unchanged observation and retains raw fields for the next proof", async () => {
+  const { client, start, read, send, finish } = await reader();
+  const initial = await start();
+  const firstSequence = sandboxListReadSequence(initial);
+  forgetEndedSandboxHost(ending.hostId);
+  forgetListedSandboxStates();
+  recordSandboxWakes([{ ...row, state: "suspended" }]);
+  recordAnsweredDestroyState(
+    client,
+    null,
+    { ...row, state: "destroying" },
+    () => true,
+  );
+  observeSandboxSetup([offlineSandboxHost(row.hostId)], new Set());
+  observeSandboxSetup([sandboxHostEntry(row.hostId, null)], new Set());
+  send.mockResolvedValueOnce(response(unchanged, null));
+  const next = await read();
+  expect(next).not.toBe(initial);
+  expect(next).toStrictEqual(sandboxListResponseSchema.parse(seed));
+  expect(send.mock.calls[1][1].body).toBe(proof);
+  expect(sandboxListReadSequence(initial)).toBe(firstSequence);
+  expect(setupFor(row.hostId)?.stamp).toBe(sandboxListReadBoundary());
+  expect(answeredDestroyState(row.hostId)).toBeNull();
+  expect(endedSandboxHost(ending.hostId)?.actor).toEqual(
+    ending.operation?.actor,
+  );
+  expect(useWokenSandboxStore.getState().byHostId[row.hostId]?.awakeAt).toEqual(
+    expect.any(Number),
+  );
+  expect(useListedSandboxStatesStore.getState().byHostId?.[row.hostId]).toBe(
+    "awake",
+  );
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "accept"],
+  ]);
+});
+
+it.each(["before", "after"])(
+  "discards a cancelled five-second read arriving %s the replacement list removes a destroyed sandbox",
+  async (arrival) => {
+    const { client, options, start, read, send, finish } = await reader();
+    const first = await start();
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<SandboxListExchange>();
+    const began = Promise.withResolvers<void>();
+    send.mockImplementationOnce(() => {
+      began.resolve();
+      return held.promise;
+    });
+    // TanStack ignores a cancelled result. Observe the query function itself
+    // so a late delivery to its caller cannot hide behind that cache fence.
+    if (typeof options.queryFn !== "function")
+      throw new Error("Missing reader");
+    const queryFn = vi.fn(options.queryFn);
+    const observer = new QueryObserver(client, {
+      ...options,
+      queryFn,
+      refetchInterval: 5000,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    onTestFinished(unsubscribe);
+    await vi.advanceTimersByTimeAsync(5000);
+    await began.promise;
+    expect(send.mock.calls[1][1]).toMatchObject({
+      body: proof,
+      read: "chat-dock:timer",
+    });
+    const delivery = queryFn.mock.results[0];
+    if (delivery.type !== "return")
+      throw new Error("Timer did not start a read");
+    const completeCancelled = async () => {
+      held.resolve(response(unchanged, null));
+      expect(await delivery.value).toBeNull();
+      expect(finish).toHaveBeenCalledWith(2, "discard");
+    };
+    const destroyed = {
+      ...row,
+      state: "destroyed" as const,
+      lastTransitionAt: row.lastTransitionAt + 1,
+    };
+    await recordSandboxRowAnswer(
+      client,
+      options.queryKey,
+      destroyed,
+      () => true,
+    );
+    const mutated = client.getQueryData(options.queryKey);
+    if (!mutated) throw new Error("Missing mutation answer");
+    expect(mutated.sandboxes[0]).toEqual(destroyed);
+    expect(sandboxListReadSequence(mutated)).toBe(
+      sandboxListReadSequence(first),
+    );
+    if (arrival === "before") {
+      await completeCancelled();
+      expect(client.getQueryData(options.queryKey)).toBe(mutated);
+    }
+    const data = { sandboxes: [ending] };
+    const patch: ListCheckAnswer<"sandboxes"> = {
+      rev: 1,
+      base,
+      kind: "patch",
+      digest: listAnswerDigest("sandboxes", {}, data),
+      order: [1],
+    };
+    send.mockResolvedValueOnce(response(patch, null));
+    const replacement = await read();
+    expect(send.mock.calls[2][1].body).toBe(proof);
+    expect(replacement).toStrictEqual(sandboxListResponseSchema.parse(data));
+    const sequence = sandboxListReadBoundary();
+    const sentAt = sandboxListReadSentAt(replacement);
+    if (arrival === "after") await completeCancelled();
+    expect(client.getQueryData(options.queryKey)).toBe(replacement);
+    if (!replacement) throw new Error("Missing replacement");
+    expect(sandboxListReadSequence(replacement)).toBe(sequence);
+    expect(sandboxListReadSentAt(replacement)).toBe(sentAt);
+    expect(setupFor(row.hostId)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(finish).toHaveBeenCalledTimes(3);
+    expect(finish).toHaveBeenCalledWith(3, "accept");
+
+    // The cancelled check must not renew its older base behind the cache.
+    send.mockResolvedValueOnce(
+      response(
+        {
+          ...unchanged,
+          base: patch.digest,
+          digest: patch.digest,
+        },
+        null,
+      ),
+    );
+    expect(await read()).toStrictEqual(replacement);
+    expect(send.mock.calls[3][1].body).toBe(proofFor(data));
+  },
+);
+
+it("withholds an uncancelled answer from its caller as soon as a newer read starts, even if the newer one fails", async () => {
+  const { start, read, options, send, finish } = await reader();
+  await start();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  const began = Promise.withResolvers<void>();
+  send.mockImplementationOnce(() => {
+    began.resolve();
+    return held.promise;
+  });
+  const older = read();
+  await began.promise;
+  // A second client shares the session but does not cancel the original query.
+  send.mockResolvedValueOnce({
+    kind: "response",
+    status: 503,
+    text: "",
+    hint: null,
+  });
+  await expect(queryClient().fetchQuery(options)).rejects.toThrow();
+  held.resolve(response(unchanged, null));
+  expect(await older).toBeNull();
+  expect(finish).toHaveBeenCalledWith(2, "discard");
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(useListedSandboxStatesStore.getState().byHostId).toBeNull();
+});
+
+it("uses one stamp, deadline and caller when an invalid patch needs recovery, even after the last observer leaves", async () => {
+  const { start, send, finish, client, options, read } = await reader();
+  await start();
+  vi.useFakeTimers();
+  const unsubscribe = new QueryObserver(client, {
+    ...options,
+    staleTime: Infinity,
+  }).subscribe(() => undefined);
+  const startTime = Date.now();
+  const sequence = sandboxListReadBoundary();
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  send
+    .mockImplementationOnce(() => {
+      vi.advanceTimersByTime(1500);
+      return Promise.resolve(
+        response({ ...unchanged, kind: "patch", order: [1] }, null),
+      );
+    })
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+  const pending = read();
+  await started.promise;
+  expect(send.mock.calls[2][1]).toMatchObject({
+    body: null,
+    fallback: true,
+    read: "chat-dock:retry",
+    timeoutMs: 8500,
+  });
+  unsubscribe();
+  held.resolve(response(seed, "sandboxes/1"));
+  const answer = await pending;
+  if (!answer) throw new Error("Missing recovered answer");
+  expect(sandboxListReadSentAt(answer)).toBe(startTime);
+  expect(sandboxListReadSequence(answer)).toBe(sequence + 1);
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "discard"],
+    [3, "accept"],
+  ]);
+});
+
+it("relearns support across rollback and adopts a checked whole without a second request", async () => {
+  const { start, read, send, finish } = await reader();
+  await start();
+  const data = { sandboxes: [{ ...ending }] };
+  const whole: ListCheckAnswer<"sandboxes"> = {
+    rev: 1,
+    kind: "whole",
+    base,
+    digest: listAnswerDigest("sandboxes", {}, data),
+    data,
+  };
+  send
+    .mockResolvedValueOnce({
+      kind: "response",
+      status: 404,
+      text: "not found",
+      hint: null,
+    })
+    .mockResolvedValueOnce(response(seed, null))
+    .mockResolvedValueOnce(response(seed, "sandboxes/1"))
+    .mockResolvedValueOnce(response(whole, null));
+  await read();
+  await read();
+  expect(await read()).toStrictEqual(sandboxListResponseSchema.parse(data));
+  expect(send.mock.calls.map(([, request]) => request.body)).toEqual([
+    null,
+    proof,
+    null,
+    null,
+    proof,
+  ]);
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "discard"],
+    [3, "accept"],
+    [4, "accept"],
+    [5, "accept-whole"],
+  ]);
+});
+
+it.each([401, 403, 429, 503, 307])(
+  "preserves the original HTTP %i failure without recovery",
+  async (status) => {
+    const { start, read, send, finish } = await reader();
+    await start();
+    send.mockResolvedValueOnce({
+      kind: "response",
+      status,
+      text: "{}",
+      hint: null,
+    });
+    await expect(read()).rejects.toThrow(
+      status === 401 || status === 403 ? /Sign in/ : /reach Traycer/,
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(finish).toHaveBeenLastCalledWith(2, "discard");
+  },
+);
+
+it("retires the proof and suppresses a pending recovery on same-account credential rotation", async () => {
+  const { start, read, send, prepare, rotate, finish } = await reader();
+  await start();
+  send.mockResolvedValueOnce({
+    kind: "response",
+    status: 200,
+    text: "{",
+    hint: null,
+  });
+  prepare
+    .mockImplementationOnce(() =>
+      Promise.resolve({ id: 2, serverBaseUrl: "https://server.test" }),
+    )
+    .mockImplementationOnce(async () => {
+      await rotate();
+      return { id: 3, serverBaseUrl: "https://server.test" };
+    });
+  expect(await read()).toBeNull();
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "discard"],
+    [3, "discard"],
+  ]);
+  send.mockResolvedValueOnce(response(seed, "sandboxes/1"));
+  await read();
+  expect(send.mock.calls[2][1]).toMatchObject({
+    body: null,
+    bearer: "rotated",
+    fallback: false,
+  });
+});
+
+it("withholds a verified response that arrived under a retired credential and starts cold on the new one", async () => {
+  const { start, read, send, rotate, finish } = await reader();
+  await start();
+  send.mockImplementationOnce(async () => {
+    await rotate();
+    return response(unchanged, null);
+  });
+  expect(await read()).toBeNull();
+  expect(finish).toHaveBeenLastCalledWith(2, "discard");
+  send.mockResolvedValueOnce(response(seed, null));
+  await read();
+  expect(send.mock.calls[2][1].body).toBeNull();
+});
+
+it("stops after a malformed ordinary recovery and drops the old support hint", async () => {
+  const { read, start, send } = await reader();
+  await start();
+  send
+    .mockResolvedValueOnce({
+      kind: "response",
+      status: 400,
+      hint: null,
+      text: JSON.stringify({ code: "LIST_CHECK_UNSUPPORTED", statusCode: 400 }),
+    })
+    .mockResolvedValueOnce({
+      kind: "response",
+      status: 200,
+      hint: "sandboxes/1",
+      text: "{",
+    });
+  await expect(read()).rejects.toThrow(/reach Traycer/);
+  expect(send).toHaveBeenCalledTimes(3);
+  send.mockResolvedValueOnce(response(seed, null));
+  await read();
+  expect(send.mock.calls[3][1]).toMatchObject({ body: null, fallback: false });
+});
+
+it("does not spend a second HTTP budget on a late recovery proxy", async () => {
+  const { read, start, send, prepare, finish } = await reader();
+  await start();
+  vi.useFakeTimers();
+  const began = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<{ id: number; serverBaseUrl: string }>();
+  finish.mockImplementation((id, outcome) => {
+    if (id === 3 && outcome === "discard") released.resolve();
+    return Promise.resolve();
+  });
+  prepare
+    .mockImplementationOnce(() =>
+      Promise.resolve({ id: 2, serverBaseUrl: "https://server.test" }),
+    )
+    .mockImplementationOnce(() => {
+      began.resolve();
+      return late.promise;
+    });
+  send.mockImplementationOnce(() => {
+    vi.advanceTimersByTime(9500);
+    return Promise.resolve({
+      kind: "response",
+      status: 405,
+      text: "",
+      hint: null,
+    });
+  });
+  const failed = expect(read()).rejects.toThrow(/reach Traycer/);
+  await began.promise;
+  await vi.advanceTimersByTimeAsync(500);
+  await failed;
+  late.resolve({ id: 3, serverBaseUrl: "https://server.test" });
+  await released.promise;
+  expect(send).toHaveBeenCalledTimes(2);
+});
