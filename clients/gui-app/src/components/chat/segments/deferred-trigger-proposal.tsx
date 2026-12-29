@@ -1,6 +1,9 @@
 import { use } from "react";
 import { useStore } from "zustand";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   WaitingTriggers,
@@ -72,6 +75,7 @@ function statusLine(
   if (editor?.dismissFailed) return "Couldn’t dismiss";
   switch (proposal.state) {
     case "disconnected": {
+      if (!connectorOffered(proposal.catalogueId)) return "Not connected";
       const name = connectorCatalogueName(proposal.catalogueId);
       return name === null
         ? "Disconnected. Reconnect it in Connectors."

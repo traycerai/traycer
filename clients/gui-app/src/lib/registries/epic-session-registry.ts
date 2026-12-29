@@ -327,6 +327,22 @@ export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
 }
 
 /**
+ * Whether the session may speak for the epic right now: its snapshot has
+ * loaded AND its host transport is open.
+ *
+ * The RAW renderer-host transport, not the blended `connectionStatus`: that
+ * one also reads "reconnecting" while the host's cloud link is down, which is
+ * the steady state of a local-homed epic on an offline machine, and its
+ * document is still the freshest copy there is. Residual, accepted: a
+ * reachable host whose cloud link is down is still treated as an authority,
+ * which is the same lag a mounted, connected session already has.
+ */
+export function isEpicSessionLive(handle: OpenEpicStoreHandle): boolean {
+  const state = handle.store.getState();
+  return state.snapshotLoaded && state.hostTransportStatus === "open";
+}
+
+/**
  * Awaits any in-flight `heldBodyJournal` write up to `timeoutMs`, clearing its
  * timer on settle so review/reload/teardown paths never stall past main's IPC
  * deadline or leak timers.

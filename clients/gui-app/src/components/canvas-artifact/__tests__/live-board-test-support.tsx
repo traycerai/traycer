@@ -680,6 +680,7 @@ async function openSurfaces(
                 laneDroppedAt={null}
                 commentRoomAvailability={{ kind: "available" }}
                 anchorPositions={{ positions: new Map() }}
+                anchorsRead
                 currentUserId="viewer"
                 canModerate
                 onActivateThread={() => undefined}
@@ -750,7 +751,7 @@ async function openSurfaces(
         setCommenting: () => undefined,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        placedNotesOn: () => new Map(),
+        placedOn: () => ({ notes: new Map(), boards: new Map() }),
         revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });
@@ -853,7 +854,6 @@ async function openSurfaces(
       commentOnSpot: async (spotPage, text, on) => {
         act(() => {
           eventsOf(tile).onPaneComment?.({
-            screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
             on,

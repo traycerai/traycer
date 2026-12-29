@@ -577,10 +577,8 @@ export function createEpicReplicaRuntime(
    *
    * This is what makes {@link replaceForAuthority} idempotent per event rather
    * than per call. One epoch change is legitimately reported more than once -
-   * the state and status lanes both see it, and a body lane reports a stale
-   * epoch through both its translated `doc-unavailable` and the adapter's own
-   * `requestReplacement` - and every one of those is a true statement about
-   * the SAME event.
+   * the state and status lanes both see it - and each of those is a true
+   * statement about the SAME event.
    *
    * A transition token and not a reason, and never cleared. See
    * {@link replaceForAuthority} for why a reason can neither identify one
@@ -2420,8 +2418,8 @@ export function createEpicReplicaRuntime(
       return;
     }
     const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
-    // Once the status lane serves the epoch too, naming it again is a body
-    // lane's refusal: the host has left that epoch, and its rows go.
+    // Only while the status lane has yet to name that epoch: its snapshot is
+    // what fills a control plane emptied here.
     if (
       heldEpoch !== undefined &&
       heldEpoch !== statusAuthority &&

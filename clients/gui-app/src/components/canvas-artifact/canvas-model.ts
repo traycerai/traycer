@@ -271,9 +271,9 @@ export function isCanvasTextInput(
   // React portals bubble through the surface, but their controls own focus.
   if (!surface.contains(target)) return true;
   const control = target.closest(
-    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],[data-canvas-note-controls]",
+    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],dialog,[data-canvas-note-controls]",
   );
-  // A settings dialog containing the whole canvas is not a canvas input.
+  // A dialog containing the whole canvas is not a canvas input.
   return control !== null && surface.contains(control);
 }
 export function noteDimensions(note: CanvasNote): {
@@ -352,6 +352,11 @@ export interface PlacedNote {
 export interface PlacedBoard {
   readonly page: string;
   readonly frame: CanvasBoardFrame;
+}
+/** What is drawn on one page of the canvas, by its id or path. */
+export interface PlacedCanvasItems {
+  readonly notes: ReadonlyMap<string, PlacedNote>;
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
 }
 /** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
 export interface CommentedNote {

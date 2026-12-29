@@ -37,7 +37,15 @@ import {
   screen,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   Profiler,
   use,
@@ -84,9 +92,16 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
+import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  markExplicitNestedFocusIntent,
+  markReturnedToNestedFocusRequest,
+  nestedFocusRequestIdentity,
+  resetNestedFocusNavigationIntentsForTests,
+} from "@/lib/nested-focus-navigation-intent";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -2299,55 +2314,131 @@ describe("where a task read through the index lane lands", () => {
       expect(openIds()).toEqual(["spec-requested"]);
     });
 
-    it("keeps an open html artifact's comment deep link waiting for its pin, then shows the thread on the page", async () => {
+    it.each([
+      { kind: "html" as const, on: "a desktop", width: 1280, drawer: null },
+      { kind: "canvas" as const, on: "a desktop", width: 1280, drawer: null },
+      { kind: "html" as const, on: "a phone", width: 390, drawer: TAB_ID },
+      { kind: "canvas" as const, on: "a phone", width: 390, drawer: TAB_ID },
+    ])(
+      "opens Comments for an open $kind artifact's comment deep link on $on once its pin says the kind, even with no place to show it",
+      async ({ kind, width, drawer }) => {
+        const desktopWidth = window.innerWidth;
+        onTestFinished(() => {
+          window.innerWidth = desktopWidth;
+        });
+        window.innerWidth = width;
+        useMobileTaskPanelStore.setState(
+          useMobileTaskPanelStore.getInitialState(),
+          true,
+        );
+        useCommentThreadsStore.setState(
+          useCommentThreadsStore.getInitialState(),
+          true,
+        );
+        rig.lane.upsert([entryOf("page-requested", { title: "Page", kind })]);
+        rig.lane.mode = "queued";
+        // The tile is already open (restored with the tab), and held by a
+        // pending create so the record sweep leaves it.
+        useEpicCanvasStore.setState({
+          pendingCreateArtifactIds: new Set(["page-requested"]),
+        });
+        useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+          TAB_ID,
+          makeOpenableNodeRef({
+            id: "page-requested",
+            instanceId: "page-instance",
+            type: kind,
+            name: "Page",
+            hostId: "host-test",
+          }),
+        );
+        useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+        useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+        const reveal = vi.fn((_threadId: string) => false);
+        onTestFinished(
+          registerCommentEditor({
+            epicId: EPIC_ID,
+            artifactId: "page-requested",
+            tileInstanceId: "page-instance",
+            isActive: true,
+            isOnScreen: true,
+            reveal,
+          }),
+        );
+        const commentsShown = () => ({
+          panel: useLeftPanelStore.getState().getActivePanelId(TAB_ID),
+          drawer: useMobileTaskPanelStore.getState().openTabId,
+          thread: useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
+          flashed:
+            useCommentThreadsStore.getState().flashByEpicId[EPIC_ID]?.threadId,
+        });
+        const untouched = commentsShown();
+
+        mount({ focusArtifactId: "page-requested", focusThreadId: "thread-1" });
+        await settle(0);
+        await settle(10_000);
+
+        // The pin has not said what kind it is: nothing is opened for it.
+        expect(commentsShown()).toEqual(untouched);
+
+        await act(async () => {
+          rig.lane.flush();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        await settle(0);
+
+        expect(commentsShown()).toEqual({
+          panel: "comments",
+          drawer,
+          thread: "thread-1",
+          flashed: "thread-1",
+        });
+        // A desktop's column is expanded; a phone's drawer has none to expand.
+        expect(
+          useLeftPanelStore.getState().mainCollapsedByTabId[TAB_ID] ?? false,
+        ).toBe(drawer !== null);
+        expect(reveal).toHaveBeenCalledWith("thread-1");
+      },
+    );
+
+    it("shows an open file's comment deep link in the panel and asks its surface to scroll there", async () => {
       rig.lane.upsert([
-        entryOf("html-requested", { title: "Page", kind: "html" }),
+        entryOf("file-requested", { title: "Deck.pdf", kind: "file" }),
       ]);
-      rig.lane.mode = "queued";
-      // The tile is already open (restored with the tab), and held by a
-      // pending create so the record sweep leaves it.
       useEpicCanvasStore.setState({
-        pendingCreateArtifactIds: new Set(["html-requested"]),
+        pendingCreateArtifactIds: new Set(["file-requested"]),
       });
       useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
         TAB_ID,
         makeOpenableNodeRef({
-          id: "html-requested",
-          instanceId: "html-instance",
-          type: "html",
-          name: "Page",
+          id: "file-requested",
+          instanceId: "file-instance",
+          type: "file",
+          name: "Deck.pdf",
           hostId: "host-test",
         }),
       );
       useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
-      const reveal = vi
+      const panel = vi
         .spyOn(useLeftPanelStore.getState(), "revealCommentsPanel")
         .mockClear();
-      const active = vi
-        .spyOn(useCommentThreadsStore.getState(), "setActiveThread")
-        .mockClear();
-      const flash = vi
-        .spyOn(useCommentThreadsStore.getState(), "setFlashThread")
-        .mockClear();
-
-      mount({ focusArtifactId: "html-requested", focusThreadId: "thread-1" });
-      await settle(0);
-      await settle(10_000);
-
-      // The pin has not said what kind it is: the panel is not opened for it.
-      expect(active).not.toHaveBeenCalled();
-      expect(reveal).not.toHaveBeenCalled();
-
-      await act(async () => {
-        rig.lane.flush();
-        await vi.advanceTimersByTimeAsync(0);
+      const scroll = vi.fn((_threadId: string) => true);
+      const unregister = registerCommentEditor({
+        epicId: EPIC_ID,
+        artifactId: "file-requested",
+        tileInstanceId: "file-instance",
+        isActive: true,
+        isOnScreen: true,
+        reveal: scroll,
       });
+      onTestFinished(unregister);
+
+      mount({ focusArtifactId: "file-requested", focusThreadId: "thread-1" });
+      await settle(0);
       await settle(0);
 
-      // An html artifact shows its thread on the page, not in the panel.
-      expect(reveal).not.toHaveBeenCalled();
-      expect(active).toHaveBeenCalledWith(EPIC_ID, "thread-1");
-      expect(flash).toHaveBeenCalledWith(EPIC_ID, "thread-1");
+      expect(panel).toHaveBeenCalledWith(TAB_ID);
+      expect(scroll.mock.calls).toEqual([["thread-1"]]);
     });
 
     it("leaves the comment deep link of an open tile whose pin is unknown unspent", async () => {
@@ -2380,6 +2471,120 @@ describe("where a task read through the index lane lands", () => {
       expect(active).not.toHaveBeenCalled();
     });
   });
+
+  describe.each(["html", "canvas", "spec"] as const)(
+    "a comment link to a restored %s tile while the index has not answered",
+    (kind) => {
+      const linked = { id: "linked", instanceId: "linked-tile" };
+      const other = { id: "other", instanceId: "other-tile" };
+
+      function goTo(tile: { readonly instanceId: string }): void {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+        const pane = collectPanes(canvas?.root ?? null).find((candidate) =>
+          candidate.tabInstanceIds.includes(tile.instanceId),
+        );
+        if (pane === undefined) throw new Error("expected the open tile");
+        act(() => {
+          markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+          useEpicCanvasStore
+            .getState()
+            .setActiveTileTab(TAB_ID, pane.id, tile.instanceId);
+        });
+      }
+
+      function goBackToTheLink(): void {
+        const request = nestedFocusRequestIdentity({
+          focusArtifactId: linked.id,
+          focusAgentPublicId: undefined,
+          focusedAt: 1,
+        });
+        if (request === null) throw new Error("expected the link's request");
+        act(() => markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID, request));
+      }
+
+      it.each([
+        { what: "stays", acts: () => undefined, opens: true },
+        {
+          what: "chooses the same tile again",
+          acts: () => goTo(linked),
+          opens: false,
+        },
+        {
+          what: "chooses the tile and then goes Back to the link",
+          acts: () => {
+            goTo(linked);
+            goBackToTheLink();
+          },
+          opens: true,
+        },
+        {
+          what: "goes to another artifact and returns unprompted by the link",
+          acts: () => {
+            goTo(other);
+            goTo(linked);
+          },
+          opens: false,
+        },
+      ])("opens it: $opens, as the person $what", async ({ acts, opens }) => {
+        useCommentThreadsStore.setState(
+          useCommentThreadsStore.getInitialState(),
+          true,
+        );
+        useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+        rig.lane.upsert([
+          entryOf(linked.id, { title: "Linked", kind }),
+          entryOf(other.id, { title: "Other", kind }),
+        ]);
+        rig.lane.mode = "queued";
+        useEpicCanvasStore.setState({
+          pendingCreateArtifactIds: new Set([linked.id, other.id]),
+        });
+        for (const { id, instanceId } of [other, linked])
+          useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+            TAB_ID,
+            makeOpenableNodeRef({
+              id,
+              instanceId,
+              type: kind,
+              name: id,
+              hostId: "host-test",
+            }),
+          );
+        const reveal = vi.fn((_threadId: string) => true);
+        onTestFinished(
+          registerCommentEditor({
+            epicId: EPIC_ID,
+            artifactId: linked.id,
+            tileInstanceId: linked.instanceId,
+            isActive: true,
+            isOnScreen: true,
+            reveal,
+          }),
+        );
+        mount({ focusArtifactId: linked.id, focusThreadId: "thread-1" });
+        await settle(0);
+
+        acts();
+        await act(async () => {
+          rig.lane.flush();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        await settle(0);
+
+        expect({
+          panel:
+            useLeftPanelStore.getState().getActivePanelId(TAB_ID) ===
+            "comments",
+          thread: useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
+          revealed: reveal.mock.calls,
+        }).toEqual(
+          opens
+            ? { panel: true, thread: "thread-1", revealed: [["thread-1"]] }
+            : { panel: false, thread: undefined, revealed: [] },
+        );
+      });
+    },
+  );
 
   it("sends no second ask for the first openable artifact when the index is confirmed again after the landing", async () => {
     rig.lane.upsert([entryOf("spec-first", { title: "First spec" })]);

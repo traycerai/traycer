@@ -4,6 +4,7 @@ import { offeredStreamVersion } from "@traycer/protocol/framework/capability-man
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
   epicStateSubscribeV111,
+  epicStateSubscribeV21,
   type EpicStateSubscribeServerFrameV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -639,15 +640,19 @@ describe("the epic state stream client across host minors", () => {
     );
   });
 
-  it("offers a host the version that carries the board of a spot", () => {
+  it("offers a host the versions that carry the board of a spot", () => {
     const offer = buildStreamManifest(
       hostStreamRpcRegistry,
       CLIENT_SERVED_STREAM_MAJORS,
     )["epic.state.subscribe"];
 
-    expect(offeredStreamVersion(offer, 1)).toEqual(
+    expect([
+      offeredStreamVersion(offer, 1),
+      offeredStreamVersion(offer, 2),
+    ]).toEqual([
       epicStateSubscribeV111.schemaVersion,
-    );
+      epicStateSubscribeV21.schemaVersion,
+    ]);
   });
 
   it("keeps the words beside a quote a @1.10 host sends on a stream with no task", () => {

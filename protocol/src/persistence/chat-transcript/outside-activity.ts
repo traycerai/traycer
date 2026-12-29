@@ -75,6 +75,13 @@ export function outsideCategory({
     : "message";
 }
 
+/** Whether a person wrote it, rather than the service reporting an event. */
+export function isWrittenByPerson(
+  category: OutsideArrival["category"],
+): boolean {
+  return category === "message" || category === "comment";
+}
+
 function incidentService(facts: readonly string[]): string {
   const last = facts.at(-1);
   return facts.length < 2 ||
@@ -180,7 +187,11 @@ export function outsideArrival(
           (incident ? incidentId : messageId)),
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
-    replyable: message.replyable,
+    // A post to the place can answer a direct message, mention or assignment
+    // even when the service has no direct reply route.
+    replyable:
+      message.replyable ||
+      (place?.asked === true && isWrittenByPerson(category)),
     // Trigger deliveries also have IDs, but only held place messages get an end mark.
     activity:
       activity === "active" && (!place || event || webhook || note)

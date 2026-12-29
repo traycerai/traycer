@@ -201,11 +201,9 @@ import {
   useLandingFirstOpenable,
   useLandingIndexArtifacts,
 } from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
-import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
+import { tileShowing } from "@/lib/comments/comment-editor-registry";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { getHistoryController } from "@/lib/persistent-history";
 import { applyRouteBookkeeping } from "@/lib/tab-navigation/route-bookkeeping";
 import {
@@ -1031,7 +1029,8 @@ export function useEpicRouteSynchronization(
   // reverts the panel when the active artifact stops supporting comments.
   // Each (focusedAt, threadId) combination fires once via the de-dupe ref so
   // manual user interactions (closing the comments panel) aren't fought by
-  // stale route state.
+  // stale route state. One the person turned away from while it waited shows
+  // nothing, unless they go back to it.
   const lastDeepLinkRef = useRef<string | null>(null);
   useEffect(() => {
     if (!snapshotLoaded) return;
@@ -1039,29 +1038,35 @@ export function useEpicRouteSynchronization(
     if (focusArtifactId === undefined) return;
     if (!legacyFocusHonorableAfterArtifactActivation) return;
     if (activeArtifactId !== focusArtifactId) return;
+    if (focusRequestRetired) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
-    const type = landingRecords.find(
-      (record) => record.id === focusArtifactId,
-    )?.type;
-    // Its kind decides where the thread shows. A task read through the index
-    // lane knows it only from a live pin: until one answers, and for an
-    // artifact the index does not hold, the link waits unconsumed.
-    if (type === undefined && landingIndex.readsIndex) return;
+    // A task read through the index lane lists an artifact's comments only by
+    // its live pin: until one answers, and for an artifact the index does not
+    // hold, the link waits unconsumed.
+    if (
+      landingIndex.readsIndex &&
+      !landingRecords.some((record) => record.id === focusArtifactId)
+    )
+      return;
     lastDeepLinkRef.current = key;
-    showRoutedComment({
-      epicId,
-      tabId,
-      artifactId: focusArtifactId,
-      threadId: focusThreadId,
-      inPlace: type === "html" || type === "canvas",
-    });
+    openCommentThread(
+      {
+        epicId,
+        artifactId: focusArtifactId,
+        viewTabId: tabId,
+        tileInstanceId: tileShowing(tabId, focusArtifactId),
+        usesModal: usesModalTaskPanel(tabId),
+      },
+      focusThreadId,
+    );
   }, [
     snapshotLoaded,
     focusThreadId,
     focusArtifactId,
     focusedAt,
     activeArtifactId,
+    focusRequestRetired,
     legacyFocusHonorableAfterArtifactActivation,
     epicId,
     tabId,
@@ -3202,31 +3207,6 @@ function useMissingLinkedChatNotice(args: {
     },
     [chatListsAnswered, firstIdWaiting, readAt, refetch],
   );
-}
-
-/** Shows the comment a route names: on its artifact, or in the task's panel. */
-function showRoutedComment(args: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly artifactId: string;
-  readonly threadId: string;
-  readonly inPlace: boolean;
-}): void {
-  const { epicId, tabId, artifactId, threadId, inPlace } = args;
-  if (!inPlace) {
-    useLeftPanelStore.getState().revealCommentsPanel(tabId);
-    if (usesModalTaskPanel(tabId)) {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
-      useMobileTaskPanelStore.getState().setOpen(tabId, true);
-    } else {
-      useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
-    }
-  }
-  useCommentThreadsStore.getState().setActiveThread(epicId, threadId);
-  if (inPlace) {
-    useCommentThreadsStore.getState().setFlashThread(epicId, threadId);
-    requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
-  }
 }
 
 /** The route's open, carrying the owner an agent answer verified. */

@@ -837,11 +837,13 @@ import {
   chatSearchUpgradeV11ToV12,
   chatSearchUpgradeV12ToV13,
   chatSearchUpgradeV13ToV14,
+  chatSearchUpgradeV14ToV15,
   chatSearchV10,
   chatSearchV11,
   chatSearchV12,
   chatSearchV13,
   chatSearchV14,
+  chatSearchV15,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -1012,7 +1014,11 @@ import {
   providersRefreshProfileStatusDowngradeV20ToV10,
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
-import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import {
+  epicListHtmlArtifactVersionsUpgradeV10ToV11,
+  epicListHtmlArtifactVersionsV10,
+  epicListHtmlArtifactVersionsV11,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
@@ -9396,7 +9402,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9420,6 +9426,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: chatSearchV14,
           upgradeFromPreviousVersion: chatSearchUpgradeV13ToV14,
+        },
+        5: {
+          contract: chatSearchV15,
+          upgradeFromPreviousVersion: chatSearchUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -12424,11 +12434,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.listHtmlArtifactVersions": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicListHtmlArtifactVersionsV11,
+          upgradeFromPreviousVersion:
+            epicListHtmlArtifactVersionsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

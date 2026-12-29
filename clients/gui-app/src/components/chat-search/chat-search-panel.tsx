@@ -39,6 +39,7 @@ import {
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   useChatSearchHost,
+  useChatSearchServesEvents,
   useChatSearchServesPersonView,
 } from "@/hooks/chats/use-chat-search-host";
 import {
@@ -64,20 +65,30 @@ import {
   type ChatSearchDatePreset,
 } from "@/stores/chat-search/chat-search-store";
 
-const ROLE_OPTIONS: ReadonlyArray<{
+interface RoleOption {
   readonly value: ChatSearchRoleFilter;
   readonly label: string;
-}> = [
-  { value: "any", label: "All messages" },
-  {
-    value: "human",
-    label: "People and services",
-  },
-  {
-    value: "assistant",
-    label: chatSearchRoleLabels({ tier: "assistant", interAgent: false }).full,
-  },
-];
+}
+
+/** Only what the computer can tell apart. */
+function roleOptionsOf(
+  servesReplies: boolean,
+  servesEvents: boolean,
+): ReadonlyArray<RoleOption> {
+  const options: RoleOption[] = [
+    { value: "any", label: "All messages" },
+    { value: "human", label: servesEvents ? "People" : "People and services" },
+  ];
+  if (servesReplies) {
+    options.push({
+      value: "assistant",
+      label: chatSearchRoleLabels({ tier: "assistant", interAgent: false })
+        .full,
+    });
+  }
+  if (servesEvents) options.push({ value: "event", label: "Connector event" });
+  return options;
+}
 
 const DATE_OPTIONS: ReadonlyArray<{
   readonly value: ChatSearchDatePreset;
@@ -106,8 +117,13 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   const scope = useChatSearchStore((state) => state.scope);
   const servesReplies = useChatSearchServesPersonView(hostId);
   const selectedRole = useChatSearchStore((state) => state.roleFilter);
-  const roleFilter =
-    !servesReplies && selectedRole === "assistant" ? "any" : selectedRole;
+  const roleOptions = roleOptionsOf(
+    servesReplies,
+    useChatSearchServesEvents(hostId),
+  );
+  const roleFilter = roleOptions.some(({ value }) => value === selectedRole)
+    ? selectedRole
+    : "any";
   const datePreset = useChatSearchStore((state) => state.datePreset);
   const dateAnchorMs = useChatSearchStore((state) => state.dateAnchorMs);
   const setScope = useChatSearchStore((state) => state.setScope);
@@ -272,7 +288,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           value={roleFilter}
           disabled={unsupported}
           onValueChange={(value) => {
-            const option = ROLE_OPTIONS.find((entry) => entry.value === value);
+            const option = roleOptions.find((entry) => entry.value === value);
             if (option !== undefined) setRoleFilter(option.value);
           }}
         >
@@ -284,9 +300,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ROLE_OPTIONS.filter(
-              (option) => servesReplies || option.value !== "assistant",
-            ).map((option) => (
+            {roleOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>

@@ -22,6 +22,7 @@ import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { disposeBridges, realBridge } from "./canvas-edit-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "canvas-1";
@@ -132,7 +133,7 @@ function commentView(source: SandboxSource): CanvasCommentView {
     revealBoard: () => true,
     notePages: new Map(),
     placedBoards: new Map(),
-    placedNotesOn: () => new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
   };
@@ -179,7 +180,7 @@ async function mountSurface(): Promise<MountedAdoptionSurface> {
     return (
       <>
         {events?.renderOverlay?.(BOARD, false) ?? null}
-        {events?.renderCommentDraft?.() ?? null}
+        {events?.renderCommentDraft?.(STILL_COMMENT_SURFACE) ?? null}
       </>
     );
   }

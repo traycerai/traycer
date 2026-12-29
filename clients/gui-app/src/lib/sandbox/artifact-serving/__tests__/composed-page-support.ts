@@ -124,9 +124,11 @@ export function runComposedPage(composed: string): Page {
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
   window.requestAnimationFrame = (callback) => frames.push(callback);
-  // jsdom has no layout, so a range has no rectangles.
-  Object.defineProperty(window.Range.prototype, "getClientRects", {
-    value: () => [],
+  // jsdom has no layout, so a range has no rectangles, unless a test lays the
+  // page out itself.
+  Object.defineProperties(window.Range.prototype, {
+    getClientRects: { value: () => [] },
+    getBoundingClientRect: { value: () => new DOMRect(), configurable: true },
   });
   // jsdom has neither; the page's own bootstrap relies on both.
   Object.defineProperty(window, "CSS", {

@@ -139,6 +139,8 @@ let explicitIntentSeq = 0;
 const tabSignalsByTab = new Map<string, TabFocusSignals>();
 const explicitIntentListeners = new Set<() => void>();
 
+type ChosenTile = Pick<NestedFocusTarget, "tileInstanceId">;
+
 /**
  * The two things a tab can learn about a pending artifact-focus request,
  * stamped from the one shared sequence so they can be ORDERED against each
@@ -160,6 +162,11 @@ const explicitIntentListeners = new Set<() => void>();
 interface TabFocusSignals {
   /** The person chose a tile in this tab. Retires a waiting request. */
   readonly choseTileSeq: number;
+  /**
+   * The tile that choice led to: `undefined` for a pane with none. `null`
+   * until it is known, and for a choice that led nowhere.
+   */
+  readonly chosenTile: ChosenTile | null;
   /**
    * The person navigated back to a waiting request's own entry, by request
    * ({@link nestedFocusRequestIdentity}), most recent last. Reverses that
@@ -255,9 +262,26 @@ export function markExplicitNestedFocusIntent(
 ): void {
   stampTabSignal(epicId, tabId, (seq, previous) => ({
     choseTileSeq: seq,
+    chosenTile: null,
     returnedToRequestSeqs:
       previous?.returnedToRequestSeqs ?? new Map<string, number>(),
   }));
+}
+
+/**
+ * Name the tile this tab's last explicit intent led to. It takes no stamp of
+ * its own: it is the same gesture, which is stamped before it is carried out.
+ */
+export function nameExplicitlyChosenTile(
+  epicId: string,
+  tabId: string,
+  chosenTile: ChosenTile,
+): void {
+  const key = pendingKey(epicId, tabId);
+  const signals = tabSignalsByTab.get(key);
+  if (signals === undefined) return;
+  tabSignalsByTab.set(key, { ...signals, chosenTile });
+  notifyExplicitIntentListeners();
 }
 
 /**
@@ -284,6 +308,7 @@ export function markReturnedToNestedFocusRequest(
     }
     return {
       choseTileSeq: previous?.choseTileSeq ?? 0,
+      chosenTile: previous?.chosenTile ?? null,
       returnedToRequestSeqs: returns,
     };
   });
@@ -328,6 +353,14 @@ export function lastExplicitNestedFocusIntentSeq(
   tabId: string,
 ): number {
   return tabSignalsByTab.get(pendingKey(epicId, tabId))?.choseTileSeq ?? 0;
+}
+
+/** The tile this tab's most recent explicit intent led to, once it is known. */
+export function lastExplicitlyChosenTile(
+  epicId: string,
+  tabId: string,
+): ChosenTile | null {
+  return tabSignalsByTab.get(pendingKey(epicId, tabId))?.chosenTile ?? null;
 }
 
 /**

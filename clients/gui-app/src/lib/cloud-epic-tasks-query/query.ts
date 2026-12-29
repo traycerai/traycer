@@ -75,6 +75,7 @@ import {
   hasOrganizationFilters,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { beginTabTitleRead } from "@/lib/cloud-epic-tasks-query/tab-titles";
 import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
 import {
   ownedCloudHistoryRow,
@@ -283,8 +284,19 @@ function offlineFirstPage(
   { hostId, userId }: { readonly hostId: string; readonly userId: string },
   options: FetchCloudEpicTasksFirstPageOptions,
   composition: Omit<ComposeHistoryPageInput, "page">,
-  local: ListTasksResponse,
+  reason: unknown,
 ): ListTasksResponse {
+  const local = composeHistoryPageWithoutPool(composition);
+  // A session without a verdict never sends the pool leg, so the host's
+  // answer is the whole page it can have - an empty one included. Any
+  // other pool failure with nothing local to show is the page's error.
+  if (
+    local === null ||
+    (local.tasks.length === 0 &&
+      !(reason instanceof CloudEpicTasksVerdictWithdrawnError))
+  ) {
+    throw reason;
+  }
   const cached =
     options.request.filters === null
       ? options.queryClient.getQueryData<ListTasksResponse>(
@@ -333,6 +345,8 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksFirstPageOptions,
 ): Promise<ListTasksResponse> {
+  const applyTitles =
+    options.request.filters === null ? beginTabTitleRead(userId) : null;
   const readSequence = historyReadSequence(options.queryClient);
   const observedAt = Date.now();
   const localTarget = historyLocalTarget(hostId);
@@ -376,22 +390,11 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         if (poolResult.reason instanceof HistoryPagePeerChangedError) {
           throw poolResult.reason;
         }
-        const local = composeHistoryPageWithoutPool(composition);
-        // A session without a verdict never sends the pool leg, so the host's
-        // answer is the whole page it can have - an empty one included. Any
-        // other pool failure with nothing local to show is the page's error.
-        if (
-          local === null ||
-          (local.tasks.length === 0 &&
-            !(poolResult.reason instanceof CloudEpicTasksVerdictWithdrawnError))
-        ) {
-          throw poolResult.reason;
-        }
         const fallback = offlineFirstPage(
           { hostId, userId },
           options,
           composition,
-          local,
+          poolResult.reason,
         );
         return trackHistoryRead(
           options.queryClient,
@@ -422,20 +425,21 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         page,
         observedAt,
       });
-      // The pool key can stay current while the computer supplying local
-      // History changes. Keep the account page independent of that computer.
-      if (hostId === POOL_HOST_ID) return page;
-      return trackHistoryRead(
-        options.queryClient,
-        readSequence,
-        admitCloudEpicTasksFirstPage(
-          composeComputerPage(
-            { ...composition, page: historyPageFromAddress(page, hostId) },
-            kept !== null,
-          ),
-          { hostId, userId },
+      // Only a fresh, unfiltered local read can rule out a local home whose
+      // cloud copy still carries an older title. Keep the pool cache independent.
+      const updateTabs =
+        applyTitles !== null && contributionResult.value.kind === "contributed";
+      if (hostId === POOL_HOST_ID && !updateTabs) return page;
+      const composed = admitCloudEpicTasksFirstPage(
+        composeComputerPage(
+          { ...composition, page: historyPageFromAddress(page, hostId) },
+          kept !== null,
         ),
+        { hostId, userId },
       );
+      if (updateTabs) applyTitles(composed);
+      if (hostId === POOL_HOST_ID) return page;
+      return trackHistoryRead(options.queryClient, readSequence, composed);
     },
   );
 }
