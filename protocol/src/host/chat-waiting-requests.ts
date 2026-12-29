@@ -19,8 +19,8 @@ const waitingRequestChatSchema = lazySchema(() =>
     epicTitle: z.string().nullable(),
     chatId: idSchema,
     chatTitle: z.string().nullable(),
-    agentId: idSchema,
-    agentName: z.string().nullable(),
+    botId: idSchema.nullable(),
+    botName: z.string().nullable(),
   }),
 );
 export type WaitingRequestChat = z.infer<typeof waitingRequestChatSchema>;
@@ -36,68 +36,52 @@ const actionStateSchema = lazySchema(() =>
 );
 
 const waitingChatRequestSchema = lazySchema(() =>
-  z.object({ requestId: idSchema, raisedAt: z.number() }).and(
-    z.union([
-      z
-        .object({
-          kind: z.literal("input"),
-          content: chatRequestInputSchema,
-        })
-        .and(actionStateSchema),
-      z
-        .object({
-          kind: z.literal("permission"),
-          content: chatRequestSchema.options[1].shape.payload,
-        })
-        .and(actionStateSchema),
-      z.object({
-        kind: z.literal("secret"),
-        content: chatRequestSchema.options[2].shape.payload,
-        answerable: z.literal(false),
-        reason: z.literal("secret"),
-      }),
-    ]),
-  ),
+  z
+    .object({
+      requestId: idSchema,
+      raisedAt: z.number(),
+      agentId: idSchema,
+      agentName: z.string().nullable(),
+    })
+    .and(
+      z.union([
+        z
+          .object({
+            kind: z.literal("input"),
+            content: chatRequestInputSchema,
+          })
+          .and(actionStateSchema),
+        z
+          .object({
+            kind: z.literal("permission"),
+            content: chatRequestSchema.options[1].shape.payload,
+          })
+          .and(actionStateSchema),
+        z.object({
+          kind: z.literal("secret"),
+          content: chatRequestSchema.options[2].shape.payload,
+          answerable: z.literal(false),
+          reason: z.literal("secret"),
+        }),
+      ]),
+    ),
 );
 export type WaitingChatRequest = z.infer<typeof waitingChatRequestSchema>;
 
 export const chatListWaitingRequestsResultSchema = lazySchema(() =>
-  z.object({
-    chat: waitingRequestChatSchema.nullable(),
-    requests: z.array(waitingChatRequestSchema),
-  }),
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("found"),
+      chat: waitingRequestChatSchema,
+      requests: z.array(waitingChatRequestSchema),
+    }),
+    z.object({ kind: z.literal("moved"), ownerHostId: idSchema.nullable() }),
+    z.object({ kind: z.literal("access-unconfirmed") }),
+    z.object({ kind: z.literal("gone") }),
+  ]),
 );
 export type ChatListWaitingRequestsResult = z.infer<
   typeof chatListWaitingRequestsResultSchema
->;
-
-export const waitingRequestsToolResultSchema = lazySchema(() =>
-  z.object({
-    contentSource: z.literal("other-agents"),
-    requests: z.array(
-      z.union([
-        waitingRequestChatSchema
-          .extend({
-            // UTF-8 JSON [hostId, epicId, chatId, requestId], in unpadded base64url.
-            handle: z.string().regex(/^wr1\.[A-Za-z0-9_-]+$/),
-          })
-          .and(waitingChatRequestSchema),
-        waitingRequestChatSchema.extend({
-          agentId: idSchema.nullable(),
-          requestId: z.null(),
-          handle: z.null(),
-          raisedAt: z.number(),
-          kind: z.null(),
-          content: z.null(),
-          answerable: z.literal(false),
-          reason: z.literal("computer-off"),
-        }),
-      ]),
-    ),
-  }),
-);
-export type WaitingRequestsToolResult = z.infer<
-  typeof waitingRequestsToolResultSchema
 >;
 
 export const chatListWaitingRequestsV10 = defineRpcContract({
