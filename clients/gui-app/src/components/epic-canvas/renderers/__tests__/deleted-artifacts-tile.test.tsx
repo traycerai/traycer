@@ -1159,6 +1159,37 @@ describe("<DeletedArtifactsTile />", () => {
     expect(isDisabled("Upload")).toBe(false);
   });
 
+  it("keeps the restore spinner visible while the legacy list refreshes", async () => {
+    negotiateKindAwareHost();
+    state.entries = [objectEntry("artifact-a", "Report", "file")];
+    const tile = await renderTile(EPIC_ID);
+    const sent = await pressRestore("Report");
+    const spinner = () =>
+      restoreButton("Report").querySelector('[aria-hidden="true"]');
+    await waitFor(() => expect(spinner()).not.toBeNull());
+
+    const reply = Promise.withResolvers<DeletedArtifactsListResponseV20>();
+    state.listReply = reply.promise;
+    const refresh = tile.relist();
+    await waitFor(() => {
+      const preview = screen.getByRole("button", {
+        name: "Preview deleted artifact Report",
+      });
+      expect(preview.hasAttribute("disabled")).toBe(true);
+    });
+    expect(spinner(), "pending restore during the refresh").not.toBeNull();
+
+    state.listReply = null;
+    reply.resolve({
+      source: "legacy",
+      entries: state.entries,
+      nextCursor: null,
+    });
+    await refresh;
+    await failRevive(sent, "Artifact revive could not complete now: busy");
+    await waitFor(() => expect(spinner()).toBeNull());
+  });
+
   it("keeps a pending restore's button disabled while another entry is restored", async () => {
     negotiateKindAwareHost();
     state.entries = [

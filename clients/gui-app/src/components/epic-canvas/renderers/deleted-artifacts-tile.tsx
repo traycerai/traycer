@@ -1759,7 +1759,7 @@ function DeletedArtifactListEntry(props: {
             disabled={!canStartRestore || props.restoring}
             onClick={() => props.onRestore(props.entry)}
           >
-            {props.restoring && canStartRestore ? (
+            {props.restoring ? (
               <AgentSpinningDots
                 className={undefined}
                 testId={undefined}
