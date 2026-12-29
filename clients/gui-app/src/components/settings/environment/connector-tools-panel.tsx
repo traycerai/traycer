@@ -116,7 +116,11 @@ export function ConnectorToolsPanel(
   if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]} polls>
+      <McpToolReads
+        providers={using}
+        lists={[]}
+        polls={server.item ? [server.item.key] : false}
+      >
         {(lists) => <ListedTools {...props} using={using} lists={lists} />}
       </McpToolReads>
     </TeamViewingHostBinding>

@@ -28,7 +28,9 @@ export type ProvidersNativeMutateWireResponse = ResponseOfMethod<
 export type McpListData = {
   /** A host predating native MCP lists answered providers.list without one. */
   readonly missingNativeList?: true;
-  readonly servers: readonly ProviderMcpServer[];
+  readonly servers: readonly (ProviderMcpServer & {
+    readonly recoveryUntil?: number;
+  })[];
   readonly notices: readonly ProviderMcpNotice[];
   readonly coverage: ProviderMcpCoverage | null;
   /** A failed full-list refresh retained when other responses update rows. */

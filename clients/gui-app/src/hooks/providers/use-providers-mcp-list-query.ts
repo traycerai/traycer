@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -29,7 +29,7 @@ export function useProvidersMcpList(args: {
   readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly enabled: boolean;
   /** False leaves asking again while a server is discovered to another reader. */
-  readonly polls?: boolean;
+  readonly polls?: boolean | readonly string[];
 }): UseQueryResult<McpListData, HostRpcError> {
   const client = useHostClient();
   const listParams = {
@@ -85,24 +85,40 @@ export function useProvidersMcpList(args: {
   // driven here while any server is still discovering or connecting.
   const { refetch } = query;
   const servers = query.data?.servers;
-  const needsPoll =
-    args.enabled &&
-    args.polls !== false &&
-    (servers ?? []).some(
-      (server) => server.discoveryPending || server.status === "connecting",
-    );
+  const scope = typeof args.polls === "object" ? args.polls : null;
+  const pending = (servers ?? []).filter(
+    (server) =>
+      (!scope || scope.includes(server.name)) &&
+      (server.discoveryPending || server.status === "connecting"),
+  );
+  const polling = args.enabled && args.polls !== false && pending.length > 0;
+  const work = scope
+    ? JSON.stringify(pending.map((row) => row.discoveryId ?? row.name))
+    : null;
+  const deadline = useEffectEvent(() =>
+    Math.max(...pending.map((row) => row.recoveryUntil ?? Date.now() + 60_000)),
+  );
   useEffect(() => {
-    if (!needsPoll) return;
-    return startVisibleInterval({
+    if (!polling) return;
+    const until = deadline();
+    let failures = 0;
+    let reading = false;
+    const stop = startVisibleInterval({
       tick: () => {
+        if (reading) return;
+        reading = true;
         // Join a pending read instead of restarting it every polling tick.
-        // In particular, a manual Retry must be allowed to finish.
-        void refetch({ cancelRefetch: false });
+        void refetch({ cancelRefetch: false }).then((result) => {
+          reading = false;
+          failures = result.isError ? failures + 1 : 0;
+          if (work !== null && (failures >= 2 || Date.now() >= until)) stop();
+        });
       },
       intervalMs: MCP_LIST_PENDING_REFRESH_MS,
       fireOnShow: true,
     });
-  }, [needsPoll, refetch]);
+    return stop;
+  }, [polling, work, refetch]);
 
   return query;
 }

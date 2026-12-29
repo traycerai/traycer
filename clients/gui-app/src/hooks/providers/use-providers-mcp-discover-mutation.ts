@@ -1,4 +1,4 @@
-import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
+import { recoverConnectorTimeout } from "./use-connector-arrival";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseMutationResult } from "@tanstack/react-query";
 import {
@@ -160,21 +160,23 @@ export function useProvidersMcpDiscover(): UseMutationResult<
       }
     },
     onError: (error, _variables, ctx) => {
-      if (
-        ctx !== undefined &&
-        ctx.hostId !== null &&
-        ((isProviderNativeRpcError(error) &&
-          error.nativeCode === "server_not_found") ||
-          (ctx.listParams.account === "environment" &&
-            isResponseTimeoutMessage(error.message)))
-      ) {
-        void queryClient.invalidateQueries({
-          queryKey: providersNativeQueryKeys.mcpList(
-            ctx.hostId,
-            ctx.listParams,
-          ),
-          exact: true,
-        });
+      if (ctx && ctx.hostId !== null) {
+        const queryKey = providersNativeQueryKeys.mcpList(
+          ctx.hostId,
+          ctx.listParams,
+        );
+        if (
+          isProviderNativeRpcError(error) &&
+          error.nativeCode === "server_not_found"
+        )
+          void queryClient.invalidateQueries({ queryKey, exact: true });
+        else if (ctx.listParams.account === "environment" && ctx.server)
+          void recoverConnectorTimeout(
+            queryClient,
+            queryKey,
+            ctx.server,
+            error,
+          );
       }
       toastFromHostError(error, "Couldn't refresh MCP server tools.");
     },

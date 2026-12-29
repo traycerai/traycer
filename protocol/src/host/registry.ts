@@ -1964,6 +1964,7 @@ import {
   providersListResponseSchemaV1021Preimage,
   providersListResponseSchemaV1022Preimage,
   providersListResponseSchemaV1023Preimage,
+  providersListResponseSchemaV1024Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -3898,7 +3899,7 @@ export const providersListV1024 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 24 } as const,
   requestSchema: providersListRequestSchemaV1024,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1024Preimage,
 });
 export const providersListUpgradeV1023ToV1024 = defineUpgradePath<
   typeof providersListV1023,

@@ -18,7 +18,7 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 
 interface ToolReadProps {
   readonly providerId: ProviderId;
-  readonly polls: boolean;
+  readonly polls: false | readonly string[];
   readonly onList?: (list: ToolListQuery) => void;
   readonly children?: (list: ToolListQuery | null) => ReactNode;
 }
@@ -32,7 +32,7 @@ function ProviderToolRead(props: ToolReadProps): ReactNode {
     workspaceRoot: null,
     account: arrival || providerId === "antigravity" ? "environment" : null,
     enabled: true,
-    polls: props.polls,
+    polls: arrival ? props.polls : !!props.polls,
   });
   useEffect(() => {
     onList?.(list);
@@ -70,7 +70,7 @@ export function McpToolReads(props: {
   readonly providers: readonly ProviderId[];
   readonly lists: readonly ToolListQuery[];
   /** Asks again while a server is still discovered. */
-  readonly polls: boolean;
+  readonly polls: false | readonly string[];
   readonly children: (lists: readonly ToolListQuery[]) => ReactNode;
 }): ReactNode {
   const providerId = props.providers.at(0);
@@ -142,9 +142,14 @@ function ViewingHostTools(props: PageTools): ReactNode {
 
 interface Claim {
   readonly id: string;
-  readonly replacing: boolean;
   readonly confirmed: Set<ProviderId>;
-  asked: boolean;
+  phase: "new" | "changed" | "asked";
+}
+
+function canAskWithoutId(claim: Claim, checked: boolean, idle: boolean) {
+  return (
+    claim.phase === "new" || (claim.phase === "changed" && checked && idle)
+  );
 }
 
 function PageReads({
@@ -157,7 +162,7 @@ function PageReads({
   // A row may be listed by several providers or appear after the first
   // response. Keep the claims above the changing set of observers.
   const claims = useRef(new Map<string, Claim>());
-  const { mutate } = useConnectorArrival(arrivalHost);
+  const { mutate, requested } = useConnectorArrival(arrivalHost);
   const targets = listings.flatMap((listing) => {
     const server =
       arrivalHost === null ? reachedServer(listing) : listing.server;
@@ -167,7 +172,8 @@ function PageReads({
     // Tool switches change the item revision without replacing the server.
     const { serverId, updatedAt, url, command, args, env } = server;
     const id = JSON.stringify([serverId, updatedAt, url, command, args, env]);
-    return [{ id, server, serverName: server.item.key, using }];
+    const plain = reachedServer(listing) !== null;
+    return [{ id, server, serverName: server.item.key, using, plain }];
   });
   useEffect(() => {
     const active = new Set(targets.map(({ serverName }) => serverName));
@@ -188,28 +194,40 @@ function PageReads({
         if (claim?.id !== id) {
           claim = {
             id,
-            replacing: !!claim,
+            phase: claim ? "changed" : "new",
             confirmed: new Set(),
-            asked: false,
           };
           claims.current.set(serverName, claim);
         }
-        if (claim.asked) continue;
-        // Only the host sees command arguments in its last listed target.
-        // List a replacement before asking even if the executable matches.
+        const row = rows.get(serverName);
+        const discoveryId = row?.discoveryId;
+        if (discoveryId === null) continue;
         const checked = claim.confirmed.has(providerId);
-        if (claim.replacing && list.fetchStatus !== "idle") continue;
-        if (
-          (!claim.replacing || checked) &&
-          matches(rows.get(serverName), server)
-        ) {
-          claim.asked = true;
-          mutate({ providerId, serverId: server.serverId, serverName, using });
+        // A listing can be replaced before or after the cloud edit. Only a
+        // peer without IDs needs a confirming list before a replacement.
+        const fresh =
+          discoveryId === undefined
+            ? canAskWithoutId(claim, checked, list.fetchStatus === "idle")
+            : !requested.current.has(discoveryId);
+        if (fresh && matches(row, server)) {
+          if (discoveryId !== undefined) requested.current.add(discoveryId);
+          claim.phase = "asked";
+          mutate({
+            providerId,
+            serverId: server.serverId,
+            name: serverName,
+            using,
+            discoveryId,
+          });
           continue;
         }
         // A cached or in-flight list may predate this particular target,
         // even if the observer has been mounted for the whole visit.
-        if (list.fetchStatus === "idle" && !checked) {
+        if (
+          claim.phase !== "asked" &&
+          list.fetchStatus === "idle" &&
+          !checked
+        ) {
           claim.confirmed.add(providerId);
           confirm = true;
         }
@@ -220,7 +238,9 @@ function PageReads({
       <ToolRead
         key={providerId}
         providerId={providerId}
-        polls
+        polls={eligible.flatMap(({ plain, serverName }) =>
+          plain ? [serverName] : [],
+        )}
         onList={arrivalHost === null ? undefined : onList}
       />
     );

@@ -4,7 +4,13 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useRef } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { McpListData } from "./native-response-map";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useHostClient } from "@/lib/host";
@@ -32,7 +38,8 @@ export function useSupportsConnectorArrival(): boolean {
 interface Target {
   readonly providerId: ProviderId;
   readonly serverId: string;
-  readonly serverName: string;
+  readonly discoveryId: string | undefined;
+  readonly name: string;
   readonly using: readonly ProviderId[];
 }
 
@@ -46,10 +53,41 @@ export function useConnectorArrivalPending(
       mutationKey: providersMutationKeys.connectorArrival(hostId),
       predicate: ({ state }) => {
         const target = state.variables as Target | undefined;
-        return target?.serverId === serverId && target.serverName === name;
+        return target?.serverId === serverId && target.name === name;
       },
     }) > 0
   );
+}
+
+/** Hand a timed-out force to the mounted readers of this server only.
+ * Both transports have spent 30 seconds of the host's 60 second budget. */
+export async function recoverConnectorTimeout(
+  queries: QueryClient,
+  queryKey: QueryKey,
+  target: Pick<McpListData["servers"][number], "name" | "discoveryId">,
+  error: Error,
+) {
+  if (
+    !isResponseTimeoutMessage(error.message) &&
+    error.message !==
+      "Remote unary 'providers.list' timed out awaiting a response"
+  )
+    return;
+  const recoveryUntil = Date.now() + 30_000;
+  const query = queries.getQueryCache().find({ queryKey, exact: true });
+  if (!query) return;
+  if (query.state.fetchStatus === "fetching")
+    await query.promise?.catch(() => undefined);
+  if (!query.isActive()) return;
+  const data = queries.getQueryData<McpListData>(queryKey);
+  if (!data) return;
+  const row = data.servers.find((s) => s.name === target.name);
+  if (!row || row.discoveryId !== target.discoveryId) return;
+  const pending = { ...row, recoveryUntil, discoveryPending: true };
+  queries.setQueryData(queryKey, {
+    ...data,
+    servers: data.servers.map((s) => (s === row ? pending : s)),
+  });
 }
 
 const read = "host-relay:page";
@@ -57,13 +95,14 @@ const read = "host-relay:page";
 /** A page discovery has no manual Retry spinner or toast. Older hosts can
  * decline it and keep serving the ordinary list, including pending polls. */
 export function useConnectorArrival(hostId: string | null) {
+  const requested = useRef(new Set<string>());
   const client = useHostClient();
   const queries = useQueryClient();
   const queued = useRef(new WeakSet<object>());
-  return useMutation({
+  const { mutate } = useMutation({
     mutationKey: providersMutationKeys.connectorArrival(hostId),
     retry: false,
-    mutationFn: async ({ providerId, serverName }: Target) => {
+    mutationFn: async ({ providerId, name: serverName }: Target) => {
       if (hostId === null || client.getActiveHostId() !== hostId) return;
 
       listActivity.count(read, "trigger", 1);
@@ -81,28 +120,27 @@ export function useConnectorArrival(hostId: string | null) {
           undefined,
           CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
         );
-      return native?.ok && native.kind === "mcpDiscover";
+      if (native?.ok && native.kind === "mcpDiscover") {
+        const id = native.server.discoveryId;
+        if (id) requested.current.add(id);
+      }
+      return native !== null;
     },
-    onSettled: async (discovered, error, { using }) => {
-      // A command may outlive the client timeout. A passive snapshot picks
-      // up either the result or discoveryPending for the usual 800 ms poll.
-      if (
-        hostId === null ||
-        (!discovered &&
-          !(error instanceof Error && isResponseTimeoutMessage(error.message)))
-      )
-        return;
+    onSettled: async (discovered, error, target) => {
+      if (hostId === null || (!discovered && !error)) return;
 
       // The host shares the discovery but each provider applies its own
       // switches and deny rules. A slow server needn't hold up its siblings.
       await Promise.all(
-        using.map(async (providerId) => {
+        target.using.map(async (providerId) => {
           const queryKey = providersNativeQueryKeys.mcpList(hostId, {
             providerId,
             scope: "global",
             workspaceRoot: null,
             account: "environment",
           });
+          if (error)
+            return recoverConnectorTimeout(queries, queryKey, target, error);
           const filters = { queryKey, exact: true };
           const query = queries.getQueryCache().find(filters);
           if (!query) return;
@@ -124,4 +162,5 @@ export function useConnectorArrival(hostId: string | null) {
       );
     },
   });
+  return { mutate, requested };
 }
