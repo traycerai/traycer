@@ -18,36 +18,25 @@ import {
 import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
-  ownsAnchoredDraft,
   takeDraftTurn,
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 
-function matchesDraft(
-  current: AnchoredCommentDraft | undefined,
-  owner: AnchoredDraftOwner,
+/**
+ * Whether a pick is on the element that the draft, of its page, is on. By its
+ * id on any version of the page. Without one it is known by its place alone,
+ * where a page changed by anyone else can have another element.
+ */
+function isSameElement(
+  { insertedId }: AnchoredCommentDraft,
+  picked: CanvasSelection,
   selection: CanvasSelection,
-): current is AnchoredCommentDraft {
-  if (
-    current?.artifactId !== selection.artifactId ||
-    current.selection?.boardPath !== selection.boardPath
-  )
-    return false;
+): boolean {
   const { marker, tid } = selection.element;
-  const followed = followInsertedIds(current.selection, selection.servedSha256);
-  const { element } = followed ?? current.selection;
-  if (
-    element.marker !== marker ||
-    // The page may not show the id written for this comment yet.
-    (element.tid !== tid &&
-      (current.insertedId === undefined || current.insertedId !== tid))
-  )
-    return false;
-  // In a page something else changed, an element without an id is known only
-  // by its place, where another can be now. That keeps the text in the pane
-  // it was written in, and does not take it to another.
-  return followed !== null || tid !== null || ownsAnchoredDraft(current, owner);
+  if (tid !== null) return tid === picked.element.tid || tid === insertedId;
+  const followed = followInsertedIds(picked, selection.servedSha256);
+  return followed?.element.tid === null && followed.element.marker === marker;
 }
 
 function sameCommentAnchor(
@@ -82,37 +71,45 @@ function withInsertedId(
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
-  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
   target: Pick<AnchoredCommentDraft, "anchor" | "quotedText">,
 ):
   | (Pick<
       AnchoredCommentDraft,
-      "draftId" | "content" | "submission" | "insertedId"
+      "draftId" | "content" | "submissions" | "insertedId"
     > &
       Partial<Pick<AnchoredCommentDraft, "anchor">>)
   | null {
+  const picked = current?.selection;
   if (
-    current?.artifactId === selection.artifactId &&
-    current.selection?.boardPath === selection.boardPath &&
-    current.elementLost !== undefined &&
-    // Saved with its answer lost, it must not be saved again on another element.
-    current.submission === undefined
+    current?.artifactId !== selection.artifactId ||
+    picked?.boardPath !== selection.boardPath
   )
-    return { draftId: crypto.randomUUID(), content: current.content };
-  if (!matchesDraft(current, owner, selection)) return null;
-  const { draftId, content } = current;
+    return null;
+  const { draftId, content, submissions } = current;
+  const isSame = isSameElement(current, picked, selection);
   // An id is this element's only on the page it was picked in: on another
   // version the same place can hold a different element.
   const insertedId =
-    current.selection?.servedSha256 === selection.servedSha256
+    picked.servedSha256 === selection.servedSha256
       ? current.insertedId
       : undefined;
-  // A comment already sent keeps its key and its element's id, or a later pick
-  // or press saves it again.
   const anchor = withInsertedId(target.anchor, insertedId);
-  return sameCommentAnchor(current, { anchor, quotedText: target.quotedText })
-    ? { draftId, content, insertedId, submission: current.submission, anchor }
+  const isSameComment =
+    isSame &&
+    sameCommentAnchor(current, { anchor, quotedText: target.quotedText });
+  // Before all else: it may be saved already, with its answer lost. The same
+  // comment is sent again under its key, and is not saved twice. Any other
+  // would be a second one with these words, so it is asked about.
+  if (submissions !== undefined)
+    return isSameComment
+      ? { draftId, content, insertedId, submissions, anchor }
+      : null;
+  if (current.elementLost !== undefined)
+    return { draftId: crypto.randomUUID(), content };
+  if (!isSame) return null;
+  return isSameComment
+    ? { draftId, content, insertedId, anchor }
     : { draftId, content, insertedId };
 }
 
@@ -178,7 +175,7 @@ export async function openFrameCommentDraft(
   );
   const store = useAnchoredDraftStore.getState();
   const current = store.byEpicId[args.epicId];
-  const kept = keptFromDraft(current, args, selection, anchor);
+  const kept = keptFromDraft(current, selection, anchor);
   if (!yieldOpenDraft(args.epicId, kept !== null)) return null;
   store.setDraft(args.epicId, {
     tileId: args.tileId,

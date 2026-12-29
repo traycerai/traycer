@@ -52,7 +52,8 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly retargeted: boolean;
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
-  readonly submission?: CreateCommentThreadVariables;
+  /** Each wording as it was sent, of which any may be saved, its answer lost. */
+  readonly submissions?: readonly CreateCommentThreadVariables[];
   /** The id written into the page for this comment, not yet its anchor. */
   readonly insertedId?: string;
   /**

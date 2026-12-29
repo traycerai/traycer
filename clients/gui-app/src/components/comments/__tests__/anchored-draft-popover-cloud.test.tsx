@@ -2,10 +2,18 @@
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
 // an element with no id has the pool write an id into its source first.
-import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import {
+  CanvasFrameRegistry,
+  type CanvasSelectionFrame,
+} from "@/components/canvas-artifact/canvas-frame-registry";
+import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { appLogger } from "@/lib/logger";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
-import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
+import {
+  createKeyedLostAnswerHost,
+  type AnswerFate,
+} from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -495,6 +503,17 @@ it("closes an empty box at a press off the page", async () => {
 
 /** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
 async function pick(marker: number, tid: string | null): Promise<void> {
+  await openOn(textSelection(null, { tid, marker }), {
+    adoptedText: null,
+    source: null,
+  });
+}
+
+/** Opens a comment on `picked` in the page as it is stored now. */
+async function openOn(
+  picked: CanvasSelection,
+  board: Pick<CanvasSelectionFrame, "adoptedText" | "source">,
+): Promise<void> {
   const bridge = realBridge();
   vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
   await act(() =>
@@ -503,12 +522,12 @@ async function pick(marker: number, tid: string | null): Promise<void> {
       tileId: TILE_ID,
       artifactType: "html",
       selection: {
-        ...textSelection(null, { tid, marker }),
+        ...picked,
         artifactId: ARTIFACT_ID,
         servedSha256: page.sha256,
       },
       bridge,
-      board: { adoptedText: null, source: null },
+      board,
       registry: new CanvasFrameRegistry(),
       queryClient: new QueryClient(),
       isCurrent: () => true,
@@ -548,6 +567,32 @@ const pressSettled = () =>
   );
 const SELECT_AGAIN =
   "The page changed. Select the element again. Your text is kept.";
+
+/** What the provider writes once the page no longer has the element. */
+function pageSaysElementLost(): void {
+  const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
+  const draft = byEpicId[EPIC_ID];
+  if (draft === undefined) throw new Error("no comment box is open");
+  updateDraft(EPIC_ID, draft.draftId, { elementLost: "page" });
+}
+
+/** Takes the last `typed` back out of the box, as it was before. */
+function erase(typed: string): void {
+  act(() => {
+    const editor = composerEditorAt(0);
+    const { to } = editor.state.selection;
+    editor.commands.deleteRange({ from: to - typed.length, to });
+  });
+}
+
+/** Sends the draft, the thread made and the answer to that lost. */
+async function sendAndLoseTheAnswer(
+  saved: readonly (string | null)[],
+): Promise<void> {
+  renderPopover(captureLoads);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  await pressSettled();
+}
 
 describe("a comment on a page that loads again before Traycer cloud answers", () => {
   beforeEach(async () => {
@@ -690,6 +735,8 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
   ])(
     "is saved once when the saving lost its answer, the element is selected before the page shows its id, and $then",
     async ({ second, refused }) => {
+      const confirm = vi.spyOn(window, "confirm");
+      onTestFinished(() => confirm.mockRestore());
       const shown = page.sha256;
       const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
       fates.push("answered", "answered", "dropped-ambiguous");
@@ -708,6 +755,153 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
 
       await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
       expect(saved).toEqual(["written-1"]);
+      expect(confirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it("asks before words selected in the element take a comment whose answer was lost", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    await sendAndLoseTheAnswer(saved);
+
+    await openOn(
+      quotedSelection("Hello big world", 6, 9, {
+        tid: "written-1",
+        marker: 12,
+      }),
+      {
+        adoptedText: {
+          sha256: page.sha256,
+          authority: canvasSourceAuthority(null),
+          text: "<p>Hello big world</p>",
+        },
+        source: null,
+      },
+    );
+
+    expect(confirm).toHaveBeenCalledOnce();
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  // The host answers a key it knows with what it saved under it, so changed
+  // words sent under the first one would be lost.
+  it("sends words changed after a lost answer as a comment of their own", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    await sendAndLoseTheAnswer(saved);
+
+    typeIntoEditor(composerEditorAt(0), " now");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1", "written-1"]);
+  });
+
+  // Words changed after the send do not undo it, and as they were they are the
+  // same comment.
+  it.each([
+    { where: "with the element in place", isLost: false },
+    { where: "with the element lost", isLost: true },
+  ])(
+    "asks before another element takes words changed after a lost answer, and saves them once as they were, $where",
+    async ({ isLost }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      typeIntoEditor(composerEditorAt(0), " now");
+      if (isLost) pageSaysElementLost();
+
+      await pick(40, "other");
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(composerEditorAt(0).getText()).toBe("Needs attention now");
+      erase(" now");
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toEqual(["written-1"]);
+    },
+  );
+
+  // Nothing was sent. Only the page's word that the element is lost gives the
+  // words to whatever stands at its place on a page someone else changed.
+  it.each([
+    { then: "asks", isLost: false, asked: 1, on: "0" },
+    {
+      then: "takes the words with no question",
+      isLost: true,
+      asked: 0,
+      on: "e",
+    },
+  ])(
+    "$then at a pick of the same place, unsent, on a changed page",
+    async ({ isLost, asked, on }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      render(popover(captureLoads));
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      page.sha256 = "e".repeat(64);
+      if (isLost) pageSaysElementLost();
+
+      await pick(12, null);
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection
+          ?.servedSha256,
+      ).toBe(on.repeat(64));
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    },
+  );
+
+  // Any wording sent may be saved, its answer lost. So each keeps its key,
+  // whatever is done with the box until it is sent again.
+  it.each([
+    {
+      after: "changed words were sent and lost too",
+      // One for the first words and one for the changed.
+      threads: 2,
+      between: async (
+        fates: AnswerFate[],
+        saved: readonly (string | null)[],
+      ) => {
+        typeIntoEditor(composerEditorAt(0), " now");
+        fates.push("dropped-ambiguous");
+        pressComment();
+        await waitFor(() => expect(saved).toHaveLength(2));
+        await pressSettled();
+        erase(" now");
+      },
+    },
+    {
+      after: "the box was emptied and they were typed again",
+      threads: 1,
+      between: () => {
+        act(() => {
+          composerEditorAt(0).commands.clearContent(true);
+        });
+        expect(composerEditorAt(0).getText()).toBe("");
+        typeIntoEditor(composerEditorAt(0), "Needs attention");
+        return Promise.resolve();
+      },
+    },
+  ])(
+    "sends the first words as the same comment after $after",
+    async ({ between, threads }) => {
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      await between(fates, saved);
+
+      pressComment();
+
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toHaveLength(threads);
     },
   );
 
@@ -719,6 +913,7 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     await pressSettled();
 
     page.sha256 = "e".repeat(64);
+    pageSaysElementLost();
     await pick(12, null);
     expect(composerEditorAt(0).getText()).toBe("Needs attention");
     pressComment();

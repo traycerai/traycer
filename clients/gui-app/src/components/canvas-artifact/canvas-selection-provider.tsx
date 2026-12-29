@@ -593,7 +593,7 @@ export function CanvasSelectionProvider(
         } as const;
         if (kept !== null) {
           // A send with no answer yet is repeated as it was, from its own
-          // `submission`, or the comment could be saved twice.
+          // `submissions`, or the comment could be saved twice.
           setDraft(epicId, { ...kept, ...owner, ...target, rect });
           focusOpenDraft(epicId);
           return;

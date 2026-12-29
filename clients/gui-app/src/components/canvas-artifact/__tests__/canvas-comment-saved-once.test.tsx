@@ -44,7 +44,10 @@ import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibili
 import type { HostRpcRegistry } from "@/lib/host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasElement,
+  CanvasElementPlace,
+} from "@/lib/sandbox/canvas-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
@@ -364,6 +367,81 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     expect(said).toHaveLength(1);
     expect(said).not.toContain("page-changed");
     await waitFor(() => expect(box().dataset.subject).toBe("page-changed"));
+  });
+});
+
+/**
+ * Someone else writes the page anew: `picked` stands in it, and the page says
+ * `place` of the element commented on.
+ */
+async function rewritePage(
+  reportPage: (next: CanvasElement) => LoadedPage,
+  picked: CanvasElement,
+  place: CanvasElementPlace,
+): Promise<void> {
+  stored.sha256 = "f".repeat(64);
+  stored.ids.clear();
+  await act(async () => {
+    reportPage(picked).elementPlace.mockResolvedValue(place);
+    // The page is asked again as the window changes size.
+    window.dispatchEvent(new Event("resize"));
+    await Promise.resolve();
+  });
+}
+
+describe("a pick on a page that someone else has written anew", () => {
+  // The host saved the comment and the answer was lost. Saved again on what now
+  // stands at that place, it would be there twice.
+  it.each([
+    { id: "kept the written id", place: element(1).box, fact: undefined },
+    { id: "lost the written id", place: "not-there" as const, fact: "page" },
+  ])(
+    "asks about another element at its place after a lost answer, and saves once, the page having $id",
+    async ({ place, fact }) => {
+      const { host, saved } = cloudHost();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const view = await writingOnElement("canvas", element(1));
+      host.fates.push("answered", "dropped-ambiguous");
+      pressComment();
+      await waitFor(() => expect(saved).toHaveLength(1));
+      await pressSettled();
+      const key = draft()?.submissions?.[0].writeKey;
+      await rewritePage(
+        view.reportPage,
+        { ...element(1), selector: "p.another" },
+        place,
+      );
+      expect(draft()?.elementLost).toBe(fact);
+
+      await view.pick();
+
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      expect(draft()?.submissions?.[0].writeKey).toBe(key);
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+      pressComment();
+      await waitFor(() => expect(draft()).toBeUndefined());
+      expect(saved).toEqual(["written-1"]);
+    },
+  );
+
+  it("keeps its words with no question at a pick of its element, known by its own id, moved there", async () => {
+    cloudHost();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const view = await writingOnElement("canvas", {
+      ...element(1),
+      tid: "own",
+    });
+    const moved = { ...element(3), tid: "own" };
+    await rewritePage(view.reportPage, moved, moved.box);
+
+    await view.pick();
+
+    await waitFor(() =>
+      expect(draft()?.selection?.servedSha256).toBe("f".repeat(64)),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(draft()?.selection?.element.marker).toBe(3);
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
   });
 });
 

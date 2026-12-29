@@ -2039,14 +2039,16 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { first, draftId } = await writingOnElement(element("div.a"));
       act(() =>
         useAnchoredDraftStore.getState().updateDraft(EPIC_ID, draftId, {
-          submission: {
-            epicId: EPIC_ID,
-            artifactId: openDraft().artifactId,
-            artifactType: "canvas",
-            content: openDraft().content ?? { type: "doc" },
-            quotedText: "",
-            anchor: { kind: "artifact" },
-          },
+          submissions: [
+            {
+              epicId: EPIC_ID,
+              artifactId: openDraft().artifactId,
+              artifactType: "canvas",
+              content: openDraft().content ?? { type: "doc" },
+              quotedText: "",
+              anchor: { kind: "artifact" },
+            },
+          ],
         }),
       );
 

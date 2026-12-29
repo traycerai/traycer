@@ -60,6 +60,7 @@ import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { takesEscape } from "@/stores/active-tile-owner";
 import {
   confirmDraftDiscard,
@@ -629,7 +630,12 @@ export function AnchoredDraftPopover(
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });
-        const submission = current.submission ?? {
+        const sent = current.submissions ?? [];
+        // Under its key a wording is saved once, however often it is sent.
+        const again = sent.find((send) =>
+          sameJsonContent(send.content, content),
+        );
+        const submission = again ?? {
           epicId,
           artifactId,
           artifactType: draft.artifactType,
@@ -638,9 +644,10 @@ export function AnchoredDraftPopover(
           anchor,
           writeKey: crypto.randomUUID(),
         };
-        useAnchoredDraftStore
-          .getState()
-          .updateDraft(epicId, draft.draftId, { submission });
+        if (again === undefined)
+          useAnchoredDraftStore.getState().updateDraft(epicId, draft.draftId, {
+            submissions: [...sent, submission],
+          });
         // The id may have been written since the press.
         if (!commentOriginStands(origin)) {
           setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
@@ -682,7 +689,7 @@ export function AnchoredDraftPopover(
   };
   const concealed = useBoxConcealed();
   if (draft === null) return null;
-  const content = draft.submission?.content ?? draft.content ?? null;
+  const content = draft.content ?? null;
   return createPortal(
     <dialog
       ref={floatingRef}
@@ -734,7 +741,6 @@ export function AnchoredDraftPopover(
               .getState()
               .updateDraft(epicId, draft.draftId, {
                 content: empty ? undefined : content,
-                submission: undefined,
               }),
         }}
         placeholder="Start a thread…"
