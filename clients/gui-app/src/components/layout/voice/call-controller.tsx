@@ -44,6 +44,7 @@ import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
   CALL_AWAY_LIMIT_MS,
+  CALL_HELD_CARDS_LINE,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
   CALL_UNREAD_REPLY_LINE,
@@ -62,6 +63,7 @@ import {
 } from "@/lib/voice/call";
 import {
   createCallCards,
+  type CallCardPresence,
   type CallCards,
   type CallUtterance,
 } from "@/lib/voice/call-cards";
@@ -377,8 +379,8 @@ export function CallController(): ReactNode {
 
   /** What the person waits on now; one wait for as long as there is any. */
   const waitsRef = useRef(new Set<CallWait>());
-  /** The chat has a card open, so a turn that runs waits on the person. */
-  const cardOpenRef = useRef(false);
+  /** An open card can block the reply while the bot waits for an answer. */
+  const cardPresenceRef = useRef<CallCardPresence>("none");
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
@@ -393,7 +395,7 @@ export function CallController(): ReactNode {
     const waiting =
       waits.has("chat") ||
       waits.has("card") ||
-      (waits.has("reply") && !cardOpenRef.current);
+      (waits.has("reply") && cardPresenceRef.current !== "open");
     if (waiting === isWaitingRef.current) return;
     isWaitingRef.current = waiting;
     if (holdTimerRef.current !== null) {
@@ -406,7 +408,13 @@ export function CallController(): ReactNode {
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
-      holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      const line =
+        !waits.has("chat") &&
+        !waits.has("card") &&
+        cardPresenceRef.current === "held"
+          ? CALL_HELD_CARDS_LINE
+          : CALL_HOLD_LINE;
+      holdItemRef.current = sayLine("hold", line, null);
     }, CALL_HOLD_DELAY_MS);
   }, [sayLine]);
   /**
@@ -422,8 +430,8 @@ export function CallController(): ReactNode {
     [followHold],
   );
   const followCardOpen = useCallback(
-    (open: boolean): void => {
-      cardOpenRef.current = open;
+    (presence: CallCardPresence): void => {
+      cardPresenceRef.current = presence;
       followHold();
     },
     [followHold],
@@ -813,7 +821,7 @@ export function CallController(): ReactNode {
     cardsRef.current?.close();
     cardsRef.current = null;
     setCards(null);
-    cardOpenRef.current = false;
+    cardPresenceRef.current = "none";
     speechRef.current?.reset();
     boundaryRef.current?.reset();
     outboxRef.current = [];

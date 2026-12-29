@@ -13,8 +13,12 @@
  */
 export const CALL_HOLD_DELAY_MS = 4_000;
 
-/** The one line the voice says in a wait that runs past the hold delay. */
+/** The usual line the voice says after the hold delay. */
 export const CALL_HOLD_LINE = "Still working on it.";
+
+/** What the voice says when the reply needs the person's answer first. */
+export const CALL_HELD_CARDS_LINE =
+  "Something is waiting for your answer. Say what's waiting to hear it.";
 
 /**
  * How long words wait for a chat that is reconnecting before the bot counts as

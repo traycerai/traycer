@@ -516,19 +516,19 @@ describe("the life of a card", () => {
     await settle();
     await say("what is waiting");
     await hear();
-    expectSpoken([`1 card is waiting. ${MIGRATION_READING}`]);
+    expectSpoken([`One thing is waiting. ${MIGRATION_READING}`]);
 
     disconnect(bot());
     openChat(bot());
     await quiet();
-    expectSpoken([`1 card is waiting. ${MIGRATION_READING}`]);
+    expectSpoken([`One thing is waiting. ${MIGRATION_READING}`]);
 
     disconnect(bot());
     bot().pendingApprovals = [toolCall("approval-2", "Push", "Push")];
     openChat(bot());
     await soon();
     expectSpoken([
-      `1 card is waiting. ${MIGRATION_READING}`,
+      `One thing is waiting. ${MIGRATION_READING}`,
       "Permission needed: Push. Allow or deny?",
     ]);
   });
@@ -571,11 +571,11 @@ describe("the life of a card", () => {
       minted(okMint("vs1"));
       await settle();
       await say("what is waiting");
-      expect(await hear()).toBe(`1 card is waiting. ${reading}`);
+      expect(await hear()).toBe(`One thing is waiting. ${reading}`);
       openHolding([request]);
       await quiet();
 
-      expectSpoken([`1 card is waiting. ${reading}`]);
+      expectSpoken([`One thing is waiting. ${reading}`]);
     },
   );
 
@@ -624,7 +624,7 @@ describe("the life of a card", () => {
     disconnect(bot());
     openHolding([question("r1")]);
     await quiet();
-    expectSpoken([`1 card is waiting. ${questionReading("r1")}`]);
+    expectSpoken([`One thing is waiting. ${questionReading("r1")}`]);
     await answer("number one", picked(["1"], null, true));
 
     expect(cardActions(bot())).toMatchObject([
@@ -644,7 +644,7 @@ describe("the life of a card", () => {
     await quiet();
     await say("the second one");
 
-    expectSpoken([`1 card is waiting. ${questionReading("r1")}`]);
+    expectSpoken([`One thing is waiting. ${questionReading("r1")}`]);
     expect(world().answer).not.toHaveBeenCalled();
     expect(sentTexts(bot())).toEqual(["the second one"]);
   });

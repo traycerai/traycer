@@ -1,10 +1,3 @@
-import { act } from "@testing-library/react";
-import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
-import {
-  OWNER_ACCESS,
-  windowedSnapshotWith,
-} from "@/stores/chats/__tests__/request-test-support";
-import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   CALL,
   HOST_ID,
@@ -27,6 +20,16 @@ import {
   tearDownCall,
   voiceSays,
 } from "./call-controller-harness";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import { act } from "@testing-library/react";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  OWNER_ACCESS,
+  windowedSnapshotWith,
+  permissionRequest,
+} from "@/stores/chats/__tests__/request-test-support";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   answer,
   bot,
@@ -57,13 +60,15 @@ async function openHeld(): Promise<void> {
 
 it.each([
   "what's waiting",
+  "what's waiting on me",
+  "would you read my cards, please",
   "is anything pending",
   "hello, what is waiting for me",
 ])("reads held cards in order when asked %s", async (words) => {
   await openHeld();
   expect(appendedTexts()).toEqual([]);
   await say(words);
-  expect(await hear()).toBe(`2 cards are waiting. ${questionReading("r1")}`);
+  expect(await hear()).toBe(`Two things are waiting. ${questionReading("r1")}`);
   await answer("number one", picked(["1"], null, true));
   expect(cardActions(bot())).toMatchObject([
     { kind: "requestAnswer", requestId: "r1" },
@@ -74,22 +79,33 @@ it.each([
   expect(await hear()).toBe(questionReading("r2"));
 });
 
-it.each(["what are you waiting for", "I'm waiting on the build", "wait"])(
-  "sends ordinary words to the bot: %s",
-  async (words) => {
-    await openHeld();
-    await say(words);
-    expect(sentTexts(bot())).toEqual([words]);
-    await quiet();
-    expect(appendedTexts()).toEqual([]);
-  },
-);
+it.each([
+  "what are you waiting for",
+  "I'm waiting on the build",
+  "wait",
+  "go through them",
+  "read them out",
+  "what's open",
+])("sends ordinary words to the bot: %s", async (words) => {
+  await openHeld();
+  await say(words);
+  expect(sentTexts(bot())).toEqual([words]);
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+});
 
-it("suppresses the reply hold line while two approvals are held", async () => {
-  bot().pendingApprovals = [
-    MIGRATION,
-    toolCall("approval-2", "Run checks", "npm test"),
-  ];
+it.each([
+  {
+    held: true,
+    line: "Something is waiting for your answer. Say what's waiting to hear it.",
+  },
+  { held: false, line: "Still working on it." },
+])("uses the reply hold line for held=$held", async ({ held, line }) => {
+  if (held)
+    bot().pendingApprovals = [
+      MIGRATION,
+      toolCall("approval-2", "Run checks", "npm test"),
+    ];
   await dialLive(CALL);
   hearVoiceWithLevelDetection();
   await say("run the tests");
@@ -97,7 +113,7 @@ it("suppresses the reply hold line while two approvals are held", async () => {
   acceptSend(bot(), frame);
   startTurn(bot(), "turn-1", frame);
   await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([]);
+  expect(appendedTexts()).toEqual([line]);
 });
 
 it("reads a new card while earlier cards stay held", async () => {
@@ -121,8 +137,52 @@ it("drops a settled card and reads the changed held card on request", async () =
   expect(appendedTexts()).toEqual([]);
   await say("what's waiting");
   expect(await hear()).toBe(
-    "1 card is waiting. Where. The choices are: 1. Here; 2. There. Which one?",
+    "One thing is waiting. Where. The choices are: 1. Here; 2. There. Which one?",
   );
+});
+
+function retainStream(): void {
+  act(() => {
+    callbacksOf(bot()).onConnectionStatus("reconnecting", null, null, "held");
+    callbacksOf(bot()).onConnectionStatus("open", null, null, "continued");
+  });
+}
+
+it("keeps held cards quiet across a retained stream reconnect", async () => {
+  await openHeld();
+  retainStream();
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+});
+
+it("keeps a held card after a screen answer is rejected", async () => {
+  await openHeld();
+  const session = getChatSessionRegistry().peek(
+    CALL.epicId,
+    CALL.chatId,
+    CALL.hostId,
+  );
+  if (session === null) throw new Error("Expected chat session");
+  act(() => {
+    session.store.getState().requestAnswer("r1", null);
+  });
+  answerCardAction(bot(), "rejected");
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+  await say("what's waiting");
+  expect(await hear()).toBe(`Two things are waiting. ${questionReading("r1")}`);
+});
+
+it("repeats the active new card after a retained stream reconnect", async () => {
+  await openHeld();
+  holdRequests([question("r1"), question("r2"), question("r3")]);
+  expect(await hear()).toBe(questionReading("r3"));
+  retainStream();
+  expect(await hear()).toBe(questionReading("r3"));
+  await answer("number one", picked(["1"], null, true));
+  expect(cardActions(bot())).toMatchObject([
+    { kind: "requestAnswer", requestId: "r3" },
+  ]);
 });
 
 it("keeps held cards quiet when the voice session is replaced", async () => {
@@ -132,19 +192,20 @@ it("keeps held cards quiet when the voice session is replaced", async () => {
   await quiet();
   expect(appendedTexts()).toEqual([]);
   await say("what is waiting");
-  expect(await hear()).toBe(`2 cards are waiting. ${questionReading("r1")}`);
+  expect(await hear()).toBe(`Two things are waiting. ${questionReading("r1")}`);
 });
 
-it("forwards a request for waiting cards to Tracy", async () => {
-  const target = { ...CALL, epicId: assistantTaskIdFor(USER_ID) };
+const TRACY = { ...CALL, epicId: assistantTaskIdFor(USER_ID) };
+
+async function openTracy(requests: ReadonlyArray<ChatRequest>): Promise<void> {
   bot().autoOpen = false;
-  await dialLive(target);
+  await dialLive(TRACY);
   hearVoiceWithLevelDetection();
   const callbacks = callbacksOf(bot());
   const frame = windowedSnapshotWith(
-    { epicId: target.epicId, chatId: target.chatId, userId: USER_ID },
+    { epicId: TRACY.epicId, chatId: TRACY.chatId, userId: USER_ID },
     OWNER_ACCESS,
-    [question("r1")],
+    requests,
   );
   act(() => {
     callbacks.onConnectionStatus("open", null, null, null);
@@ -160,8 +221,32 @@ it("forwards a request for waiting cards to Tracy", async () => {
       },
     });
   });
+}
+
+it("forwards a request for waiting cards to Tracy", async () => {
+  await openTracy([question("r1")]);
   await quiet();
   await say("what's waiting");
   expect(sentTexts(bot())).toEqual(["what's waiting"]);
   expect(appendedTexts()).toEqual([]);
 });
+
+it.each(["what are my open questions", "what are my choices"])(
+  "repeats Tracy's active confirm for %s",
+  async (words) => {
+    await openTracy([]);
+    act(() => {
+      callbacksOf(bot()).onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: TRACY.epicId,
+        chatId: TRACY.chatId,
+        request: permissionRequest("p1", {}),
+      });
+    });
+    const reading = await hear();
+    await answer(words, { outcome: "repeat" });
+    expect(await hear()).toBe(reading);
+    expect(sentTexts(bot())).toEqual([]);
+  },
+);
