@@ -171,7 +171,12 @@ import {
   type RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
-import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { isReplySend } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
+import {
+  drawsRequestCard,
+  BOTS_VIEW_RULE_VERSION,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
 import {
@@ -9653,6 +9658,7 @@ function buildChatSessionStore(
             frame.snapshot.missingWorktreePaths,
           ),
           liveAssistantMessage: liveAssistantForTurnStateFrame({
+            window: extra?.transcriptWindow,
             current: state.liveAssistantMessage,
             previousTurnId,
             previousTurnStatus: activeTurnStatusOf(state.activeTurn),
@@ -13398,6 +13404,45 @@ function buildChatSessionStore(
       });
     };
 
+    /**
+     * A repair request can be current while its versionless body is still
+     * behind. Keep the original answer for rangeRecordsInstalled so the
+     * repair stays owed. When deltas still land on the live copy, allow
+     * its confirmation to replace the seated prefix even without a version.
+     */
+    const heldReplyTurn = (
+      window: TranscriptWindow,
+      turnId: string | null,
+      messages: readonly OpenMessage[],
+      repairing: boolean,
+    ): string | null => {
+      if (turnId === null || window.outsideView !== "focused")
+        return repairing ? null : turnId;
+      const live = get().liveAssistantMessage;
+      if (
+        !repairing &&
+        (live?.turnId !== turnId ||
+          !live.blocks.some(deliveredReply) ||
+          missingReplies(turnId, live.blocks, messages).size > 0)
+      )
+        return turnId;
+      const heldBlocks = messages.flatMap((message) => {
+        if (
+          message.role !== "assistant" ||
+          message.turnId !== turnId ||
+          message.blocksVersion !== undefined
+        )
+          return [];
+        const held = heldMessageCopy(window, message.messageId);
+        return held?.role === "assistant" && held.turnId === turnId
+          ? held.blocks
+          : [];
+      });
+      return missingReplies(turnId, heldBlocks, messages).size > 0
+        ? turnId
+        : null;
+    };
+
     /** An indexed repair may replace a live copy under its own current write mark. */
     const rangeHeldCopyTurn = (input: {
       readonly window: TranscriptWindow;
@@ -13415,19 +13460,15 @@ function buildChatSessionStore(
         repairsUnsoundBody,
         repairsUnconfirmedCold,
       } = input;
-      if (
+      if (activeTurnId === null) return null;
+      const repairing =
         repairsUnsoundBody ||
         repairsUnconfirmedCold ||
-        activeTurnId === null
-      ) {
-        return null;
-      }
-      return markIsCurrent &&
-        deferredWindowedSnapshot === null &&
-        hasIndexedTurnBodyFence(window, activeTurnId) &&
-        rangeSeatsActiveTurn(response, activeTurnId)
-        ? null
-        : activeTurnId;
+        (markIsCurrent &&
+          deferredWindowedSnapshot === null &&
+          hasIndexedTurnBodyFence(window, activeTurnId) &&
+          rangeSeatsActiveTurn(response, activeTurnId));
+      return heldReplyTurn(window, activeTurnId, response.messages, repairing);
     };
 
     const pruneFencedInterviewProgress = (window: TranscriptWindow): void => {
@@ -14249,6 +14290,7 @@ function buildChatSessionStore(
       const records = hydratedRecords(window);
       noteQueueEditContent(records.messages, null);
       set({
+        ...liveAfterRange(get(), window, records.messages),
         transcriptWindow: window,
         messages: records.messages,
         events: records.events,
@@ -15056,7 +15098,12 @@ function buildChatSessionStore(
         },
         isReplacementSnapshot(state, snapshot)
           ? (snapshot.activeTurn?.turnId ?? null)
-          : (state.activeTurn?.turnId ?? null),
+          : heldReplyTurn(
+              before,
+              state.activeTurn?.turnId ?? null,
+              tail.messages,
+              false,
+            ),
         imageWitnesses,
       );
       if (evidence === undefined) {
@@ -15240,6 +15287,7 @@ function buildChatSessionStore(
         noteMessageDelivery(heldDelivery);
         set((state) => ({
           ...aux,
+          ...liveAfterRange(state, window, records.messages),
           messageDelivery: heldDelivery,
           retirementHold: seatedAux.retirementHold ?? null,
           ...withoutWithdrawnOpeningCopies(state, heldDelivery),
@@ -19040,6 +19088,7 @@ function buildChatSessionStore(
             // Stop is no longer in flight.
             ...backgroundStopSlices(state, nextBackgroundItems),
             liveAssistantMessage: liveAssistantForTurnStateFrame({
+              window: nextWindow,
               current: state.liveAssistantMessage,
               previousTurnId: renameFrom,
               previousTurnStatus: activeTurnStatusOf(state.activeTurn),
@@ -26858,7 +26907,9 @@ function reduceContentBlockDelta(
     );
     if (routed !== null) return routed;
   }
-  if (assistantIndex >= 0) {
+  // A Focused seat can still be behind a live send. Keep subsequent
+  // deltas with that send until a seat covers it.
+  if (assistantIndex >= 0 && !writingLiveReply(state, effectiveTurnId)) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
       return state;
@@ -27210,7 +27261,96 @@ function assistantMessageFromLiveAssistant(
   };
 }
 
+function deliveredReply(block: OpenContentBlock): boolean {
+  return (
+    block.type === "tool_call" &&
+    isReplySend(personMessageOf(block), drawsRequestCard(block))
+  );
+}
+
+/**
+ * Focused can omit private work but carries delivered replies. Check every
+ * record of the turn in case a steer moved the block. An explicit failure
+ * for the same call also retires a live success.
+ */
+function missingReplies(
+  turnId: string,
+  blocks: readonly OpenContentBlock[],
+  messages: readonly OpenMessage[],
+): Set<string> {
+  const missing = new Set(
+    blocks.filter(deliveredReply).map((block) => block.blockId),
+  );
+  if (missing.size === 0) return missing;
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.turnId !== turnId) continue;
+    for (const block of message.blocks) {
+      if (
+        missing.has(block.blockId) &&
+        block.type === "tool_call" &&
+        (deliveredReply(block) ||
+          block.status === "errored" ||
+          block.error !== null)
+      )
+        missing.delete(block.blockId);
+    }
+  }
+  return missing;
+}
+
+function writingLiveReply(
+  state: ChatSessionState,
+  turnId: string | null,
+): boolean {
+  const live = state.liveAssistantMessage;
+  return (
+    state.transcriptWindow.outsideView === "focused" &&
+    live !== null &&
+    live.turnId === turnId &&
+    state.activeTurn?.turnId === turnId &&
+    live.blocks.some(deliveredReply)
+  );
+}
+
+// The renderer appends the live blocks to the stored turn. Retire each
+// confirmed send exactly once, even when the next send is still missing.
+function liveAfterSeat(
+  live: LiveAssistantMessage,
+  messages: readonly OpenMessage[],
+): LiveAssistantMessage | null {
+  const missing = missingReplies(live.turnId, live.blocks, messages);
+  if (!missing.size) return null;
+  const seated = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.turnId !== live.turnId)
+      continue;
+    for (const block of message.blocks) seated.add(block.blockId);
+  }
+  const blocks = live.blocks.filter(
+    (block) => missing.has(block.blockId) || !seated.has(block.blockId),
+  );
+  return blocks.length === live.blocks.length ? live : { ...live, blocks };
+}
+
+function liveAfterRange(
+  state: ChatSessionState,
+  window: TranscriptWindow,
+  messages: readonly OpenMessage[],
+): Partial<ChatSessionState> {
+  const live = state.liveAssistantMessage;
+  if (
+    live === null ||
+    window.outsideView !== "focused" ||
+    live.turnId !== state.activeTurn?.turnId ||
+    !live.blocks.some(deliveredReply) ||
+    !liveAssistantCoveredByMessages(live, messages)
+  )
+    return {};
+  return { liveAssistantMessage: liveAfterSeat(live, messages) };
+}
+
 function liveAssistantForActiveTurnState(input: {
+  readonly window: TranscriptWindow | undefined;
   readonly current: LiveAssistantMessage | null;
   readonly previousTurnId: string | null;
   readonly activeTurn: ChatActiveTurn;
@@ -27227,7 +27367,11 @@ function liveAssistantForActiveTurnState(input: {
     current !== null &&
     liveAssistantCoveredByMessages(current, input.messages)
   ) {
-    return null;
+    return input.window?.outsideView === "focused" &&
+      input.previousTurnId === input.activeTurn.turnId &&
+      current.turnId === input.activeTurn.turnId
+      ? liveAfterSeat(current, input.messages)
+      : null;
   }
   if (
     input.messages.some(
@@ -27242,6 +27386,7 @@ function liveAssistantForActiveTurnState(input: {
 }
 
 function liveAssistantForTurnStateFrame(input: {
+  readonly window: TranscriptWindow | undefined;
   readonly current: LiveAssistantMessage | null;
   readonly previousTurnId: string | null;
   readonly previousTurnStatus?: ChatActiveTurn["status"];
@@ -27260,6 +27405,7 @@ function liveAssistantForTurnStateFrame(input: {
     return input.current;
   }
   return liveAssistantForActiveTurnState({
+    window: input.window,
     current: input.current,
     previousTurnId: input.previousTurnId,
     activeTurn: input.activeTurn,

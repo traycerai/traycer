@@ -1,3 +1,5 @@
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { act, cleanup, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +10,7 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
+  ChatIndexChange,
   ChatLoadRangeRequest,
   ChatTranscriptDerived,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -237,7 +240,7 @@ interface Opened {
   callbacks(): ChatStreamCallbacks;
 }
 
-function openStore(): Opened {
+function openStore(minor: number | null): Opened {
   const requests: ChatLoadRangeRequest[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -260,7 +263,7 @@ function openStore(): Opened {
           requests.push(request);
         },
         requestResnapshot: () => undefined,
-        heldRecordsLine: () => null,
+        heldRecordsLine: () => minor,
         close: () => undefined,
       };
     },
@@ -496,7 +499,7 @@ function startSilentTurn(callbacks: ChatStreamCallbacks, turnId: string): void {
 
 describe("the bots view over the session store", () => {
   it("asks for a send to the person that a turn's transient live copy missed, and draws it once loaded", async () => {
-    const opened = openStore();
+    const opened = openStore(null);
     const callbacks = opened.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(
@@ -593,7 +596,7 @@ describe("the bots view over the session store", () => {
   });
 
   it("keeps a running silent turn undrawn when its body comes back incomplete and the index is then rebuilt", async () => {
-    const opened = openStore();
+    const opened = openStore(null);
     const callbacks = opened.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(
@@ -700,7 +703,7 @@ describe("the bots view over the session store", () => {
   it.each(STEERS)(
     "keeps every row drawn, and no other, while a message splits a running reply: $steer steer, $reply reply loaded $loaded, bot view $botView",
     async ({ steer, reply, loaded, botView }) => {
-      const opened = openStore();
+      const opened = openStore(null);
       const callbacks = opened.callbacks();
       callbacks.onConnectionStatus("open", null, null, null);
       callbacks.onWindowedSnapshot(
@@ -864,7 +867,7 @@ describe("the bots view over the session store", () => {
   );
 
   it("does not ask for a person's reaction that is not loaded, and draws nothing for it", async () => {
-    const opened = openStore();
+    const opened = openStore(null);
     const callbacks = opened.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(
@@ -1001,7 +1004,7 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
 
   /** The greeting and its successful turn are loaded and drawn. */
   function openGreeted(): { opened: Opened; refresh: () => Promise<void> } {
-    const opened = openStore();
+    const opened = openStore(null);
     const callbacks = opened.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(
@@ -1120,7 +1123,7 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
     it.each(EMOJI)(
       "draws the failed reply when %s is loaded",
       async (_name, emoji) => {
-        const opened = openStore();
+        const opened = openStore(null);
         const callbacks = opened.callbacks();
         callbacks.onConnectionStatus("open", null, null, null);
         callbacks.onWindowedSnapshot(
@@ -1213,4 +1216,317 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
       },
     );
   });
+});
+
+function runningBot() {
+  const opened = openStore(CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+  const callbacks = opened.callbacks();
+  const get = opened.handle.store.getState;
+  const address = {
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+  } as const;
+  function publish(
+    rowCount: number,
+    indexRevision: number | null,
+    tail: Message[],
+  ) {
+    const frame = snapshot({
+      rowCount,
+      tailFromOrdinal: rowCount - tail.length,
+      tail,
+    });
+    const activeTurn = get().activeTurn;
+    callbacks.onWindowedSnapshot({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+        indexRevision,
+        activeTurn,
+        runStatus: activeTurn ? "running" : "idle",
+      },
+    });
+  }
+  callbacks.onConnectionStatus("open", null, null, null);
+  publish(1, null, [person("p-1", 2)]);
+  callbacks.onSkeletonChunk(skeletonChunk([personEntry("p-1", 2, {})]));
+  startSilentTurn(callbacks, "t");
+  const refresh = mountOverStore(opened, true);
+  const index = (
+    rowCount: number,
+    indexRevision: number,
+    changes: ChatIndexChange[],
+  ) =>
+    callbacks.onIndexChanged({
+      ...address,
+      kind: "indexChanged",
+      epoch: 1,
+      rowCount,
+      indexRevision,
+      changes,
+    });
+  const delta = (
+    event: Parameters<ChatStreamCallbacks["onBlockDelta"]>[0]["event"],
+  ) => callbacks.onBlockDelta({ ...address, kind: "blockDelta", event });
+  async function shown() {
+    await refresh();
+    expect(screen.queryAllByText(SEND.message)).toHaveLength(1);
+  }
+  function streamReply(blockId: string, message: string) {
+    const fields = {
+      blockId,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend: { ...SEND, message },
+    };
+    delta({
+      ...fields,
+      type: "tool_call.started",
+      timestamp: 10,
+      input: fields.agentMessageSend,
+    });
+    delta({
+      ...fields,
+      type: "tool_call.completed",
+      timestamp: 11,
+      imageResults: [],
+    });
+  }
+  async function send() {
+    streamReply("send-t", SEND.message);
+    await shown();
+  }
+  function request() {
+    const last = opened.requests.at(-1);
+    if (!last) throw new Error("Expected a range request");
+    return last;
+  }
+  return {
+    opened,
+    get,
+    publish,
+    index,
+    delta,
+    send,
+    shown,
+    refresh,
+    request,
+    streamReply,
+  };
+}
+
+describe("a delivered reply during a running Focused turn", () => {
+  it.each(["pending", "drawn"] as const)(
+    "keeps the %s slice through a short repair and accepts the complete repair",
+    async (focusedClass) => {
+      const { opened, get, publish, index, send, shown, refresh, request } =
+        runningBot();
+      try {
+        const first = {
+          ...turnEntry("t:part:0", 5, "d1"),
+          focusedClass,
+          byteLength: 350000,
+        };
+        const steer = personEntry("q", 9, {
+          focusedClass: "drawn",
+          byteLength: 350000,
+        });
+        // The new slice needs its own page. Both pages carry the same assistant record.
+        const last = {
+          ...turnEntry("t:part:1", 5, "d2"),
+          focusedClass,
+          byteLength: 720000,
+        };
+        const base = silentTurn("t", 5);
+        const reply = sendTurn("t", 10);
+        if (base.role !== "assistant" || reply.role !== "assistant")
+          throw new Error("Expected assistant messages");
+        const before = {
+          ...base,
+          blocks: [
+            ...base.blocks,
+            {
+              type: "steer",
+              blockId: "st",
+              status: "completed",
+              timestamp: 9,
+              queueItemId: "queue",
+              messageId: "q",
+              content: doc("q"),
+              mode: "safe_point",
+              sender: null,
+            } as const,
+          ],
+        };
+        publish(3, 0, []);
+        index(3, 1, [{ type: "appended", entries: [first, steer] }]);
+        await refresh();
+        // Overtake the first answer and all three catch-ups.
+        for (let revision = 2; revision <= 5; revision++) {
+          const read = request();
+          index(3, revision, [
+            {
+              type: "updated",
+              entries: [
+                {
+                  ordinal: 1,
+                  entry: { ...first, bodyDigest: String(revision) },
+                },
+              ],
+            },
+          ]);
+          const ids = ["p-1", first.rowId, "q"].slice(
+            read.fromOrdinal,
+            read.toOrdinal + 1,
+          );
+          answer(opened, read, ids, [
+            ...(ids.includes("p-1") ? [person("p-1", 2)] : []),
+            before,
+            person("q", 9),
+          ]);
+          await refresh();
+        }
+        expect(opened.requests).toHaveLength(4);
+        await send();
+        const release = get().holdTranscriptOrdinal(1);
+        publish(4, 5, []);
+        await shown();
+        index(4, 6, [
+          { type: "appended", entries: [last] },
+          {
+            type: "updated",
+            entries: [
+              { ordinal: 1, entry: { ...first, bodyDigest: "changed" } },
+            ],
+          },
+        ]);
+        await shown();
+        expect(get().transcriptWindow.spans).toHaveLength(0);
+        expect(request()).toMatchObject({ fromOrdinal: 3, toOrdinal: 3 });
+        answer(opened, request(), [last.rowId], [before, person("q", 9)]);
+        await shown();
+        expect(request()).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+        const complete = {
+          ...before,
+          blocks: [...before.blocks, ...reply.blocks],
+          timestamp: 15,
+        };
+        answer(opened, request(), [first.rowId], [complete, person("q", 9)]);
+        await shown();
+        expect(get().messages).toContainEqual(complete);
+        release();
+      } finally {
+        opened.handle.dispose();
+      }
+    },
+  );
+
+  it("retires only the first of two live replies when its range arrives", async () => {
+    const { opened, delta, index, send, shown, refresh, request, streamReply } =
+      runningBot();
+    try {
+      const entry = {
+        ...turnEntry("t", 5, "d"),
+        focusedClass: "drawn" as const,
+      };
+      index(2, 1, [{ type: "appended", entries: [entry] }]);
+      await refresh();
+      await send();
+      streamReply("send-second", "Second reply.");
+      await shown();
+      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+      answer(opened, request(), [entry.rowId], [sendTurn("t", 10)]);
+      await shown();
+      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+      delta({
+        type: "text.delta",
+        timestamp: 13,
+        blockId: "later",
+        delta: "More",
+      });
+      await shown();
+      expect(screen.queryAllByText("Second reply.")).toHaveLength(1);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it.each(["range", "inline snapshot", "turn reset"])(
+    "keeps one live reply through the handoff until confirmation or settlement (%s)",
+    async (source) => {
+      const {
+        opened,
+        get,
+        publish,
+        index,
+        delta,
+        send,
+        shown,
+        refresh,
+        request,
+      } = runningBot();
+      try {
+        const entry = {
+          ...turnEntry("t", 5, "d"),
+          focusedClass: "pending" as const,
+        };
+        const name = () =>
+          index(2, 1, [{ type: "appended", entries: [entry] }]);
+        const before = silentTurn("t", 5);
+        if (source === "range") {
+          name();
+          await refresh();
+        }
+        await send();
+        if (source === "range") {
+          answer(opened, request(), [entry.rowId], [before]);
+        } else {
+          publish(2, 0, [before]);
+          await shown();
+          name();
+        }
+        await shown();
+        delta({
+          type: "text.delta",
+          timestamp: 13,
+          blockId: "after",
+          delta: "Later",
+        });
+        await shown();
+        expect(get().liveAssistantMessage?.blocks.at(-1)?.blockId).toBe(
+          "after",
+        );
+        if (source === "turn reset") {
+          opened.callbacks().onTurnStateChanged({
+            kind: "turnStateChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            runStatus: "idle",
+            activeTurn: null,
+            turnInProgress: false,
+            sendWouldQueue: false,
+          });
+          await refresh();
+          expect(get().liveAssistantMessage).toBeNull();
+          expect(screen.queryAllByText(SEND.message)).toHaveLength(0);
+          return;
+        }
+        publish(2, 1, [sendTurn("t", 10)]);
+        await shown();
+        expect(get().liveAssistantMessage).toBeNull();
+        delta({
+          type: "text.delta",
+          timestamp: 16,
+          blockId: "after-confirmation",
+          delta: "Next",
+        });
+        await shown();
+        expect(get().liveAssistantMessage).toBeNull();
+      } finally {
+        opened.handle.dispose();
+      }
+    },
+  );
 });

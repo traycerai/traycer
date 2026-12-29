@@ -66,6 +66,10 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "temporary request IDs while a single snapshot preserves reads of unchanged rows",
   overlappingTurns: "temporary deduplication of turns overlapping a range",
   coveredTurns: "temporary coverage check for a single range",
+  missing:
+    "reply block IDs for one Focused handoff, released after comparing the records",
+  seated:
+    "block IDs of one stored turn while removing overlap with the live copy",
   sources: "temporary index of interview progress sources",
   positional: "temporary ordinal set for partial index rewrite detection",
   records: "temporary message IDs for the served body",
