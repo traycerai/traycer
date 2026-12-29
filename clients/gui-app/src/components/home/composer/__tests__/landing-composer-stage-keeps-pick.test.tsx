@@ -1,3 +1,6 @@
+import { Editor } from "@tiptap/core";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
   teamSubscription,
   userSubscription,
@@ -122,6 +125,7 @@ const host = vi.hoisted(() => ({
   companyModels: "pending" as ListAnswer,
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
+  editorSubmit: null as ComposerBodyProps["onSubmit"] | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   authored: (() => undefined) as () => void,
   editorJSON: null as JsonContent | null,
@@ -369,6 +373,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
+      host.editorSubmit = props.onSubmit;
       host.editContent = props.onDocumentChange;
       host.authored = props.onAuthoredDocumentChange ?? (() => undefined);
       if (host.installEditorDuringRender && props.editorRef.current === null)
@@ -3497,6 +3502,68 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       signIn,
     };
   }
+
+  function pressEditorEnter() {
+    const editor = new Editor({
+      extensions: buildComposerExtensions({
+        pickerStore: createComposerPickerStore(),
+        getPlaceholder: () => "",
+        onSubmit: {
+          current: () => {
+            host.editorSubmit?.();
+          },
+        },
+        slashProviderId: "codex",
+        getHasPastedImageBytes: () => null,
+        getIngestPastedComposerImages: () => null,
+      }),
+      content: "hello",
+    });
+    try {
+      act(() => {
+        editor.commands.keyboardShortcut("Enter");
+      });
+    } finally {
+      editor.destroy();
+    }
+  }
+
+  describe.for(["click", "Enter"] as const)("%s after handoff", (press) => {
+    it.for(["providers first", "models first"] as const)(
+      "keeps an early Send until the selected account’s list answers (%s)",
+      async (order, { signal }) => {
+        const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+        act(() => useStagedSandboxStore.getState().clear(SURFACE));
+        const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+        host.realBeginTask = begin;
+        if (press === "click")
+          fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        else pressEditorEnter();
+        const waiting = screen.getByRole("button", {
+          name: "Waiting for accounts. Press to cancel",
+        });
+        expect(waiting.getAttribute("aria-busy")).toBe("true");
+        expect(begin).not.toHaveBeenCalled();
+        if (order === "models first") {
+          host.localModels = "luna";
+          redraw();
+        }
+        answerProviders("company");
+        expect(begin).not.toHaveBeenCalled();
+        expect(host.submit).not.toHaveBeenCalled();
+        host.companyModels = "luna";
+        redraw();
+        await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+        expect(begin).toHaveBeenCalledTimes(1);
+        expect(begin.mock.calls[0]?.[0]).toMatchObject({
+          content: TYPED,
+          hostId: "guest-awake",
+        });
+        expect(host.submittedHost).toHaveBeenCalledWith("guest-awake");
+        expect(host.startTask).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   it("drops the label when the guest returns an empty list", async ({
     signal,
