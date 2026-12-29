@@ -7,9 +7,10 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, middayTimeZone, nextFrames } from "./support/fixtures.ts";
 
 test.setTimeout(90_000);
+test.use({ timezoneId: middayTimeZone(new Date()) });
 
 declare global {
   interface Window {
@@ -147,6 +148,15 @@ async function waitForCurrentInPane(page: Page): Promise<void> {
   );
 }
 
+/** Waits until the card a jump went to has been marked and is no longer. */
+async function jumpEnded(page: Page): Promise<void> {
+  const highlight = page.locator(
+    `${PANE} [data-navigation-highlighted="true"]`,
+  );
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toHaveCount(0);
+}
+
 type AutomaticJumpInput = "pointerdown" | "keydown" | "blur" | "none";
 
 const automaticJumpInputs = [
@@ -209,11 +219,7 @@ async function automaticRequestJumpScroll(
   );
   await page.evaluate(() => window.__needYou.settleSent());
   const first = await firstScroll;
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
   const final = await page
     .getByTestId("chat-messages-scroll")
     .evaluate((scroller) => scroller.scrollTop);
@@ -429,11 +435,7 @@ async function holdRequestAtTheEnd(
 ): Promise<void> {
   await openWindow(page, 5, "held");
   for (let index = 1; index <= 4; index += 1) await next(page);
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
   const card = page.locator('[data-block-id="block-question-4"]');
   const before = await page.evaluate(() => ({
     scrollTop: document.querySelector<HTMLElement>(
@@ -493,11 +495,7 @@ async function leaveRequestAtTheEnd(
 ): Promise<void> {
   await openWindow(page, 5, "held");
   for (let index = 1; index <= 4; index += 1) await next(page);
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
 
   await page.keyboard.press(key);
 
@@ -759,6 +757,8 @@ test.describe("open request stepping on desktop", () => {
   }) => {
     await openWindow(page, 5, "held");
     await next(page);
+    // The jump puts the card in view, then moves it once more to its place.
+    await jumpEnded(page);
     await observeCurrent(page);
     const card = page.locator('[data-block-id="block-question-1"]');
     const beforeWheel = await card.evaluate(
@@ -766,12 +766,10 @@ test.describe("open request stepping on desktop", () => {
     );
     await answerQuestion(page, 1);
     await wheelConversation(page, 40);
+    const afterWheel = beforeWheel - 40;
     await expect
       .poll(() => card.evaluate((node) => node.getBoundingClientRect().top))
-      .not.toBe(beforeWheel);
-    const afterWheel = await card.evaluate(
-      (node) => node.getBoundingClientRect().top,
-    );
+      .toBe(afterWheel);
     await page.evaluate(() => window.__needYou.settleSent());
     await expectAnswerEnded(page, "4 need you");
     const afterPause = await card.evaluate(
