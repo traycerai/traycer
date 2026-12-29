@@ -121,7 +121,7 @@ export function testReceiptOrder(status: "accepted" | "changed") {
       if (late) {
         expect(checks()).toHaveLength(0);
         load();
-        expect(screen.getByText(warning)).not.toBeNull();
+        expect(screen.queryByText(warning)).toBeNull();
         act(() =>
           stream.callbacks.onAccessPublicationChanged({
             ...CHAT_ADDRESS,
@@ -132,6 +132,12 @@ export function testReceiptOrder(status: "accepted" | "changed") {
             accessVerdict: { kind: "allowed" },
           }),
         );
+        await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
+        expect(checks()).toHaveLength(0);
+        expect(
+          sendFramesOf(stream).map((frame) => textInContent(frame.content)),
+        ).toEqual([FIRST_TEXT, SECOND_TEXT]);
+        return;
       }
       expect(checks()).toHaveLength(1);
       const [check] = checks();
@@ -140,7 +146,13 @@ export function testReceiptOrder(status: "accepted" | "changed") {
         clientActionId: first.clientActionId,
       });
       if (order === "range before reply") load();
-      expect(sendFramesOf(stream)).toEqual([first]);
+      expect(
+        sendFramesOf(stream).map((frame) => textInContent(frame.content)),
+      ).toEqual(
+        order === "range before reply"
+          ? [FIRST_TEXT, SECOND_TEXT]
+          : [FIRST_TEXT],
+      );
       act(() =>
         stream.callbacks.onSendStatus?.({
           ...check,

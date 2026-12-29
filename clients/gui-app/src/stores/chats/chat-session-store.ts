@@ -472,6 +472,7 @@ import {
   dropUnsentMessages,
   keepUnsentMessage,
   readUnsentMessage,
+  useUnsentMessageStore,
   unsentFolders,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -5573,7 +5574,10 @@ function buildChatSessionStore(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
-    if (status === "accepted") dropUnsentMessages([messageId]);
+    // A frame ack ends the press. A saved retry still needs a receipt,
+    // a queue entry or its message in the transcript to survive a restart.
+    if (status === "accepted" && !action.resent)
+      dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -6161,7 +6165,8 @@ function buildChatSessionStore(
 
   const matchesReceiptOwner = (message: UnsentMessage) =>
     namedOwner &&
-    message.hostId === servingHostId &&
+    // After a move, the current owner serves the same task and chat.
+    // The saved host records where the send started, not who can check it.
     message.chatId === options.chatId &&
     message.epicId === options.epicId &&
     message.userId === ownerUserId &&
@@ -6183,7 +6188,6 @@ function buildChatSessionStore(
         return null;
       return streamClient;
     },
-    // A range can add the message to history without retiring its saved row.
     // Only an active delivery or recovery should prevent starting the check.
     (messageId) => {
       const state = store.getState();
@@ -15348,6 +15352,21 @@ function buildChatSessionStore(
       const deferred = deferredWindowedSnapshot;
       if (deferred === null) {
         publishWindowedTranscript(window, hydrated);
+        // Only the admitted range can confirm older messages. A refused
+        // send or an Edit already transferring to the draft keeps its row.
+        const { messages } = get();
+        for (const row of Object.values(
+          useUnsentMessageStore.getState().messages,
+        )) {
+          if (
+            row.reason === null &&
+            !row.editing &&
+            matchesReceiptOwner(row) &&
+            messageExists(messages, row.messageId)
+          ) {
+            sendChecks.confirmHistory(row);
+          }
+        }
         return;
       }
       // The tail this response was asked for may have arrived. The fold
