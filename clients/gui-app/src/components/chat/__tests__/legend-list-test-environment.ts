@@ -254,6 +254,7 @@ function topFor(element: HTMLElement): number {
  * `chat-timeline.test.tsx` and any other suite that mounts a real (unmocked)
  * `@legendapp/list` instance - the old message-list library's testing
  * context had no LegendList equivalent, so this replaces it.
+ * The action-room measuring copy has zero width so its first button layout is retained.
  */
 export function installLegendListViewportMetrics(): void {
   const scrollTopByElement = new WeakMap<HTMLElement, number>();
@@ -272,8 +273,8 @@ export function installLegendListViewportMetrics(): void {
     });
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
-    .mockImplementation(function () {
-      return viewport.width;
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "courier-action-room" ? 0 : viewport.width;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
