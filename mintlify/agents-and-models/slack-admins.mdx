@@ -1,44 +1,23 @@
 ---
 title: "Slack: For Workspace Admins"
-description: "Approve Traycer in your Slack workspace and let bots have their own @name."
-keywords: ['slack', 'slack admin', 'bots', 'user groups', 'app approval', 'mention', 'handle', 'permissions', 'free slack plan', 'paid slack plan']
+description: "Approve Traycer and its bots in your Slack workspace."
+keywords: ['slack', 'slack admin', 'bots', 'app approval', 'approve apps', 'mention', 'permissions', 'free slack plan', 'paid slack plan', 'app limit']
 ---
 
-Traycer bots can answer in your Slack channels. Two things may need a Slack admin.
+Each Traycer bot you add to Slack is its own Slack app, with its own name and picture. People mention it by its name or send it a direct message. This works on free and paid Slack plans.
+
+A Slack admin is needed only if your workspace requires approved apps.
 
 ## Approve Traycer
 
-This applies only if your workspace requires approved apps. When someone connects Slack in Traycer, Slack asks them to request approval. After a workspace owner approves the request, they connect again.
+When someone connects Slack in Traycer, Slack asks them to request approval. After an admin approves the request, that person finishes the connection in Slack.
 
-## Let Bots Have Their Own @name
+If the approval window shows **Allow this app to install managed agent apps**, select it to approve Traycer's bots together with Traycer. Leave it cleared to review each bot yourself.
 
-This needs a paid Slack plan. In Slack, a bot's @name, such as `@scout`, is a user group. By default, only workspace owners and admins can create user groups, so Slack refuses the name.
+## Approve a Bot
 
-<Steps>
-  <Step title="Open the permissions">
-    In Slack, click **Admin** in the sidebar, then **Workspace settings**, then **Roles & permissions**.
-  </Step>
-  <Step title="Edit the user group permission">
-    On the **Account types** page, open the three-dot menu next to **Create and edit user groups** and click **Edit permission**.
-  </Step>
-  <Step title="Include members">
-    Select **Members**, then click **Save**.
-  </Step>
-</Steps>
+A bot that needs your approval shows **Waiting for approval** in Traycer. The person who added it can use **Copy request** to send you what to approve.
 
-Then write to the bot in Slack as `@Traycer scout`. This gives the bot its @name. If it doesn't, write to it again after 10 minutes.
+## If Slack's App Limit Is Reached
 
-<Info>
-This permission is for the whole workspace: every member can then create and edit user groups, not only Traycer.
-</Info>
-
-In Slack's mention menu, the bot shows as a group with 0 members. Mentioning it still reaches the bot.
-
-## Free and Paid Slack Plans
-
-For a bot named scout:
-
-- **Free Slack plan:** write `@Traycer scout`.
-- **Paid Slack plan:** write `@scout`. Until an admin allows the name, write `@Traycer scout`.
-
-On both plans, bots answer under their own name, and people can allow or deny a bot's request in Slack. Direct messages to a bot aren't available.
+Slack can limit how many apps a workspace has, and each bot is one app. When Traycer says the workspace has reached Slack's app limit, remove an app you no longer use in Slack, then add the bot again.
