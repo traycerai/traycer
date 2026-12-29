@@ -255,12 +255,16 @@ interface LevelPlan {
   lead: IndexLevelWindow | null;
 }
 
-function levelPlans(
-  layout: ArtifactIndexTreeLayout,
-  window: IndexLevelWindow | null,
-  heldRows: readonly string[],
-  reveal: FoundReveal | null,
-): Map<string, LevelPlan> {
+interface PageWindowGeometry {
+  readonly layout: ArtifactIndexTreeLayout;
+  readonly window: IndexLevelWindow | null;
+  readonly heldRows: readonly string[];
+  readonly reveal: FoundReveal | null;
+  readonly revealViewportRows: number;
+}
+
+function levelPlans(geometry: PageWindowGeometry): Map<string, LevelPlan> {
+  const { layout, window, heldRows, reveal, revealViewportRows } = geometry;
   const plans = new Map<string, LevelPlan>();
   const plan = (
     key: EpicIndexLevelKey,
@@ -274,12 +278,19 @@ function levelPlans(
     plans.set(canonical, next);
     return next;
   };
-  for (const step of reveal?.steps ?? []) {
+  const revealSteps = reveal?.steps ?? [];
+  const lastStep = revealSteps.at(-1);
+  for (const step of revealSteps) {
     const next = plan(
       { position: step.position, sort: layout.root.key.sort },
       step.total,
     );
-    next?.required.push({ start: step.offset, end: step.offset + 1 });
+    // Scroll-into-view may put the target at either edge of the pane.
+    const neighbors = step === lastStep ? revealViewportRows : 0;
+    next?.required.push({
+      start: Math.max(0, step.offset - neighbors),
+      end: Math.min(step.total, step.offset + neighbors + 1),
+    });
   }
   const visible =
     window === null
@@ -348,21 +359,14 @@ function withoutLead(window: IndexLevelWindow): LeadWindow {
 }
 
 /** Grid reads first for the viewport, reveal and focus. Offscreen levels carry totals and points. */
-export function planArtifactPageWindows(input: {
-  readonly layout: ArtifactIndexTreeLayout;
-  readonly window: IndexLevelWindow | null;
-  readonly heldRows: readonly string[];
-  readonly reveal: FoundReveal | null;
-  readonly before: number;
-  readonly after: number;
-  readonly rows: number;
-}): ArtifactPageWindow[] {
-  const plans = levelPlans(
-    input.layout,
-    input.window,
-    input.heldRows,
-    input.reveal,
-  );
+export function planArtifactPageWindows(
+  input: PageWindowGeometry & {
+    readonly before: number;
+    readonly after: number;
+    readonly rows: number;
+  },
+): ArtifactPageWindow[] {
+  const plans = levelPlans(input);
   const windows: ArtifactPageWindow[] = [];
   const additional: ArtifactPageWindow[] = [];
   for (const { key, total, points, required, lead } of plans.values()) {

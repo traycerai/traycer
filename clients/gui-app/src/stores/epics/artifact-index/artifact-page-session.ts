@@ -76,7 +76,8 @@ interface ReadDeletions {
   readonly ranks: ArtifactPageReadDeletionRanks;
   bytes: number;
   newest: ArtifactPageRevision | null;
-  readonly revealAbort: AbortController | null;
+  readonly request: EpicIndexReadRequest;
+  readonly abort: AbortController;
 }
 
 interface ActiveReadSource {
@@ -259,7 +260,10 @@ export function createArtifactPageSession(
       } else if (
         scope.revealNext ||
         (ordinary.windows.length === 0 &&
-          ordinary.ids.every((id) => artifactPageIdIsReusable(cache, id)))
+          ordinary.ids.every(
+            (id) =>
+              id === reveal.artifactId || artifactPageIdIsReusable(cache, id),
+          ))
       ) {
         planned = { windows: [], ids: [reveal.artifactId], reveal };
       }
@@ -401,12 +405,13 @@ export function createArtifactPageSession(
       ranks: new Map(),
       bytes: 0,
       newest: null,
-      revealAbort: input.reveal === undefined ? null : new AbortController(),
+      request: input,
+      abort: new AbortController(),
     };
-    const signal =
-      deletions.revealAbort === null
-        ? scope.abort.signal
-        : AbortSignal.any([scope.abort.signal, deletions.revealAbort.signal]);
+    const signal = AbortSignal.any([
+      scope.abort.signal,
+      deletions.abort.signal,
+    ]);
     scope.reading = deletions;
     let accepted = false;
     const startedAt = performance.now();
@@ -490,6 +495,22 @@ export function createArtifactPageSession(
           notice,
           notice.deletionsOverflowed ? undefined : scope.reading?.ranks,
         );
+        const lookup = scope.reading;
+        // The replacement can refresh the visible rows and answer the lookup
+        // together. A lookup sent before the notice cannot refresh those rows.
+        if (
+          lookup !== null &&
+          lookup.request.reveal === undefined &&
+          lookup.request.windows.length === 0 &&
+          cache.revision !== null &&
+          demand.windows.some(
+            (window) =>
+              window.limit > 0 && !artifactPageWindowIsReusable(cache, window),
+          )
+        ) {
+          scope.reading = null;
+          lookup.abort.abort();
+        }
         request(scope, false);
         const state = store.getState();
         const changedDeletion =
@@ -538,10 +559,10 @@ export function createArtifactPageSession(
     ) {
       active.revealNext = false;
       active.revealWithView = false;
-      const abandoned = active.reading?.revealAbort ?? null;
-      if (abandoned !== null) {
+      const abandoned = active.reading;
+      if (abandoned !== null && abandoned.request.reveal !== undefined) {
         active.reading = null;
-        abandoned.abort();
+        abandoned.abort.abort();
       }
     }
     const cache = releaseArtifactPageDemand(

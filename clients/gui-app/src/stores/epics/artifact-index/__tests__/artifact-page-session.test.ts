@@ -2065,6 +2065,109 @@ describe("artifact page store", () => {
     },
   );
 
+  it("locates a cold artifact and reads its ID together while the viewport is held", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    try {
+      const first = { published: 1, edits: 0 };
+      const visible = artifactRow("visible", null);
+      const windows = [root(0, 1)];
+      session.setDemand({ windows, ids: [] });
+      (await host.nextRead()).answer(
+        answer(first, {
+          windows: [{ total: 2, folderCount: 0, rows: [visible], points: [] }],
+        }),
+      );
+      await stateMatching(session, ({ status }) => status === "ready");
+
+      const reveal = { artifactId: "deep", sort: ROOT_LEVEL.sort };
+      session.setDemand({ windows, ids: ["deep"], reveal });
+      const locating = await host.nextRead();
+      expect(locating.request).toMatchObject({
+        windows: [],
+        ids: ["deep"],
+        reveal,
+      });
+      locating.answer(
+        answer(first, {
+          ids: [idRow("deep", null, null)],
+          reveal: {
+            artifactId: "deep",
+            result: "found",
+            steps: [{ position: ROOT_LEVEL.position, offset: 1, total: 2 }],
+          },
+        }),
+      );
+      const located = await stateMatching(
+        session,
+        (state) => state.cache.reveal !== null,
+      );
+      expect(rootRows(located)).toEqual([visible]);
+      expect(located.cache.ids.get("deep")).toMatchObject({
+        answer: { result: "live" },
+      });
+      expect(host.read).toHaveBeenCalledTimes(2);
+    } finally {
+      attachment.close();
+    }
+  });
+
+  it("refreshes a visible remote edit without waiting for an older ID lookup", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    try {
+      const windows = [root(0, 1)];
+      const row = artifactRow("file", null);
+      session.setDemand({ windows, ids: [] });
+      (await host.nextRead()).answer(
+        answer(
+          { published: 1, edits: 0 },
+          { windows: [{ total: 1, folderCount: 0, rows: [row], points: [] }] },
+        ),
+      );
+      await stateMatching(session, ({ status }) => status === "ready");
+
+      session.setDemand({ windows, ids: ["file"] });
+      const lookup = await host.nextRead();
+      expect(lookup.request.windows).toEqual([]);
+      const changed = { published: 2, edits: 0 };
+      attachment.notice(notice(changed, [], false));
+      expect(lookup.signal.aborted).toBe(true);
+
+      const refresh = await host.nextRead();
+      expect(refresh.request).toMatchObject({ windows, ids: ["file"] });
+      const edited = { ...row, artifact: { ...row.artifact, title: "Edited" } };
+      refresh.answer(
+        answer(changed, {
+          windows: [{ total: 1, folderCount: 0, rows: [edited], points: [] }],
+          ids: [
+            {
+              artifactId: "file",
+              result: "live",
+              row: {
+                artifact: edited.artifact,
+                childCount: 0,
+                parent: null,
+                refs: null,
+              },
+            },
+          ],
+        }),
+      );
+      const state = await stateMatching(
+        session,
+        (state) => state.cache.revision?.published === changed.published,
+      );
+      expect(rootRows(state)).toEqual([edited]);
+      await lookup.fail();
+      expect(session.store.getState().status).toBe("ready");
+    } finally {
+      attachment.close();
+    }
+  });
+
   it("draws coalesced windows and pins without waiting for the reveal", async () => {
     const host = simulatedHost("epoch-1");
     const session = createArtifactPageSession("epic", undefined);

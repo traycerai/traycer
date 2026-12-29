@@ -154,6 +154,7 @@ export function useArtifactPageTree(
       sort,
       expand,
     });
+  const revealingViewport = reveal !== null;
 
   useEffect(() => {
     if (pages === null) return;
@@ -167,6 +168,8 @@ export function useArtifactPageTree(
         positions.current = [];
         pageRows.current = STARTING_PAGE_ROWS;
       }
+      // Moving to a requested reveal does not measure the reader's scrolling.
+      if (revealingViewport) positions.current = [];
       const now = performance.now();
       const previous = positions.current.at(-1);
       if (
@@ -188,12 +191,15 @@ export function useArtifactPageTree(
           EPIC_INDEX_MAX_ROWS_PER_RANGE,
         ),
       );
+      const viewportRows =
+        window === null ? STARTING_LEAD_ROWS : window.end - window.start;
       pages.setViewportDemand(owner, {
         windows: planArtifactPageWindows({
           layout,
           window,
           heldRows,
           reveal: found,
+          revealViewportRows: revealingViewport ? viewportRows : 0,
           before:
             replyTime === null
               ? STARTING_LEAD_ROWS
@@ -208,7 +214,18 @@ export function useArtifactPageTree(
         ...(target === null ? {} : { reveal: { artifactId: target, sort } }),
       });
     },
-    [found, heldRows, layout, owner, pages, replyTime, sort, status, target],
+    [
+      found,
+      heldRows,
+      layout,
+      owner,
+      pages,
+      replyTime,
+      revealingViewport,
+      sort,
+      status,
+      target,
+    ],
   );
   useLayoutEffect(() => {
     planWindow.current = planViewport;
