@@ -5632,6 +5632,7 @@ function renderWaitingPersonSend(
       {
         ...row,
         persistentMessageId: null,
+        queuedPrompt: true,
         ...(item.status === "paused" ? { heldOutside: true } : {}),
       },
     ];
@@ -5654,8 +5655,15 @@ function renderWaitingPersonSend(
       : WAITING_STATUS_LABEL,
     ctx,
   );
-  if (!turnRunning || !waitsForNextTurn(item)) return [row];
-  return [{ ...row, waitingForTurn: { queueItemId: item.queueItemId } }];
+  return [
+    {
+      ...row,
+      queuedPrompt: true,
+      ...(turnRunning && waitsForNextTurn(item)
+        ? { waitingForTurn: { queueItemId: item.queueItemId } }
+        : {}),
+    },
+  ];
 }
 
 /**
