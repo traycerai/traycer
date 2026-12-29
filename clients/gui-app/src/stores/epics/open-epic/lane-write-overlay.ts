@@ -1487,6 +1487,7 @@ export function createLaneWriteOverlay(
               ? (effectiveParents().get(id) ?? null)
               : existing.parentId,
         };
+        creates.delete(id);
         deletes.set(id, receipt);
         if (deleteIsCovered(id, receipt, hiddenDeletes())) deletes.delete(id);
       } else if (isLaneWriteIntent(intent)) {

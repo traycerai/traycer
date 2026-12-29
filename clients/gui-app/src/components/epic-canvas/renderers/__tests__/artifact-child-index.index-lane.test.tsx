@@ -49,6 +49,7 @@ import {
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
@@ -529,6 +530,29 @@ describe("the child index on the index lane: gaps and empties", () => {
 });
 
 describe("the child index on the index lane: order and writes in flight", () => {
+  it("shows the name of a waiting create in the child index", async () => {
+    const seam = await openTask(parentWithChildren(1));
+    seam.records.pin(PARENT);
+    await mountIndex(seam);
+    await eventually(seam, () => expect(rowOf("c-0000")).not.toBeNull());
+    act(() => {
+      seam.handle.store.setState({
+        indexWrites: {
+          ...NO_INDEX_WRITES,
+          created: new Map([
+            [
+              "waiting",
+              { title: "Waiting child", parentId: PARENT, committedSeq: 1 },
+            ],
+          ]),
+        },
+      });
+    });
+    expect(
+      screen.getByText("Waiting child").closest('[role="status"]'),
+    ).not.toBeNull();
+  });
+
   it("is read updated descending whatever order the sidebar shows the task in", async () => {
     useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, "name");
     const seam = await openTask(parentWithChildren(3));

@@ -1112,3 +1112,33 @@ it("draws an acknowledged move as soon as its cached destination is reopened", a
     0,
   );
 });
+
+it("clears a waiting create on a numbered delete before its destination publishes", async () => {
+  const t = task([{ id: "folder" }, { id: "existing", parentId: "folder" }]);
+  const before = await sidebar(t, ["folder"]);
+  const { artifact } = entryOf("created", {
+    title: "New child",
+    parentId: "folder",
+  });
+  const sequence = t.peer((truth) => truth.set(artifact.id, artifact));
+  await t.run(() => {
+    holdCreatedArtifact(t.handle, EPOCH, sequence, {
+      artifactId: artifact.id,
+      title: artifact.title,
+      parentId: artifact.parentId,
+    });
+  });
+  expect(before.waiting()).toEqual([[1, artifact.title]]);
+  before.unmount();
+
+  const closed = await sidebar(t, []);
+  const deleted = await t.removeOwn(artifact.id);
+  closed.unmount();
+  const reopened = mountSidebar(t, ["folder"]);
+  expect(reopened.waiting()).toEqual([]);
+  await reopened.window(0, 30);
+  await t.publish(deleted);
+  await t.settle();
+  expect(reopened.row(artifact.id)).toBeUndefined();
+  expect(reopened.waiting()).toEqual([]);
+});
