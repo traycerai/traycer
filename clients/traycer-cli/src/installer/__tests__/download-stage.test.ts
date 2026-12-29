@@ -1652,6 +1652,35 @@ describe("downloadAndStageHost", () => {
     );
   });
 
+  it.each(["before", "during"])(
+    "keeps the stage if install recovery becomes unreadable %s a download",
+    async (when) => {
+      const installed = await writeInstall("1.0.0", {});
+      await stageFrom(null, "1.5.0", () => undefined, null);
+      const stage = snapshotTree(stagedDirFor(ENV));
+      const aside = `${installDirFor(ENV)}.old-1000`;
+      const damageInstall = () => {
+        rmSync(installed.executablePath);
+        mkdirSync(aside);
+        writeFileSync(join(aside, "install.json"), "{}");
+      };
+      if (when === "before") damageInstall();
+      const onDownloadStart = vi.fn(() => {
+        if (when === "during") damageInstall();
+      });
+      const versions = ["1.5.0", "1.6.0"].map((version) => ({
+        version,
+        yanked: false,
+      }));
+      await expect(
+        downloadAutomatic("1.6.0", versions, { onDownloadStart }),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+      expect(onDownloadStart).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      expect(snapshotTree(stagedDirFor(ENV))).toEqual(stage);
+      expect(readFileSync(join(aside, "install.json"), "utf8")).toBe("{}");
+    },
+  );
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "keeps the old stage and the verified archive when an explicit download meets evidence gone unreadable",
     async () => {
