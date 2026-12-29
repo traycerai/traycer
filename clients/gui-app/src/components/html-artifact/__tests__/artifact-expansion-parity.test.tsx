@@ -75,6 +75,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HtmlArtifactVersionState } from "@/hooks/epic/use-epic-html-artifact-version";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
+import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import {
   holdFullscreenBlocker,
   useFullscreenPinnedRowKeys,
@@ -1006,6 +1008,91 @@ describe("the comment draft of a card that comments only while raised", () => {
     expect(host.closest('[aria-hidden="true"]')).toBeNull();
     expect(composerEditorAt(0)).toBe(editor);
     expect(composerEditorAt(0).getText()).toBe("unsent words");
+  });
+
+  it("keeps the draft inside the raised dialog rather than escaping to a tile dock or bar slot on mobile", () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    const matchMedia = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query): MediaQueryList =>
+        Object.defineProperty(realMatchMedia(query), "matches", {
+          configurable: true,
+          value: query === "(width < 768px)",
+        }),
+      );
+    onTestFinished(() => matchMedia.mockRestore());
+
+    const barSlot = document.createElement("div");
+    const dock = document.createElement("div");
+    document.body.append(barSlot, dock);
+    onTestFinished(() => {
+      barSlot.remove();
+      dock.remove();
+    });
+
+    render(
+      <Providers>
+        <SurfacePresentationBoundary visible focused>
+          <TileBarSlotContext value={barSlot}>
+            <TileDockContext value={dock}>
+              <div data-message-id="m-1" data-row-key="row-1">
+                <HtmlArtifactCommentSurface
+                  draftOwner={DRAFT_TILE}
+                  epicId="epic-1"
+                  artifactId="html-1"
+                  artifactTitle="Site"
+                  hostId="host-1"
+                  viewTabId="tab-1"
+                  source={sourceNamed("html-1")}
+                  caption={null}
+                  height={240}
+                  className="h-full w-full"
+                  onSize={() => undefined}
+                  onStatus={() => undefined}
+                  toolbarControls={null}
+                  menuItems={undefined}
+                  raiseToComment
+                  commentable
+                />
+              </div>
+            </TileDockContext>
+          </TileBarSlotContext>
+        </SurfacePresentationBoundary>
+      </Providers>,
+    );
+
+    const raised = expand();
+    expect(barSlot.childElementCount).toBe(0);
+    fireEvent.click(within(raised).getByRole("button", { name: "Comments" }));
+    openDraft();
+    const editor = composerEditorAt(0);
+    typeIntoEditor(editor, "mobile unsent");
+
+    expect(
+      within(raised).getByRole("dialog", { name: "New comment" }),
+    ).toBeTruthy();
+    expect(dock.childElementCount).toBe(0);
+    expect(barSlot.childElementCount).toBe(0);
+
+    let release = (): void => undefined;
+    act(() => {
+      release = holdFullscreenBlocker();
+    });
+    onTestFinished(release);
+
+    expect(screen.queryByRole("dialog", { name: "Site" })).toBeNull();
+    expect(dock.childElementCount).toBe(0);
+    expect(composerEditorAt(0)).toBe(editor);
+    expect(composerEditorAt(0).getText()).toBe("mobile unsent");
+
+    act(() => release());
+    const raisedAgain = expand();
+    expect(
+      within(raisedAgain).getByRole("dialog", { name: "New comment" }),
+    ).toBeTruthy();
+    expect(dock.childElementCount).toBe(0);
+    expect(composerEditorAt(0)).toBe(editor);
+    expect(composerEditorAt(0).getText()).toBe("mobile unsent");
   });
 });
 

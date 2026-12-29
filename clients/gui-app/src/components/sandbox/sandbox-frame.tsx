@@ -936,7 +936,7 @@ function SandboxFrameInstance(props: {
   });
   const onScrollGesture = useEffectEvent(
     (direction: SandboxScrollDirection) => {
-      if (!gateRef.current) return;
+      if (!gateRef.current || displayMode === "fullscreen") return;
       frameRef.current?.dispatchEvent(
         new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
           bubbles: true,
@@ -947,9 +947,13 @@ function SandboxFrameInstance(props: {
   );
   // The gesture is published before the scroll, so the container's follow
   // logic reads the move as the reader's and never corrects it back.
+  // A fullscreen frame sits in a top-layer modal over an inert transcript, so
+  // an unconsumed wheel stops here instead of moving what sits behind it.
   const onWheel = useEffectEvent((wheel: SandboxWheel) => {
     const iframe = frameRef.current;
-    if (iframe === null || !gateRef.current) return;
+    if (iframe === null || !gateRef.current || displayMode === "fullscreen") {
+      return;
+    }
     if (reportHistoryGestureFrameWheel(iframe, wheel)) return;
     if (wheel.deltaY !== 0) {
       iframe.dispatchEvent(

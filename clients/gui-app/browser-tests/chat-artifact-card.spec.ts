@@ -7,6 +7,17 @@ import {
 } from "@playwright/test";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
+import {
+  bringIntoView,
+  card,
+  openAt,
+  pageFrame,
+  raisedCard,
+  scrollTranscriptTo,
+  serveArtifactFromPage,
+  transcriptNode,
+  type ChatCardWindow,
+} from "./support/chat-card.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { atRest, dragFinger } from "./support/phone-artifact.ts";
 
@@ -26,23 +37,6 @@ const CARD_A = "Report A";
 const CARD_B = "Report B";
 const DISCARD_QUESTION = "Discard this comment draft?";
 
-interface ChatCardProbe {
-  readonly serve: (url: string) => Promise<{
-    readonly status: number;
-    readonly mediaType: string;
-    readonly base64: string;
-  }>;
-  readonly advanceHead: (artifactId: string) => void;
-  readonly holdBlocker: () => void;
-  readonly releaseBlocker: () => void;
-  readonly failNextCreate: () => void;
-  readonly openedArtifacts: () => readonly string[];
-  readonly revealThread: (artifactId: string) => boolean;
-}
-interface ProbeWindow extends Window {
-  __chatCardProbe?: ChatCardProbe;
-}
-
 interface FirstWheelWindow extends Window {
   __firstWheel?: {
     readonly tops: number[];
@@ -60,33 +54,12 @@ function recordConfirms(page: Page): string[] {
   return asked;
 }
 
-async function serveArtifactFromPage(page: Page): Promise<void> {
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__chatCardProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
-      });
-    },
-  );
-}
-
 async function callProbe(
   page: Page,
   call: "holdBlocker" | "releaseBlocker" | "failNextCreate",
 ): Promise<void> {
   await page.evaluate((name) => {
-    const probe = (window as ProbeWindow).__chatCardProbe;
+    const probe = (window as ChatCardWindow).__chatCardProbe;
     if (probe === undefined) throw new Error("no chat-card probe");
     probe[name]();
   }, call);
@@ -94,22 +67,10 @@ async function callProbe(
 
 async function advanceHead(page: Page, artifactId: string): Promise<void> {
   await page.evaluate((id) => {
-    const probe = (window as ProbeWindow).__chatCardProbe;
+    const probe = (window as ChatCardWindow).__chatCardProbe;
     if (probe === undefined) throw new Error("no chat-card probe");
     probe.advanceHead(id);
   }, artifactId);
-}
-
-function card(page: Page, title: string): Locator {
-  return page.getByRole("figure", { name: `Artifact: ${title}` });
-}
-
-function pageFrame(page: Page, title: string) {
-  return page.frameLocator(`iframe[title="${title}"]`);
-}
-
-function raisedCard(page: Page, title: string): Locator {
-  return page.getByRole("dialog", { name: title });
 }
 
 function draftBox(page: Page): Locator {
@@ -118,22 +79,6 @@ function draftBox(page: Page): Locator {
 
 function draftText(page: Page): Locator {
   return draftBox(page).locator('[contenteditable="true"]');
-}
-
-function transcriptNode(): string {
-  return '[data-testid="chat-messages-scroll"]';
-}
-
-async function scrollTranscriptTo(page: Page, top: number): Promise<void> {
-  const scroller = page.locator(transcriptNode());
-  const rect = await scroller.boundingBox();
-  if (rect === null) throw new Error("no transcript scroller");
-  const offset = await scroller.evaluate((node) => node.scrollTop);
-  // Wheel over the gutter so the transcript sees reader intent and the
-  // artifact's sandboxed iframe does not receive the wheel.
-  await page.mouse.move(rect.x + 6, rect.y + rect.height / 2);
-  await page.mouse.wheel(0, top - offset);
-  await nextFrames(page, 4);
 }
 
 async function scrollTranscriptToEnd(page: Page): Promise<void> {
@@ -155,24 +100,6 @@ async function scrollDownThrough(page: Page): Promise<void> {
 
 async function open(page: Page): Promise<void> {
   await openAt(page, fixture("chat-artifact-card"));
-}
-
-async function openAt(page: Page, url: string): Promise<void> {
-  await serveArtifactFromPage(page);
-  await page.goto(url);
-  await expect(page.locator(transcriptNode())).toBeVisible();
-}
-
-/** Scroll the transcript up to the card, as a reader scrolling back would. */
-async function bringIntoView(page: Page, title: string): Promise<void> {
-  const row = card(page, title);
-  for (let top = 0; top <= 3000; top += 300) {
-    await scrollTranscriptTo(page, top);
-    if ((await row.count()) > 0) break;
-  }
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toBeVisible();
-  await expect(pageFrame(page, title).locator("#known")).toBeVisible();
 }
 
 /**
@@ -747,7 +674,7 @@ test("an inline preview's controls stay at the transcript's top until the previe
 
 function openedArtifacts(page: Page): Promise<readonly string[] | undefined> {
   return page.evaluate(() =>
-    (window as ProbeWindow).__chatCardProbe?.openedArtifacts(),
+    (window as ChatCardWindow).__chatCardProbe?.openedArtifacts(),
   );
 }
 
@@ -825,7 +752,7 @@ async function expectNoMove(page: Page): Promise<void> {
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
 }
 
-// A phone's card is a preview: the top of the page, under one button.
+// A phone's card is a preview: the top of the page, under Open and Expand.
 test.describe("on a phone", () => {
   test.use({
     viewport: { width: 390, height: 700 },
@@ -1068,7 +995,7 @@ test.describe("on a phone", () => {
     await expect
       .poll(() =>
         page.evaluate(() =>
-          (window as ProbeWindow).__chatCardProbe?.revealThread("report-a"),
+          (window as ChatCardWindow).__chatCardProbe?.revealThread("report-a"),
         ),
       )
       .toBe(true);

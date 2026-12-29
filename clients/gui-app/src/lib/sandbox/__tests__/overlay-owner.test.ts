@@ -158,6 +158,19 @@ describe("yielding fullscreen", () => {
     await waitFor(() => expect(claim.exit).toHaveBeenCalledTimes(1));
   });
 
+  it("yields when the shell's mounted drawer opens in place", async () => {
+    const drawer = addDialog();
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("data-overlay-surface", "closed");
+    const claim = makeClaim(null);
+    expect(claimFullscreen(claim)).toBe(true);
+
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("data-overlay-surface", "open");
+
+    await waitFor(() => expect(claim.exit).toHaveBeenCalledTimes(1));
+  });
+
   it("keeps a surface claimant when a dialog opens inside its own surface", async () => {
     const claim = makeSurfaceClaim();
     claimFullscreen(claim);
@@ -246,6 +259,49 @@ describe("blocked while something needs the reader", () => {
 
     expect(claimFullscreen(makeClaim(null))).toBe(true);
   });
+
+  it.each([
+    { attribute: "inert", value: "" },
+    { attribute: "data-overlay-surface", value: "closed" },
+  ])("does not count a dialog marked [$attribute]", ({ attribute, value }) => {
+    addDialog().setAttribute(attribute, value);
+
+    expect(claimFullscreen(makeClaim(null))).toBe(true);
+  });
+
+  it("still counts a dialog marked aria-hidden alone (e.g. a Dialog behind its own open Select)", () => {
+    addDialog().setAttribute("aria-hidden", "true");
+
+    expect(claimFullscreen(makeClaim(null))).toBe(false);
+  });
+
+  it.each(["hidden", "inert"])(
+    "does not count a dialog inside a [%s] ancestor",
+    (attribute) => {
+      const off = document.createElement("div");
+      off.setAttribute(attribute, "");
+      off.append(addDialog());
+      document.body.append(off);
+
+      expect(claimFullscreen(makeClaim(null))).toBe(true);
+    },
+  );
+
+  it.each([
+    { attribute: "aria-hidden", value: "true" },
+    { attribute: "data-state", value: "closed" },
+    { attribute: "data-overlay-surface", value: "closed" },
+  ])(
+    "still counts an open dialog under an ancestor marked [$attribute]",
+    ({ attribute, value }) => {
+      const ancestor = document.createElement("div");
+      ancestor.setAttribute(attribute, value);
+      ancestor.append(addDialog());
+      document.body.append(ancestor);
+
+      expect(claimFullscreen(makeClaim(null))).toBe(false);
+    },
+  );
 
   it("refuses a claim while focus is in a composer", () => {
     const editor = document.createElement("div");

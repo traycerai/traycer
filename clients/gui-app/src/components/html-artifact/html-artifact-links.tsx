@@ -312,14 +312,21 @@ function TreeLinks(props: {
     viewTabId: props.viewTabId,
   });
   const openPageLink = useCallback(
-    (link: SandboxArtifactLink): void => {
+    (
+      link: SandboxArtifactLink,
+      _documentSignal: AbortSignal,
+      beforeOpenTile: () => boolean,
+    ): void => {
       const target = treeLinkFor(link, props.epicId);
       const page = parseArtifactAddress(link.pageUrl);
       if (target === null || page === null) {
         toast("Couldn't open link");
         return;
       }
-      openTreePath({ ...target, pageArtifactId: page.artifactId });
+      openTreePath(
+        { ...target, pageArtifactId: page.artifactId },
+        beforeOpenTile,
+      );
     },
     [openTreePath, props.epicId],
   );
@@ -396,7 +403,11 @@ function IndexedTreeLinks({
   }, [epicId, viewTabId, visible]);
 
   const openPageLink = useCallback(
-    (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
+    (
+      link: SandboxArtifactLink,
+      documentSignal: AbortSignal,
+      beforeOpenTile: () => boolean,
+    ): void => {
       const view = current.current;
       if (
         documentSignal.aborted ||
@@ -448,7 +459,8 @@ function IndexedTreeLinks({
           return;
         }
         const { artifactId, artifactKind, title } = result.path;
-        click.settle(() =>
+        click.settle(() => {
+          if (!beforeOpenTile()) return;
           openTile(
             tileIntent(
               {
@@ -463,8 +475,8 @@ function IndexedTreeLinks({
               "direct_ui",
             ),
             "user",
-          ),
-        );
+          );
+        });
       });
     },
     [handle, epicId, viewTabId, source, pagePlacement, queryClient, openTile],

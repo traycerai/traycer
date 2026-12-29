@@ -15,11 +15,13 @@ import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import {
   useArtifactExpanded,
   useArtifactExpansion,
+  type ArtifactExpandSource,
 } from "@/components/artifacts/artifact-expanded-context";
 import {
   PaneSurfaceActivityContext,
   type PaneSurfaceActivity,
 } from "@/components/epic-tabs/pane-visibility-context";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { CanvasFrameEventsContext } from "@/components/canvas-artifact/canvas-surface-context";
 import type { CanvasFrameEvents } from "@/components/canvas-artifact/canvas-frame";
 import type { CanvasCommentView } from "@/components/canvas-artifact/canvas-frame-registry";
@@ -175,7 +177,7 @@ export function HtmlArtifactCommentSurface(
     readonly commentable: boolean;
   },
 ) {
-  return (
+  const surface = (
     <CanvasSelectionProvider
       draftOwner={props.draftOwner}
       commentCardId={props.commentCardId}
@@ -206,6 +208,15 @@ export function HtmlArtifactCommentSurface(
         viewTabId={props.viewTabId}
       />
     </CanvasSelectionProvider>
+  );
+  // Published and fallback chats on mobile render inline cards under the tile's
+  // dock provider. Shadow it for the card's entire lifetime so drafts portal
+  // into the in-dialog host rather than escaping behind the inert modal, and
+  // keep the same host across close and re-expand so unsent text survives.
+  return props.raiseToComment ? (
+    <TileDockContext value={null}>{surface}</TileDockContext>
+  ) : (
+    surface
   );
 }
 
@@ -314,7 +325,9 @@ function useCommentingRequest(
   if (raiseToComment && !expanded && requested) setRequested(false);
   // Read at the press, not at render: the expansion hands out a fresh
   // `expand` with every render it makes.
-  const expandRef = useRef<(() => boolean) | null>(null);
+  const expandRef = useRef<((source: ArtifactExpandSource) => boolean) | null>(
+    null,
+  );
   const expand = expansion?.expand ?? null;
   useLayoutEffect(() => {
     expandRef.current = expand;
@@ -325,7 +338,7 @@ function useCommentingRequest(
         enabled &&
         raiseToComment &&
         !expanded &&
-        expandRef.current?.() !== true
+        expandRef.current?.("reveal") !== true
       )
         return;
       setRequested(enabled);

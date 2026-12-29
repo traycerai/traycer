@@ -208,7 +208,7 @@ describe("the keyboard's dialog barrier", () => {
     mount(
       <TooltipProvider>
         <ArtifactExpansion title="Doc" commentsInline>
-          <ArtifactExpandButton />
+          <ArtifactExpandButton appearance="icon" />
         </ArtifactExpansion>
       </TooltipProvider>,
     );

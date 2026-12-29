@@ -59,6 +59,7 @@ vi.mock("sonner", () => ({ toast: frames.toast }));
 
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   ArtifactPagesFrame,
@@ -99,6 +100,8 @@ interface PagesOptions {
     | null;
   /** The artifact whose reader finds their place again when it is shown again. */
   readonly keepPlaceFor: string | undefined;
+  /** The phone tile's own bar, where a one-page artifact puts its controls. */
+  readonly barSlot: HTMLElement | null;
 }
 
 const FILLING_ONE_PAGE: PagesOptions = {
@@ -111,6 +114,7 @@ const FILLING_ONE_PAGE: PagesOptions = {
   onCommentPage: null,
   openArtifactLink: null,
   keepPlaceFor: undefined,
+  barSlot: null,
 };
 
 function renderPages(overrides: Partial<PagesOptions>) {
@@ -153,7 +157,9 @@ function renderPages(overrides: Partial<PagesOptions>) {
     const withVisibility = (
       <PaneVisibilityContext value={paneVisible}>
         <TabBodySelectedContext value={tabSelected}>
-          {frame}
+          <TileBarSlotContext value={options.barSlot}>
+            {frame}
+          </TileBarSlotContext>
         </TabBodySelectedContext>
       </PaneVisibilityContext>
     );
@@ -433,6 +439,53 @@ describe("the page's name in a phone's row", () => {
 
     act(() => frameProps().onHtmlTitle?.(""));
     expect(within(row).getByText("Q3 findings")).toBeTruthy();
+  });
+});
+
+describe("Expand in the mobile layout", () => {
+  it("is not offered on a phone HTML tile (multi-page or single-page)", () => {
+    vi.stubGlobal("innerWidth", 390);
+    const barSlot = document.createElement("div");
+    document.body.append(barSlot);
+
+    renderPages({ pages: TWO_PAGES });
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+    cleanup();
+
+    renderPages({ barSlot });
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+    expect(
+      within(barSlot).queryByRole("button", { name: "Expand" }),
+    ).toBeNull();
+  });
+
+  it("raises an inline phone preview and keeps its expanded controls inside the dialog instead of a tile bar slot", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    const user = userEvent.setup();
+    const barSlot = document.createElement("div");
+    document.body.append(barSlot);
+    renderPages({ height: 240, barSlot });
+    const frame = screen.getByTestId("page-frame");
+
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Report" });
+    // The tile bar sits outside the modal behind an inert document, so nothing
+    // from the raised card may portal into it.
+    expect(barSlot.childElementCount).toBe(0);
+    expect(
+      within(dialog).getByRole("button", { name: "More actions" }),
+    ).toBeTruthy();
+    expect(within(dialog).getByTestId("page-frame")).toBe(frame);
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Expand" }),
+      ),
+    );
   });
 });
 
@@ -1058,8 +1111,12 @@ describe("a link on a page that leads out of the artifact", () => {
 
     clickLink();
 
-    // The frame's own document signal reaches the opener with the link.
-    expect(open).toHaveBeenCalledExactlyOnceWith(LINK, DOCUMENT.signal);
+    // The frame's own document signal and collapse hook reach the opener with the link.
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      LINK,
+      DOCUMENT.signal,
+      expect.any(Function),
+    );
     expect(frames.toast).not.toHaveBeenCalled();
   });
 

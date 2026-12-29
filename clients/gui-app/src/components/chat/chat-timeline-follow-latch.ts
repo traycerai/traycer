@@ -18,6 +18,7 @@ import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
+import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
 import {
   isUnplacedRowKey,
   type TranscriptListRow,
@@ -35,6 +36,17 @@ const LEGEND_LIST_SCROLL_SETTLED_EVENT = "legend-list-scroller-settled";
 
 function isEndRemainder(value: unknown): boolean {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * Whether an event target sits inside a raised top-layer artifact surface
+ * (which stays a DOM descendant of the transcript so `showModal()` never
+ * reloads its frame). Wheel and touch input on its chrome belongs to the
+ * modal, not to the hidden transcript beneath it.
+ */
+function isInsideFullscreenSurface(target: EventTarget | null): boolean {
+  const raised = fullscreenSurface();
+  return raised !== null && target instanceof Node && raised.contains(target);
 }
 
 function isSettledHeldDetail(
@@ -6035,7 +6047,12 @@ export function useChatTimelineFollowLatch(
     const handleWheel = (event: WheelEvent): void => {
       // A canceled wheel scrolls nothing (a history swipe's opening tick is
       // canceled before it reaches here).
-      if (concealedRef.current || event.deltaY === 0 || event.defaultPrevented)
+      if (
+        concealedRef.current ||
+        event.deltaY === 0 ||
+        event.defaultPrevented ||
+        isInsideFullscreenSurface(event.target)
+      )
         return;
       const direction = event.deltaY > 0 ? "toward-end" : "away-from-end";
       // The wheel scrolls a nested element, not the transcript: no gesture
@@ -6462,6 +6479,7 @@ export function useChatTimelineFollowLatch(
       const target = event.target;
       if (
         !(target instanceof Element) ||
+        isInsideFullscreenSurface(target) ||
         (!node.contains(target) && !target.closest("[data-chat-scroll-pill]"))
       )
         return;

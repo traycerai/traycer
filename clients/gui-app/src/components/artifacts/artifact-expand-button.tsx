@@ -4,7 +4,6 @@ import { Expand } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
   EXPAND_TOGGLE_ATTRIBUTE,
@@ -17,14 +16,16 @@ import {
  * has a Close of its own then, and this button rides up with it.
  *
  * Nothing is rendered without an expansion above, so a surface shown somewhere
- * that cannot raise one has no dead control. The mobile layout is one such
- * place.
+ * that cannot raise one has no dead control.
  */
-export function ArtifactExpandButton(): ReactNode {
+export function ArtifactExpandButton(props: {
+  readonly appearance: "icon" | "outline";
+}): ReactNode {
   const expansion = useArtifactExpansion();
   const coarsePointer = useCoarsePointer();
-  const mobileViewport = useIsMobileViewport();
-  if (expansion === null || expansion.expanded || mobileViewport) return null;
+  if (expansion === null || expansion.expanded) return null;
+  const outline = props.appearance === "outline";
+  const iconSize = coarsePointer ? "icon-touch" : "icon-sm";
   return (
     <TooltipWrapper
       label="Expand"
@@ -35,12 +36,13 @@ export function ArtifactExpandButton(): ReactNode {
       <Button
         {...{ [EXPAND_TOGGLE_ATTRIBUTE]: "" }}
         type="button"
-        variant="ghost"
-        size={coarsePointer ? "icon-touch" : "icon-sm"}
+        variant={outline ? "outline" : "ghost"}
+        size={outline ? "sm" : iconSize}
         aria-label="Expand"
-        onClick={() => expansion.expand()}
+        onClick={() => expansion.expand("toggle")}
       >
         <Expand className="size-4" />
+        {outline ? "Expand" : null}
       </Button>
     </TooltipWrapper>
   );

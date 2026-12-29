@@ -1,9 +1,22 @@
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
-import { cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
+import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -32,6 +45,7 @@ const mocks = vi.hoisted(() => ({
       (intent: TileOpenIntent, provenance: NestedFocusProvenance) => void
     >(),
   toast: vi.fn(),
+  twoTilesFit: false,
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -41,6 +55,12 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => {
   const navigation = { openTile: mocks.openTile };
   return { useEpicTileNavigation: () => navigation };
 });
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-mobile-layout-form")
+  >()),
+  readMobileTwoTilesFit: () => mocks.twoTilesFit,
+}));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 const PAGE_PATH = "a/b/index.html";
@@ -193,6 +213,7 @@ beforeEach(() => {
   mocks.tabClient.request.mockClear();
   mocks.openTile.mockReset();
   mocks.toast.mockClear();
+  mocks.twoTilesFit = false;
 });
 
 describe("HtmlArtifactLinks", () => {
@@ -447,6 +468,154 @@ describe("HtmlArtifactLinks", () => {
     expect(
       Object.values(canvas?.tilesByInstanceId ?? {}).map((tile) => tile?.id),
     ).toEqual(["a1", "sibling"]);
+  });
+
+  it("lowers a raised card before opening a valid cross-artifact link into the mobile secondary slot, and keeps it up on a failed link", () => {
+    mocks.twoTilesFit = true;
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Links");
+    let raisedWhenOpening: HTMLElement | null = null;
+    const openIntoSecondary = (
+      intent: TileOpenIntent,
+      provenance: NestedFocusProvenance,
+    ): void => {
+      raisedWhenOpening = fullscreenSurface();
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+        mobileTarget: { tabId, slot: "secondary" },
+      });
+    };
+    // Seed the chat tile in the primary slot so opening an artifact into the
+    // secondary slot leaves the chat tab visible and selected.
+    openTileWithNavigation(
+      {
+        node: {
+          id: "chat-1",
+          instanceId: "instance-chat",
+          type: "chat",
+          name: "Chat",
+          hostId: "tab-host",
+        },
+        target: { tabId },
+        gesture: "single",
+        modifiers: null,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      },
+      commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+    mocks.openTile.mockImplementation(openIntoSecondary);
+
+    const opener: {
+      current:
+        | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+        | null;
+    } = { current: null };
+    function Frame(): ReactNode {
+      opener.current = useHtmlArtifactLinkOpener();
+      return null;
+    }
+    render(
+      <TabHostContext value="tab-host">
+        <EpicSessionContext value={openEpic}>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId={tabId}
+            pagePlacement={null}
+          >
+            <ArtifactExpansion title="Card" commentsInline={false}>
+              <ArtifactExpandButton appearance="icon" />
+              <Frame />
+            </ArtifactExpansion>
+          </HtmlArtifactLinks>
+        </EpicSessionContext>
+      </TabHostContext>,
+    );
+
+    const signal = new AbortController().signal;
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+
+    // A missing link toasts and leaves the raised card open.
+    act(() => {
+      opener.current?.(linkOn("../gone/"), signal);
+    });
+    expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+    expectToastOnly("This artifact doesn't exist");
+    mocks.toast.mockClear();
+
+    // A valid link lowers the card before opening the destination in the
+    // secondary slot while the chat tile stays primary.
+    act(() => {
+      opener.current?.(linkOn("../sibling/index.html"), signal);
+    });
+    expect(raisedWhenOpening).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Card" })).toBeNull();
+    const state = useEpicCanvasStore.getState();
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("missing canvas");
+    const primary = selectMobileTile(canvas);
+    const secondary = selectMobileSecondaryTile(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      primary,
+    );
+    expect(primary?.ref.id).toBe("chat-1");
+    expect(secondary?.ref.id).toBe("sibling");
+  });
+
+  it("drops navigation and leaves Card B raised when a link resolves from Card A", () => {
+    const openerA: {
+      current:
+        | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+        | null;
+    } = { current: null };
+    function FrameA(): ReactNode {
+      openerA.current = useHtmlArtifactLinkOpener();
+      return null;
+    }
+    render(
+      <TabHostContext value="tab-host">
+        <EpicSessionContext value={openEpic}>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId="tab-1"
+            pagePlacement={null}
+          >
+            <ArtifactExpansion title="Card A" commentsInline={false}>
+              <ArtifactExpandButton appearance="icon" />
+              <FrameA />
+            </ArtifactExpansion>
+          </HtmlArtifactLinks>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId="tab-1"
+            pagePlacement={null}
+          >
+            <ArtifactExpansion title="Card B" commentsInline={false}>
+              <ArtifactExpandButton appearance="icon" />
+            </ArtifactExpansion>
+          </HtmlArtifactLinks>
+        </EpicSessionContext>
+      </TabHostContext>,
+    );
+
+    const [, expandB] = screen.getAllByRole("button", { name: "Expand" });
+    fireEvent.click(expandB);
+    expect(screen.getByRole("dialog", { name: "Card B" })).toBeTruthy();
+
+    act(() => {
+      openerA.current?.(
+        linkOn("../sibling/index.html"),
+        new AbortController().signal,
+      );
+    });
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Card B" })).toBeTruthy();
+    expect(fullscreenSurface()).not.toBeNull();
   });
 
   // With the page's artifact listed, a lookup that found nothing would say the

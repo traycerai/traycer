@@ -34,8 +34,10 @@ function variablesWith(inset: string | null): Record<string, string> {
 function startPage(options: {
   readonly artifactPage: ArtifactPageRole;
   readonly inset: string | null;
+  readonly canvas: boolean;
 }): DOMWindow {
   const composed = buildDocument({
+    canvas: options.canvas,
     html: "",
     csp: null,
     nonce: "n-1",
@@ -93,14 +95,22 @@ function rootPadding(window: DOMWindow): number {
 
 describe("an artifact page's room for the app's floating controls", () => {
   it("opens with the room as padding on the page's root", () => {
-    const window = startPage({ artifactPage: "found", inset: "44px" });
+    const window = startPage({
+      artifactPage: "found",
+      inset: "44px",
+      canvas: false,
+    });
 
     expect(rootPadding(window)).toBe(44);
     expect(window.document.body.style.paddingTop).toBe("");
   });
 
   it("follows the app when its controls change size", () => {
-    const window = startPage({ artifactPage: "found", inset: "44px" });
+    const window = startPage({
+      artifactPage: "found",
+      inset: "44px",
+      canvas: false,
+    });
 
     themeChanged(window, "62px");
 
@@ -108,7 +118,11 @@ describe("an artifact page's room for the app's floating controls", () => {
   });
 
   it("is added when the controls appear after the page, and cleared with its variable once they go", () => {
-    const window = startPage({ artifactPage: "found", inset: null });
+    const window = startPage({
+      artifactPage: "found",
+      inset: null,
+      canvas: false,
+    });
     expect(rootPadding(window)).toBe(0);
 
     themeChanged(window, "62px");
@@ -127,7 +141,11 @@ describe("an artifact page's room for the app's floating controls", () => {
   // The app sends only the keys that changed, so a change of display mode
   // arrives with no variables and says nothing about the controls.
   it("keeps the padding through a host context that carries no variables", () => {
-    const window = startPage({ artifactPage: "found", inset: "44px" });
+    const window = startPage({
+      artifactPage: "found",
+      inset: "44px",
+      canvas: false,
+    });
 
     hostContextChanged(window, { displayMode: "fullscreen" });
 
@@ -135,7 +153,11 @@ describe("an artifact page's room for the app's floating controls", () => {
   });
 
   it("leaves the page's own padding on its root through a theme change with no room in it", () => {
-    const window = startPage({ artifactPage: "found", inset: null });
+    const window = startPage({
+      artifactPage: "found",
+      inset: null,
+      canvas: false,
+    });
     pageRoot(window).style.paddingTop = "12px";
 
     themeChanged(window, null);
@@ -174,11 +196,52 @@ describe("an artifact page's room for the app's floating controls", () => {
   });
 
   it("never pads a document that is not an artifact page, at boot or later", () => {
-    const window = startPage({ artifactPage: null, inset: "44px" });
+    const window = startPage({
+      artifactPage: null,
+      inset: "44px",
+      canvas: false,
+    });
     expect(rootPadding(window)).toBe(0);
 
     themeChanged(window, "62px");
 
     expect(rootPadding(window)).toBe(0);
+  });
+
+  it("contains overscroll on :root while fullscreen and clears it back to inline", () => {
+    const window = startPage({
+      artifactPage: "found",
+      inset: null,
+      canvas: false,
+    });
+    expect(window.getComputedStyle(pageRoot(window)).overscrollBehavior).toBe(
+      "auto auto",
+    );
+
+    hostContextChanged(window, { displayMode: "fullscreen" });
+    expect(window.getComputedStyle(pageRoot(window)).overscrollBehavior).toBe(
+      "contain",
+    );
+
+    hostContextChanged(window, { displayMode: "inline" });
+    expect(window.getComputedStyle(pageRoot(window)).overscrollBehavior).toBe(
+      "auto auto",
+    );
+  });
+
+  it("does not contain overscroll on :root for a fullscreen canvas board", () => {
+    const window = startPage({
+      artifactPage: null,
+      inset: null,
+      canvas: true,
+    });
+    expect(window.getComputedStyle(pageRoot(window)).overscrollBehavior).toBe(
+      "auto auto",
+    );
+
+    hostContextChanged(window, { displayMode: "fullscreen" });
+    expect(window.getComputedStyle(pageRoot(window)).overscrollBehavior).toBe(
+      "auto auto",
+    );
   });
 });

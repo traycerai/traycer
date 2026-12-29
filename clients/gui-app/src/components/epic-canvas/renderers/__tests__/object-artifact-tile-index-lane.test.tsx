@@ -53,8 +53,10 @@ import {
   type PlacedFields,
 } from "./index-lane-session-reads";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
-import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
+import {
+  HtmlArtifactLinkContext,
+  type HtmlArtifactLinkOpener,
+} from "@/components/html-artifact/html-artifact-link-context";
 import type { EpicListFileArtifactVersionsResponse } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type {
@@ -132,9 +134,7 @@ const mocks = vi.hoisted(() => ({
   tabHostReads: [] as unknown[],
   sandboxProps: [] as SandboxFrameProps[],
   // The link opener the frame is given by the tile's own link provider.
-  openPageLink: null as
-    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
-    | null,
+  openPageLink: null as HtmlArtifactLinkOpener | null,
   sessionClient: null as HostClient<
     import("@/lib/host").HostRpcRegistry
   > | null,
@@ -1355,6 +1355,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
           pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
         },
         new AbortController().signal,
+        () => true,
       );
 
       expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
@@ -1379,6 +1380,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
           pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
         },
         new AbortController().signal,
+        () => true,
       );
 
       await waitFor(() => {
@@ -1650,6 +1652,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
             pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
           },
           SIGNAL,
+          () => true,
         );
       };
     }

@@ -35,11 +35,7 @@ export type FullscreenClaim = {
     }
 );
 
-/** A dialog that is on screen: a closed one some primitives keep mounted is not. */
-const OPEN_DIALOG_SELECTOR = [
-  '[role="dialog"]:not([hidden]):not([data-state="closed"])',
-  '[role="alertdialog"]:not([hidden]):not([data-state="closed"])',
-].join(", ");
+const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 const COMPOSER_SELECTOR = "[data-composer-editor]";
 const NO_PINNED_ROWS: readonly string[] = [];
 
@@ -86,14 +82,50 @@ export function holdTranscriptRow(key: string): () => void {
   };
 }
 
+/**
+ * A closed, hidden or inert dialog — or one inside a hidden or inert ancestor
+ * (such as a background keep-alive pane) — is not on screen and does not block
+ * fullscreen. `aria-hidden` is deliberately NOT excluded: Radix Select inside
+ * an open Dialog runs `hideOthers`, which marks the still-open Dialog
+ * `aria-hidden="true"`. `data-state="closed"` and
+ * `data-overlay-surface="closed"` are checked on the dialog element itself so
+ * an open modal cannot be masked by an ancestor attribute.
+ */
+function isActiveDialog(dialog: Element): boolean {
+  if (
+    dialog.getAttribute("data-state") === "closed" ||
+    dialog.getAttribute("data-overlay-surface") === "closed"
+  ) {
+    return false;
+  }
+  return dialog.closest("[hidden], [inert]") === null;
+}
+
 /** An open dialog that `surface` does not contain. `contains` counts itself. */
 function dialogOpenOutside(surface: HTMLElement | null): boolean {
-  if (surface === null) {
-    return document.querySelector(OPEN_DIALOG_SELECTOR) !== null;
-  }
-  return Array.from(document.querySelectorAll(OPEN_DIALOG_SELECTOR)).some(
-    (dialog) => !surface.contains(dialog),
+  return Array.from(document.querySelectorAll(DIALOG_SELECTOR)).some(
+    (dialog) =>
+      isActiveDialog(dialog) && (surface === null || !surface.contains(dialog)),
   );
+}
+
+/**
+ * Blurs a focused composer editor only when focus in it is the sole reason a
+ * claim for `surface` is refused (no held blockers, no active dialog outside
+ * `surface`). On iOS / WebKit, tapping Expand does not blur a focused editor
+ * before `click` runs; checking other blockers first keeps focus and typed
+ * text intact whenever an approval or outside dialog would refuse the raise.
+ */
+export function blurComposerIfSoleBlocker(
+  surface: HTMLElement | null,
+): boolean {
+  if (!composerFocused() || blockers.size > 0 || dialogOpenOutside(surface)) {
+    return false;
+  }
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  active.blur();
+  return true;
 }
 
 function composerFocused(): boolean {
@@ -118,6 +150,11 @@ function surfaceOf(claim: FullscreenClaim): HTMLElement | null {
  * The surface raised over the task right now, when its claim named one. Keys
  * pressed while it is up are its own: what sits behind it is inert.
  */
+/** Whether anything, an artifact or an app, holds fullscreen now. */
+export function hasFullscreenClaim(): boolean {
+  return current !== null;
+}
+
 export function fullscreenSurface(): HTMLElement | null {
   return current === null ? null : surfaceOf(current);
 }
@@ -128,13 +165,20 @@ function watch(): () => void {
     if (claim === null) return;
     if (dialogOpenOutside(surfaceOf(claim))) yieldFullscreen();
   });
-  // `role` and `data-state` too: a primitive may open a mounted dialog in
-  // place rather than adding a node.
+  // `role`, `hidden`, `inert`, `data-state` and `data-overlay-surface` too: a
+  // primitive or hand-rolled drawer may open a mounted dialog in place rather
+  // than adding a node.
   observer.observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["role", "hidden", "data-state"],
+    attributeFilter: [
+      "role",
+      "hidden",
+      "inert",
+      "data-state",
+      "data-overlay-surface",
+    ],
   });
   const onFocusIn = (event: FocusEvent): void => {
     const target = event.target;

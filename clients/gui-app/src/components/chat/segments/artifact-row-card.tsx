@@ -6,10 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { PanelsTopLeft, TextQuote } from "lucide-react";
-import {
-  useArtifactExpanded,
-  useArtifactExpansion,
-} from "@/components/artifacts/artifact-expanded-context";
+import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
 import { appendArtifactMentionToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -301,7 +298,8 @@ function CardPage(props: CardPageProps) {
       onOpen={open}
     />
   );
-  // A phone's card is a preview: everything else is on the artifact's own tile.
+  // A phone's card is a preview: Open and Expand sit over it; everything else
+  // is on the artifact's own tile.
   const actions = phone ? (
     openArtifact
   ) : (
@@ -494,7 +492,8 @@ function OpenArtifactButton(props: {
   const look = useOpenButtonLook(artifact.name);
   const viewTabId = useEpicViewTabId();
   // The expanded view covers the panes, so a drag would have nowhere to land.
-  const expanded = useArtifactExpanded();
+  const expansion = useArtifactExpansion();
+  const expanded = expansion?.expanded ?? false;
   const { isDraggable, setNodeRef, listeners, isDragging } =
     useArtifactDragSource({
       epicId: props.epicId,
@@ -522,7 +521,10 @@ function OpenArtifactButton(props: {
         className={isDraggable ? grabCursor : undefined}
         aria-label={look.label}
         disabled={!props.openable}
-        onClick={props.onOpen}
+        onClick={() => {
+          if (expansion?.expanded) expansion.collapse();
+          props.onOpen();
+        }}
       >
         <PanelsTopLeft className="size-4" />
         {look.text}

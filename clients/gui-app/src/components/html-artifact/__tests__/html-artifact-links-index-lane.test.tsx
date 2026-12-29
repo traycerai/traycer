@@ -10,7 +10,9 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
+  screen,
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
@@ -21,9 +23,18 @@ import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testin
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
+import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   useIndexPagePlacement,
   type PagePlacement,
@@ -47,6 +58,13 @@ import {
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
+import {
+  claimFullscreen,
+  fullscreenSurface,
+  hasFullscreenClaim,
+  releaseFullscreen,
+  type FullscreenClaim,
+} from "@/lib/sandbox/overlay-owner";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
@@ -343,6 +361,27 @@ function asked(): ReadonlyArray<unknown> {
 
 function askedFor(path: string): unknown {
   return { epicId: EPIC_ID, paths: [path] };
+}
+
+async function idle(): Promise<void> {
+  await act(async () => {
+    await waitFor(() => {
+      expect(rig.queryClient.isFetching()).toBe(0);
+    });
+  });
+}
+
+function mockPhoneViewport(): () => void {
+  const realMatchMedia = window.matchMedia.bind(window);
+  const spy = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query): MediaQueryList =>
+      Object.defineProperty(realMatchMedia(query), "matches", {
+        configurable: true,
+        value: query === "(width < 768px)",
+      }),
+    );
+  return () => spy.mockRestore();
 }
 
 function expectNoLegacyRead(): void {
@@ -994,14 +1033,6 @@ describe("a link in an html artifact page, on a task read through the index lane
         });
       }
 
-      async function idle(): Promise<void> {
-        await act(async () => {
-          await waitFor(() => {
-            expect(rig.queryClient.isFetching()).toBe(0);
-          });
-        });
-      }
-
       function expectReportedOnce(reportsAtLoss: number): void {
         expect(spies.openTile).not.toHaveBeenCalled();
         expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
@@ -1150,4 +1181,339 @@ describe("a link in an html artifact page, on a task read through the index lane
       });
     },
   );
+
+  describe("when clicked from inside a raised ArtifactExpansion", () => {
+    async function mountRaisedPage(): Promise<RenderResult> {
+      const view = render(
+        <WhenSessionOpen>
+          <TabHostContext value={TILE_HOST_ID}>
+            <PaneVisibilityContext value>
+              <HtmlArtifactLinks
+                epicId={EPIC_ID}
+                viewTabId={TAB_ID}
+                pagePlacement={null}
+              >
+                <ArtifactExpansion title="Card" commentsInline={false}>
+                  <ArtifactExpandButton appearance="icon" />
+                  <Frame />
+                </ArtifactExpansion>
+              </HtmlArtifactLinks>
+            </PaneVisibilityContext>
+          </TabHostContext>
+        </WhenSessionOpen>,
+        { wrapper: rig.Wrapper },
+      );
+      await confirmedSession();
+      await waitFor(() => {
+        expect(frame.open).not.toBeNull();
+      });
+      return view;
+    }
+
+    it("lowers that raise before opening a resolved link, and keeps it up on a failed link", async () => {
+      await mountRaisedPage();
+      let raisedWhenOpening: HTMLElement | null = null;
+      spies.openTile.mockImplementationOnce(() => {
+        raisedWhenOpening = fullscreenSurface();
+        return null;
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+      expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+
+      const missing = rig.questions.holdNext("resolvePaths");
+      click("../missing/index.html");
+      await requestsSeen(1);
+      missing.release({
+        kind: "answer",
+        paths: [{ path: "a/missing", resolved: { result: "notFound" } }],
+      });
+      await failedOnce();
+      expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+      expect(spies.openTile).not.toHaveBeenCalled();
+
+      const valid = rig.questions.holdNext("resolvePaths");
+      click(SIBLING_LINK);
+      await requestsSeen(2);
+      valid.release({
+        kind: "answer",
+        paths: [
+          { path: SIBLING, resolved: pageArtifact("sibling-id", "html") },
+        ],
+      });
+      await openedOnce();
+      expect(raisedWhenOpening).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Card" })).toBeNull();
+    });
+
+    it("collapses and opens into the real single-pane placement when a delayed lookup settles after close and re-raise of the same card", async () => {
+      const restoreViewport = mockPhoneViewport();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Links");
+      try {
+        openTileWithNavigation(
+          {
+            node: {
+              id: "chat-1",
+              instanceId: "instance-chat",
+              type: "chat",
+              name: "Chat",
+              hostId: TILE_HOST_ID,
+            },
+            target: { tabId },
+            gesture: "single",
+            modifiers: null,
+            placement: null,
+            dedupe: true,
+            source: "direct_ui",
+          },
+          commitWithoutNavigation,
+          { ...MANUAL_TILE_OPEN, provenance: "user" },
+        );
+        let raisedWhenOpening: HTMLElement | null = null;
+        spies.openTile.mockImplementationOnce((intent, provenance) => {
+          raisedWhenOpening = fullscreenSurface();
+          return openTileWithNavigation(intent, commitWithoutNavigation, {
+            ...MANUAL_TILE_OPEN,
+            provenance,
+          });
+        });
+
+        render(
+          <WhenSessionOpen>
+            <TabHostContext value={TILE_HOST_ID}>
+              <PaneVisibilityContext value>
+                <HtmlArtifactLinks
+                  epicId={EPIC_ID}
+                  viewTabId={tabId}
+                  pagePlacement={null}
+                >
+                  <ArtifactExpansion title="Card" commentsInline={false}>
+                    <ArtifactExpandButton appearance="icon" />
+                    <Frame />
+                  </ArtifactExpansion>
+                </HtmlArtifactLinks>
+              </PaneVisibilityContext>
+            </TabHostContext>
+          </WhenSessionOpen>,
+          { wrapper: rig.Wrapper },
+        );
+        await confirmedSession();
+        await waitFor(() => {
+          expect(frame.open).not.toBeNull();
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+        expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+
+        const held = rig.questions.holdNext("resolvePaths");
+        click(SIBLING_LINK);
+        await requestsSeen(1);
+
+        // Close and re-expand the same card while the lookup is still in flight.
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        expect(screen.queryByRole("dialog", { name: "Card" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+        expect(screen.getByRole("dialog", { name: "Card" })).toBeTruthy();
+
+        held.release({
+          kind: "answer",
+          paths: [
+            { path: SIBLING, resolved: pageArtifact("sibling-id", "html") },
+          ],
+        });
+        await openedOnce();
+        expect(raisedWhenOpening).toBeNull();
+        expect(screen.queryByRole("dialog", { name: "Card" })).toBeNull();
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (canvas === undefined) throw new Error("missing canvas");
+        expect(selectMobileTile(canvas)?.ref.id).toBe("sibling-id");
+      } finally {
+        restoreViewport();
+      }
+    });
+
+    it("drops Card A's delayed link on a single-tile phone after Card B is raised, keeping chat selected and Card B up", async () => {
+      const restoreViewport = mockPhoneViewport();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Links");
+      openTileWithNavigation(
+        {
+          node: {
+            id: "chat-1",
+            instanceId: "instance-chat",
+            type: "chat",
+            name: "Chat",
+            hostId: TILE_HOST_ID,
+          },
+          target: { tabId },
+          gesture: "single",
+          modifiers: null,
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        commitWithoutNavigation,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      spies.openTile.mockImplementation((intent, provenance) =>
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance,
+        }),
+      );
+
+      try {
+        render(
+          <WhenSessionOpen>
+            <TabHostContext value={TILE_HOST_ID}>
+              <PaneVisibilityContext value>
+                <HtmlArtifactLinks
+                  epicId={EPIC_ID}
+                  viewTabId={tabId}
+                  pagePlacement={null}
+                >
+                  <ArtifactExpansion title="Card A" commentsInline={false}>
+                    <ArtifactExpandButton appearance="icon" />
+                    <Frame />
+                  </ArtifactExpansion>
+                </HtmlArtifactLinks>
+                <HtmlArtifactLinks
+                  epicId={EPIC_ID}
+                  viewTabId={tabId}
+                  pagePlacement={null}
+                >
+                  <ArtifactExpansion title="Card B" commentsInline={false}>
+                    <ArtifactExpandButton appearance="icon" />
+                  </ArtifactExpansion>
+                </HtmlArtifactLinks>
+              </PaneVisibilityContext>
+            </TabHostContext>
+          </WhenSessionOpen>,
+          { wrapper: rig.Wrapper },
+        );
+        await confirmedSession();
+        await waitFor(() => {
+          expect(frame.open).not.toBeNull();
+        });
+
+        // Card A starts a slow lookup while inline, then the reader raises Card B.
+        const held = rig.questions.holdNext("resolvePaths");
+        click(SIBLING_LINK);
+        await requestsSeen(1);
+
+        const [, expandB] = screen.getAllByRole("button", { name: "Expand" });
+        fireEvent.click(expandB);
+        expect(screen.getByRole("dialog", { name: "Card B" })).toBeTruthy();
+
+        held.release({
+          kind: "answer",
+          paths: [
+            { path: SIBLING, resolved: pageArtifact("sibling-id", "html") },
+          ],
+        });
+        await idle();
+
+        expect(spies.openTile).not.toHaveBeenCalled();
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (canvas === undefined) throw new Error("missing canvas");
+        expect(selectMobileTile(canvas)?.ref.id).toBe("chat-1");
+        expect(screen.getByRole("dialog", { name: "Card B" })).toBeTruthy();
+        expect(fullscreenSurface()).not.toBeNull();
+      } finally {
+        spies.openTile.mockReset();
+        spies.openTile.mockImplementation(() => null);
+        restoreViewport();
+      }
+    });
+
+    it("drops a delayed link while an app holds fullscreen, keeping chat selected and the app claim held", async () => {
+      const restoreViewport = mockPhoneViewport();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Links");
+      openTileWithNavigation(
+        {
+          node: {
+            id: "chat-1",
+            instanceId: "instance-chat",
+            type: "chat",
+            name: "Chat",
+            hostId: TILE_HOST_ID,
+          },
+          target: { tabId },
+          gesture: "single",
+          modifiers: null,
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        commitWithoutNavigation,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      spies.openTile.mockImplementation((intent, provenance) =>
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance,
+        }),
+      );
+      const appExit = vi.fn<() => void>();
+      const appClaim: FullscreenClaim = {
+        kind: "app",
+        exit: appExit,
+        pinnedRowKey: null,
+      };
+
+      try {
+        render(
+          <WhenSessionOpen>
+            <TabHostContext value={TILE_HOST_ID}>
+              <PaneVisibilityContext value>
+                <HtmlArtifactLinks
+                  epicId={EPIC_ID}
+                  viewTabId={tabId}
+                  pagePlacement={null}
+                >
+                  <ArtifactExpansion title="Card A" commentsInline={false}>
+                    <ArtifactExpandButton appearance="icon" />
+                    <Frame />
+                  </ArtifactExpansion>
+                </HtmlArtifactLinks>
+              </PaneVisibilityContext>
+            </TabHostContext>
+          </WhenSessionOpen>,
+          { wrapper: rig.Wrapper },
+        );
+        await confirmedSession();
+        await waitFor(() => {
+          expect(frame.open).not.toBeNull();
+        });
+
+        const held = rig.questions.holdNext("resolvePaths");
+        click(SIBLING_LINK);
+        await requestsSeen(1);
+
+        expect(claimFullscreen(appClaim)).toBe(true);
+
+        held.release({
+          kind: "answer",
+          paths: [
+            { path: SIBLING, resolved: pageArtifact("sibling-id", "html") },
+          ],
+        });
+        await idle();
+
+        expect(spies.openTile).not.toHaveBeenCalled();
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (canvas === undefined) throw new Error("missing canvas");
+        expect(selectMobileTile(canvas)?.ref.id).toBe("chat-1");
+        expect(hasFullscreenClaim()).toBe(true);
+        expect(appExit).not.toHaveBeenCalled();
+      } finally {
+        releaseFullscreen(appClaim);
+        spies.openTile.mockReset();
+        spies.openTile.mockImplementation(() => null);
+        restoreViewport();
+      }
+    });
+  });
 });
