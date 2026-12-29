@@ -1,3 +1,10 @@
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  decideFirstSend,
+  type FirstSend,
+  type FirstSendIntent,
+} from "./first-sandbox-send";
+import { shallow } from "zustand/vanilla/shallow";
 import {
   hasReadyRemoteSession,
   subscribeRemoteSessionReadiness,
@@ -539,27 +546,26 @@ const draftSettingsEdits = new WeakMap<JsonContent, DraftSettingsEdit>();
 
 // The ordinary gate can open on probe expiry. A deferred press also needs
 // a positive answer for the account that ordinary Send actually selected.
-function confirmedGuestAccount(
+function confirmedGuestProfile(
   state: ComposerToolbarState,
-  providers: ProvidersListResponse | undefined,
+  list: ProvidersListResponse | undefined,
 ) {
-  const { selection, defaultAccount, catalog } = state;
-  const provider = providers?.providers.find(
-    (entry) =>
-      entry.providerId === providerCliIdForHarness(selection.harnessId),
-  );
+  const { selection, defaultAccount: account, catalog } = state;
+  const { profileId, harnessId } = selection;
+  const cli = providerCliIdForHarness(harnessId);
+  const row = list?.providers.find((entry) => entry.providerId === cli);
   if (
-    !provider?.enabled ||
-    !defaultAccount ||
-    defaultAccount.hostId !== catalog.hostId ||
-    defaultAccount.harnessId !== selection.harnessId ||
-    defaultAccount.profileId !== selection.profileId
+    !row?.enabled ||
+    account?.hostId !== catalog.hostId ||
+    account.harnessId !== harnessId ||
+    account.profileId !== profileId
   )
-    return false;
-  return selection.profileId === null
-    ? isProviderAmbientAuthenticated(provider)
-    : usableNamedProfileId(provider, selection.profileId) ===
-        selection.profileId;
+    return undefined;
+  const usable =
+    profileId === null
+      ? isProviderAmbientAuthenticated(row)
+      : usableNamedProfileId(row, profileId) === profileId;
+  return usable ? profileId : undefined;
 }
 
 function confirmedDraftModel(
@@ -1389,30 +1395,43 @@ function pressStillAuthorized(press: ManualSendAuthority) {
   return press.current() && press.draftCurrent?.() && press.issueCurrent();
 }
 
+interface WaitingPress extends FirstSend, ManualSendAuthority {
+  readonly read: (team: string | undefined) => FirstSendIntent;
+}
+
 function useFirstAccountPress(
   toolbarStore: ComposerToolbarStore,
   gate: ComposerToolbarState["handoffLabel"] | "ready",
   pressAllowed: boolean,
   providerError: boolean,
 ) {
-  const pressRef = useRef<ManualSendAuthority | null>(null);
+  const pressRef = useRef<WaitingPress | null>(null);
   const [waiting, setWaiting] = useState(false);
   const cancelWait = useCallback(() => {
     pressRef.current = null;
     setWaiting(false);
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!waiting) return;
     const timer = window.setTimeout(cancelWait, ACCOUNT_PROBE_WAIT_MS);
     const check = () => {
-      if (pressRef.current && !pressRef.current.current()) cancelWait();
+      const press = pressRef.current;
+      if (!press) return;
+      const login = toolbarStore.getState().defaultAccount?.profileId;
+      if (
+        !press.current() ||
+        (press.profile !== undefined && press.profile !== login)
+      )
+        cancelWait();
     };
     const disconnect = subscribeRemoteSessionReadiness(check);
+    const payer = useAccountContextStore.subscribe(check);
     const folders = useWorktreeIntentStagingStore.subscribe(check);
     const picks = toolbarStore.subscribe(check);
     return () => {
       window.clearTimeout(timer);
       disconnect();
+      payer();
       folders();
       picks();
     };
@@ -2103,7 +2122,9 @@ function ComputerLandingComposer(
   const accountGate = useStore(toolbarStore, (state) => {
     if (defaultAccountReady) return "ready" as const;
     if (stagedNow || !hostClient || !followsDefault || !runtime) return null;
-    return state.handoffLabel?.hostId === resolvedHostId
+    return state.handoffLabel?.hostId === resolvedHostId &&
+      state.handoffLabel.modelSlug === state.selection.modelSlug &&
+      state.handoffLabel.harnessId === state.selection.harnessId
       ? state.handoffLabel
       : null;
   });
@@ -3352,28 +3373,37 @@ function ComputerLandingComposer(
         draftId: runtime.draftId,
         hostId: heldPick.hostId,
       } as const;
-      const revision = stagedWorktreeIntentRevision(slot);
-      const { values } = toolbarStore.getState();
-      const { contentRevision } = runtime.store.getState();
+      const read = (team: string | undefined): FirstSendIntent => {
+        const payer = useAccountContextStore.getState().accountContext;
+        const { accountChosen, values } = toolbarStore.getState();
+        return {
+          person: signedInUserId(),
+          payer: payer.type === "TEAM" ? payer.teamId : null,
+          team,
+          hostId: noticePlacement.current.hostId,
+          revision: runtime.store.getState().contentRevision,
+          folder: stagedWorktreeIntentRevision(slot),
+          chosen: accountChosen,
+          values,
+        };
+      };
+      const intent = read(owner?.teamId);
       const editor = editorRef.current.getEditorIncarnation();
       const expires = Date.now() + ACCOUNT_PROBE_WAIT_MS;
-      const current = () => {
-        const state = toolbarStore.getState();
-        return (
-          Date.now() < expires &&
-          authority.current() &&
-          hasReadyRemoteSession(slot.hostId) &&
-          stagedWorktreeIntentRevision(slot) === revision &&
-          editorRef.current?.getEditorIncarnation() === editor &&
-          runtime.store.getState().contentRevision === contentRevision &&
-          findLandingDraft(runtime.draftId)?.workspace === draftWorkspace &&
-          !state.accountChosen &&
-          state.values === values &&
-          state.selection.harnessId === heldPick.harnessId &&
-          state.selection.modelSlug === heldPick.modelSlug
-        );
+      const current = () =>
+        Date.now() < expires &&
+        authority.current() &&
+        hasReadyRemoteSession(slot.hostId) &&
+        editorRef.current?.getEditorIncarnation() === editor &&
+        findLandingDraft(runtime.draftId)?.workspace === draftWorkspace &&
+        shallow(intent, read(intent.team));
+      pressRef.current = {
+        ...authority,
+        current,
+        intent,
+        read,
+        profile: undefined,
       };
-      pressRef.current = { ...authority, current };
       setWaiting(true);
       return false;
     }
@@ -3421,6 +3451,7 @@ function ComputerLandingComposer(
     stagedOwnerId,
     enabled,
     heldPick,
+    owner,
     setWaiting,
     pressRef,
     draftWorkspace,
@@ -3438,35 +3469,42 @@ function ComputerLandingComposer(
 
   useLayoutEffect(() => {
     const press = pressRef.current;
-    if (!cancel) return;
-    if (!press) return;
-    if (
-      !pressStillAuthorized(press) ||
-      !hostClient ||
-      placementTarget.namedHostDead ||
-      !activityEnabled ||
-      providerError ||
-      !canSubmitCaptured
-    )
-      return cancel();
-    if (!defaultAccountReady) return;
+    if (!cancel || !press) return;
     const state = toolbarStore.getState();
-    if (!canSubmit || !confirmedGuestAccount(state, guestProviders))
-      return cancel();
     const { catalog, selection } = state;
-    if (
-      !catalog.guestModelsAnswered ||
-      !catalogMatchesSelection(catalog, selection)
-    )
+    const next = decideFirstSend(press, {
+      intent: press.read(owner?.teamId),
+      valid: Boolean(
+        pressStillAuthorized(press) &&
+        hostClient &&
+        !placementTarget.namedHostDead &&
+        activityEnabled &&
+        !providerError &&
+        canSubmitCaptured,
+      ),
+      ready: defaultAccountReady,
+      profile: confirmedGuestProfile(state, guestProviders),
+      models:
+        catalog.guestModelsAnswered === true &&
+        catalogMatchesSelection(catalog, selection),
+      harnesses: catalog.harnesses,
+      model:
+        canSubmit && confirmedDraftModel(state, resolvedHostId)
+          ? selection.modelSlug
+          : null,
+    });
+    if (!next) return cancel();
+    if (!next.send) {
+      pressRef.current = { ...press, profile: next.profile };
       return;
+    }
     cancel();
-    if (confirmedDraftModel(state, resolvedHostId))
-      void sendBoundDraft({
-        ...press,
-        current: () =>
-          press.current() &&
-          toolbarStore.getState().selection.profileId === selection.profileId,
-      });
+    void sendBoundDraft({
+      ...press,
+      current: () =>
+        press.current() &&
+        toolbarStore.getState().selection.profileId === next.profile,
+    });
   });
 
   useSendOnceReady({

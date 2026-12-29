@@ -1,3 +1,4 @@
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import * as remoteSessions from "@traycer-clients/shared/host-transport/remote/index";
 import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -110,6 +111,7 @@ type ListAnswer =
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  delayGuestHarnesses: false,
   poolOnly: false,
   offersShapes: false,
   member: null as AuthenticatedUser | null,
@@ -299,7 +301,11 @@ vi.mock(
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
     useGuiHarnessesQueryForClient: () => ({
-      data: host.poolOnly ? undefined : host.harnesses,
+      data:
+        host.poolOnly ||
+        (host.delayGuestHarnesses && host.placementHostId === "guest-awake")
+          ? undefined
+          : host.harnesses,
       dataUpdatedAt: host.harnessesUpdatedAt,
     }),
     useGuiHarnessModelsQueryForClient: (
@@ -3610,7 +3616,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
         button.focus();
         await userEvent.keyboard(key === "Space" ? " " : "{Enter}");
       }
-      expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
       host.companyModels = "luna";
       answerProviders("company");
       expect(host.submit).not.toHaveBeenCalled();
@@ -3639,6 +3645,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
 
   it.for([
     "edit",
+    "undo",
     "pick",
     "effort",
     "folder",
@@ -3672,10 +3679,13 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
       host.realBeginTask = begin;
       pressSend();
+      const edit = host.editContent;
+      if (!edit) throw new Error("missing document handler");
       act(() => {
         switch (step) {
+          case "undo":
           case "edit":
-            host.editContent?.(
+            edit(
               {
                 ...TYPED,
                 content: [
@@ -3687,6 +3697,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
               },
               { from: 1, to: 1 },
             );
+            if (step === "undo") edit(TYPED, { from: 1, to: 1 });
             break;
           case "pick":
             commitSelection(toolbar(), "codex", "gpt-6-luna", null);
@@ -3790,9 +3801,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     expect(host.submit).not.toHaveBeenCalled();
   });
 
-  it("submits the ordinary payload once when Enter races a click on Send", async ({
-    signal,
-  }) => {
+  async function recordingGuest(signal: AbortSignal) {
     const messages: unknown[] = [];
     const ids = new Set<string>();
     const account = createAccountHost({
@@ -3844,6 +3853,32 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
         if (!draftById(id)) removed.resolve();
       }),
     );
+    return {
+      messages,
+      ids,
+      account,
+      id,
+      view,
+      saved,
+      answerProviders,
+      redraw,
+      removed,
+    };
+  }
+
+  it("submits the ordinary payload once when Enter races a click on Send", async ({
+    signal,
+  }) => {
+    const {
+      messages,
+      ids,
+      account,
+      view,
+      saved,
+      answerProviders,
+      redraw,
+      removed,
+    } = await recordingGuest(signal);
     const send = screen.getByRole("button", { name: "Send" });
     fireEvent.pointerDown(send);
     pressEditorEnter();
@@ -3936,7 +3971,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
   );
 
   it("never takes Local on expiry of a pending login", async ({ signal }) => {
-    const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+    const { redraw, answerProviders, id } = await handOffDraft(signal, "codex");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     pressSend();
     host.providers = [{ ...providerRow("codex", null), authPending: true }];
@@ -3946,7 +3981,8 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ACCOUNT_PROBE_WAIT_MS);
     });
-    expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(draftById(id)?.content).toEqual(TYPED);
     host.companyModels = "luna";
     answerProviders("company");
     expect(host.submit).not.toHaveBeenCalled();
@@ -4142,4 +4178,107 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       await waitFor(() => expect(read().label).toBe("Select model"));
     },
   );
+
+  it.for(["login", "payer"] as const)(
+    "cancels a press when the %s changes before Company’s models arrive",
+    async (change, { signal }) => {
+      const { messages, id, answerProviders, redraw } =
+        await recordingGuest(signal);
+      const original = useAccountContextStore.getState().accountContext;
+      expect(original).toEqual({ type: "PERSONAL" });
+      onTestFinished(() => {
+        useAccountContextStore.setState({ accountContext: original });
+      });
+      if (!host.realBeginTask) throw new Error("missing task admission");
+      const begin = vi.fn(host.realBeginTask);
+      host.realBeginTask = begin;
+      pressSend();
+      if (change === "payer")
+        act(() =>
+          useAccountContextStore
+            .getState()
+            .setAccountContext({ type: "TEAM", teamId: "org-acme" }),
+        );
+      answerProviders("company");
+      expect(toolbar().getState().selection.profileId).toBe("company");
+      if (change === "login") {
+        expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+        const row = host.providers?.[0];
+        if (!row) throw new Error("missing Company provider");
+        const local: ProvidersListResponse["providers"][number] = {
+          ...row,
+          localSignIn: { status: "signed-in", needsSignIn: false },
+        };
+        host.providers = [local];
+        host.localModels = "luna";
+      } else host.companyModels = "luna";
+      redraw();
+      expect(toolbar().getState().selection.profileId).toBe(
+        change === "login" ? null : "company",
+      );
+      expect(begin).not.toHaveBeenCalled();
+      expect(messages).toEqual([]);
+      expect(host.submittedHost).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      expect(draftById(id)?.content).toEqual(TYPED);
+    },
+  );
+
+  it.for(["empty", "missing", "failed"] as const)(
+    "waits past a provisional %s list for Company’s model",
+    async (result, { signal }) => {
+      const { answerProviders, redraw } = await handOffDraft(signal, "codex");
+      const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+      host.realBeginTask = begin;
+      pressSend();
+      host.localModels = result;
+      redraw();
+      expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+      answerProviders("company");
+      expect(begin).not.toHaveBeenCalled();
+      host.companyModels = "luna";
+      redraw();
+      await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+      expect(begin).toHaveBeenCalledTimes(1);
+      expect(begin.mock.calls[0]?.[0].toolbar.selection).toEqual({
+        harnessId: "codex",
+        modelSlug: "gpt-6-luna",
+        profileId: "company",
+      });
+    },
+  );
+
+  it("does not offer an early press on a provisional replacement", async ({
+    signal,
+  }) => {
+    const { redraw, read } = await handOffDraft(signal, "codex");
+    host.localModels = "missing";
+    redraw();
+    expect(read().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+  });
+
+  it("waits for the harness list even when Company and its model have answered", async ({
+    signal,
+  }) => {
+    host.delayGuestHarnesses = true;
+    onTestFinished(() => {
+      host.delayGuestHarnesses = false;
+    });
+    const { answerProviders, redraw } = await handOffDraft(signal, "codex");
+    const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+    host.realBeginTask = begin;
+    expect(toolbar().getState().catalog.harnesses).toBeUndefined();
+    pressSend();
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+    expect(begin).not.toHaveBeenCalled();
+    host.delayGuestHarnesses = false;
+    redraw();
+    await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+    expect(begin).toHaveBeenCalledTimes(1);
+  });
 });
