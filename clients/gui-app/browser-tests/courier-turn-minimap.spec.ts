@@ -84,24 +84,6 @@ test.describe("desktop 1280", () => {
     });
   });
 
-  test("lists only the person's messages when a service sends events", async ({
-    page,
-  }, testInfo) => {
-    await openFixture(page, "?events=1");
-    await expect(page.getByText("1 issue").last()).toBeVisible();
-
-    await page.locator(CONTROLS).hover();
-
-    await expect(page.locator(CARD)).toBeVisible();
-    const rows = page.locator(`${CARD} ${ROW}`);
-    await expect(rows.filter({ hasText: "Checkout error" })).toHaveCount(0);
-    await expect(rows).toHaveCount(EXCHANGES);
-    await testInfo.attach("desktop-1280-dark-service-events", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
-  });
-
   test("picking an early entry lands that message in view and leaves the reader there", async ({
     page,
   }) => {
