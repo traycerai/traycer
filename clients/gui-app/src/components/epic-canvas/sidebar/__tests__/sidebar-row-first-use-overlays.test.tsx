@@ -591,14 +591,17 @@ describe("sidebar row first-use overlays", () => {
 
   it("applies two New spec menu presses while the first answer is pending", async () => {
     const user = userEvent.setup();
-    const first = Promise.withResolvers<{ artifactId: string }>();
+    const first = Promise.withResolvers<{
+      artifactId: string;
+      committedSeq: null;
+    }>();
     let count = 0;
     const host = createKeyedLostAnswerHost("local", (keyed) => ({
       "epic.createArtifact": keyed("epic.createArtifact", () => {
         count++;
         return count === 1
           ? first.promise
-          : Promise.resolve({ artifactId: "second" });
+          : Promise.resolve({ artifactId: "second", committedSeq: null });
       }),
     }));
     const press = async () => {
@@ -632,10 +635,10 @@ describe("sidebar row first-use overlays", () => {
       await waitFor(() => expect(count).toBe(1));
       one.unmount();
       await press();
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       await waitFor(() => expect(count).toBe(2));
     } finally {
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       host.dispose();
     }
   });

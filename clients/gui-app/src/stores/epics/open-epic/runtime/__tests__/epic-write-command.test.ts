@@ -295,9 +295,15 @@ describe("readWriteCommandIntent", () => {
         registry: hostRpcRegistry,
         requestId: () => "lane-request",
         handlers: {
-          "epic.renameArtifact": () => ({ updated: true }),
-          "epic.reparentArtifact": () => ({ updated: true }),
-          "epic.updateArtifactStatus": () => ({ updated: true }),
+          "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+          "epic.reparentArtifact": () => ({
+            updated: true,
+            committedSeq: null,
+          }),
+          "epic.updateArtifactStatus": () => ({
+            updated: true,
+            committedSeq: null,
+          }),
         },
       });
       const queryClient = new QueryClient();

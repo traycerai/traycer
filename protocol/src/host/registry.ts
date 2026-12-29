@@ -1055,6 +1055,8 @@ import {
   epicBatchUpdateRolesUpgradeV10ToV11,
   epicCreateArtifactV10,
   epicCreateArtifactV11,
+  epicCreateArtifactV12,
+  epicCreateArtifactUpgradeV11ToV12,
   epicCreateArtifactUpgradeV10ToV11,
   epicCreateChatUpgradeV10ToV11,
   epicCreateChatUpgradeV11ToV12,
@@ -1085,6 +1087,8 @@ import {
   epicCreateUpgradeV11ToV12,
   epicCreateUpgradeV12ToV13,
   epicDeleteArtifactV10,
+  epicDeleteArtifactV11,
+  epicDeleteArtifactUpgradeV10ToV11,
   epicDeleteChatGroupV10,
   epicDeleteChatV10,
   epicDeleteChatV11,
@@ -1206,9 +1210,13 @@ import {
   epicRemoveRepoV10,
   epicRecordViewedV10,
   epicRenameArtifactV10,
+  epicRenameArtifactV11,
+  epicRenameArtifactUpgradeV10ToV11,
   epicRenameChatV10,
   epicUpdateChatProfileV10,
   epicReparentArtifactV10,
+  epicReparentArtifactV11,
+  epicReparentArtifactUpgradeV10ToV11,
   epicReparentChatV10,
   epicReparentChatV11,
   epicReparentChatUpgradeV10ToV11,
@@ -1257,6 +1265,8 @@ import {
   epicSubscribeV16,
   epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
+  epicUpdateArtifactStatusV11,
+  epicUpdateArtifactStatusUpgradeV10ToV11,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
   epicArtifactVersionsGetBlobV10,
@@ -10494,7 +10504,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicCreateArtifactV10,
@@ -10505,6 +10515,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: epicCreateArtifactV11,
           upgradeFromPreviousVersion: epicCreateArtifactUpgradeV10ToV11,
         },
+        2: {
+          contract: epicCreateArtifactV12,
+          upgradeFromPreviousVersion: epicCreateArtifactUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10512,11 +10526,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.deleteArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeleteArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeleteArtifactV11,
+          upgradeFromPreviousVersion: epicDeleteArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10525,11 +10543,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.updateArtifactStatus": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicUpdateArtifactStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicUpdateArtifactStatusV11,
+          upgradeFromPreviousVersion: epicUpdateArtifactStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10538,11 +10560,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.renameArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicRenameArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicRenameArtifactV11,
+          upgradeFromPreviousVersion: epicRenameArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10551,11 +10577,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.reparentArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReparentArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReparentArtifactV11,
+          upgradeFromPreviousVersion: epicReparentArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
