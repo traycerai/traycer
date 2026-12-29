@@ -5361,14 +5361,17 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   `agent.selectionGuide.resetGlobalToDefault` behind a `ConfirmDestructiveDialog`.
   A computer known not to offer the save shows the guide as the cloud page does
   there: its text alone, read-only and with no reset
-  (`AgentSelectionGuideReadOnly`). Without the reset alone, the editor works and
-  only that button is disabled.
+  (`AgentSelectionGuideReadOnly`). So does one whose read says `readOnly`,
+  whatever it offers: `content` is shown as it comes, and a save or reset that
+  has not left by then is dropped without a word. Without the reset alone, the
+  editor works and only that button is disabled.
   The editor has NO host selector of its own - the sidebar switcher scopes it.
   It reaches non-active hosts with a transient `useHostClientFor` context
   override and remounts on `scope.hostId` so one host's file never carries into
   another; the whole subtree stays unmounted until `isHostScopeUsable`, so the
   guide query cannot fire against the ambient host. Backed by
-  `agent.selectionGuide.getGlobal` (returns `{ content, generatedDefaultContent }`),
+  `agent.selectionGuide.getGlobal` (returns
+  `{ content, generatedDefaultContent, readOnly }`),
   `agent.selectionGuide.setGlobal`, and
   `agent.selectionGuide.resetGlobalToDefault` through the agent selection guide
   hooks. This settings panel edits only the global guide. A workspace can add

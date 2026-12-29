@@ -242,7 +242,7 @@ function AgentSelectionGuideSectionInner(props: { readonly scope: HostScope }) {
         <EditorSkeleton />
       </AgentSelectionGuideMessage>
     );
-  } else if (!canSave) {
+  } else if (!canSave || query.data.readOnly === true) {
     body = (
       <AgentSelectionGuideReadOnly
         value={query.data.content}
@@ -443,7 +443,11 @@ function AgentsGuideEditor(props: {
   const isSaving =
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);
   const disabled = state.resetInFlight;
-  const showResetConfirmation = state.confirmOpen && canReset;
+
+  // Closed for good: a reset that is offered again later must not bring the
+  // confirmation back by itself.
+  if (state.confirmOpen && !canReset)
+    dispatch({ type: "confirm-open-changed", open: false });
 
   return (
     <>
@@ -467,7 +471,7 @@ function AgentsGuideEditor(props: {
       />
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={showResetConfirmation}
+        open={state.confirmOpen}
         onOpenChange={(open) =>
           dispatch({ type: "confirm-open-changed", open })
         }
