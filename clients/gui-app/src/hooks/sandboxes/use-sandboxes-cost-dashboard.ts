@@ -12,14 +12,12 @@ import type {
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
 import { useAccountUsageClient } from "@/hooks/usage-analytics/use-account-usage-client";
 import { useSandboxUsagePages } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { readableSummary } from "@/hooks/usage-analytics/use-task-sandbox-view";
 import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { isMobileApp } from "@/lib/mobile-app";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import {
@@ -27,7 +25,7 @@ import {
   isSandboxSummaryEmpty,
   supportsSandboxDailyTotals,
 } from "@/lib/usage-analytics/sandbox-daily-cost-chart";
-import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
+import { resolveSandboxUsageName } from "@/lib/usage-analytics/sandbox-display-name";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { requestUsageSandboxesPage } from "@/stores/usage-analytics/usage-page-request-store";
 
@@ -212,51 +210,26 @@ function useDashboardHostReadiness() {
   };
 }
 
-function useTopChargeRows(input: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly owner: UsageOwnerScope;
-  readonly windowDays: UsageSummaryWindowDays;
-  readonly timezone: string;
-  readonly visible: boolean;
-  readonly summary: HostSandboxUsageSummaryResponse | null;
-  readonly listedNames: ReadonlyMap<string, string>;
-}): readonly TopChargedSandboxRow[] {
-  const sliced = (input.summary?.sandboxes ?? []).slice(
-    0,
-    SANDBOX_DASHBOARD_TOP_ROWS,
-  );
-  // The installed mobile app reads no sandbox resources; match Settings › Usage
-  // so every named row here keeps its name when opened there.
-  const needsRoster =
-    !isMobileApp() &&
-    input.visible &&
-    input.client !== null &&
-    input.owner.kind !== "none" &&
-    sliced.some((entry) => !input.listedNames.has(entry.sandboxId));
-  const roster = useSandboxResourcesQuery({
-    client: input.client,
-    scope: {
-      kind: "owner",
-      owner: input.owner.kind === "none" ? { kind: "mine" } : input.owner,
-    },
-    window: { kind: "calendar", days: input.windowDays },
-    timezone: input.timezone,
-    enabled: needsRoster,
-  });
-  const rosterEntries = roster.data?.sandboxes ?? [];
-  return sliced.flatMap((entry) =>
-    entry.settledAmountMc === null
-      ? []
-      : [
-          {
-            sandboxId: entry.sandboxId,
-            name:
-              input.listedNames.get(entry.sandboxId) ??
-              sandboxRosterName(rosterEntries, entry.sandboxId),
-            settledAmountMc: entry.settledAmountMc,
-          },
-        ],
-  );
+function topChargeRows(
+  summary: HostSandboxUsageSummaryResponse | null,
+  listedNames: ReadonlyMap<string, string>,
+): readonly TopChargedSandboxRow[] {
+  return (summary?.sandboxes ?? [])
+    .slice(0, SANDBOX_DASHBOARD_TOP_ROWS)
+    .flatMap((entry) =>
+      entry.settledAmountMc === null
+        ? []
+        : [
+            {
+              sandboxId: entry.sandboxId,
+              name: resolveSandboxUsageName(
+                listedNames.get(entry.sandboxId),
+                entry.label,
+              ),
+              settledAmountMc: entry.settledAmountMc,
+            },
+          ],
+    );
 }
 
 /**
@@ -335,15 +308,7 @@ export function useSandboxesCostDashboard(input: {
   const anyActivity = flags.hasActivity || hasHistoricalActivity;
   if (anyActivity && !everShown) setEverShown(true);
   const visible = everShown || anyActivity;
-  const topRows = useTopChargeRows({
-    client: host.client,
-    owner,
-    windowDays,
-    timezone,
-    visible,
-    summary: flags.summary,
-    listedNames,
-  });
+  const topRows = topChargeRows(flags.summary, listedNames);
   const days = useMemo(
     () =>
       flags.summary === null

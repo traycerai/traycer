@@ -102,6 +102,7 @@ function chargedRow(
     settledAmountMc: charges.reduce((sum, [, amount]) => sum + amount, 0),
     awakeMinutes: 35,
     suspendedMinutes: 8,
+    label: null,
     lifetimeAwakeMinutes: 900,
     days: charges.map(([date, settledAmountMc]) => ({
       date,
@@ -558,39 +559,58 @@ describe("Settings › Sandboxes cost card", () => {
     ]);
   });
 
-  it("names a sandbox the list no longer holds from the account's roster", async () => {
-    host.rows = () => [
-      chargedRow("sbx-gone", [
-        [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
-      ]),
+  /** Today's one charge of $0.90, under this label. */
+  function oneCharge(
+    sandboxId: string,
+    label: string | null,
+  ): () => SummaryRow[] {
+    return () => [
+      {
+        ...chargedRow(sandboxId, [
+          [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
+        ]),
+        label,
+      },
     ];
-    host.roster = [{ sandboxId: "sbx-gone", label: "Setup build" }];
+  }
+
+  it.each([
+    { where: "on the desktop", mobile: false },
+    { where: "in the installed mobile app", mobile: true },
+  ])(
+    "names a destroyed sandbox from the answer $where, reading no resources",
+    async ({ mobile }) => {
+      setMobileApp(mobile);
+      host.rows = oneCharge("sbx-gone", "Setup build");
+      host.roster = [{ sandboxId: "sbx-gone", label: "Roster name" }];
+
+      const queryClient = renderPage(WITH_SANDBOXES);
+
+      expect(
+        await screen.findByRole("button", { name: "Setup build" }),
+      ).toBeDefined();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(host.resourceRequests).toHaveLength(0);
+    },
+  );
+
+  it("names a listed sandbox as it is named now, not by the answer's label", async () => {
+    host.rows = oneCharge("sbx-a", "Earlier name");
 
     renderPage(WITH_SANDBOXES);
 
-    expect(
-      await screen.findByRole("button", { name: "Setup build" }),
-    ).toBeDefined();
-    expect(host.resourceRequests.at(-1)).toMatchObject({
-      scope: { kind: "owner", owner: { kind: "mine" } },
-    });
+    expect(await screen.findByRole("button", { name: "Alpha" })).toBeDefined();
+    expect(screen.queryByText("Earlier name")).toBeNull();
   });
 
-  it("reads no resources and leaves a destroyed sandbox unnamed in the installed mobile app", async () => {
-    setMobileApp(true);
-    host.rows = () => [
-      chargedRow("sbx-gone", [
-        [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
-      ]),
-    ];
-    host.roster = [{ sandboxId: "sbx-gone", label: "Setup build" }];
+  it("calls a sandbox with no name Sandbox, as plain text", async () => {
+    host.rows = oneCharge("sbx-gone", null);
 
     renderPage(WITH_SANDBOXES);
 
     await findTotal("$0.90");
-    expect(host.resourceRequests).toHaveLength(0);
-    expect(screen.getByText("Unavailable")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Setup build" })).toBeNull();
+    expect(screen.getByText("Sandbox")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sandbox" })).toBeNull();
   });
 
   it("withholds the Today bar across local midnight until the new day answers", async () => {

@@ -3266,6 +3266,7 @@ describe("<SandboxesSettingsPanel />", () => {
             settledAmountMc: 1_000,
             awakeMinutes: 35,
             suspendedMinutes: 0,
+            label: null,
             lifetimeAwakeMinutes: 35,
             days: [{ date, settledAmountMc: 1_000 }],
           },

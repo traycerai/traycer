@@ -7478,10 +7478,11 @@ level`, `Host log level` and the host's log tails described the selected host.
       Selecting a row's name draws that sandbox's own **Cost per day** chart
       first (from `host.usage.sandboxSummary@2.0` with `sandboxId` and
       `page: null`), then its `ResourceCharts` and `HistoricalSandboxDetails`
-      for a destroyed one. The owner-wide `host.usage.sandboxResources` read
-      is kept for its roster, which names the destroyed sandboxes; its totals
-      are never drawn. When it fails, the rows it would have named stay, with
-      a Retry under the table. The installed mobile app omits `ResourceCharts`
+      for a destroyed one. Row names resolve live `displayName`, then
+      `host.usage.sandboxSummary@2.0`'s `label`, then `"Sandbox"`. The
+      owner-wide `host.usage.sandboxResources` read is kept for `not-offered`
+      detection and `HistoricalSandboxDetails`'s verified roster check; its
+      totals are never drawn. The installed mobile app omits `ResourceCharts`
       and makes no `sandboxResources` reads, while still allowing a row to
       show its daily cost chart on `@2.0+` hosts.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker

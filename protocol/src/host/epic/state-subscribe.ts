@@ -135,6 +135,7 @@
  * remains for cold reads and for surfaces that never open the lane.
  */
 import { z } from "zod";
+import { epicArtifactsChangedSchema } from "@traycer/protocol/host/epic/index-read";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   epicLaneAuthorityEpochSchema,
@@ -1549,6 +1550,7 @@ type EmptinessCheckedFrameV20 =
   | { readonly kind: "snapshot" }
   | { readonly kind: "resumed" }
   | { readonly kind: "trustChanged" }
+  | { readonly kind: "artifactsChanged" }
   | { readonly kind: "pong" };
 
 /** As on `@1`: an empty envelope would consume a position for no commit. */
@@ -1571,15 +1573,17 @@ function refineDeltaCarriesChangeV20(
   });
 }
 
+const epicStateServerFrameSchemasV20 = [
+  epicStateSubscribeSnapshotFrameSchemaV20,
+  epicStateSubscribeResumedFrameSchemaV10,
+  epicStateSubscribeDeltaFrameSchemaV20,
+  epicStateSubscribeTrustChangedFrameSchemaV10,
+  z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+] as const;
+
 export const epicStateSubscribeServerFrameSchemaV20 = lazySchema(() =>
   z
-    .discriminatedUnion("kind", [
-      epicStateSubscribeSnapshotFrameSchemaV20,
-      epicStateSubscribeResumedFrameSchemaV10,
-      epicStateSubscribeDeltaFrameSchemaV20,
-      epicStateSubscribeTrustChangedFrameSchemaV10,
-      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
-    ])
+    .discriminatedUnion("kind", epicStateServerFrameSchemasV20)
     .superRefine(refineDeltaCarriesChangeV20),
 );
 export type EpicStateSubscribeServerFrameV20 = z.infer<
@@ -1591,5 +1595,31 @@ export const epicStateSubscribeV20 = defineStreamRpcContract({
   schemaVersion: { major: 2, minor: 0 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV20,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** The minor supporting artifact change notices outside the projected cursor. */
+export const EPIC_STATE_ARTIFACT_NOTICES_MINOR = 1;
+
+export const epicStateSubscribeServerFrameSchemaV21 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      ...epicStateServerFrameSchemasV20,
+      epicArtifactsChangedSchema,
+    ])
+    .superRefine(refineDeltaCarriesChangeV20),
+);
+export type EpicStateSubscribeServerFrameV21 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV21
+>;
+
+export const epicStateSubscribeV21 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: {
+    major: 2,
+    minor: EPIC_STATE_ARTIFACT_NOTICES_MINOR,
+  } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV21,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
