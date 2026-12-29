@@ -37,6 +37,7 @@ import {
 } from "@/components/home/composer/surface-activity-hooks";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
+  chipModelName,
   createComposerToolbarStore,
   settingsFromDerived,
   type ComposerToolbarStore,
@@ -412,6 +413,7 @@ export function useComposerToolbarStore(
       modelsLoaded,
       modelsFailed,
     });
+  useHandoffLabel(store, registerAs, catalog, { loaded, failed });
   const keepsUnavailablePick = sandboxRunTarget !== null || keep;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
@@ -554,6 +556,54 @@ function useNewConversationSeed(
       : { ...settingsSeed, profileId: effectiveSeedProfileId };
   }, [settingsSeed, effectiveSeedProfileId]);
 }
+
+// The landing composer is keyed by draft. Save just the name before the
+// guest catalog replaces the staged one. A default account may still resolve
+// to a different profile, so the name follows the model, never the account.
+function useHandoffLabel(
+  store: ComposerToolbarStore,
+  registerAs: FocusedComposerKind | null,
+  { stagedSurfaceKey: surface, hostId }: ComposerToolbarCatalogScope,
+  { loaded, failed }: { readonly loaded: boolean; readonly failed: boolean },
+) {
+  const answered = loaded || failed;
+  const guest = useStagedSandboxStore((s) => {
+    if (registerAs !== "landing" || surface === null) return null;
+    const stage = s.bySurface[surface];
+    return stage?.draftStart &&
+      !stage.sendTaken &&
+      stage.phase === "handoff" &&
+      stage.target.kind === "new"
+      ? stage.createdHostId
+      : null;
+  });
+  const selection = useStore(store, (s) => s.handoffLabel && s.selection);
+  useLayoutEffect(() => {
+    if (guest === null) return;
+    const state = store.getState();
+    const { harnessId, modelSlug } = state.selection;
+    store.setState({
+      handoffLabel: {
+        hostId: guest,
+        harnessId,
+        modelSlug,
+        name: chipModelName(state),
+      },
+    });
+  }, [guest, store]);
+  useLayoutEffect(() => {
+    const label = store.getState().handoffLabel;
+    if (!label || guest !== null) return;
+    if (
+      answered ||
+      hostId !== label.hostId ||
+      selection?.harnessId !== label.harnessId ||
+      selection.modelSlug !== label.modelSlug
+    )
+      store.setState({ handoffLabel: null });
+  }, [store, guest, hostId, selection, answered]);
+}
+
 function useNewBotPick(
   store: ComposerToolbarStore,
   usesHostPacks: boolean,

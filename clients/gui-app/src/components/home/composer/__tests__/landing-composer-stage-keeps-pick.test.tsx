@@ -102,6 +102,8 @@ const host = vi.hoisted(() => ({
   },
   /** Whether Claude's models have been answered by the host. */
   claudeModelsLoaded: true,
+  startOnce: false,
+  codexModels: "luna" as "luna" | "pending" | "empty",
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
@@ -210,6 +212,10 @@ const CLAUDE_MODELS = {
     modelOption("claude", "opus-4.8"),
   ],
 };
+const NO_MODELS = { models: [] };
+const LUNA_MODELS = {
+  models: [{ ...modelOption("codex", "gpt-6-luna"), label: "GPT-6-Luna" }],
+};
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
 // Stable per answer: a fresh array per render would push a new catalog on
 // every render.
@@ -263,6 +269,11 @@ vi.mock(
       harnessId: string,
     ) => {
       if (host.poolOnly) return { data: undefined };
+      if (harnessId === "codex" && host.startOnce) {
+        if (host.codexModels === "pending")
+          return { data: undefined, isPending: true, isFetching: true };
+        return { data: host.codexModels === "luna" ? LUNA_MODELS : NO_MODELS };
+      }
       if (harnessId === "claude")
         return { data: host.claudeModelsLoaded ? CLAUDE_MODELS : undefined };
       return {
@@ -302,6 +313,8 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
 // The editor and toolbar chrome are held by their own suites; the body hands
 // back the real toolbar store the composer built and the edit handler.
 vi.mock("@/components/home/composer/composer-body", async () => {
+  const { ComposerToolbarSend } =
+    await import("@/components/home/toolbar/composer-toolbar-right");
   const { HarnessModelPicker } =
     await import("@/components/home/pickers/harness-model-picker");
   const { TooltipProvider } = await import("@/components/ui/tooltip");
@@ -328,6 +341,18 @@ vi.mock("@/components/home/composer/composer-body", async () => {
             Submit landing
           </button>
           <TooltipProvider delayDuration={0}>
+            {host.startOnce ? (
+              <ComposerToolbarSend
+                store={props.toolbarStore}
+                canSubmit={props.canSubmit}
+                attachmentPending={props.attachmentPending}
+                onSubmit={props.onSubmit}
+                activeTurnStatus={null}
+                stopDisabled
+                onStopTurn={null}
+                composerDisabledHint={props.workspaceDisabledHint}
+              />
+            ) : null}
             <HarnessModelPicker
               withUltracode={false}
               labelDisplay="responsive"
@@ -338,7 +363,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
               disabled={false}
               registerActivation={false}
               createProfileHostId={null}
-              runTargetHostId={null}
+              runTargetHostId={host.startOnce ? props.hostId : null}
               profileAdmission={null}
               terminalLoginSurface={null}
               embedding={null}
@@ -916,6 +941,8 @@ beforeEach(() => {
   host.editorJSON = null;
   host.installEditorDuringRender = false;
   host.claudeModelsLoaded = true;
+  host.startOnce = false;
+  host.codexModels = "luna";
   host.cloudModels = undefined;
   host.cloudFetching = false;
   host.directoryNamesHost = true;
@@ -3296,4 +3323,142 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       vi.useRealTimers();
     }
   });
+});
+
+describe("Start once hands an unsent draft to the awake sandbox", () => {
+  async function handOffDraft(signal: AbortSignal) {
+    const signIn = await createRealSignInBinding();
+    actionSignIn = signIn;
+    host.writePressBinding = signIn.binding;
+    signInUserA();
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "start-once",
+      directory: null,
+      bindSends: true,
+    });
+    host.startOnce = true;
+    host.harnesses = { harnesses: [{ id: "codex", available: true }] };
+    const settings = { ...PICK, model: "gpt-6-luna" };
+    const draft = useLandingDraftStore.getState();
+    const id = draft.createDraft(settings);
+    const saved = { settings, followsDefault: true };
+    useComposerRunSettingsStore
+      .getState()
+      .setLandingDraftRunSelection(id, saved);
+    const readSaved = () =>
+      selectLandingDraftRunSelection(
+        useComposerRunSettingsStore.getState(),
+        id,
+      );
+    draft.setDraftContent(id, TYPED, { from: 1, to: 1 });
+    const stage = useStagedSandboxStore.getState();
+    stage.stage(SURFACE, NEW_STAGE);
+    stage.report(SURFACE, {
+      phase: "creating",
+      ownerId: id,
+      draftStart: true,
+      clientRequestId: "start-once",
+    });
+    const view = mount(id, settings);
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    const read = () => {
+      const send = screen.getByRole("button", { name: "Send" });
+      const model = screen.getByRole("button", {
+        name: /luna|Select model/i,
+      });
+      return {
+        label: model.getAttribute("aria-label"),
+        disabled:
+          send.hasAttribute("disabled") ||
+          send.getAttribute("aria-disabled") === "true",
+        slug: toolbar().getState().selection.modelSlug,
+      };
+    };
+    const redraw = () => view.rerender(composer(id, settings));
+    redraw();
+    const before = read();
+    act(() => {
+      host.providers = undefined;
+      host.codexModels = "pending";
+      host.placementHostId = "guest-awake";
+      host.placementClient =
+        signIn.binding.hostClient.createRequesterForHostId("guest-awake");
+      stage.report(SURFACE, {
+        phase: "handoff",
+        createdHostId: "guest-awake",
+        createdSandboxId: "sandbox-awake",
+        handedOffSandboxId: "sandbox-awake",
+      });
+    });
+    redraw();
+    expect(toolbar().getState().catalog.hostId).toBe("guest-awake");
+    const pending = read();
+    expect(readSaved()).toMatchObject(saved);
+    const answer = (list: "providers" | "models") => {
+      if (list === "providers") {
+        const provider: ProvidersListResponse["providers"][number] = {
+          ...providerRow("codex", null),
+          localSignIn: { status: "signed-out", needsSignIn: true },
+          profiles: [
+            accountProfile({
+              profileId: "company",
+              kind: "managed",
+              label: "Company",
+              authenticated: true,
+            }),
+          ],
+        };
+        host.providers = [provider];
+      } else host.codexModels = "luna";
+      redraw();
+    };
+    return { before, pending, read, answer, redraw, saved, readSaved, signIn };
+  }
+
+  it("drops the label when the guest returns an empty list", async ({
+    signal,
+  }) => {
+    const { redraw, pending, read } = await handOffDraft(signal);
+    expect(pending.label).toBe("GPT-6-Luna, Thinking Low");
+    host.codexModels = "empty";
+    redraw();
+    expect(read().label).toBe("Select model");
+  });
+
+  it("does not carry the label to a different computer", async ({ signal }) => {
+    const { redraw, pending, read, signIn } = await handOffDraft(signal);
+    expect(pending.label).toBe("GPT-6-Luna, Thinking Low");
+    host.placementHostId = HOST_ID;
+    host.placementClient =
+      signIn.binding.hostClient.createRequesterForHostId(HOST_ID);
+    redraw();
+    expect(read().label).toBe("Select model");
+  });
+
+  it.for(["providers", "models"] as const)(
+    "keeps the inherited label and respects account readiness when %s answer first",
+    async (first, { signal }) => {
+      const { before, pending, read, answer, saved, readSaved } =
+        await handOffDraft(signal);
+      answer(first);
+      const one = read();
+      answer(first === "providers" ? "models" : "providers");
+      const both = read();
+      expect(readSaved()).toMatchObject(saved);
+      const luna = "GPT-6-Luna, Thinking Low";
+      const slug = saved.settings.model;
+      expect([before, pending, one, both]).toEqual([
+        { label: luna, disabled: false, slug },
+        { label: luna, disabled: true, slug },
+        first === "providers"
+          ? { label: luna + ", Company", disabled: false, slug }
+          : { label: luna, disabled: true, slug },
+        { label: luna + ", Company", disabled: false, slug },
+      ]);
+    },
+  );
 });

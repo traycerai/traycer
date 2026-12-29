@@ -196,6 +196,13 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * effort also wait for their account's catalog before reaching persistence.
    */
   readonly pendingSettingsEmit: boolean;
+  /** Display only, never a model row or evidence of guest capabilities. */
+  readonly handoffLabel: {
+    readonly hostId: string;
+    readonly harnessId: HarnessModelSelection["harnessId"];
+    readonly modelSlug: string;
+    readonly name: string;
+  } | null;
   /**
    * The sandbox this composer's send runs on instead of its host: one staged
    * for a new task, or the resting sandbox a chat's next message wakes;
@@ -554,6 +561,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      handoffLabel: null,
       pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
