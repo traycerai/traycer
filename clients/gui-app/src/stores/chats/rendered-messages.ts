@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   matchesRangeInterview,
   mergeInterviewFact,
@@ -3272,15 +3273,18 @@ function renderPersistedMessages(
   const userCache = userCacheForContext(input.ctx);
   const turnCache = assistantTurnCacheForContext(input.ctx);
   const turnAccumulator = new Map<string, AssistantTurnAccumulator>();
+  const positions = liveBlockPositions(input.liveAssistant);
   for (const message of input.messages) {
     if (message.role !== "assistant") continue;
+    const turnKey = assistantTurnKey(message);
     addAssistantMessageToAccumulator(
       turnAccumulator,
       message,
-      input.profileLabelsByTurnKey.get(assistantTurnKey(message)) ?? null,
+      input.profileLabelsByTurnKey.get(turnKey) ?? null,
+      input.liveAssistant?.turnId === turnKey ? positions : undefined,
     );
   }
-  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant);
+  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant, positions);
   const userMessagesById = input.userMessagesById;
   const nestedSteeredMessageIds = new Set([
     ...nestedSteeredMessageIdsFromTurns(turnAccumulator, userMessagesById),
@@ -3991,9 +3995,17 @@ function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
   profileLabel: string | null,
+  positions: LivePositions | undefined,
 ): void {
   const turnKey = assistantTurnKey(message);
   const existing = turnAccumulator.get(turnKey);
+  const images: RecordImages = {
+    messageId: message.messageId,
+    resolutions: assistantImageResolutions(message).map((entry) => ({
+      messageId: message.messageId,
+      entry,
+    })),
+  };
   if (existing !== undefined) {
     // Every send to the person not mapped yet came from the record folded last:
     // the earlier ones were mapped at their own merge.
@@ -4011,14 +4023,7 @@ function addAssistantMessageToAccumulator(
     existing.sendRecordIds = sendRecordIds;
     existing.sendRecordIndexedBlocks = existing.blocks.length;
     ownedTurnBlocks(existing).push(...message.blocks);
-    addAssistantImageProjection(
-      existing,
-      message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
-    );
+    addAssistantImageProjection(existing, message.blocks, images, positions);
     existing.signatureParts.push(assistantRecordSignature(message));
     // A turn split across multiple AssistantMessage records (subagent flows,
     // legacy/migrated snapshots) must merge timestamps, not keep the FIRST
@@ -4087,25 +4092,34 @@ function addAssistantMessageToAccumulator(
     generatedImageBlockIdByHash: new Map(),
   };
   mergeBotRowFields(created, message);
-  addAssistantImageProjection(
-    created,
-    message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
-  );
+  addAssistantImageProjection(created, message.blocks, images, positions);
   turnAccumulator.set(turnKey, created);
+}
+
+// A record owns its text even before its first image resolves. Its texts
+// share one projection, which also keys the generated-image target cache.
+interface RecordImages {
+  readonly messageId: string | null;
+  readonly resolutions: readonly AssistantMarkdownImageResolution[];
+  merged?: readonly AssistantMarkdownImageResolution[];
 }
 
 function addAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: RecordImages,
+  positions: LivePositions | undefined,
 ): void {
-  for (const block of blocks) {
+  const offset = acc.blocks.length - blocks.length;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match) {
+      match.index = match.index === undefined ? offset + i : null;
+      if (block.type === "text") match.images = images;
+    }
     if (block.type === "text") {
-      acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
+      acc.imageResolutionsByBlockId.set(block.blockId, images.resolutions);
       continue;
     }
     if (block.type !== "tool_call" || block.toolName !== "image_generation") {
@@ -4130,78 +4144,155 @@ function minNullable(a: number | null, b: number | null): number | null {
   return a < b ? a : b;
 }
 
+// Only look for live ids in the existing image walk. A command and its
+// approval can share an id, so only repetitions within a type are ambiguous.
+interface LivePosition {
+  // Unseen until the first match. A second match makes the position ambiguous.
+  index: number | undefined | null;
+  images?: RecordImages;
+}
+type LivePositions = Partial<
+  Record<OpenContentBlock["type"], Map<string, LivePosition>>
+>;
+
+function liveBlockPositions(
+  live: LiveAssistantMessage | null,
+): LivePositions | undefined {
+  if (!live?.blocks.length) return undefined;
+  const positions: LivePositions = {};
+  for (const { type, blockId } of live.blocks) {
+    const byId = (positions[type] ??= new Map<string, LivePosition>());
+    byId.set(blockId, { index: byId.has(blockId) ? null : undefined });
+  }
+  return positions;
+}
+
 function appendLiveAssistantBlocks(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   liveAssistant: LiveAssistantMessage | null,
+  positions: LivePositions | undefined,
 ): void {
   if (liveAssistant === null) return;
   const acc = turnAccumulator.get(liveAssistant.turnId);
   if (acc === undefined) return;
-  appendLiveBlocks(ownedTurnBlocks(acc), liveAssistant.blocks);
-  // The live record carries a monotonic version, so the streaming turn
-  // re-signs in O(1) per delta instead of re-hashing its whole block list.
-  acc.signatureParts.push(
-    `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
-  );
-  addLiveAssistantImageProjection(acc, liveAssistant);
-}
-
-// An overtaken range can show a stored question while the live turn
-// still carries its answer. Keep the stored position and use the same
-// settlement rules as the range, without changing either source.
-function appendLiveBlocks(
-  stored: OpenContentBlock[],
-  live: readonly OpenContentBlock[],
-) {
-  if (!live.some((block) => block.type === "interview")) {
-    stored.push(...live);
-    return;
-  }
-  const positions = new Map<string, number>();
-  stored.forEach((block, index) => {
-    if (block.type === "interview") positions.set(block.blockId, index);
-  });
-  for (const block of live) {
-    const index = positions.get(block.blockId);
-    if (index !== undefined && block.type === "interview") {
-      const prior = stored[index];
-      if (prior.type === "interview" && matchesRangeInterview(prior, block)) {
-        stored[index] = mergeInterviewFact(prior, block);
+  const stored = ownedTurnBlocks(acc);
+  const updates = addLiveAssistantImageProjection(acc, liveAssistant);
+  for (const block of liveAssistant.blocks) {
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match && typeof match.index === "number") {
+      const once = sharedDisplayBlock(stored[match.index], block);
+      if (once) {
+        stored[match.index] = once;
+        const images = match.images;
+        if (images && images.messageId !== null) {
+          images.merged ??= sharedTextImages(
+            images.resolutions,
+            updates.get(images.messageId),
+          );
+          acc.imageResolutionsByBlockId.set(block.blockId, images.merged);
+        }
         continue;
       }
     }
     stored.push(block);
   }
+  // The live record carries a monotonic version, so the streaming turn
+  // re-signs in O(1) per delta instead of re-hashing its whole block list.
+  acc.signatureParts.push(
+    `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
+  );
+}
+
+// Image updates arrive independently. Keep stored sources a live update
+// omits, without borrowing resolutions from a different record.
+function sharedTextImages(
+  images: readonly AssistantMarkdownImageResolution[],
+  updates: readonly AssistantMarkdownImageResolution[] | undefined,
+) {
+  if (!updates?.length) return images;
+  if (!images.length) return updates;
+  const sources = new Set(updates.map(({ entry }) => entry.canonicalSource));
+  return [
+    ...updates,
+    ...images.filter(({ entry }) => !sources.has(entry.canonicalSource)),
+  ];
+}
+
+// Live and stored versions count different writes. Only collapse copies
+// when equality, interview settlement or append-only content proves overlap.
+function sharedDisplayBlock(
+  stored: OpenContentBlock,
+  live: OpenContentBlock,
+): OpenContentBlock | null {
+  if (
+    stored.type === "interview" &&
+    live.type === "interview" &&
+    matchesRangeInterview(stored, live)
+  )
+    return mergeInterviewFact(stored, live);
+  if (jsonValuesEqual(stored, live)) return stored;
+  if (stored.parentBlockId !== live.parentBlockId) return null;
+  if (
+    stored.type === "text" &&
+    live.type === "text" &&
+    !stored.providerNotice &&
+    !live.providerNotice &&
+    jsonValuesEqual(stored.browserSession, live.browserSession) &&
+    jsonValuesEqual(stored.answersEvent, live.answersEvent) &&
+    jsonValuesEqual(stored.externalReply, live.externalReply)
+  ) {
+    return longerContent(stored, live, stored.text, live.text);
+  }
+  if (stored.type === "reasoning" && live.type === "reasoning")
+    return longerContent(stored, live, stored.content, live.content);
+  return null;
+}
+
+function longerContent(
+  stored: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  live: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  a: string,
+  b: string,
+): OpenContentBlock | null {
+  if (!a.startsWith(b) && !b.startsWith(a)) return null;
+  const longer = a.length >= b.length ? stored : live;
+  const other = longer === stored ? live : stored;
+  return longer.status === "streaming" && other.status === "completed"
+    ? {
+        ...longer,
+        status: "completed",
+        timestamp: Math.max(longer.timestamp, other.timestamp),
+      }
+    : longer;
 }
 
 function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
-): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
+) {
+  const updates = Map.groupBy(
+    liveAssistant.imageResolutions,
+    (item) => item.messageId,
   );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
+  // Text without a stored match needs this fallback. A stored match has its own owner.
+  let owner = liveAssistant.imageResolutionOwnerMessageId;
+  if (owner === undefined) {
+    owner = acc.messageId;
+    if (isTransientLiveAssistantMessageId(owner)) {
+      const [only] = updates.keys();
+      owner = updates.size === 1 ? only : null;
+    }
   }
   addAssistantImageProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    {
+      messageId: owner,
+      resolutions: owner === null ? [] : (updates.get(owner) ?? []),
+    },
+    undefined,
   );
+  return updates;
 }
 
 /**

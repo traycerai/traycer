@@ -2,9 +2,11 @@ import { accumulateTurnContent } from "@traycer/protocol/host/agent/gui/agent-ru
 import { act, cleanup, screen, renderHook } from "@testing-library/react";
 import { beforeEach, afterEach, it, expect, onTestFinished, vi } from "vitest";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import type { ImageResolutionEntry } from "@traycer/protocol/persistence/epic/messages";
 import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
   DISPLAY,
+  call,
   renderedInput,
   turn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
@@ -25,7 +27,7 @@ import {
   installOldHistoryEnvironment,
   cleanUpOldHistoryEnvironment,
   scene,
-  mount,
+  mountChat,
   settle,
 } from "./chat-messages-old-history-helpers";
 
@@ -54,9 +56,26 @@ const answers = [
   },
 ];
 
-it.each([true, false])(
-  "shows one answered question while the range catches up (Focused %s)",
-  async (focused) => {
+const chartSource = {
+  source: "/chart.png",
+  canonicalSource: "/chart.png",
+  width: null,
+  height: null,
+};
+
+function chart(hash: string): ImageResolutionEntry {
+  return {
+    ...chartSource,
+    state: "resolved",
+    mediaType: "image/png",
+    attachmentHash: hash.repeat(64),
+  };
+}
+
+it.each(["Focused", "Detailed", "worker"])(
+  "keeps each image with its text and shows the answer once during repair in %s",
+  async (viewKind) => {
+    const focused = viewKind === "Focused";
     const h = createWindowedHarness();
     onTestFinished(() => h.handle.dispose());
     const c = h.callbacks();
@@ -106,6 +125,33 @@ it.each([true, false])(
       },
     });
     raiseActiveTurn(c, "t");
+    // Three records mention the same path. The first has no resolution.
+    // Both other owners receive updates before the range names the records.
+    for (const id of ["a", "b", "c"]) {
+      c.onBlockDelta({
+        ...address,
+        kind: "blockDelta",
+        event: {
+          type: "text.delta",
+          blockId: "chart-" + id,
+          timestamp: 4,
+          delta: `![${id}](/chart.png)`,
+        },
+      });
+      if (id !== "a")
+        c.onBlockDelta({
+          ...address,
+          kind: "blockDelta",
+          event: {
+            type: "image_resolution.updated",
+            turnId: "t",
+            blockId: id,
+            messageId: id,
+            timestamp: 4,
+            entry: chart(id),
+          },
+        });
+    }
     c.onBlockDelta({
       ...address,
       kind: "blockDelta",
@@ -170,22 +216,41 @@ it.each([true, false])(
         ),
       ).result.current;
     }
-    const view = mount({
-      ...scene(null, draw()),
-      courierSkin: focused,
-      transcriptWindow: get().transcriptWindow,
-      onVisibleOrdinalRangeChange: (range) =>
-        get().reportVisibleTranscriptRange(range),
-    });
+    const view = mountChat(
+      {
+        ...scene(null, draw()),
+        courierSkin: focused,
+        transcriptWindow: get().transcriptWindow,
+        onVisibleOrdinalRangeChange: (range) =>
+          get().reportVisibleTranscriptRange(range),
+      },
+      viewKind === "worker" ? "agent" : "bot",
+    );
     async function check(step: string) {
       const messages = draw();
       act(() =>
         view.update({ messages, transcriptWindow: get().transcriptWindow }),
       );
       await settle();
-      const cards = messages.flatMap((m) =>
-        m.segments.filter((s) => s.kind === "interview"),
-      );
+      if (!focused)
+        expect.soft(screen.queryAllByText("Thinking."), step).toHaveLength(1);
+      const segments = messages.flatMap((m) => m.segments);
+      if (step !== "live") {
+        const charts = segments
+          .filter((s) => s.kind === "text")
+          .filter((s) => s.id.startsWith("chart-"));
+        expect
+          .soft(
+            charts.map((s) => [s.id, s.assistantImageContext?.resolutions]),
+            step,
+          )
+          .toEqual([
+            ["chart-a", []],
+            ["chart-b", [{ messageId: "b", entry: chart("b") }]],
+            ["chart-c", [{ messageId: "c", entry: chart("c") }]],
+          ]);
+      }
+      const cards = segments.filter((s) => s.kind === "interview");
       expect
         .soft(
           cards.map((c) => c.status),
@@ -230,7 +295,10 @@ it.each([true, false])(
     if (!current) throw new Error("Expected an answer");
     await check("live");
 
-    function respond(copy: NonNullable<typeof live>) {
+    function respond(
+      copy: NonNullable<typeof live>,
+      middle: ImageResolutionEntry,
+    ) {
       const request = h.rangeRequests.at(-1);
       if (!request) throw new Error("Expected a range request");
       const { fromOrdinal, requestId } = request;
@@ -247,7 +315,26 @@ it.each([true, false])(
           incompleteRowIds: [],
           messages: [
             userMessage("m-1", 2),
-            { ...record, blocksVersion: copy.blocksVersion },
+            {
+              ...record,
+              messageId: "a",
+              blocks: record.blocks.slice(0, 1),
+              blocksVersion: 1,
+            },
+            {
+              ...record,
+              messageId: "b",
+              blocks: record.blocks.slice(1, 2),
+              blocksVersion: 1,
+              imageResolutions: [middle],
+            },
+            {
+              ...record,
+              messageId: "c",
+              blocks: record.blocks.slice(2),
+              blocksVersion: copy.blocksVersion - 2,
+              imageResolutions: [chart("c")],
+            },
           ].slice(fromOrdinal),
           events: [],
           rowContext: {},
@@ -258,7 +345,12 @@ it.each([true, false])(
     }
 
     // The first read predates the answer. Its repair covers the later text too.
-    respond(live);
+    respond(live, {
+      ...chartSource,
+      state: "consent-required",
+      attachmentHash: null,
+      mediaType: null,
+    });
     await check("range");
     expect(get().liveAssistantMessage).not.toBeNull();
     expect(h.lastRangeRequestId()).not.toBe(requestId);
@@ -266,7 +358,7 @@ it.each([true, false])(
       { blocks: [...current.blocks], blocksVersion: current.blocksVersion },
       { type: "text.delta", blockId: "more", timestamp: 7, delta: "Checking." },
     );
-    respond({ ...current, ...latest });
+    respond({ ...current, ...latest }, chart("b"));
     await check("repair");
     expect(draw().flatMap((m) => m.segments)).toContainEqual(
       expect.objectContaining({
@@ -287,9 +379,11 @@ const answered: InterviewBlock = {
   answers,
 };
 
-function joined(stored: InterviewBlock, live: InterviewBlock[]) {
+type Blocks = Parameters<typeof turn>[2];
+
+function joinedSegments(stored: Blocks, live: Blocks) {
   const activeTurn = runningTurn("t");
-  const record = turn("t", 4, [stored]);
+  const record = turn("t", 4, stored);
   const input = renderedInput([record], { events: [], activeTurn });
   const { result } = renderHook(() =>
     useRenderedMessages(
@@ -308,9 +402,11 @@ function joined(stored: InterviewBlock, live: InterviewBlock[]) {
       DISPLAY,
     ),
   );
-  return result.current.flatMap((m) =>
-    m.segments.filter((s) => s.kind === "interview"),
-  );
+  return result.current.flatMap((m) => m.segments);
+}
+
+function joined(stored: InterviewBlock, live: InterviewBlock[]) {
+  return joinedSegments([stored], live).filter((s) => s.kind === "interview");
 }
 
 it.each(["live", "stored"])(
@@ -356,5 +452,116 @@ it("does not restore a runtime answer after the person skipped the question", ()
   };
   expect(joined(skipped, [old]).map((c) => [c.outcome, c.answers])).toEqual([
     ["skipped", []],
+  ]);
+});
+
+const prefix = {
+  type: "text",
+  blockId: "body",
+  text: "The",
+  providerNotice: null,
+  timestamp: 4,
+  status: "streaming",
+} as const;
+const full = { ...prefix, text: "The answer", timestamp: 5 };
+
+it.each(["live", "stored"])(
+  "draws the longer %s text once at its stored position",
+  (longer) => {
+    const tail = { ...prefix, blockId: "tail", text: "Next" };
+    const segments = joinedSegments(
+      [longer === "stored" ? full : prefix, tail],
+      [longer === "live" ? full : prefix],
+    );
+    expect(segments.map((s) => s.id)).toEqual(["body", "tail"]);
+    expect(segments[0]).toMatchObject({
+      markdown: "The answer",
+      isStreaming: true,
+    });
+  },
+);
+
+it("keeps the completion when the live text is still streaming", () => {
+  const segments = joinedSegments(
+    [{ ...full, status: "completed", timestamp: 6 }],
+    [full],
+  );
+  expect(segments).toMatchObject([
+    { markdown: "The answer", isStreaming: false },
+  ]);
+});
+
+it("keeps the longer reasoning with its completed duration", () => {
+  const short = {
+    type: "reasoning",
+    blockId: "r",
+    status: "streaming",
+    timestamp: 4,
+    startedAt: 4,
+    content: "Check",
+  } as const;
+  const segments = joinedSegments(
+    [short],
+    [{ ...short, status: "completed", timestamp: 104, content: "Check both" }],
+  );
+  expect(segments).toMatchObject([
+    {
+      kind: "reasoning",
+      markdown: "Check both",
+      isStreaming: false,
+      durationMs: 100,
+    },
+  ]);
+});
+
+it("keeps identical words under different ids and divergent text under one id", () => {
+  const segments = joinedSegments(
+    [prefix],
+    [
+      { ...prefix, blockId: "other" },
+      { ...prefix, text: "Other" },
+    ],
+  );
+  expect(segments.map((s) => s.id)).toEqual(["body", "other", "body"]);
+});
+
+it("keeps an identical call in place and leaves different calls to the request fold", () => {
+  const read = call("read", 4);
+  const ids = (live: typeof read) =>
+    joinedSegments([read, prefix], [live]).map((s) => s.id);
+  expect(ids({ ...read })).toEqual(["read", "body"]);
+  expect(ids({ ...read, status: "streaming" })).toEqual(["body", "read"]);
+});
+
+it("matches a command and its approval separately even when they share an id", () => {
+  const common = {
+    blockId: "shell",
+    status: "completed",
+    timestamp: 5,
+  } as const;
+  const blocks: Blocks = [
+    {
+      ...common,
+      type: "approval",
+      toolName: "Shell",
+      description: "Run pwd",
+      inputSummary: null,
+      inputDetail: null,
+      decision: null,
+      request: null,
+    },
+    {
+      ...common,
+      type: "command",
+      command: "pwd",
+      cwd: null,
+      exitCode: 0,
+      backgroundTask: false,
+      stopped: false,
+    },
+  ];
+  expect(joinedSegments(blocks, blocks).map((s) => s.kind)).toEqual([
+    "approval",
+    "command",
   ]);
 });
