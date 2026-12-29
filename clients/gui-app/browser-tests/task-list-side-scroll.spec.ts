@@ -58,6 +58,9 @@ async function expectOnlyScrollsDown(page: Page, list: Locator): Promise<void> {
   await page.mouse.move(at.x, at.y);
   await page.mouse.wheel(300, 0);
   await nextFrames(page, 4);
+  // Chrome gives wheels at one place to what the first of them scrolled, here
+  // nothing. A moved pointer starts a new scroll.
+  await page.mouse.move(at.x, at.y + 24);
   await page.mouse.wheel(120, 60);
   await expect
     .poll(() => list.evaluate((scroller) => scroller.scrollTop))
