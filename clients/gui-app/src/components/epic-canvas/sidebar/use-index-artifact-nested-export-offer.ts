@@ -1,35 +1,13 @@
 import { useState } from "react";
 import { useStore } from "zustand";
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
-import {
-  indexPinOf,
-  type ArtifactIndexState,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { isHeldArtifactLeaf } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 import { useEpicIndexSubtreeRead } from "@/hooks/epic/use-epic-index-subtree-read";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { countsNestedMarkdown } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useRemovedWhileOpen } from "./use-removed-while-open";
-
-/** A drawn leaf is enough to keep nested exports out during a hold. */
-function heldLeaf(state: ArtifactIndexState, artifactId: string): boolean {
-  const pin = indexPinOf(state, artifactId);
-  const row = pin?.answer?.state === "live" ? pin.answer : pin?.previous;
-  if (row?.state === "live") return row.row.childCount === 0;
-
-  let found = false;
-  for (const level of Object.values(state.levels)) {
-    for (const range of level.ranges) {
-      for (const row of range.rows) {
-        if (row.row !== "artifact" || row.artifact.id !== artifactId) continue;
-        if (row.childCount > 0) return false;
-        found = true;
-      }
-    }
-  }
-  return found;
-}
 
 /** Keep the last stated answer only for this opening and artifact. */
 function useHeldNestedAnswer(
@@ -73,7 +51,7 @@ export function useIndexArtifactNestedExportOffer(
   const reconnecting = confirmation === null;
   const leaf = useStore(
     session.store,
-    (state) => shouldRead && reconnecting && heldLeaf(state, artifactId),
+    () => shouldRead && reconnecting && isHeldArtifactLeaf(session, artifactId),
   );
   const answer = useEpicIndexSubtreeRead({
     session: serving,

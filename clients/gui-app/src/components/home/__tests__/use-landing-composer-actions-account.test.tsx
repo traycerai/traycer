@@ -973,7 +973,6 @@ describe("home Send across an account change", () => {
         stagedConsumeCurrent: () => true,
         onTransferStopped: vi.fn(),
         owner: null,
-        sandboxTeamId: null,
         text: PROMPT,
         hand,
       });

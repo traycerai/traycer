@@ -410,6 +410,25 @@ describe("<HostSwitcher /> composer destination", () => {
   });
 });
 
+describe("<HostSwitcher /> task owner", () => {
+  it("lists no host the task may not use, in the task or elsewhere, but keeps the one in use", () => {
+    open({
+      hosts: [LAPTOP, AWAKE, SUSPENDED],
+      selected: AWAKE,
+      composer: composerMode({
+        inThisTask: [AWAKE, SUSPENDED],
+        offersHost: (host) => host.hostId === LAPTOP.hostId,
+      }),
+    });
+
+    expect(row(LAPTOP.hostId)).toBeTruthy();
+    expect(row(AWAKE.hostId)).toBeTruthy();
+    expect(
+      screen.queryByTestId(`settings-host-switcher-option-${SUSPENDED.hostId}`),
+    ).toBeNull();
+  });
+});
+
 describe("<HostSwitcher /> New sandbox action", () => {
   it("keeps New and its configuration selector outside filtered host results", () => {
     open({ hosts: [LAPTOP], composer: composerMode({}) });

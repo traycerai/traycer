@@ -1582,6 +1582,37 @@ describe("<ToolSegment /> input rendering", () => {
     expect(screen.getByText("7s")).toBeTruthy();
   });
 
+  it("shows a stopped badge, not completed, for a background command that was interrupted", () => {
+    render(
+      <ToolSegment
+        headerFindUnitId={null}
+        id="tool-background-interrupted"
+        toolName="Bash"
+        {...inputProps("Bash", {
+          command: "sleep 600",
+          run_in_background: true,
+        })}
+        error={null}
+        agentMessageSend={null}
+        managedCommand={null}
+        agentMessageReceipt={null}
+        agentMessageDelivery={null}
+        isStreaming={false}
+        endState="interrupted"
+        stopped={false}
+        progress={null}
+        backgroundOutput={{ stdout: "", stderr: "", truncated: false }}
+        backgroundTask
+        startedAt={0}
+        durationMs={7_600}
+        variant="card"
+      />,
+    );
+
+    expect(screen.getByText("stopped")).toBeTruthy();
+    expect(screen.queryByText("completed")).toBeNull();
+  });
+
   it("shows a neutral stopped badge from the legacy 'stopped: ...' error-string convention", () => {
     // Back-compat: blocks persisted before the `stopped` boolean field existed
     // carry no signal except this string prefix on `error`.

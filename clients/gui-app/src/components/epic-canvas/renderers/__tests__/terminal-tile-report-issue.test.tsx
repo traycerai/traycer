@@ -8,6 +8,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  recordConfirmedSandboxEnd,
+  forgetEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
@@ -260,6 +264,7 @@ describe("<TerminalTile /> on an unreachable host", () => {
     cleanup();
     __resetAppLocalNotificationsStoreForTests();
     forgetEndedSandboxHost(HOST_ID);
+    forgetEndedSandboxes();
   });
 
   function closedMessage(): string {
@@ -296,6 +301,14 @@ describe("<TerminalTile /> on an unreachable host", () => {
       screen.getByText("e2e-sbx-p1 was destroyed by Priya at 11:01."),
     ).toBeTruthy();
     expect(screen.queryByText(/permanently closed/)).toBeNull();
+    expect(closedMessage()).toBe("");
+  });
+
+  it("shows a confirmed server destroy without guessing who ended the terminal", () => {
+    testState.entry = null;
+    recordConfirmedSandboxEnd(HOST_ID, null);
+    renderErroredTile();
+    expect(screen.getByText("This sandbox was destroyed.")).toBeTruthy();
     expect(closedMessage()).toBe("");
   });
 

@@ -11,7 +11,6 @@ import {
   requestIdOfAnswerMessage,
 } from "@/components/chat/segments/use-request-session";
 import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
-import { useSampledNow } from "@/lib/relative-time";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -126,7 +125,7 @@ export function withoutHiddenRequestAnswers(
   return kept.length === rows.length ? rows : kept;
 }
 
-/** The verb on a settled request's link down to the answer. */
+/** What a screen reader hears before the time on the link down to the answer. */
 const ANSWER_VERB: Partial<Record<ChatRequestOutcome, string>> = {
   answered: "answered",
   skipped: "skipped",
@@ -138,7 +137,7 @@ const ANSWER_VERB: Partial<Record<ChatRequestOutcome, string>> = {
   declined: "skipped",
 };
 
-/** A day as a link names it: "today", "yesterday", a weekday, else the date. */
+/** A day as a heading names it: "today", "yesterday", a weekday, else the date. */
 export function requestDayWord(at: number, now: number): string {
   const label = courierDayLabel(at, now);
   return label === "Today" || label === "Yesterday"
@@ -156,12 +155,12 @@ export function useRequestAnswerDownLink(
 ): ReactNode {
   const placement = use(RequestAnswerPlacementsContext).get(requestId);
   const jump = useTranscriptJump();
-  const now = useSampledNow();
   const verb = ANSWER_VERB[settlement.outcome];
   if (placement !== "apart" || verb === undefined) return null;
   return (
     <RequestAnswerDownLink
-      label={`${verb} ${requestDayWord(settlement.at, now)}`}
+      verb={verb}
+      at={settlement.at}
       onJump={() =>
         jump({ kind: "message", messageId: requestAnswerMessageId(requestId) })
       }

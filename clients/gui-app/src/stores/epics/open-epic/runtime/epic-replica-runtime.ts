@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
@@ -576,10 +577,8 @@ export function createEpicReplicaRuntime(
    *
    * This is what makes {@link replaceForAuthority} idempotent per event rather
    * than per call. One epoch change is legitimately reported more than once -
-   * the state and status lanes both see it, and a body lane reports a stale
-   * epoch through both its translated `doc-unavailable` and the adapter's own
-   * `requestReplacement` - and every one of those is a true statement about
-   * the SAME event.
+   * the state and status lanes both see it - and each of those is a true
+   * statement about the SAME event.
    *
    * A transition token and not a reason, and never cleared. See
    * {@link replaceForAuthority} for why a reason can neither identify one
@@ -951,7 +950,7 @@ export function createEpicReplicaRuntime(
     environment,
     queue: commandQueue,
     scope: () =>
-      currentArtifactRecordMode?.pair === "state2Index1"
+      taskArtifactModeUsesIndex(currentArtifactRecordMode)
         ? {
             authorityEpoch: currentArtifactRecordMode.authorityEpoch,
             cycle: currentArtifactRecordMode.cycle,
@@ -979,7 +978,7 @@ export function createEpicReplicaRuntime(
    */
   function laneModeAdmits(authorityEpoch: string): boolean {
     return (
-      currentArtifactRecordMode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(currentArtifactRecordMode) &&
       currentArtifactRecordMode.authorityEpoch === authorityEpoch
     );
   }
@@ -1044,7 +1043,7 @@ export function createEpicReplicaRuntime(
           command.mayHaveRun === true ||
           recordsAuthority === null ||
           recordsAuthority !== statusAuthority ||
-          currentArtifactRecordMode?.pair === "state2Index1"
+          taskArtifactModeUsesIndex(currentArtifactRecordMode)
         ) {
           return null;
         }
@@ -1719,7 +1718,7 @@ export function createEpicReplicaRuntime(
       ...(recoveredVersion ? { snapshotFetchError: null } : {}),
     });
     if (next === null) return;
-    if (next.pair === "state2Index1") hasUsedState2Records = true;
+    if (taskArtifactModeUsesIndex(next)) hasUsedState2Records = true;
     noteTaskReady();
     // A synchronous control handler may run before the status and records
     // callbacks finish. Recheck this exact result at the drain.
@@ -1794,6 +1793,14 @@ export function createEpicReplicaRuntime(
     getCurrentUserId,
     isDisposed: () => isDisposed() || taskFenced || laneRefused,
     onArtifactRecordMode: publishArtifactRecordMode,
+    onArtifactIndexNotice: (frame) => {
+      const mode = currentArtifactRecordMode;
+      if (
+        mode?.pair === "state2Read1" &&
+        mode.authorityEpoch === frame.authorityEpoch
+      )
+        delivery.publish({ artifactIndexNotice: { cycle: mode.cycle, frame } });
+    },
     hasFreshStatusSnapshot: () =>
       control.facts.hasFreshRootSnapshotForOpenCycle(),
     taskSelectedState:
@@ -2411,8 +2418,8 @@ export function createEpicReplicaRuntime(
       return;
     }
     const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
-    // Once the status lane serves the epoch too, naming it again is a body
-    // lane's refusal: the host has left that epoch, and its rows go.
+    // Only while the status lane has yet to name that epoch: its snapshot is
+    // what fills a control plane emptied here.
     if (
       heldEpoch !== undefined &&
       heldEpoch !== statusAuthority &&

@@ -36,6 +36,11 @@ export interface CourierExchange {
    * send with no receipt.
    */
   readonly messageId: string | null;
+  /** The receipt's own peer, which can be a thread grouped under a bot. */
+  readonly receiptPeer?: {
+    readonly agentId: string;
+    readonly direction: "sent" | "received";
+  };
 }
 
 const exchanges = new WeakMap<object, CourierExchange>();
@@ -79,17 +84,19 @@ export function joinedExchange(
 ): CourierExchange | null {
   const oneWay = line.direction === next.direction && line.direction !== "both";
   if (!oneWay && !samePeers(line.peers, next.peers)) return null;
+  // A send with no receipt can open at the next one, in the same conversation.
+  const receipt =
+    line.messageId !== null || line.peers[0] !== next.peers[0] ? line : next;
   return {
     direction: line.direction === next.direction ? line.direction : "both",
     peers: joinedExchangePeers(line.peers, next.peers),
     messages: line.messages + next.messages,
     failed: line.failed + next.failed,
     failedPeers: joinedExchangePeers(line.failedPeers, next.failedPeers),
-    // A send with no receipt is nowhere to open at, so the run opens at the
-    // next message with one, when it is in the same chat's conversation.
-    messageId:
-      line.messageId ??
-      (next.peers[0] === line.peers[0] ? next.messageId : null),
+    messageId: receipt.messageId,
+    ...(receipt.receiptPeer === undefined
+      ? {}
+      : { receiptPeer: receipt.receiptPeer }),
   };
 }
 

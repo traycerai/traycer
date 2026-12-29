@@ -1139,6 +1139,17 @@ export function useEpicTitle(): string {
 }
 
 export function useRegisteredEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "registered");
+}
+
+export function useLiveEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "live");
+}
+
+function useRegistryTitle(
+  epicId: string | null,
+  source: "registered" | "live",
+): string | null {
   const registry = getOpenEpicRegistry();
   const handle = useSyncExternalStore(
     (listener) => registry.subscribe(listener),
@@ -1147,7 +1158,18 @@ export function useRegisteredEpicTitle(epicId: string | null): string | null {
   );
   return useSyncExternalStore(
     (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => liveEpicTitleFromHandle(handle),
+    () => {
+      if (source === "live" && handle !== null) {
+        const state = handle.store.getState();
+        if (
+          state.snapshotLoaded &&
+          state.hostTransportStatus !== "open" &&
+          !state.occupiedWriteFields["epic-title"]
+        )
+          return null;
+      }
+      return liveEpicTitleFromHandle(handle);
+    },
     () => null,
   );
 }

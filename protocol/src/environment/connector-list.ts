@@ -62,6 +62,10 @@ export function slackDisconnectReach(names: readonly string[]): string {
     : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
 }
 
+function jiraSiteNames(siteUrls: readonly string[]): string | null {
+  return siteUrls.map(jiraSiteName).join(", ") || null;
+}
+
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
   search: "Search connectors",
@@ -82,7 +86,10 @@ export const CONNECTOR_LIST_COPY = {
   connected: (place: string | null) => withPlace("Connected", place),
   /** With bots in Jira under their own names. The row's button counts them. */
   jiraConnected: (siteUrls: readonly string[]) =>
-    withPlace("Jira connected", siteUrls.map(jiraSiteName).join(", ") || null),
+    withPlace("Jira connected", jiraSiteNames(siteUrls)),
+  /** The same, with the tools for Jira and Confluence connected too. */
+  jiraAndToolsConnected: (siteUrls: readonly string[]) =>
+    withPlace("Jira and tools connected", jiraSiteNames(siteUrls)),
   openJira: "Open Jira",
   notConnected: "Not connected",
   noBrowserLogin: "This connector doesn’t offer a browser login",

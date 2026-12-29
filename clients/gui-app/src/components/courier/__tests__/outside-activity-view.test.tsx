@@ -566,6 +566,55 @@ describe("OutsideActivityView", () => {
     );
   });
 
+  it("previews and loads the first unanswered mention in a thread only in Not answered", async () => {
+    const ask = (id: string, offset: number) =>
+      outsideRow({
+        ...priya(id, DAY_ONE + offset),
+        place: { ...ENG, thread: "topic" },
+      });
+    const { lines } = drawRun(
+      [
+        ask("original", 0),
+        turn("response", DAY_ONE + 1, [
+          posted("already sent", DAY_ONE + 1, "original"),
+        ]),
+        ask("still waiting", 2),
+        ask("later question", 3),
+      ],
+      { events: [], activeTurn: null },
+      [],
+      (rows) =>
+        rows.map((row, ordinal) =>
+          row.kind === "hydrated" ? { ...row, ordinal } : row,
+        ),
+    );
+    const [activity] = lines.values();
+    const onDemand = vi.fn(() => vi.fn());
+    const tab = (filter: OutsideActivityFilter) => (
+      <OutsideActivityView
+        node={{ ...NODE, filter }}
+        line={activity}
+        onFilter={vi.fn()}
+        onDemand={onDemand}
+      />
+    );
+    const view = renderView(tab("all"));
+    await settleLegendList();
+    expect(
+      screen.getByRole("button", { name: /original.*already sent/ }),
+    ).toBeTruthy();
+    expect(onDemand).toHaveBeenLastCalledWith([0, 1]);
+
+    view.rerender(tab("unanswered"));
+    await settleLegendList();
+    expect(onDemand).toHaveBeenLastCalledWith([2]);
+    expect(screen.queryByText("already sent")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /still waiting/ }));
+    await settleLegendList();
+    expect(onDemand).toHaveBeenLastCalledWith([0, 1, 2, 3]);
+    expect(screen.getAllByTestId("expanded-message")).toHaveLength(4);
+  });
+
   it("requests the preview and failure first, then the full thread on expansion", async () => {
     const arrival = (messageId: string, at: number): OutsideArrival => ({
       kind: "arrival",

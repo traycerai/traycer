@@ -1,4 +1,9 @@
 import { useSyncExternalStore } from "react";
+import {
+  readCoveredAreas,
+  subscribeToCoveredAreas,
+  type CoveredArea,
+} from "@/lib/covered-areas";
 import { getMobileAppPlatform } from "@/lib/mobile-app";
 import {
   readSafeAreaInsets,
@@ -54,4 +59,57 @@ export function readStatusColumn(): StatusColumn | null {
 
 export function useStatusColumn(): StatusColumn | null {
   return useSyncExternalStore(subscribeToSafeAreaInsets, readStatusColumn);
+}
+
+/**
+ * How far the area reaches along the column from the end the clock or camera is
+ * at, or `null` when it is not there: a report can trail a turn or a fold.
+ */
+function reachAlong(column: StatusColumn, area: CoveredArea): number | null {
+  const { clientWidth: width, clientHeight: height } = document.documentElement;
+  const right = area.x + area.width;
+  const bottom = area.y + area.height;
+  if (column === "open-upright") {
+    const inStrip = bottom <= STRIP_HEIGHT_PX + 1 && right >= width - 1;
+    return inStrip ? width - area.x : null;
+  }
+  const inColumn =
+    column === "closed-left"
+      ? right <= COLUMN_WIDTH_PX + 1
+      : area.x >= width - COLUMN_WIDTH_PX - 1;
+  if (!inColumn) return null;
+  if (column === "closed-right") {
+    return bottom >= height - 1 ? height - area.y : null;
+  }
+  return area.y <= 1 ? bottom : null;
+}
+
+/**
+ * How much of the column the system has taken for its clock or camera, from
+ * their end of it: more while a badge beside them shows music. `null` where the
+ * system does not say, or without a column.
+ */
+export function readClockReach(): number | null {
+  const column = readStatusColumn();
+  if (column === null) return null;
+  const reaches = readCoveredAreas().flatMap(
+    (area) => reachAlong(column, area) ?? [],
+  );
+  return reaches.length === 0 ? null : Math.max(...reaches);
+}
+
+function subscribeToClockReach(listener: () => void): () => void {
+  const stops = [
+    subscribeToSafeAreaInsets(listener),
+    subscribeToCoveredAreas(listener),
+  ];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+/** {@link readClockReach} as `mobile-header-controls.css` reads it. */
+export function useClockReach(): string | undefined {
+  const reach = useSyncExternalStore(subscribeToClockReach, readClockReach);
+  return reach === null ? undefined : `${String(reach)}px`;
 }

@@ -709,9 +709,10 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.linearApp",
       hashAppQueryKey(botConnectorQueryKeys.linearApp(scope, bot)),
     ] as const,
+  writeJiraAppPrefix: ["bot-connector-settings.jiraApp"] as const,
   writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
-      "bot-connector-settings.jiraApp",
+      ...botConnectorMutationKeys.writeJiraAppPrefix,
       hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
     ] as const,
   pauseJiraTrigger: (

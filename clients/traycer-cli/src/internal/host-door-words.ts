@@ -88,7 +88,7 @@ export type HostDoorRefusalKind =
   | "not-provisioned"
   | "unworded";
 
-export function hostDoorRefusalKind(
+function hostDoorRefusalKind(
   refusal: FatalErrorDetails,
   rejection: SignInRejection | null,
 ): HostDoorRefusalKind | null {
