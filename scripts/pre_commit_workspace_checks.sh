@@ -82,12 +82,13 @@ run_format_checks() {
   fi
 }
 
-# Formats the files the commit stages. The whole repository is formatted when
-# nothing is staged (a run by hand), when the formatter or its rules change, and
-# when the commit stages more files than one command line should carry.
+# Formats the files the commit stages. The whole repository is formatted in a run
+# by hand, when the formatter or its rules change, and when the commit stages
+# more files than one command line should carry.
 run_local_format() {
   local file files=()
-  if git diff --cached --quiet; then
+  # Git sets this for the hook of every commit.
+  if [ -z "${GIT_INDEX_FILE:-}" ]; then
     bun run format
     return
   fi
@@ -95,7 +96,7 @@ run_local_format() {
   # whose target oxfmt would rewrite.
   while IFS= read -r -d '' file; do
     case "$file" in
-      package.json|bun.lock|.oxfmtrc.json|.prettierignore) bun run format; return ;;
+      package.json|bun.lock|.oxfmtrc.json|.prettierignore|.gitignore) bun run format; return ;;
     esac
     if [ -f "$file" ] && [ ! -L "$file" ]; then files+=("./$file"); fi
   done < <(git diff --cached --name-only --no-renames -z --ignore-submodules=all)

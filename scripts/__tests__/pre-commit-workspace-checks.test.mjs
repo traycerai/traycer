@@ -54,9 +54,11 @@ const BASH_PRELUDE = [
   '    printf "%s" "origin/main"',
   "    return 0",
   "  fi",
-  // The local format step reads what the fixture repository has staged.
+  // The files the commit stages: WORKSPACE_CHECK_STAGED, one a line, or what
+  // the fixture has staged when it is a real repository.
   '  if [ "${1-}" = "diff" ] && [ "${2-}" = "--cached" ]; then',
-  '    command git "$@"',
+  '    if [ -d "$WORKSPACE_CHECK_ROOT/.git" ]; then command git "$@"; return; fi',
+  '    printf "%s" "${WORKSPACE_CHECK_STAGED-}" | tr "\\n" "\\0"',
   "    return",
   "  fi",
   // `git diff --exit-code`, the CI lint lane's check that --fix changed nothing.
@@ -101,17 +103,9 @@ function fixtureGit(cwd, ...args) {
   return result.stdout.trim();
 }
 
-/** Writes and stages the files, after a commit that holds `committed`. */
-function stage(fixture, { committed, files }) {
-  for (const name of committed) writeFileSync(join(fixture, name), "before\n");
-  fixtureGit(fixture, "add", "-A");
-  fixtureGit(fixture, "commit", "-q", "--allow-empty", "-m", "base");
-  for (const name of files) writeFileSync(join(fixture, name), "after\n");
-  fixtureGit(fixture, "add", "-A");
-}
-
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
-// laptop shell may set CI alone.
+// laptop shell may set CI alone. `byHand` unset is a commit's own hook run, for
+// which Git names the index. `a.ts` is the one file on disk before `prepare`.
 function runHook({
   ci,
   githubActions,
@@ -120,6 +114,8 @@ function runHook({
   affected,
   lane,
   dirty,
+  byHand,
+  staged,
   prepare,
 }) {
   const fixture = mkdtempSync(join(tmpdir(), "oss-workspace-checks-root-"));
@@ -149,9 +145,14 @@ function runHook({
   else env.NX_BASE = base;
   if (head === undefined) delete env.NX_HEAD;
   else env.NX_HEAD = head;
+  if (byHand) delete env.GIT_INDEX_FILE;
+  else env.GIT_INDEX_FILE = ".git/index";
+  env.WORKSPACE_CHECK_STAGED = (staged ?? [])
+    .map((name) => `${name}\n`)
+    .join("");
 
   try {
-    fixtureGit(fixture, "init", "-q");
+    writeFileSync(join(fixture, "a.ts"), "after\n");
     prepare?.(fixture);
     const result = spawnSync(
       "/bin/bash",
@@ -197,7 +198,11 @@ function anyArgvContains(calls, substring) {
 
 describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
   it("runs lint-changed-files, format, and an nx affected compile - no build when protocol is unaffected", () => {
-    const { result, calls, slotLockFiles } = runHook({ ci: false });
+    const { result, calls, slotLockFiles } = runHook({
+      ci: false,
+      byHand: true,
+      staged: ["a.ts"],
+    });
 
     expect(result.status, result.stderr).toBe(0);
 
@@ -205,8 +210,9 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     expect(
       hasArgs(calls, "scripts/lint-changed-files.mjs", "origin/main"),
     ).toBe(true);
-    // `bun run format`
+    // `bun run format`: a run by hand checks everything, whatever is staged.
     expect(hasArgs(calls, "run", "format")).toBe(true);
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
     // `bun x nx affected --target=compile --base=origin/main ...`
     const compileCall = calls.find(
       (args) =>
@@ -242,13 +248,16 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     const { calls } = runHook({
       ci: false,
       prepare: (fixture) => {
-        stage(fixture, {
-          committed: ["gone.ts"],
-          files: ["-flag.ts", "[id].ts", "two words.ts"],
-        });
-        symlinkSync("-flag.ts", join(fixture, "link.ts"));
-        fixtureGit(fixture, "add", "link.ts");
+        fixtureGit(fixture, "init", "-q");
+        writeFileSync(join(fixture, "gone.ts"), "before\n");
+        fixtureGit(fixture, "add", "-A");
+        fixtureGit(fixture, "commit", "-q", "-m", "base");
         fixtureGit(fixture, "rm", "-q", "gone.ts");
+        for (const name of ["-flag.ts", "[id].ts", "two words.ts"]) {
+          writeFileSync(join(fixture, name), "after\n");
+        }
+        symlinkSync("-flag.ts", join(fixture, "link.ts"));
+        fixtureGit(fixture, "add", "-A");
         const head = fixtureGit(fixture, "rev-parse", "HEAD");
         mkdirSync(join(fixture, "submodule"));
         fixtureGit(
@@ -279,42 +288,20 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
   });
 
   it("formats nothing for a commit that only deletes", () => {
-    const { calls } = runHook({
-      ci: false,
-      prepare: (fixture) => {
-        stage(fixture, { committed: ["gone.ts"], files: [] });
-        fixtureGit(fixture, "rm", "-q", "gone.ts");
-      },
-    });
+    const { calls } = runHook({ ci: false, staged: ["gone.ts"] });
 
     expect(anyArgvContains(calls, "oxfmt")).toBe(false);
     expect(hasArgs(calls, "run", "format")).toBe(false);
   });
 
   it.each([
-    ["nothing is staged", undefined],
-    [
-      "the formatter's rules change",
-      (fixture) =>
-        stage(fixture, { committed: [], files: ["a.ts", ".oxfmtrc.json"] }),
-    ],
-    [
-      "the formatter's rules are deleted",
-      (fixture) => {
-        stage(fixture, { committed: [".prettierignore"], files: ["a.ts"] });
-        fixtureGit(fixture, "rm", "-q", ".prettierignore");
-      },
-    ],
+    ["the formatter's rules change or go", ["a.ts", ".prettierignore"]],
     [
       "more files are staged than one command line should carry",
-      (fixture) =>
-        stage(fixture, {
-          committed: [],
-          files: Array.from({ length: 501 }, (_, index) => `${index}.ts`),
-        }),
+      Array.from({ length: 501 }, () => "a.ts"),
     ],
-  ])("formats the whole repository when %s", (_reason, prepare) => {
-    const { calls } = runHook({ ci: false, prepare });
+  ])("formats the whole repository when %s", (_reason, staged) => {
+    const { calls } = runHook({ ci: false, staged });
 
     expect(hasArgs(calls, "run", "format")).toBe(true);
     expect(anyArgvContains(calls, "oxfmt")).toBe(false);
@@ -414,6 +401,7 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
       ci: true,
       githubActions: false,
       lane: "lint",
+      byHand: true,
     });
 
     expect(result.status, result.stderr).toBe(0);
