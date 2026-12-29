@@ -5751,6 +5751,90 @@ describe("useRenderedMessages head/tail partition", () => {
     },
   );
 
+  it.each(["focused", "detailed"] as const)(
+    "leaves unrelated bodies and rows alone on every alternating %s word",
+    (recordView) => {
+      const reads = new Set<string>();
+      const record = (id: string, at: number) => {
+        const base = assistantMessage(id, at);
+        return (text: string, status: "completed" | "streaming") => {
+          const blocks = [{ ...turnTextBlock(id, at, text), status }];
+          return {
+            ...base,
+            get blocks() {
+              reads.add(id);
+              return blocks;
+            },
+          };
+        };
+      };
+      const history = Array.from({ length: 500 }, (_, i) =>
+        record("history-" + i, i)("History", "completed"),
+      );
+      const writers = [record("front", 600), record("back", 700)];
+      const drafts = writers.map((write) => write("start", "streaming"));
+      const driver = renderRenderedMessages({
+        recordView,
+        messages: [...history, ...drafts],
+        activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "front" },
+        runStatus: "running",
+      });
+      expect(reads.size).toBe(502);
+      const counts = [];
+      const words = [];
+      for (const [step, index] of [1, 0, 1, 0].entries()) {
+        const before = driver.result.current;
+        const turnId = index === 0 ? "front" : "back";
+        const slot = history.length + index;
+        drafts[index] = writers[index]("word-" + step, "streaming");
+        reads.clear();
+        driver.patch({
+          messages: [...history, ...drafts],
+          messageUpdate: { turnId, rest: {}, indices: [slot] },
+        });
+        const after = driver.result.current;
+        reads.delete(turnId);
+        counts.push({
+          bodies: reads.size,
+          rows: before.filter((row, i) => i !== slot && row !== after[i])
+            .length,
+        });
+        words.push(after[slot].segments[0]);
+      }
+      expect(counts).toEqual(Array(4).fill({ bodies: 0, rows: 0 }));
+      expect(words).toMatchObject([
+        { markdown: "word-0" },
+        { markdown: recordView === "focused" ? "start" : "word-1" },
+        { markdown: "word-2" },
+        { markdown: recordView === "focused" ? "start" : "word-3" },
+      ]);
+
+      // React skipped a publication. The last delta names only one writer.
+      reads.clear();
+      driver.patch({
+        messages: [
+          ...history,
+          writers[0]("front latest", "streaming"),
+          writers[1]("back latest", "streaming"),
+        ],
+        messageUpdate: { turnId: "back", rest: {}, indices: [501] },
+      });
+      expect(reads).toEqual(new Set(["front", "back"]));
+      expect(driver.result.current.slice(-2)).toMatchObject([
+        {
+          segments: [
+            { markdown: recordView === "focused" ? "start" : "front latest" },
+          ],
+        },
+        { segments: [{ markdown: "back latest" }] },
+      ]);
+      driver.patch({ activeTurn: null, runStatus: "idle" });
+      expect(driver.result.current[500].segments[0]).toMatchObject({
+        markdown: "front latest",
+      });
+    },
+  );
+
   it("keeps command and approval with a shared id and the published answer", () => {
     const commands: ContentBlock[] = [
       {

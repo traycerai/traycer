@@ -1,5 +1,6 @@
 import {
   useMessageIndex,
+  type TurnDraft,
   type TurnMessageUpdate,
 } from "@/components/courier/use-focused-live-message";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -1698,48 +1699,36 @@ function useTurnPartition(
 ) {
   const records = input.recordView !== undefined && input.recordView !== null;
   const legacyLive = records ? null : input.liveAssistantMessage;
-  const liveTurnKey = records ? activeTurnId : (legacyLive?.turnId ?? null);
-  const changingTurn = records
-    ? (input.messageUpdate?.turnId ?? activeTurnId)
-    : liveTurnKey;
-  const indexedMessages = useMessageIndex(
+  const legacyTurn = legacyLive?.turnId ?? null;
+  const { messages: indexedMessages, drafts } = useMessageIndex(
     input.messages,
-    records ? changingTurn : null,
+    records,
+    input.recordView === "focused" ? activeTurnId : null,
     input.messageUpdate,
   );
-
-  // Re-index only on a structural or visible change. A background turn
-  // can stream while a different turn owns the running label.
+  // Only old hosts send a separate live message to fold into the tail.
   const partition = useMemo(() => {
-    const indices: number[] = [];
-    if (changingTurn === null) return { settled: indexedMessages, indices };
-    const settled = indexedMessages.filter((message, index) => {
-      if (message.role !== "assistant" || message.turnId !== changingTurn)
+    if (legacyTurn === null)
+      return { settled: indexedMessages, changingRecords: NO_MESSAGES };
+    const changingRecords: OpenMessage[] = [];
+    const settled = indexedMessages.filter((message) => {
+      if (message.role !== "assistant" || message.turnId !== legacyTurn)
         return true;
-      indices.push(index);
+      changingRecords.push(message);
       return false;
     });
-    return { settled: indices.length ? settled : indexedMessages, indices };
-  }, [indexedMessages, changingTurn]);
-  const drawnMessages =
-    input.recordView === "focused" && changingTurn === activeTurnId
-      ? indexedMessages
-      : input.messages;
-  const changingRecords = useMemo(
-    () =>
-      partition.indices.length === 0
-        ? NO_MESSAGES
-        : partition.indices.map((i) => drawnMessages[i]),
-    [partition, drawnMessages],
-  );
+    return {
+      settled: changingRecords.length ? settled : indexedMessages,
+      changingRecords,
+    };
+  }, [indexedMessages, legacyTurn]);
   return {
     records,
     legacyLive,
-    liveTurnKey,
+    liveTurnKey: records ? activeTurnId : legacyTurn,
     indexedMessages,
-    settled: partition.settled,
-    insertBefore: records ? partition.indices[0] : undefined,
-    changingRecords,
+    drafts,
+    ...partition,
   };
 }
 
@@ -1763,7 +1752,7 @@ export function useRenderedMessages(
     liveTurnKey,
     indexedMessages,
     settled,
-    insertBefore,
+    drafts,
     changingRecords,
   } = useTurnPartition(input, activeTurnId);
   // Re-keyed from ROW ids to TURN keys once per publish. Every row of a turn
@@ -2058,9 +2047,8 @@ export function useRenderedMessages(
       liveTurnKey,
     ],
   );
-  const head = useMemo(() => {
-    const { rows, insertAt, anchor } = renderPersistedMessages({
-      insertBefore,
+  const renderHead = useMemo(() => {
+    const projection: PersistedMessagesRenderInput = {
       messages: settled,
       records,
       continuation: {
@@ -2091,10 +2079,9 @@ export function useRenderedMessages(
       ctx: displayContext,
       epicId,
       chatId: ownerId,
-    });
-    return { rows: withFinishedTurns(rows, finishedTurns), insertAt, anchor };
+    };
+    return prepareTranscript(projection, finishedTurns);
   }, [
-    insertBefore,
     finishedTurns,
     input.skeleton,
     input.latestForkable,
@@ -2121,14 +2108,13 @@ export function useRenderedMessages(
     ownerId,
   ]);
 
-  // Only the changing turn consumes each draft update.
+  // Legacy live blocks merge with their persisted records here.
   const tail = useMemo(
     () =>
       changingRecords.length === 0
         ? NO_RENDERED_MESSAGES
         : renderPersistedMessages({
             messages: changingRecords,
-            lastUserTimestamp: head.anchor,
             records,
             userMessagesById,
             profileLabelsByTurnKey,
@@ -2150,7 +2136,6 @@ export function useRenderedMessages(
             chatId: ownerId,
           }).rows,
     [
-      head.anchor,
       changingRecords,
       records,
       userMessagesById,
@@ -2170,13 +2155,10 @@ export function useRenderedMessages(
     ],
   );
 
-  // A turn can emit several rows or none. Reinsert its entire projection
-  // at its first record before the stable timestamp sort resolves ties.
-  const persisted = useMemo(
-    () =>
-      tail.length ? head.rows.toSpliced(head.insertAt, 0, ...tail) : head.rows,
-    [head, tail],
-  );
+  const persisted = useMemo(() => {
+    const rows = renderHead(drafts);
+    return tail.length ? [...rows, ...tail] : rows;
+  }, [renderHead, drafts, tail]);
 
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
@@ -2485,22 +2467,19 @@ export function useRenderedMessages(
   // A memo of its own, off the one above: `chatWorking` flips with every
   // background edge and must not rebuild the row list to restamp one row.
   const chatWorking = input.chatWorking ?? false;
-  return useMemo(
+  const presentRow = useMemo(
     () =>
-      withOwedAutonomousResume(
-        presentActiveRows({
-          rows,
-          joiningTurnId,
-          input: { ownerId: input.ownerId, activeTurn: input.activeTurn },
-          pendingTurn,
-          observedAt,
-          localPrompt,
-          meta: activeRunMeta,
-        }),
-        chatWorking,
-      ),
+      activeRowPresenter({
+        records,
+        joiningTurnId,
+        input: { ownerId: input.ownerId, activeTurn: input.activeTurn },
+        pendingTurn,
+        observedAt,
+        localPrompt,
+        meta: activeRunMeta,
+      }),
     [
-      rows,
+      records,
       joiningTurnId,
       input.ownerId,
       input.activeTurn,
@@ -2508,8 +2487,11 @@ export function useRenderedMessages(
       observedAt,
       localPrompt,
       activeRunMeta,
-      chatWorking,
     ],
+  );
+  return useMemo(
+    () => withOwedAutonomousResume(rows.map(presentRow), chatWorking),
+    [rows, presentRow, chatWorking],
   );
 }
 
@@ -2552,28 +2534,36 @@ function activePresentationMeta(
   return { ...resolved, envCredentialVar, costUsd, costEstimated };
 }
 
-function presentActiveRows(args: {
+function activeRowPresenter(args: {
   readonly joiningTurnId: string | null;
-  readonly rows: ReadonlyArray<ChatMessageModel>;
+  readonly records: boolean;
   readonly input: Pick<RenderedMessagesInput, "ownerId" | "activeTurn">;
   readonly pendingTurn: PendingTurn | null;
   readonly observedAt: number;
   readonly localPrompt: PendingUserMessage | undefined;
   readonly meta: AssistantTurnMeta | null;
-}): ReadonlyArray<ChatMessageModel> {
-  const { rows, input, pendingTurn, observedAt, localPrompt, meta } = args;
+}): (row: ChatMessageModel) => ChatMessageModel {
+  const { input, pendingTurn, observedAt, localPrompt, meta } = args;
   // messageAccepted can precede the steer block. Keep the request on its
   // own turn even when an optimistic send sorts after the incoming event.
   const joining = args.joiningTurnId;
-  return rows.map((row) => {
+  const cache = args.records
+    ? new WeakMap<ChatMessageModel, ChatMessageModel>()
+    : null;
+  return (row) => {
     if (row.role !== "assistant") return row;
+    const cached = cache?.get(row);
+    if (cached) return cached;
     const current =
       joining !== null &&
       row.turnId === joining &&
       !row.outsideInputs?.byRow.size
         ? { ...row, joiningOutside: true }
         : row;
-    if (row.runState === null) return current;
+    if (row.runState === null) {
+      if (current !== row) cache?.set(row, current);
+      return current;
+    }
     const resolved = resolveTurnPresentation({
       chatId: input.ownerId,
       pendingTurn,
@@ -2582,14 +2572,16 @@ function presentActiveRows(args: {
       localMessageCreatedAt: localPrompt?.timestamp ?? null,
       hostAnchorAt: row.createdAt,
     });
-    return {
+    const presented = {
       ...current,
       createdAt: resolved.rowAnchorAt,
       elapsedStartedAt: resolved.elapsedStartedAt,
       workingVerbSeed: resolved.verbSeed,
       assistantMeta: activePresentationMeta(meta, row.assistantMeta),
     };
-  });
+    cache?.set(row, presented);
+    return presented;
+  };
 }
 
 /**
@@ -3272,9 +3264,6 @@ interface ImageCards {
 }
 
 interface PersistedMessagesRenderInput {
-  /** First omitted record's position, before nested users and split turns become rows. */
-  readonly insertBefore?: number;
-  readonly lastUserTimestamp?: number | null;
   readonly records: boolean;
   readonly continuation?: {
     readonly running: string | null;
@@ -3347,10 +3336,74 @@ interface RenderLiveAssistantInput {
   readonly chatId: string;
 }
 
+interface TurnPosition {
+  readonly indices: number[];
+  readonly start: number;
+  readonly count: number;
+  readonly lastUserTimestamp: number | null;
+  readonly isLastTurn: boolean;
+}
+
+function renderDraft(
+  input: PersistedMessagesRenderInput,
+  turnKey: string,
+  position: TurnPosition,
+  draft: TurnDraft,
+): readonly ChatMessageModel[] {
+  const updated = new Map<string, AssistantTurnAccumulator>();
+  for (const index of position.indices) {
+    const message = draft.get(index) ?? input.messages[index];
+    if (message.role === "assistant")
+      addAssistantMessageToAccumulator(updated, message, input, undefined);
+  }
+  const acc = updated.get(turnKey);
+  if (!acc) return [];
+  return renderPersistedAssistantMessageTurn({
+    input,
+    turnKey,
+    acc,
+    turnCache: assistantTurnCacheForContext(input.ctx),
+    isLastTurn: position.isLastTurn,
+    lastUserTimestamp: position.lastUserTimestamp,
+  });
+}
+
+// A turn can emit several rows or none. Apply the latest drafts at their
+// original positions, from right to left so earlier offsets stay valid.
+function prepareTranscript(
+  input: PersistedMessagesRenderInput,
+  finished: ReadonlyMap<string, string>,
+): (drafts: ReadonlyMap<string, TurnDraft>) => readonly ChatMessageModel[] {
+  const { rows, turns } = renderPersistedMessages(input);
+  const base = withFinishedTurns(rows, finished);
+  const cache = new WeakMap<TurnDraft, readonly ChatMessageModel[]>();
+  return (drafts) => {
+    if (!drafts.size) return base;
+    const patches = [];
+    for (const [key, draft] of drafts) {
+      const position = turns.get(key);
+      if (!position) continue;
+      let replacement = cache.get(draft);
+      if (!replacement) {
+        replacement = withFinishedTurns(
+          renderDraft(input, key, position, draft),
+          finished,
+        );
+        cache.set(draft, replacement);
+      }
+      patches.push({ position, replacement });
+    }
+    const out = base.slice();
+    patches.sort((a, b) => b.position.indices[0] - a.position.indices[0]);
+    for (const { position, replacement } of patches)
+      out.splice(position.start, position.count, ...replacement);
+    return out;
+  };
+}
+
 function renderPersistedMessages(input: PersistedMessagesRenderInput): {
   rows: readonly ChatMessageModel[];
-  insertAt: number;
-  anchor: number | null;
+  turns: ReadonlyMap<string, TurnPosition>;
 } {
   const userCache = userCacheForContext(input.ctx);
   const turnCache = assistantTurnCacheForContext(input.ctx);
@@ -3374,7 +3427,7 @@ function renderPersistedMessages(input: PersistedMessagesRenderInput): {
     ...input.externallyNestedSteeredMessageIds,
   ]);
 
-  const emittedTurns = new Set<string>();
+  const turns = new Map<string, TurnPosition>();
   const out: ChatMessageModel[] = [];
   // Prefer `assistantMessage.startedAt` (schema field, set at turn-start and
   // never overwritten). Legacy records persisted before that field exists come
@@ -3382,15 +3435,8 @@ function renderPersistedMessages(input: PersistedMessagesRenderInput): {
   // timestamp (set once at submit, also never rewritten) so the elapsed footer
   // has a meaningful anchor instead of collapsing onto the (per-delta
   // rewritten) `acc.timestamp`. `acc.timestamp` is the last-resort floor.
-  let lastUserTimestamp = input.lastUserTimestamp ?? null;
-  let insertAt: number | undefined;
-  let anchor: number | null = null;
-  for (let index = 0; index < input.messages.length; index++) {
-    const message = input.messages[index];
-    if (index === input.insertBefore) {
-      insertAt = out.length;
-      anchor = lastUserTimestamp;
-    }
+  let lastUserTimestamp: number | null = null;
+  for (const [index, message] of input.messages.entries()) {
     if (message.role === "user") {
       if (nestedSteeredMessageIds.has(message.messageId)) {
         // A steered user message is a mid-turn interjection rendered INSIDE its
@@ -3403,23 +3449,36 @@ function renderPersistedMessages(input: PersistedMessagesRenderInput): {
       out.push(renderPersistedUserMessage(message, input, userCache));
       continue;
     }
-    out.push(
-      ...renderPersistedAssistantMessageTurn({
-        message,
-        input,
-        turnAccumulator,
-        emittedTurns,
-        turnCache,
-        userMessagesById,
-        lastUserTimestamp,
-      }),
-    );
+    const turnKey = assistantTurnKey(message);
+    const earlier = turns.get(turnKey);
+    if (earlier) {
+      earlier.indices.push(index);
+      continue;
+    }
+    const acc = turnAccumulator.get(turnKey);
+    if (!acc) continue;
+    const isLastTurn = turns.size + 1 === turnAccumulator.size;
+    const models = renderPersistedAssistantMessageTurn({
+      input,
+      turnKey,
+      acc,
+      isLastTurn,
+      turnCache,
+      lastUserTimestamp,
+    });
+    turns.set(turnKey, {
+      indices: [index],
+      start: out.length,
+      count: models.length,
+      isLastTurn,
+      lastUserTimestamp,
+    });
+    out.push(...models);
   }
   if (input.sweepRetainedTurnKeys !== null) {
     sweepAssistantTurnCache(input.ctx, input.sweepRetainedTurnKeys);
   }
-  if (input.insertBefore === input.messages.length) anchor = lastUserTimestamp;
-  return { rows: out, insertAt: insertAt ?? out.length, anchor };
+  return { rows: out, turns };
 }
 
 /**
@@ -3586,12 +3645,11 @@ function renderPersistedUserMessage(
 }
 
 interface PersistedAssistantTurnRenderInput {
-  readonly message: OpenAssistantMessage;
   readonly input: PersistedMessagesRenderInput;
-  readonly turnAccumulator: ReadonlyMap<string, AssistantTurnAccumulator>;
-  readonly emittedTurns: Set<string>;
+  readonly turnKey: string;
+  readonly acc: AssistantTurnAccumulator;
+  readonly isLastTurn: boolean;
   readonly turnCache: Map<string, AssistantTurnCacheEntry>;
-  readonly userMessagesById: ReadonlyMap<string, OpenUserMessage>;
   readonly lastUserTimestamp: number | null;
 }
 
@@ -3803,16 +3861,13 @@ export function lastTurnPromisesContinuation(
   return false;
 }
 
-function hasContinued(
-  args: PersistedAssistantTurnRenderInput,
-  acc: AssistantTurnAccumulator,
-  turnKey: string,
-): boolean {
+function hasContinued(args: PersistedAssistantTurnRenderInput): boolean {
+  const { acc, turnKey } = args;
   const evidence = args.input.continuation;
   if (!evidence || !acc.blocks.some(promisesContinuation)) return false;
   // Each turn enters the accumulator once, in transcript order. A person's
   // next message alone does not mean work has started.
-  if (args.emittedTurns.size < args.turnAccumulator.size) return true;
+  if (!args.isLastTurn) return true;
   const { running, skeleton } = evidence;
   if (running !== null && running !== turnKey) return true;
   // A turn can start and end without leaving an assistant record.
@@ -3884,16 +3939,15 @@ function movedEnding(block: OpenContentBlock): boolean {
 // request, and a Focused copy can omit the original request id entirely.
 function hideMoveEnding(
   args: PersistedAssistantTurnRenderInput,
-  acc: AssistantTurnAccumulator,
   lifecycle: TurnLifecycleTiming | null,
 ): boolean {
-  if (!acc.blocks.some(movedEnding)) return lifecycle?.continuedMove === true;
+  if (!args.acc.blocks.some(movedEnding))
+    return lifecycle?.continuedMove === true;
   const first = lifecycle?.first ?? null;
   const { continuation, activeRunState } = args.input;
   if (!continuation || activeRunState !== "running") return false;
   // Before the host names the running turn, only the tail is awaiting it.
-  if (continuation.activating)
-    return args.emittedTurns.size === args.turnAccumulator.size;
+  if (continuation.activating) return args.isLastTurn;
   return first !== null && continuation.activeTurnUserMessageId === first;
 }
 
@@ -3927,13 +3981,8 @@ function turnStarter(
 function renderPersistedAssistantMessageTurn(
   args: PersistedAssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
-  const { emittedTurns, input, message, turnAccumulator, turnCache } = args;
-  const turnKey = assistantTurnKey(message);
-  if (emittedTurns.has(turnKey)) return [];
-  const acc = turnAccumulator.get(turnKey);
-  if (acc === undefined) return [];
-  emittedTurns.add(turnKey);
-  const continued = hasContinued(args, acc, turnKey);
+  const { input, turnKey, acc, turnCache } = args;
+  const continued = hasContinued(args);
 
   const checkpointView = input.checkpointViews.get(turnKey) ?? null;
   // The "Changes" group is held back until the assistant turn completes, so
@@ -3973,13 +4022,13 @@ function renderPersistedAssistantMessageTurn(
     notificationOnlyAutonomousResume,
     acc.timestamp,
   );
-  const { first, signature } = turnStarter(lifecycle, args.userMessagesById);
-  const hideMovedEnding = hideMoveEnding(args, acc, lifecycle);
+  const { first, signature } = turnStarter(lifecycle, input.userMessagesById);
+  const hideMovedEnding = hideMoveEnding(args, lifecycle);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
     checkpointSignature(checkpointView),
-    nestedSteeredUsersSignature(acc.blocks, args.userMessagesById, input.ctx),
+    nestedSteeredUsersSignature(acc.blocks, input.userMessagesById, input.ctx),
     completionToken,
     String(retryTurnEnded),
     String(continued),
@@ -4022,7 +4071,7 @@ function renderPersistedAssistantMessageTurn(
     runState,
     pause,
     stopped,
-    userMessagesById: args.userMessagesById,
+    userMessagesById: input.userMessagesById,
     rowAnchorAt: timing.rowAnchorAt,
     elapsedStartedAt: timing.elapsedStartedAt,
     ctx: input.ctx,

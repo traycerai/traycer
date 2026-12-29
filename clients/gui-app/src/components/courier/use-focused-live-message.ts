@@ -63,64 +63,93 @@ export interface TurnMessageUpdate {
   readonly indices: readonly number[];
 }
 
+export type TurnDraft = ReadonlyMap<number, OpenAssistantMessage>;
+
 interface MessageIndex {
   readonly messages: readonly OpenMessage[];
-  readonly turnId: string;
-  readonly rest: object | undefined;
+  readonly drafts: ReadonlyMap<string, TurnDraft>;
 }
 
-function sameTurnDraft(
-  held: MessageIndex,
-  messages: readonly OpenMessage[],
-  update: TurnMessageUpdate | undefined,
-): boolean {
-  if (held.messages === messages) return true;
-  if (held.messages.length !== messages.length) return false;
-  const sameAt = (index: number) => {
-    const a = held.messages[index];
-    const b = messages[index];
-    return (
-      a === b ||
-      (a.role === "assistant" &&
-        b.role === "assistant" &&
-        a.turnId === held.turnId &&
-        sameFocusedMessage(a, b))
-    );
+interface Publication {
+  readonly messages: readonly OpenMessage[];
+  readonly hiddenTurn: string | null;
+  readonly update: TurnMessageUpdate | undefined;
+}
+
+interface HeldPublication extends Publication {
+  readonly index: MessageIndex;
+}
+
+const NO_DRAFTS: ReadonlyMap<string, TurnDraft> = new Map();
+
+function advanceIndex(held: HeldPublication, next: Publication): MessageIndex {
+  const { messages, update, hiddenTurn } = next;
+  const changed = new Map<string, Map<number, OpenAssistantMessage>>();
+  const checkSlot = (slot: number) => {
+    const before = held.messages[slot];
+    const after = messages[slot];
+    if (before === after) return true;
+    if (
+      before.role !== "assistant" ||
+      after.role !== "assistant" ||
+      after.turnId === null ||
+      !sameFocusedMessage(before, after)
+    )
+      return false;
+    if (after.turnId === hiddenTurn) return true;
+    let draft = changed.get(after.turnId);
+    if (!draft) {
+      draft = new Map(held.index.drafts.get(after.turnId));
+      changed.set(after.turnId, draft);
+    }
+    draft.set(slot, after);
+    return true;
   };
   // Only the window can certify that no other slot changed, including
-  // across publications that React skipped.
-  if (
+  // across publications that React skipped. On a switch compare identities
+  // against the last publication, not the older transcript index.
+  const sameRest =
     update?.rest &&
-    update.turnId === held.turnId &&
-    update.rest === held.rest
-  )
-    return update.indices.every(sameAt);
-  return messages.every((_, i) => sameAt(i));
+    update.turnId === held.update?.turnId &&
+    update.rest === held.update.rest;
+  const draftsOnly = sameRest
+    ? update.indices.every(checkSlot)
+    : messages.every((_, slot) => checkSlot(slot));
+  if (!draftsOnly) return { messages, drafts: NO_DRAFTS };
+  if (!changed.size) return held.index;
+  return {
+    messages: held.index.messages,
+    drafts: new Map([...held.index.drafts, ...changed]),
+  };
 }
 
-// Neither the other turns nor transcript-wide lookups consume draft tokens.
-// The caller decides whether to show them on the changing turn itself.
+// Transcript-wide lookups don't consume draft words. Keep one index and
+// replace only the drafts that changed since the last draw.
 export function useMessageIndex(
   messages: readonly OpenMessage[],
-  turnId: string | null,
+  records: boolean,
+  hiddenTurn: string | null,
   update: TurnMessageUpdate | undefined,
-): readonly OpenMessage[] {
-  const [held, setHeld] = useState<MessageIndex | null>(null);
-  if (turnId === null) {
+): MessageIndex {
+  const [held, setHeld] = useState<HeldPublication | null>(null);
+  if (!records) {
     if (held) setHeld(null);
-    return messages;
+    return { messages, drafts: NO_DRAFTS };
   }
-  const indexed =
-    held?.turnId === turnId && sameTurnDraft(held, messages, update)
-      ? held.messages
-      : messages;
-  // Remember the window's first delta token even if the draft was hidden.
-  const rest = update?.rest;
   if (
-    held?.messages !== indexed ||
-    held.turnId !== turnId ||
-    held.rest !== rest
+    held?.messages === messages &&
+    held.hiddenTurn === hiddenTurn &&
+    held.update?.turnId === update?.turnId &&
+    held.update?.rest === update?.rest
   )
-    setHeld({ messages: indexed, turnId, rest });
-  return indexed;
+    return held.index;
+  const next = { messages, hiddenTurn, update };
+  const index =
+    held &&
+    held.hiddenTurn === hiddenTurn &&
+    held.messages.length === messages.length
+      ? advanceIndex(held, next)
+      : { messages, drafts: NO_DRAFTS };
+  setHeld({ ...next, index });
+  return index;
 }
