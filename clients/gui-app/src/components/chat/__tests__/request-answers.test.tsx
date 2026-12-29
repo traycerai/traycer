@@ -2,7 +2,9 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -16,6 +18,7 @@ import {
 } from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   answerRow,
@@ -77,6 +80,7 @@ const CURRENCY = questionInput("Currency", [
 let session: RequestSession;
 
 beforeEach(() => {
+  vi.stubEnv("TZ", "UTC");
   vi.useFakeTimers({ now: NOW });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
@@ -89,6 +93,7 @@ afterEach(() => {
   session.handle.dispose();
   mockSession.handle = null;
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("the answer message Traycer sends the agent", () => {
@@ -330,7 +335,13 @@ describe("which answer messages the transcript draws", () => {
 });
 
 describe("a settled card's link down to the answer", () => {
-  function settledCard(placement: "adjacent" | "apart" | "hidden"): ReactNode {
+  function settledCard(
+    placement: "adjacent" | "apart" | "hidden",
+    options: {
+      readonly at: number | undefined;
+      readonly outcome: "answered" | "allowedOnce" | "skipped" | undefined;
+    },
+  ): ReactNode {
     return withScope(
       <RequestAnswerPlacementsContext.Provider
         value={new Map([["q1", placement]])}
@@ -341,6 +352,8 @@ describe("a settled card's link down to the answer", () => {
             "q1",
             CURRENCY,
             settlement({
+              at: options.at ?? NOW,
+              outcome: options.outcome ?? "answered",
               answers: [
                 {
                   fieldId: "currency",
@@ -355,20 +368,49 @@ describe("a settled card's link down to the answer", () => {
     );
   }
 
+  function permissionCard(at: number): ReactNode {
+    const stamp = stampOf(
+      "p1",
+      null,
+      settlement({ outcome: "allowedOnce", at }),
+    );
+    const segment: ApprovalSegment = {
+      id: "approval-p1",
+      kind: "approval",
+      toolName: "bash",
+      description: "Apply the migration",
+      inputSummary: "psql -f 0042.sql",
+      inputDetail: null,
+      decision: null,
+      request: stamp,
+    };
+    return withScope(
+      <RequestAnswerPlacementsContext.Provider
+        value={new Map([["p1", "apart"]])}
+      >
+        <RequestPermissionCard
+          subject={{ kind: "tool", segment }}
+          stamp={stamp}
+          forChild={null}
+        />
+      </RequestAnswerPlacementsContext.Provider>,
+      { kind: "attachment", value: SCOPE },
+    );
+  }
+
   it.each(["adjacent", "hidden"] as const)(
     "is absent when the answer is %s",
     (placement) => {
-      render(settledCard(placement));
-      expect(
-        screen.queryByRole("button", { name: /answered today/ }),
-      ).toBeNull();
+      render(settledCard(placement, { at: undefined, outcome: undefined }));
+      expect(screen.queryByRole("button", { name: /^answered/ })).toBeNull();
     },
   );
 
   it("parks a jump to the answer message when the answer sits apart", () => {
-    render(settledCard("apart"));
+    render(settledCard("apart", { at: undefined, outcome: undefined }));
 
-    fireEvent.click(screen.getByRole("button", { name: /answered today/ }));
+    const link = screen.getByRole("button", { name: "answered 10:13 PM" });
+    fireEvent.click(link);
 
     const parked =
       useChatTranscriptJumpStore.getState().requestsByTileId[
@@ -379,4 +421,123 @@ describe("a settled card's link down to the answer", () => {
       messageId: "request-answer:q1",
     });
   });
+
+  it.each([
+    ["today", Date.UTC(2023, 10, 14, 20, 30), "8:30 PM"],
+    ["yesterday", Date.UTC(2023, 10, 13, 20, 30), "Nov 13, 8:30 PM"],
+    ["older", Date.UTC(2023, 10, 1, 20, 30), "Nov 1, 8:30 PM"],
+  ] as const)(
+    "shows the settled time from %s in a worker chat",
+    (_case, at, workerTime) => {
+      if (_case === "today") {
+        session.handle.store.setState({
+          messages: [
+            {
+              role: "user",
+              messageId: "request-answer:q1",
+              sender: { type: "user", userId: REQUEST_IDS.userId },
+              message: {
+                kind: "user",
+                content: paragraphOf({ type: "text", text: "US dollars" }),
+                browserAnnotations: [],
+              },
+              timestamp: Date.UTC(2023, 10, 14, 21, 45),
+              sessionAnchor: null,
+            },
+          ],
+        });
+      }
+      render(settledCard("apart", { at, outcome: undefined }));
+      const link = screen.getByRole("button", {
+        name: `answered ${workerTime}`,
+      });
+      expect(link.textContent).toContain(workerTime);
+      expect(link.textContent).not.toContain("9:45 PM");
+      fireEvent.focus(link);
+      expect(
+        screen.getByText(
+          new Date(at).toLocaleString(undefined, {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["today", Date.UTC(2023, 10, 14, 20, 30), "Today at 8:30 PM"],
+    ["yesterday", Date.UTC(2023, 10, 13, 20, 30), "Yesterday at 8:30 PM"],
+    ["older", Date.UTC(2023, 10, 1, 20, 30), "Nov 1 at 8:30 PM"],
+  ] as const)(
+    "shows the settled time from %s in a bot chat",
+    (_case, at, visibleTime) => {
+      render(
+        withScope(
+          <CourierSkinContext value>
+            {settledCard("apart", { at, outcome: undefined })}
+          </CourierSkinContext>,
+          { kind: "attachment", value: SCOPE },
+        ),
+      );
+      const link = screen.getByRole("button", {
+        name: `answered ${visibleTime}`,
+      });
+      expect(link.textContent).toContain(visibleTime);
+      expect(link.textContent).not.toContain("10:13 PM");
+    },
+  );
+
+  it("shows the bot time on an adjacent settled row without a link", () => {
+    render(
+      withScope(
+        <CourierSkinContext value>
+          {settledCard("adjacent", {
+            at: Date.UTC(2023, 10, 13, 20, 30),
+            outcome: undefined,
+          })}
+        </CourierSkinContext>,
+        { kind: "attachment", value: SCOPE },
+      ),
+    );
+    expect(screen.getByText("Yesterday at 8:30 PM")).toBeDefined();
+    expect(
+      screen.queryByText("Yesterday at 8:30 PM")?.closest("button"),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["permission", "allowedOnce", "allowed", "Allowed once"],
+    ["skipped question", "skipped", "skipped", "Skipped"],
+  ] as const)(
+    "keeps the %s link word and adds its time",
+    (_case, outcome, verb, frontWord) => {
+      if (outcome === "allowedOnce") {
+        render(permissionCard(Date.UTC(2023, 10, 13, 20, 30)));
+      } else {
+        render(
+          settledCard("apart", {
+            at: Date.UTC(2023, 10, 13, 20, 30),
+            outcome,
+          }),
+        );
+      }
+      expect(
+        screen.getByRole("button", { expanded: false }).textContent,
+      ).toContain(frontWord);
+      const link = screen.getByRole("button", {
+        name: `${verb} Nov 13, 8:30 PM`,
+      });
+      expect(link.textContent).toContain("Nov 13, 8:30 PM");
+    },
+  );
 });
+
+function paragraphOf(...content: JsonContent[]): JsonContent {
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}
