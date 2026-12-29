@@ -600,16 +600,6 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
       page.ids.clear();
       page.ids.add("other");
     });
-    // The real view says so of an element the page loaded again without.
-    const { locate } = STILL_COMMENT_SURFACE;
-    const view = vi
-      .spyOn(STILL_COMMENT_SURFACE, "locate")
-      .mockImplementation((draft) =>
-        page.loads > 0 && draft.selection?.element.tid !== "other"
-          ? "not-found"
-          : locate(draft),
-      );
-    onTestFinished(() => view.mockRestore());
     renderPopover(captureLoads);
     expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
     expect(warn).toHaveBeenCalledWith("[comments] comment not saved", {

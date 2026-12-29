@@ -3,13 +3,17 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   ANOTHER_PAGE,
   expectPointing,
+  expectSays,
+  GO_BACK,
   IN_VIEW,
   lineSays,
   NO_BOX,
+  NOT_SAVED,
   NOT_SHOWN,
   PAGE_CHANGED,
   recordBox,
   recordNotices,
+  SELECT_AGAIN,
 } from "./support/comment-line.ts";
 import { fixture, pageDrawn } from "./support/fixtures.ts";
 import {
@@ -49,9 +53,6 @@ test.use({ viewport: { width: 900, height: 700 }, actionTimeout: 10_000 });
 const FRAME_TITLE = "Comment page";
 const DISCARD_QUESTION = "Discard this comment draft?";
 const WORDS = "unsent words";
-const GO_BACK = "Go back to the element to send this. Your text is kept.";
-const SELECT_AGAIN =
-  "The page changed. Select the element again. Your text is kept.";
 const MAX_TABS = 8;
 
 interface CommentModeProbe {
@@ -862,6 +863,7 @@ for (const next of [
       ),
     ).toEqual([]);
     await expect(draftText(page)).toHaveText(WORDS);
+    await expectSays(draftBox(page), PAGE_CHANGED, null);
 
     await pageFrame(page)
       .locator("html")
@@ -1020,17 +1022,23 @@ test("asks for no new pick of an element once its page, busy as Comment was pres
       }, 0);
     });
 
-  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
-  await expect(draftBox(page).getByRole("alert")).toHaveText(GO_BACK);
+  await expectSays(draftBox(page), ANOTHER_PAGE, GO_BACK);
   await mousePick(page, "#top");
   await expect
     .poll(() => answers.asked)
     .toEqual([expect.stringContaining(DISCARD_QUESTION)]);
   await draftLabel(page).click();
   // The page can take the comment once it has the element, outlined again.
-  await expect
-    .poll(() => boxDelta(page, selectionRing(page), "#fresh"))
-    .toBeLessThanOrEqual(2);
+  const ringOnFresh = (): Promise<number> =>
+    boxDelta(page, selectionRing(page), "#fresh");
+  await expect.poll(ringOnFresh).toBeLessThanOrEqual(2);
+  // Its element was never lost: sending it again is what helps, and a pick of
+  // another is another comment.
+  await expectSays(draftBox(page), IN_VIEW, NOT_SAVED);
+  await mousePick(page, "#marked");
+  await expect.poll(() => answers.asked.length).toBe(2);
+  await expect(draftText(page)).toHaveText(WORDS);
+  await expect.poll(ringOnFresh).toBeLessThanOrEqual(2);
   await sendComment(page).click();
   await expect(draftBox(page)).toHaveCount(0);
   const pin = await savedPin(page);
@@ -1053,7 +1061,7 @@ test("asks for a new pick as a first comment is sent to a page that somebody has
 
   await sendComment(page).click();
 
-  await expect(draftBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+  await expectSays(draftBox(page), PAGE_CHANGED, SELECT_AGAIN);
   await expect(draftText(page)).toHaveText(WORDS);
 });
 

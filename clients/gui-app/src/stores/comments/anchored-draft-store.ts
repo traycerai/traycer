@@ -55,8 +55,12 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly submission?: CreateCommentThreadVariables;
   /** The id written into the page for this comment, not yet its anchor. */
   readonly insertedId?: string;
-  /** The page no longer has the element: the next one picked takes the text. */
-  readonly selectAgain?: boolean;
+  /**
+   * Set once its element can no longer be told on its own page, wherever the
+   * reader is: the next one picked there takes the text. By whom: what its page
+   * said that page can take back, and a save that was refused stands.
+   */
+  readonly elementLost?: "page" | "save";
   readonly content?: JsonContent;
 }
 

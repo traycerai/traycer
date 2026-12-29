@@ -41,6 +41,7 @@ export interface PlayProbe {
   readonly holdNextIdWrite: () => void;
   readonly isIdWriteHeld: () => boolean;
   readonly refuseHeldIdWrite: () => void;
+  readonly answerHeldIdWrite: () => void;
   readonly holdBoardReloadRead: () => void;
   readonly isBoardReloadReadHeld: () => boolean;
   readonly releaseBoardReloadRead: () => void;

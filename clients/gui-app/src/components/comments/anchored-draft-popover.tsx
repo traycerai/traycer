@@ -38,6 +38,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -76,9 +77,8 @@ import {
   AnchoredDraftSendToChatSlot,
   type AnchoredDraftSendToChatSurface,
 } from "./anchored-draft-send-to-chat";
-import type { CommentedSurface } from "./commented-surface";
+import { isAtElement, type CommentedSurface } from "./commented-surface";
 import { DraftTarget } from "./draft-target-line";
-import { isAtElement, useSelectAgain } from "./select-again";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
 import { useBoxBesideSpot } from "./use-box-beside-spot";
 import { useKeyboardOnReturn } from "./use-keyboard-on-return";
@@ -167,13 +167,15 @@ function draftTargetStands(
   );
 }
 
-/** Whether the page the draft's element is on is still the one of this press. */
-function capturePage(
-  { selection }: AnchoredCommentDraft,
+function captureMarkerFrame(
+  { anchor, selection }: AnchoredCommentDraft,
   capture: ((path: string) => () => boolean) | undefined,
-): () => boolean {
-  if (selection === null || capture === undefined) return () => true;
-  return capture(selection.boardPath);
+): (() => boolean) | undefined {
+  if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
+    return undefined;
+  return anchor.elementId === null && selection !== null
+    ? capture?.(selection.boardPath)
+    : undefined;
 }
 
 /**
@@ -185,22 +187,37 @@ type DraftFailure =
   | { readonly draftId: string; readonly computerNeeded: true }
   | { readonly draftId: string; readonly elementNeeded: true };
 
+/**
+ * What to do about a comment that found no element to be saved on. Read as the
+ * line above the field is, so that the two agree wherever the reader goes.
+ */
+function useElementNeeded(
+  draft: AnchoredCommentDraft,
+  surface: CommentedSurface,
+): string {
+  const isThere = useSyncExternalStore(surface.onMove, () =>
+    isAtElement(surface.locate(draft)),
+  );
+  if (!isThere) return GO_BACK_TO_ELEMENT;
+  return draft.elementLost === undefined ? SAVE_COMMENT_FAILED : SELECT_AGAIN;
+}
+
 function DraftFailureLine(props: {
   readonly failure: DraftFailure;
-  /** Whether that is asked for by now, as the page can tell only once it shows. */
-  readonly selectAgain: boolean;
+  readonly draft: AnchoredCommentDraft;
+  readonly surface: CommentedSurface;
 }) {
-  const { failure, selectAgain } = props;
+  const { failure, draft, surface } = props;
+  const elementNeeded = useElementNeeded(draft, surface);
   if ("computerNeeded" in failure)
     return (
       <div className="mb-2">
         <ComputerNeededState testId="comment-draft-computer-needed" />
       </div>
     );
-  const elementText = selectAgain ? SELECT_AGAIN : GO_BACK_TO_ELEMENT;
   return (
     <p role="alert" className="mb-2 text-ui-xs text-destructive">
-      {"text" in failure ? failure.text : elementText}
+      {"text" in failure ? failure.text : elementNeeded}
     </p>
   );
 }
@@ -267,10 +284,6 @@ export function AnchoredDraftPopover(
       currentHostClient.current = null;
     };
   }, [hostClient]);
-  const currentSurface = useRef(props.surface);
-  useLayoutEffect(() => {
-    currentSurface.current = props.surface;
-  }, [props.surface]);
   const targetStands = useDraftTargetStands(epicId, draft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId, null);
@@ -411,7 +424,6 @@ export function AnchoredDraftPopover(
     dismiss: () => close(true),
     focus: () => composer.current?.focus(),
   });
-  useSelectAgain(epicId, draft, props.surface);
   useKeyboardOnReturn({
     boxRef: floatingRef,
     draft,
@@ -444,32 +456,19 @@ export function AnchoredDraftPopover(
     surface: props.surface,
     place: box,
   });
-  /**
-   * For a save that did not find the element. Decided by where the reader is as
-   * the answer comes, which can be another page than at the press.
-   */
-  const askForElement = (
-    target: AnchoredCommentDraft,
-    isPageCurrent: () => boolean,
-  ): void => {
-    const { draftId } = target;
-    const where = currentSurface.current.locate(target);
-    // A place is still the one of a page that has left, until the next shows.
-    const isOutdated = typeof where !== "string" && !isPageCurrent();
-    if (isAtElement(where) && !isOutdated)
-      useAnchoredDraftStore
-        .getState()
-        .updateDraft(epicId, draftId, { selectAgain: true });
-    setFailure({ draftId, elementNeeded: true });
-  };
   const refuseEdit = (
-    target: AnchoredCommentDraft,
+    { draftId }: AnchoredCommentDraft,
     { reason, detail }: { readonly reason: string; readonly detail: string },
-    isPageCurrent: () => boolean,
   ): void => {
     appLogger.warn("[comments] comment not saved", { artifactId, reason });
-    if (NEEDS_NEW_PICK.has(reason)) askForElement(target, isPageCurrent);
-    else setFailure({ draftId: target.draftId, text: detail });
+    if (!NEEDS_NEW_PICK.has(reason)) {
+      setFailure({ draftId, text: detail });
+      return;
+    }
+    useAnchoredDraftStore
+      .getState()
+      .updateDraft(epicId, draftId, { elementLost: "save" });
+    setFailure({ draftId, elementNeeded: true });
   };
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
@@ -502,7 +501,7 @@ export function AnchoredDraftPopover(
         edit: insertion,
       });
       if (found.ok) return { ...anchor, elementId: tid };
-      refuseEdit(target, found, isPageCurrent);
+      refuseEdit(target, found);
       return null;
     };
     if (target.insertedId !== undefined) return findInserted(target.insertedId);
@@ -511,15 +510,11 @@ export function AnchoredDraftPopover(
       edit: insertion,
     });
     if (!result.ok) {
-      refuseEdit(target, result, isPageCurrent);
+      refuseEdit(target, result);
       return null;
     }
     if (result.tid === null) {
-      refuseEdit(
-        target,
-        { reason: "not-found", detail: SELECT_AGAIN },
-        isPageCurrent,
-      );
+      refuseEdit(target, { reason: "not-found", detail: SELECT_AGAIN });
       return null;
     }
     // A later press uses this id: the page now differs from the one picked in,
@@ -551,7 +546,6 @@ export function AnchoredDraftPopover(
   const saveInBackground = async (
     target: AnchoredCommentDraft,
     content: JsonContent,
-    isPageCurrent: () => boolean,
   ): Promise<boolean> => {
     const { updateDraft, clearDraft } = useAnchoredDraftStore.getState();
     // Nothing may replace the draft while the page takes its element's id.
@@ -565,7 +559,8 @@ export function AnchoredDraftPopover(
     if (saved === null || saved === "page-changed") {
       updateDraft(epicId, target.draftId, { submitting: false });
       if (saved === null) return false;
-      askForElement(target, isPageCurrent);
+      // Not that the element is lost: its page may only have been turned.
+      setFailure({ draftId: target.draftId, elementNeeded: true });
       return true;
     }
     clearDraft(epicId, target.draftId);
@@ -583,8 +578,7 @@ export function AnchoredDraftPopover(
       getOpenEpicRegistry().peek(epicId),
       epicId,
     );
-    const isPageCurrent = capturePage(current, props.captureFrameDocument);
-    if (await saveInBackground(current, content, isPageCurrent)) return;
+    if (await saveInBackground(current, content)) return;
     // Before the page is given an id that only this comment needs.
     if (!draftTargetStands(origin, epicId, draft)) {
       setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
@@ -613,14 +607,15 @@ export function AnchoredDraftPopover(
       });
       return;
     }
-    // Only the last refusal asks for a new pick. After this press the comment
-    // may be saved with its answer lost, and a new pick must not save it twice.
-    useAnchoredDraftStore.getState().updateDraft(epicId, draft.draftId, {
-      submitting: true,
-      selectAgain: undefined,
-    });
+    useAnchoredDraftStore
+      .getState()
+      .updateDraft(epicId, draft.draftId, { submitting: true });
+    const isFrameDocumentCurrent = captureMarkerFrame(
+      draft,
+      props.captureFrameDocument,
+    );
     let outcomeUnknown = false;
-    await prepareAnchor(current, isPageCurrent)
+    await prepareAnchor(current, () => isFrameDocumentCurrent?.() ?? true)
       .then(async (anchor) => {
         if (anchor === null || !preparedCommentIsCurrent(epicId, draft)) return;
         if (currentHostClient.current?.getActiveHostId() !== hostId) {
@@ -720,7 +715,8 @@ export function AnchoredDraftPopover(
       {failure?.draftId === draft.draftId ? (
         <DraftFailureLine
           failure={failure}
-          selectAgain={draft.selectAgain === true}
+          draft={draft}
+          surface={props.surface}
         />
       ) : null}
       <CommentComposer

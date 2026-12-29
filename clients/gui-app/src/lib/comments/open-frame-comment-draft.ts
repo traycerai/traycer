@@ -77,9 +77,8 @@ function withInsertedId(
 
 /**
  * What a new pick keeps of the reader's open comment, whichever pane it was
- * opened in. Asked to select again, they get their text on whatever they pick
- * on the page or board its element was on; otherwise only the same element
- * keeps it.
+ * opened in. One that has lost its element gives its text to whatever they pick
+ * on the page or board that was on; otherwise only the same element keeps it.
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
@@ -96,7 +95,9 @@ function keptFromDraft(
   if (
     current?.artifactId === selection.artifactId &&
     current.selection?.boardPath === selection.boardPath &&
-    current.selectAgain === true
+    current.elementLost !== undefined &&
+    // Saved with its answer lost, it must not be saved again on another element.
+    current.submission === undefined
   )
     return { draftId: crypto.randomUUID(), content: current.content };
   if (!matchesDraft(current, owner, selection)) return null;

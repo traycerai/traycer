@@ -290,6 +290,8 @@ interface PlayProbe {
   readonly isIdWriteHeld: () => boolean;
   /** Answers it as a computer does whose file has changed under the request. */
   readonly refuseHeldIdWrite: () => void;
+  /** Writes it after all, and says so. */
+  readonly answerHeldIdWrite: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
   readonly holdBoardReloadRead: () => void;
   /** True once a reloaded board read is waiting on the hold gate. */
@@ -349,7 +351,7 @@ let stampCount = 0;
 let createdCount = 0;
 let refusesNextCreate = false;
 let holdsNextIdWrite = false;
-let refuseHeldIdWrite: (() => void) | null = null;
+let answerIdWrite: ((refused: boolean) => void) | null = null;
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
@@ -803,14 +805,15 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         if (holdsNextIdWrite) {
           holdsNextIdWrite = false;
-          await new Promise<void>((refuse) => {
-            refuseHeldIdWrite = refuse;
+          const refused = await new Promise<boolean>((answer) => {
+            answerIdWrite = answer;
           });
-          return {
-            ok: false as const,
-            reason: "stale",
-            detail: "The board changed.",
-          };
+          if (refused)
+            return {
+              ok: false as const,
+              reason: "stale",
+              detail: "The board changed.",
+            };
         }
         const current = bytesBySha.get(request.servedSha256);
         if (current === undefined) {
@@ -1263,10 +1266,14 @@ probeWindow.__playProbe = {
   holdNextIdWrite: () => {
     holdsNextIdWrite = true;
   },
-  isIdWriteHeld: () => refuseHeldIdWrite !== null,
+  isIdWriteHeld: () => answerIdWrite !== null,
   refuseHeldIdWrite: () => {
-    refuseHeldIdWrite?.();
-    refuseHeldIdWrite = null;
+    answerIdWrite?.(true);
+    answerIdWrite = null;
+  },
+  answerHeldIdWrite: () => {
+    answerIdWrite?.(false);
+    answerIdWrite = null;
   },
   holdBoardReloadRead: () => {
     holdBoardReloadRead = true;

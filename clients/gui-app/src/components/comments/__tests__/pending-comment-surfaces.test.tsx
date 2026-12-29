@@ -904,11 +904,20 @@ describe("a comment's box whose view turns away while the comment is saved", () 
   // Saving a first comment puts an id on the element. The live page says it has
   // changed, or it leaves that to the computer, which refuses.
   it.each([
-    { save: "finds its page changed", stamped: "page-changed" as const },
-    { save: "the computer refuses", stamped: "refused" as const },
+    {
+      save: "finds its page changed",
+      stamped: "page-changed" as const,
+      // Its page may only have been turned.
+      lost: undefined,
+    },
+    {
+      save: "the computer refuses",
+      stamped: "refused" as const,
+      lost: "save",
+    },
   ])(
-    "asks for no new pick, and says to go back, when the answer of a save that $save comes then",
-    async ({ stamped }) => {
+    "says to go back, the element lost by $lost, when the answer of a save that $save comes then",
+    async ({ stamped, lost }) => {
       const held = createDeferred<"page-changed" | "refused">();
       const stamper: ElementStamper = {
         stamp: () => held.promise,
@@ -958,8 +967,8 @@ describe("a comment's box whose view turns away while the comment is saved", () 
         "Go back to the element to send this. Your text is kept.",
       );
       expect(
-        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
-      ).toBeUndefined();
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.elementLost,
+      ).toBe(lost);
     },
   );
 });

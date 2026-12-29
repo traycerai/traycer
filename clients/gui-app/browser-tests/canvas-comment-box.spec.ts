@@ -18,12 +18,15 @@ import {
   ANOTHER_PAGE,
   NOT_SHOWN,
   expectPointing,
+  expectSays,
+  GO_BACK,
   IN_VIEW,
   lineSays,
   type LineSays,
   NOT_FOUND,
   PAGE_CHANGED,
   recordNotices,
+  SELECT_AGAIN,
 } from "./support/comment-line.ts";
 import {
   boxOf,
@@ -52,10 +55,6 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 const GAP = 8;
 const BOX = '[data-slot="anchored-draft-popover"]';
 const WORDS = "words";
-/** What the box says, over a comment that was not saved, to do about it. */
-const SELECT_AGAIN =
-  "The page changed. Select the element again. Your text is kept.";
-const GO_BACK = "Go back to the element to send this. Your text is kept.";
 const BOARD_A_FRAME = 'iframe[title="A"]';
 const NAME = '[data-tid="name"]';
 /** A sticky below the boards, clear of both. */
@@ -987,13 +986,17 @@ test.describe("the box's label", () => {
 
   /** The canvas with board B on a page of its own, turned to it. */
   async function openOnSecondPage(page: Page): Promise<void> {
+    await turnTo(page, "Page 2");
+    await expect(board(page, "B").locator(NAME)).toHaveText("B");
+  }
+
+  async function turnTo(page: Page, name: "Page" | "Page 2"): Promise<void> {
     const pages = page.getByRole("button", { name: "Pages", exact: true });
     await pages.click();
-    await page.getByRole("button", { name: "Page 2", exact: true }).click();
+    await page.getByRole("button", { name, exact: true }).click();
     // The closed menu hands the keyboard to its button from a timer. A press
     // before that could have the button take it back from the box.
     await expect(pages).toBeFocused();
-    await expect(board(page, "B").locator(NAME)).toHaveText("B");
   }
 
   /** As `openCanvas`, with only the first page's board there to wait for. */
@@ -1122,11 +1125,16 @@ test.describe("the box's label", () => {
     return asked;
   }
 
+  /** Board B is shown in place of A, on the canvas's page still. */
+  async function expectAwayOnB(page: Page): Promise<void> {
+    await expectSays(commentBox(page), NOT_SHOWN, GO_BACK);
+  }
+
   async function refuseId(page: Page): Promise<void> {
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.refuseHeldIdWrite(),
     );
-    await expect(commentBox(page).getByRole("alert")).toHaveText(GO_BACK);
+    await expectAwayOnB(page);
   }
 
   /** A pick on board B, which must ask before it takes the words. */
@@ -1139,8 +1147,61 @@ test.describe("the box's label", () => {
     await expect.poll(() => asked.length).toBe(times);
     expect(asked.at(-1)).toContain("Discard this comment draft?");
     await expect(field(page)).toHaveText(WORDS);
-    await expect(commentBox(page).getByRole("alert")).toHaveText(GO_BACK);
+    await expectAwayOnB(page);
   }
+
+  // The board is written anew, without the id, before the computer says it has
+  // written that: looked for, it is not there. So the element is lost, wherever
+  // its reader goes.
+  for (const trips of [
+    { away: 0, after: "with its reader there all along" },
+    { away: 1, after: "after its reader has been to another page" },
+    { away: 2, after: "after its reader has been to another page twice" },
+  ])
+    test(`asks to select again an element whose written id a rewrite removed, ${trips.after}, and takes the words to it with no question`, async ({
+      page,
+    }) => {
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.message());
+        void dialog.dismiss();
+      });
+      await openTwoPagedCanvas(page);
+      // From the select tool, so that the pages menu is there.
+      await pickOnBoard(page, page, "A", "#unmarked");
+      await page.getByRole("button", { name: "Comment", exact: true }).click();
+      await writeWords(page);
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.holdNextIdWrite(),
+      );
+      await commentBox(page)
+        .getByRole("button", { name: "Comment", exact: true })
+        .click();
+      await page.waitForFunction(
+        () => (window as ProbeWindow).__playProbe?.isIdWriteHeld() === true,
+      );
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+      );
+      await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.answerHeldIdWrite(),
+      );
+      await expectSays(commentBox(page), NOT_FOUND, SELECT_AGAIN);
+
+      for (let trip = 0; trip < trips.away; trip += 1) {
+        await turnTo(page, "Page 2");
+        await expectSays(commentBox(page), ANOTHER_PAGE, GO_BACK);
+        await turnTo(page, "Page");
+        await expectSays(commentBox(page), NOT_FOUND, SELECT_AGAIN);
+      }
+      await commentsToggle(page).click();
+      await pickOnBoard(page, page, "A", "#unmarked");
+
+      await expectSays(commentBox(page), IN_VIEW, null);
+      await expect(field(page)).toHaveText(WORDS);
+      expect(asked).toEqual([]);
+    });
 
   // A first comment's id can be refused after the reader has gone on. What is
   // picked there then is another comment, asked about.
@@ -1152,6 +1213,15 @@ test.describe("the box's label", () => {
     await refuseId(page);
 
     await expectAskedOnB(page, asked, 1);
+
+    // The computer's refusal stands, so back there the next pick is asked for.
+    await page.getByRole("button", { name: "Previous board" }).click();
+    await expectSays(commentBox(page), IN_VIEW, SELECT_AGAIN);
+    await pickOnBoard(page, page, "A", "#unmarked");
+
+    await expectSays(commentBox(page), IN_VIEW, null);
+    await expect(field(page)).toHaveText(WORDS);
+    expect(asked).toHaveLength(1);
   });
 
   // Its board has changed for real by then, which only its own page can say.
@@ -1168,18 +1238,17 @@ test.describe("the box's label", () => {
 
     await page.getByRole("button", { name: "Previous board" }).click();
 
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(PAGE_CHANGED);
-    await expect(commentBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+    await expectSays(commentBox(page), PAGE_CHANGED, SELECT_AGAIN);
 
     // Gone again, the box no longer asks for a pick.
     await page.getByRole("button", { name: "Next board" }).click();
     await expectAskedOnB(page, asked, 2);
 
     await page.getByRole("button", { name: "Previous board" }).click();
-    await expect(commentBox(page).getByRole("alert")).toHaveText(SELECT_AGAIN);
+    await expectSays(commentBox(page), PAGE_CHANGED, SELECT_AGAIN);
     await pickOnBoard(page, page, "A", "#unmarked");
 
-    await expect(commentBox(page).getByRole("alert")).toHaveCount(0);
+    await expectSays(commentBox(page), IN_VIEW, null);
     await expect(field(page)).toHaveText(WORDS);
     expect(asked).toHaveLength(2);
   });
@@ -1697,6 +1766,7 @@ test.describe("a comment on what can no longer be found", () => {
       );
       await expect(board(page, "A").locator(NAME)).toHaveText("A2");
       await expectKept(page, before, PAGE_CHANGED);
+      await expectSays(commentBox(page), PAGE_CHANGED, null);
 
       await pickOnBoard(page, page, "A", next.selector);
 

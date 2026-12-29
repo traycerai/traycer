@@ -302,6 +302,7 @@ describe("a comment on an element whose board's page is asked to bring it into v
           readDraft,
           hasLeft: () => false,
           onShown: () => undefined,
+          onLost: () => undefined,
         }),
       { initialProps: readDraft().selection },
     );

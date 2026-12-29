@@ -66,6 +66,10 @@ export function commentedOnPage(
   return { ...selection, element: { ...selection.element, tid } };
 }
 
+function isLost(place: PlaceInPage): boolean {
+  return place === "page-changed" || place === "not-there";
+}
+
 function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
   return typeof a === "string" || typeof b === "string"
     ? a === b
@@ -83,6 +87,7 @@ export function useCommentedInPage({
   readDraft,
   hasLeft,
   onShown,
+  onLost,
 }: {
   readonly registry: CanvasFrameRegistry;
   readonly selection: CanvasSelection | null;
@@ -95,10 +100,13 @@ export function useCommentedInPage({
   readonly hasLeft: (path: string) => boolean;
   /** Told when a page that was not there before has the element. */
   readonly onShown: () => void;
+  /** Told whether the element's own page has lost it, each time the page says. */
+  readonly onLost: (isLost: boolean) => void;
 }): CommentedInPage {
   const readNow = useEffectEvent(readDraft);
   const left = useEffectEvent(hasLeft);
   const shown = useEffectEvent(onShown);
+  const lost = useEffectEvent(onLost);
   const said = useRef<{
     readonly selection: CanvasSelection;
     readonly place: PlaceInPage;
@@ -112,6 +120,7 @@ export function useCommentedInPage({
     const say = (place: PlaceInPage): void => {
       const before =
         said.current?.selection === selection ? said.current.place : undefined;
+      lost(isLost(place));
       if (before !== undefined && samePlace(before, place)) return;
       said.current = { selection, place };
       for (const listener of listeners) listener();

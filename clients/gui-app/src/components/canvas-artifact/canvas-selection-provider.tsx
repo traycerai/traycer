@@ -345,6 +345,14 @@ export function CanvasSelectionProvider(
         filed.bridge.servedDocumentGeneration() !== filed.generation
       );
     },
+    onLost: (isLost) => {
+      const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
+      const draft = openDraft(byEpicId);
+      const elementLost = isLost ? "page" : undefined;
+      if (draft === null || draft.elementLost === "save") return;
+      if (draft.elementLost !== elementLost)
+        updateDraft(epicId, draft.draftId, { elementLost });
+    },
   });
   /** Out of the way of the comment's box, which stands at its element. */
   const centreCommented = useCallback(
