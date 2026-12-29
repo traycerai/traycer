@@ -1022,14 +1022,11 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
-  applyLandingViewConflict(document, stillCurrent, sessionOwner, storeId) {
+  applyLandingViewConflict(document, context) {
     return applyHostDocument(document, {
-      keepLandingView: true,
+      ...context,
       stashImages: null,
       queue: null,
-      stillCurrent,
-      sessionOwner,
-      storeId,
     });
   },
   async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
@@ -1489,7 +1486,7 @@ interface ApplyQueue extends ListingRowContext {
 }
 
 interface HostDocumentApplyContext {
-  readonly keepLandingView?: boolean;
+  readonly landingConflict?: AbortSignal;
   readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -2013,6 +2010,33 @@ function queueHostDocument(
   });
 }
 
+// Keep the fetched document and its blob hold until the editor has written
+// its pending selection or finished ingesting an attachment. Recheck the
+// live row at that point, before replacing an editor or copying its body.
+async function installAfterEditorWork(
+  document: Parameters<typeof applyLandingViewConflict>[0],
+  current: () => boolean,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { draftId } = document;
+  const busy = () =>
+    !signal.aborted && current() && draftRuntimeRegistry.workInFlight(draftId);
+  // A new operation can start in the same turn as the previous release.
+  while (busy()) {
+    await new Promise<void>((resolve) => {
+      const stop = draftRuntimeRegistry.onWorkSettled(resume);
+      signal.addEventListener("abort", resume);
+      function resume() {
+        if (busy()) return;
+        stop();
+        signal.removeEventListener("abort", resume);
+        resolve();
+      }
+    });
+  }
+  return !signal.aborted && current() && applyLandingViewConflict(document);
+}
+
 function dispatchAppliedHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
@@ -2032,10 +2056,15 @@ function dispatchAppliedHostDocument(
     // A listing can establish a different numbering line. A stream in
     // an already bound store continues that listing's line.
     const incoming =
-      context.keepLandingView || queue !== null
+      context.landingConflict || queue !== null
         ? { ...document, mirrorStoreId: context.storeId }
         : document;
-    if (context.keepLandingView) return applyLandingViewConflict(incoming);
+    if (context.landingConflict)
+      return installAfterEditorWork(
+        incoming,
+        stillCurrent,
+        context.landingConflict,
+      );
     return installLandingHostDocument(incoming, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {

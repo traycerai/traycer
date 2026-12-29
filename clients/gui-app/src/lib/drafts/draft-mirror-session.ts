@@ -2,6 +2,7 @@ import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import type { SentLanding } from "@traycer-clients/shared/landing-send-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  installedLandingBase,
   supersededLandingView,
   forgetLandingSave,
   rejectLandingSave,
@@ -258,9 +259,12 @@ export interface DraftMirrorSink {
   ): Promise<boolean | void>;
   applyLandingViewConflict?(
     document: Extract<DraftDocument, { kind: "landing" }>,
-    stillCurrent: () => boolean,
-    sessionOwner: string | null,
-    storeId: string,
+    context: {
+      readonly stillCurrent: () => boolean;
+      readonly sessionOwner: string | null;
+      readonly storeId: string;
+      readonly landingConflict: AbortSignal;
+    },
   ): Promise<boolean>;
   openListing(input: {
     readonly storeId: string | null;
@@ -592,6 +596,7 @@ export class DraftMirrorSession {
   private readonly rebasedDraftIds = new Set<string>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
+  private readonly landingInstalls = new AbortController();
   private closed = false;
   /** See `start()`: the account this session was established for. */
   private sessionOwner: string | null = null;
@@ -696,6 +701,7 @@ export class DraftMirrorSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.landingInstalls.abort();
     for (const id of this.composerSaves.keys()) this.composerClosed(id);
     this.unsubscribeClear();
     this.resumeOnClear?.();
@@ -2523,6 +2529,7 @@ export class DraftMirrorSession {
     return {
       ...facts,
       phase: "reply",
+      installedBase: installedLandingBase(local, this.hostId),
       supersededView:
         !!incoming &&
         supersededLandingView(local, this.hostId, storeId, incoming.revision),
@@ -3001,19 +3008,47 @@ export class DraftMirrorSession {
       this.listedStoreId === storeId &&
       !this.writeIsRetired(draftId) &&
       this.revisionOfHeld(draftId) <= stored.revision;
-    const installed = await this.sink.applyLandingViewConflict?.(
-      stored,
-      current,
-      this.sessionOwner,
+    const installed = await this.sink.applyLandingViewConflict?.(stored, {
+      stillCurrent: current,
+      sessionOwner: this.sessionOwner,
       storeId,
-    );
+      landingConflict: AbortSignal.any([signal, this.landingInstalls.signal]),
+    });
     if (!current()) {
       this.recollectLandingWrite(draftId, signal);
       return true;
     }
-    if (!installed) return false;
+    if (!installed) {
+      if (this.landingEditDiverged(entry, stored, storeId)) return false;
+      this.recollectLandingWrite(draftId, signal);
+      return true;
+    }
     this.advanceLandingBase(stored, entry.generation, signal);
     return true;
+  }
+
+  // A declined install by itself says nothing about a competing edit.
+  // Only a fresh decision against this same row can authorize a copy.
+  private landingEditDiverged(
+    entry: CollectedWrite,
+    incoming: Extract<DraftDocument, { kind: "landing" }>,
+    storeId: string,
+  ) {
+    const local = entry.readLanding?.();
+    if (!local) return false;
+    return (
+      decideLandingWrite({
+        phase: "install",
+        local,
+        incoming,
+        supersededView: supersededLandingView(
+          local,
+          this.hostId,
+          storeId,
+          incoming.revision,
+        ),
+      }).kind === "separate"
+    );
   }
 
   private advanceLandingBase(

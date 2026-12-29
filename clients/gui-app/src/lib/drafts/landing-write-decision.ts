@@ -33,6 +33,7 @@ export type LandingWriteFacts = {
   held: DraftHeldRevisionState["kind"];
   // The session has already scoped the proof to this owner, host and ID.
   proof: LandingMirrorSave | undefined;
+  installedBase?: LandingMirrorSave | undefined;
   incoming: DraftDocument | undefined;
 };
 
@@ -108,6 +109,7 @@ function afterRead(
     landingSaveDigest(row) === proof.outstandingDigest
   )
     return { kind: "confirmed", row };
+  if (row && onlyViewAdvanced(facts, row)) return { kind: "rebase", row };
   if (canRetryUnanswered(facts, row))
     return { kind: "save", revision: write.revision };
   return onDivergence({
@@ -183,19 +185,37 @@ function ownIncoming({ write, hostId, incoming }: LandingWriteFacts) {
     : undefined;
 }
 
+// After a transport failure, only the immediate successor can prove
+// that a different write took our slot. A later revision could instead
+// follow a committed edit whose answer was lost.
+function retryBase(facts: LandingWriteFacts, row: LandingDocument) {
+  const { proof, local, installedBase } = facts;
+  if (facts.phase === "refused")
+    return local.mirrorOutstanding ? undefined : proof;
+  if (
+    proof?.outstandingDigest &&
+    proof.storeId === facts.storeId &&
+    proof.scope === local.mirrorOutstanding?.scope &&
+    proof.revision === facts.write.revision + 1 &&
+    row.revision === proof.revision &&
+    proof.digest !== installedBase?.digest
+  )
+    return installedBase;
+  return undefined;
+}
+
 // Retry once per newer stored revision with the same authored content.
 // A peer may have closed and reopened between saves. A further retry
 // requires another revision from the peer, even if its view is unchanged.
-function onlyViewAdvanced(
-  { checked, local, proof, storeId, write, held }: LandingWriteFacts,
-  row: LandingDocument,
-) {
+function onlyViewAdvanced(facts: LandingWriteFacts, row: LandingDocument) {
+  const { checked, local, storeId, write, held } = facts;
+  const proof = retryBase(facts, row);
   if (
     !checked ||
     !storeId ||
     held === "tombstone" ||
     local.keepSubmittedContent ||
-    local.mirrorOutstanding ||
+    (local.localContentGeneration ?? 0) <= local.syncedGeneration ||
     !proof ||
     proof.closed === undefined
   )
@@ -237,12 +257,7 @@ function afterRefusal(
   row: LandingDocument | undefined,
 ): Decision {
   const { local, write } = facts;
-  if (
-    row &&
-    (local.localContentGeneration ?? 0) > local.syncedGeneration &&
-    onlyViewAdvanced(facts, row)
-  )
-    return { kind: "rebase", row };
+  if (row && onlyViewAdvanced(facts, row)) return { kind: "rebase", row };
   // An old application may have persisted its first write without the ACK.
   if (
     row &&

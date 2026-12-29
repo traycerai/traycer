@@ -472,6 +472,137 @@ describe("two devices editing one Start draft", () => {
     return { open, reopen, remote, closePeer, put };
   }
 
+  it.each(["other", "distinct"])(
+    "checks the installed words after learning the store before retrying over %s",
+    async (words) => {
+      const host = startMirror("checked");
+      const store = computer.storeId;
+      computer.storeId = undefined;
+      host.put(startDraft(id, 1, "base", 10));
+      const session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      const list = async () => {
+        const listed = session.refresh();
+        await vi.advanceTimersByTimeAsync(100);
+        await listed;
+      };
+      host.put(startDraft(id, 2, "other", 20));
+      await list();
+      expect(row(id)).toMatchObject({
+        hostRevision: 2,
+        content: typed("other"),
+      });
+      computer.storeId = store;
+      await list();
+      state().closeDraft(id);
+      state().openDraft(id);
+      await list();
+      expect(row(id)).toMatchObject({
+        hostRevision: 3,
+        content: typed("other"),
+      });
+      expect(computer.upserts).toMatchObject([
+        { draftId: id, revision: 2, portable: { content: typed("other") } },
+      ]);
+      const peer = startDraft(id, 4, words, 40);
+      if (peer.kind !== "landing") throw new Error("expected Start draft");
+      expect(row(id)?.mirrorBase?.digest === landingAuthoredDigest(peer)).toBe(
+        words === "other",
+      );
+      host.put(peer);
+      state().setDraftContent(id, typed("base"), null);
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (words === "other") {
+        expect(computer.rows).toMatchObject([
+          { draftId: id, revision: 5, portable: { content: typed("base") } },
+        ]);
+        expect(computer.upsertAttempts.map((w) => w.revision)).toEqual([
+          2, 3, 4,
+        ]);
+      } else {
+        expect(host.remote()).toEqual(peer);
+        expect(computer.rows.find((d) => d.draftId !== id)).toMatchObject({
+          portable: { content: typed("base") },
+        });
+      }
+    },
+  );
+
+  it("preserves retyped words beside an unconfirmed clear followed by a peer close", async () => {
+    const host = startMirror("checked");
+    const session = await host.open();
+    const state = useLandingDraftStore.getState;
+    state().openDraft(id);
+    const empty = { type: "doc", content: [{ type: "paragraph" }] };
+    state().setDraftContent(id, empty, null);
+    host.closePeer();
+    await session.flush([id]);
+    computer.loseNextUpsertReply = true;
+    await session.flush([id]);
+    const cleared = host.remote();
+    if (cleared?.kind !== "landing")
+      throw new Error("expected a cleared draft");
+    expect(cleared).toMatchObject({
+      revision: 3,
+      portable: { content: empty },
+    });
+    expect(row(id)?.mirrorOutstanding?.revision).toBe(3);
+    state().setDraftContent(id, typed("before"), null);
+    const closed = {
+      ...cleared,
+      revision: 4,
+      portable: { ...cleared.portable, closed: true },
+    };
+    host.put(closed);
+    state().closeDraft(id);
+    state().openDraft(id);
+    await session.flush([id]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.remote()).toEqual(closed);
+    expect(computer.rows).toHaveLength(2);
+    const copy = computer.rows.find((d) => d.draftId !== id);
+    expect(copy).toMatchObject({
+      revision: 1,
+      portable: { closed: false, content: typed("before") },
+    });
+    expect(state().activeDraftId).toBe(copy?.draftId);
+  });
+
+  it.each(routes)(
+    "retries a missed edit on the peer's closed revision on $route (restart=$restart)",
+    async ({ route, restart }) => {
+      const host = startMirror(route);
+      let session = await host.open();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      state().setDraftContent(id, typed("local"), null);
+      state().closeDraft(id);
+      computer.refusesUpserts = true;
+      cloud.handlers.save = () => {
+        throw new Error("offline");
+      };
+      await session.flush([id]);
+      expect(host.remote()?.revision).toBe(1);
+      expect(row(id)?.mirrorOutstanding?.revision).toBe(2);
+      computer.refusesUpserts = false;
+      cloud.handlers.save = cloud.serve.save;
+      host.closePeer();
+      if (restart) session = await host.reopen();
+      else await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expectCheckedRetry(route);
+      expect(state().drafts).toMatchObject([
+        { id, closed: true, content: typed("local"), hostRevision: 3 },
+      ]);
+      expect(host.remote()).toMatchObject({
+        revision: 3,
+        portable: { closed: true, content: typed("local") },
+      });
+    },
+  );
+
   function expectCheckedRetry(route: string) {
     if (route === "cloud") {
       expect(
