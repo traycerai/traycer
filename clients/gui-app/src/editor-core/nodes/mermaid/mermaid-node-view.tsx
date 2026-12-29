@@ -391,6 +391,8 @@ export function MermaidPreview({
 
   const triggerRender = useCallback((code: string) => {
     const token = (renderTokenRef.current += 1);
+    // A theme change can supersede a staged draw with the same source.
+    setCompleted(null);
     if (code.trim().length === 0) {
       setRender({ status: "idle", svg: "", error: "" });
       return;
