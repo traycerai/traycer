@@ -210,6 +210,7 @@ describe("keptWords", () => {
           {
             chats: chatsOf([]),
             task: {
+              notChosen: new Map(),
               newest: {
                 kind: "choices",
                 mark: "m1",
@@ -230,12 +231,126 @@ describe("keptWords", () => {
     },
   );
 
+  it("does not count a refusal that stayed where it was refused", () => {
+    const place = { kind: "agent", botChatId: "other" } as const;
+    expect(
+      keptWords(
+        {
+          chats,
+          task: {
+            notChosen: new Map([
+              [
+                "worker",
+                {
+                  cause: { reason: "bot-archived", connections: [] },
+                  wanted: place,
+                  stood: place,
+                },
+              ],
+            ]),
+            newest: {
+              kind: "choices",
+              mark: "m1",
+              open: true,
+              refused: [],
+              choices: [
+                {
+                  chatId: "worker",
+                  place,
+                  parentChatId: "other",
+                  status: "waiting",
+                },
+              ],
+            },
+          },
+        },
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps a choice when its refused press stood somewhere else", () => {
+    const wanted = { kind: "agent", botChatId: "other" } as const;
+    expect(
+      keptWords(
+        {
+          chats,
+          task: {
+            notChosen: new Map([
+              [
+                "worker",
+                {
+                  cause: { reason: "bot-archived", connections: [] },
+                  wanted,
+                  stood: botPlace,
+                },
+              ],
+            ]),
+            newest: {
+              kind: "choices",
+              mark: "m1",
+              open: true,
+              refused: [],
+              choices: [
+                {
+                  chatId: "worker",
+                  place: botPlace,
+                  parentChatId: null,
+                  status: "waiting",
+                },
+              ],
+            },
+          },
+        },
+        false,
+      ),
+    ).toBe("Your change is applied at the end.");
+  });
+
+  it("counts the same choice after another device makes it", () => {
+    expect(
+      keptWords(
+        {
+          chats,
+          task: {
+            notChosen: new Map([
+              [
+                "worker",
+                {
+                  cause: { reason: "bot-archived", connections: [] },
+                  wanted: workerPlace,
+                  stood: botPlace,
+                },
+              ],
+            ]),
+            newest: {
+              kind: "choices",
+              mark: "m2",
+              open: true,
+              refused: [],
+              choices: [
+                {
+                  chatId: "worker",
+                  place: workerPlace,
+                  parentChatId: "other",
+                  status: "waiting",
+                },
+              ],
+            },
+          },
+        },
+        false,
+      ),
+    ).toBe("Your change is applied at the end.");
+  });
+
   it("returns null before chats are drawn", () => {
     expect(
       keptWords(
         {
           chats: null,
           task: {
+            notChosen: new Map(),
             newest: {
               kind: "choices",
               mark: "m1",

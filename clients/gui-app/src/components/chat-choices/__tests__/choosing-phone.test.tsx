@@ -20,10 +20,7 @@ import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatChoicesStore } from "@/lib/chat-choices/chat-choices-store";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
-import {
-  choicesAnswer,
-  choicesRefusalAnswer,
-} from "@/lib/chat-choices/__tests__/chat-choices-rig";
+import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
 
 const viewport = vi.hoisted(() => ({
   phone: false,
@@ -175,28 +172,6 @@ it("lights a chat that cannot be chosen without opening its sheet", async () => 
   expect(screen.queryByRole("listbox", { name: "Change to" })).toBeNull();
   const row = tappedRow.closest<HTMLElement>("[data-lit]");
   expect(row?.getAttribute("data-lit")).toBe("true");
-});
-
-it("shows the computer's refusal under the row that was refused", async () => {
-  phone();
-  const answer = (request: MigrationChatChoicesRequest) =>
-    Promise.resolve(
-      request.kind === "save"
-        ? choicesRefusalAnswer("m1", [], true, [
-            { chatId: "load", reason: "bot-archived", connections: [] },
-          ])
-        : choicesAnswer("m1", [], true),
-    );
-  await openChoosingTask({ chats: choosingChats(), chatChoicesAnswer: answer });
-  await tapChat("Load test");
-  fireEvent.click(
-    screen.getByRole("option", { name: "Checkout page redesign" }),
-  );
-  await waitFor(() =>
-    expect(
-      screen.getByText("Couldn't change: that bot cannot take it"),
-    ).toBeTruthy(),
-  );
 });
 
 it("closes the sheet after a choice and undoes it with an empty list", async () => {

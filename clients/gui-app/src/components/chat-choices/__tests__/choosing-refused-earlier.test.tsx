@@ -6,10 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type {
-  MigrationChatChoicesRequest,
-  MigrationChatChoicesResponse,
-} from "@/components/migration-lesson/test-support/lesson-task-rig";
+import type { MigrationChatChoicesRequest } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   choose,
@@ -86,10 +83,7 @@ function isLit(name: string): boolean {
 }
 
 it("keeps the group folded on the unchanged read after an earlier refusal", async () => {
-  let current: Extract<
-    MigrationChatChoicesResponse,
-    { kind: "choices" }
-  >["choices"] = [];
+  let current: Parameters<typeof choicesAnswer>[1] = [];
   let mark = 1;
   let saves = 0;
   const task = await openChoosingTask({
@@ -147,10 +141,7 @@ it("keeps the group folded on the unchanged read after an earlier refusal", asyn
 });
 
 it("keeps the other earlier choice applied when one is refused", async () => {
-  let current: Extract<
-    MigrationChatChoicesResponse,
-    { kind: "choices" }
-  >["choices"] = [];
+  let current: Parameters<typeof choicesAnswer>[1] = [];
   let mark = 1;
   let saves = 0;
   const task = await openChoosingTask({

@@ -82,6 +82,17 @@ describe("withChoices and waitPairs", () => {
     },
   );
 
+  it("returns the very same rows for an answer with no choices", () => {
+    const before = rows([computer("b1", null, { kind: "bot" })]);
+    expect(
+      withChoices(
+        before,
+        chatsOf([computer("b1", null, { kind: "bot" })]),
+        answer([]),
+      ),
+    ).toBe(before);
+  });
+
   it("makes a chosen worker a bot and carries its own worker with it", () => {
     const entries = [
       computer("b1", null, { kind: "bot" }),
@@ -117,13 +128,20 @@ describe("withChoices and waitPairs", () => {
         .find(({ top }) => top.id === "b2");
       expect(newHome?.top.id).toBe("b2");
       expect(newHome?.top.kind).toBe("bot");
-      expect(
-        newHome?.workers.map(({ chat }) => [chat.id, chat.isUnder]),
-      ).toContainEqual(["w3", "b1"]);
       if (place.kind === "agent") {
-        expect(newHome?.workers.map(({ chat }) => chat.id)).toContain("b1");
+        expect(
+          newHome?.workers.map(({ chat }) => [chat.id, chat.isUnder]),
+        ).toEqual([
+          ["b1", "b2"],
+          ["w3", "b1"],
+        ]);
       } else {
-        expect(newHome?.threads.map(({ chat }) => chat.id)).toContain("b1");
+        expect(
+          newHome?.threads.map(({ chat }) => [chat.id, chat.isUnder]),
+        ).toEqual([["b1", "b2"]]);
+        expect(
+          newHome?.workers.map(({ chat }) => [chat.id, chat.isUnder]),
+        ).toEqual([["w3", "b1"]]);
       }
     }
   });

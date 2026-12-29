@@ -7,10 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type {
-  MigrationChatChoicesRequest,
-  MigrationChatChoicesResponse,
-} from "@/components/migration-lesson/test-support/lesson-task-rig";
+import type { MigrationChatChoicesRequest } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
   choose,
   choosingChats,
@@ -97,10 +94,7 @@ it("speaks only the ticked place in either half", async () => {
 });
 
 it("closes the earlier refused place's tick without a save", async () => {
-  let current: Extract<
-    MigrationChatChoicesResponse,
-    { kind: "choices" }
-  >["choices"] = [];
+  let current: Parameters<typeof choicesAnswer>[1] = [];
   let mark = 1;
   let saves = 0;
   const task = await openChoosingTask({

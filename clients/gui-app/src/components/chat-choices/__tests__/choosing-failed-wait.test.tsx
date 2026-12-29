@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   choose,
   choosingChats,
@@ -54,6 +60,7 @@ it("keeps and undoes choices after the migration fails", async () => {
   });
   await choose("Load test", "Checkout page redesign", undefined);
   await screen.findByRole("button", { name: "Undo" });
+  expect(choosingLine()).toContain("Load test will be a worker");
   await task.sendFrame(
     parsed({
       kind: "migrationFailed",
@@ -77,6 +84,13 @@ it("keeps and undoes choices after the migration fails", async () => {
       task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
     ).toHaveLength(3),
   );
+  expect(
+    task.chatChoiceRequests().filter(({ kind }) => kind === "save")[2],
+  ).toMatchObject({
+    choices: [
+      { chatId: "load", place: { kind: "agent", botChatId: "checkout" } },
+    ],
+  });
 });
 
 it("does not show change reassurance after failure when no choice was made", async () => {
@@ -99,4 +113,53 @@ it("does not show change reassurance after failure when no choice was made", asy
   ).toBeNull();
   expect(choosingLine()).not.toContain("Your change");
   expect(before).toBe("Press Change to… on a chat");
+});
+
+it("keeps the choice over Retry and lets Undo clear it", async () => {
+  const task = await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  await choose("Load test", "Checkout page redesign", undefined);
+  await screen.findByRole("button", { name: "Undo" });
+  await task.sendFrame(
+    parsed({
+      kind: "migrationFailed",
+      authorityEpoch: "choosing-wait-next",
+      epicId: task.epicId,
+      reason: "SOURCE",
+    }),
+  );
+  await screen.findByRole("heading", { name: "Migration didn't finish" });
+  expect(
+    screen.getByText("Your data is safe. Your change is kept."),
+  ).toBeTruthy();
+
+  await task.drop();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await act(async () => {
+    task.transport.open();
+    await task.rig.handle.flush();
+  });
+  await screen.findByRole("heading", { name: "Migrating your task" });
+  await task.saySnapshot({ state: "expected" }, "choosing-wait-retried", {
+    state: "running",
+    progress: { phase: "upload", chunksDone: 2, chunksTotal: 3 },
+  });
+  await screen.findByRole("button", { name: "Undo" });
+  expect(choosingLine()).toContain("Load test will be a worker");
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "Your change is applied at the end.",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(
+      task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
+    ).toHaveLength(2),
+  );
+  expect(
+    task.chatChoiceRequests().filter(({ kind }) => kind === "save")[1],
+  ).toMatchObject({ choices: [] });
+  await waitFor(() => expect(choosingLine()).not.toContain("will be a worker"));
 });
