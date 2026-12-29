@@ -600,15 +600,47 @@ function registerLiveTests(view: View, mode: "reindex" | "suffix") {
 }
 
 for (const view of views) {
-  test(`tile keeps the reading row during a running reply in ${view}`, async ({
-    page,
-  }, info) => {
-    test.setTimeout(120000);
+  test.describe(() => registerReadingReplyTests(view));
+}
+
+function registerReadingReplyTests(view: View) {
+  test.describe.configure({ mode: "default" });
+  let tile: Page | undefined;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  // Charge opening and parking to the first test, so that neither test comes
+  // near the time budget. The reply test does both when it runs on its own.
+  async function readingTile(browser: Browser) {
+    if (tile) return tile;
+    const page = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+    });
+    tile = page;
     await open(page, view, "");
     await page.evaluate(() => window.__resetTile.start());
     await finish(page, "burst");
     await ready(page, view);
     await park(page, "above");
+    return page;
+  }
+
+  test(`tile parks above before a running reply in ${view}`, async ({
+    browser,
+  }) => {
+    const page = await readingTile(browser);
+    await expect(page.locator(scroll)).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+  });
+
+  test(`tile keeps the reading row during a running reply in ${view}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(120000);
+    const page = await readingTile(browser);
     const track = await record(page);
     await nextFrames(page, 2);
     await interrupt(page, "beginReply");
