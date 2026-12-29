@@ -28,6 +28,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  LANDING_APPLY_WINDOW_MS,
   type AcquireDraftMirrorArgs,
   bindLandingAdoptionHost,
   deleteDeliveredLandingDraft,
@@ -282,17 +283,17 @@ async function openOnStreamingComputer(
 ) {
   registerPersonalDraftComputers("user-1", [COMPUTER]);
   // The stream opens once the listing is applied.
-  const subscribed = vi.fn();
-  const stream = drivenDraftStreamClient(subscribed);
+  const subscribed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(subscribed.resolve);
   const session = acquireDraftMirrorSession({
     hostId: COMPUTER,
     client: computer.client as never,
     streamClient: stream.client,
     timing,
   });
-  await vi.waitFor(() => expect(subscribed).toHaveBeenCalled(), {
-    interval: 5,
-  });
+  // Advance the listing turn, then wait on the stream itself.
+  await vi.advanceTimersByTimeAsync(LANDING_APPLY_WINDOW_MS * 2);
+  await subscribed.promise;
   await settle();
   return { session, emitFrame: stream.emitFrame };
 }
@@ -309,11 +310,9 @@ async function openInCloud() {
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
   // A Start page row is installed on a later turn of the clock.
-  let listed = false;
-  void session.refresh().then(() => {
-    listed = true;
-  });
-  await vi.waitFor(() => expect(listed).toBe(true), { interval: 5 });
+  const listed = session.refresh();
+  await vi.advanceTimersByTimeAsync(LANDING_APPLY_WINDOW_MS * 2);
+  await listed;
   return session;
 }
 
