@@ -3,6 +3,7 @@ import { pageText, type PageTextPiece } from "./page-text";
 import {
   joinText,
   passageFinder,
+  pastUnseen,
   SEARCHED_PAGE_MAX_CHARS,
   textDigest,
   type FindPassage,
@@ -15,9 +16,10 @@ import type { HtmlElement, HtmlTextNode } from "./types";
 /**
  * A passage as a part of one element. A page on show has it there while that
  * element has the same text and the same words stand beside the passage. The
- * text of both is one stretch of the page's, as `joinText` reads it, with the
- * character on each side: what stands there can make another word of the last.
- * It is told by its length and digest, as it can be the whole page.
+ * text of both is one stretch of the page's, as `joinText` reads it, up to the
+ * first character on each side that is seen or white space: another one there
+ * can make another word of the last. It is told by its length and digest, as it
+ * can be the whole page.
  */
 export interface PassagePlace {
   /** Where the element's start tag is in the file. Null for the page's body. */
@@ -41,9 +43,16 @@ export interface LocatedPassage {
   readonly place: PassagePlace;
 }
 
+interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 interface SearchedPage {
   readonly page: JoinedText<HtmlTextNode>;
   readonly digestOf: (first: number, last: number) => number;
+  /** Where all of an element's own text is in the page's. */
+  readonly ownTextOf: (element: HtmlElement) => TextRange;
   readonly find: FindPassage<PageTextPiece>;
   readonly located: Map<string, LocatedPassage | null>;
 }
@@ -54,19 +63,35 @@ function searchedPage(source: HtmlSource): SearchedPage {
     source.text.length > SEARCHED_PAGE_MAX_CHARS
       ? []
       : Array.from(pageText(source.document));
-  const { text, starts } = joinText(pieces, SEARCHED_PAGE_MAX_CHARS);
+  const joined = joinText(pieces, SEARCHED_PAGE_MAX_CHARS);
+  const { text } = joined;
+  const starts = new Map(
+    Array.from(joined.starts, ([{ node }, start]) => [node, start]),
+  );
   const digests = new Map<string, number>();
+  const ownTexts = new Map<HtmlElement, TextRange>();
   return {
-    page: {
-      text,
-      starts: new Map(Array.from(starts, ([{ node }, start]) => [node, start])),
-    },
+    page: { text, starts },
     // Most passages of a page are in few elements.
     digestOf: (first, last) => {
       const key = `${String(first)}:${String(last)}`;
       const digest = digests.get(key) ?? textDigest(text.slice(first, last));
       digests.set(key, digest);
       return digest;
+    },
+    ownTextOf: (element) => {
+      const known = ownTexts.get(element);
+      if (known !== undefined) return known;
+      const own = Array.from(pageText(element)).filter(
+        (piece) => piece.text !== "",
+      );
+      const last = own[own.length - 1];
+      const range = {
+        start: starts.get(own[0].node) ?? 0,
+        end: (starts.get(last.node) ?? 0) + last.text.length,
+      };
+      ownTexts.set(element, range);
+      return range;
     },
     find: passageFinder(pieces, SEARCHED_PAGE_MAX_CHARS),
     located: new Map(),
@@ -94,27 +119,32 @@ function elementAround(
 }
 
 function placeOf(
-  { page, digestOf }: SearchedPage,
+  { page, digestOf, ownTextOf }: SearchedPage,
   { start, end, from, to }: FoundPassage<PageTextPiece>,
 ): PassagePlace | null {
   const element = elementAround(start.piece, end.piece);
   if (element === null) return null;
   const startOf = ({ node }: PageTextPiece): number =>
     page.starts.get(node) ?? 0;
-  const own = Array.from(pageText(element)).filter(({ text }) => text !== "");
-  const elementStart = startOf(own[0]);
-  const lastOwn = own[own.length - 1];
-  const elementEnd = startOf(lastOwn) + lastOwn.text.length;
-  // There is always a line feed before the first text and after the last.
-  const first = Math.min(elementStart, startOf(from.piece) + from.at) - 1;
-  const last = Math.max(elementEnd, startOf(to.piece) + to.at) + 1;
+  const own = ownTextOf(element);
+  const first = pastUnseen(
+    page.text,
+    Math.min(own.start, startOf(from.piece) + from.at),
+    "before",
+  );
+  const last = pastUnseen(
+    page.text,
+    Math.max(own.end, startOf(to.piece) + to.at),
+    "after",
+  );
+  if (first === null || last === null) return null;
   return {
     marker:
       element.tagName === "body" ? null : (element.startTag?.start ?? null),
     length: last - first,
     digest: digestOf(first, last),
-    elementStart: elementStart - first,
-    elementEnd: elementEnd - first,
+    elementStart: own.start - first,
+    elementEnd: own.end - first,
     start: startOf(start.piece) + start.at - first,
     end: startOf(end.piece) + end.at - first,
   };

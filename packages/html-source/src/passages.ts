@@ -56,10 +56,36 @@ export const SEARCHED_PAGE_MAX_CHARS = 1024 * 1024;
 const WHITE_SPACE = /[^\S\uFEFF]+/g;
 const WORDS = /[\S\uFEFF]+/g;
 /** What nobody sees and is no white space. */
-const UNSEEN = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu;
+const UNSEEN =
+  /(?![^\S\uFEFF])[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]/gu;
+/** More of them in a row are not read, so a page can't make that long. */
+const UNSEEN_IN_A_ROW_MAX = 1000;
 
 function seen(text: string): string {
   return text.replace(UNSEEN, "");
+}
+
+/**
+ * Where the first character that is seen, or white space, ends on one side of
+ * `place` in a page's joined text. A word at `place` goes on through what nobody
+ * sees, so only that character tells whether it ends there. Null for too many
+ * unseen ones to tell.
+ */
+export function pastUnseen(
+  text: string,
+  place: number,
+  side: "before" | "after",
+): number | null {
+  let at = place;
+  for (let read = 0; read <= UNSEEN_IN_A_ROW_MAX; read += 1) {
+    const isAfter = side === "after";
+    const isPair = (text.codePointAt(isAfter ? at : at - 2) ?? 0) > 0xffff;
+    const next = at + (isPair ? 2 : 1) * (isAfter ? 1 : -1);
+    const character = isAfter ? text.slice(at, next) : text.slice(next, at);
+    at = next;
+    if (seen(character) !== "") return at;
+  }
+  return null;
 }
 
 /** A text as a reader sees it: a space for each gap, and nothing unseen. */
@@ -137,7 +163,8 @@ export interface JoinedText<Piece> {
  * A line that ends between two pieces is a line feed here, and so are the
  * page's two ends: one that a text has instead separates words all the same. So
  * equal strings are read alike, words and lines too. More than `maxChars` are
- * not read to the end. A page's own frame gets this function as text.
+ * not read to the end, and have no line feed there: the last word can go on. A
+ * page's own frame gets this function as text.
  */
 export function joinText<Piece extends TextPiece>(
   pieces: Iterable<Piece>,
@@ -148,7 +175,7 @@ export function joinText<Piece extends TextPiece>(
   let length = 0;
   let onNewLine = false;
   for (const piece of pieces) {
-    if (length > maxChars) break;
+    if (length > maxChars) return { text: chunks.join(""), starts };
     // An empty text shows nothing, but a line can have ended before it.
     onNewLine ||= piece.onNewLine;
     if (piece.text === "") continue;

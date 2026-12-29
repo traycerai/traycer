@@ -1,4 +1,8 @@
-import { HtmlSource, locatePassage } from "@traycer/html-source";
+import {
+  HtmlSource,
+  locatePassage,
+  SEARCHED_PAGE_MAX_CHARS,
+} from "@traycer/html-source";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
@@ -2401,6 +2405,80 @@ describe("passage-box", () => {
     });
     expect(scrolledBy).toEqual([]);
     expect(broughtIntoView).toEqual([]);
+  });
+
+  /** As many letters as are read on one side of a quote. */
+  const WORD = "abcdefgh".repeat(8);
+  const PARTED = `<p>${`${WORD} `.repeat(2)}</p>`;
+
+  it.each([
+    {
+      what: "a digit typed after an unseen character at its end",
+      markup: "<p>Due <b>June 1</b>&#8203;</p>",
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element) => paragraph.append("5"),
+    },
+    {
+      what: "a minus put before an unseen character at its start",
+      markup: "<p>&#8288;<b>$10</b> a month</p>",
+      passage: { quote: "$10", before: "", after: " a month" },
+      edit: (paragraph: Element) => paragraph.prepend("-"),
+    },
+    {
+      what: "a digit typed after several unseen characters",
+      markup: "<p>Due <b>June 1</b>&#8203;&#8205;&shy;&#xFEFF;</p>",
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element) => paragraph.append("5"),
+    },
+    {
+      what: "another emoji with the same first half after its words",
+      markup: `<p><b>Order</b>${WORD}<i>🙂</i></p>`,
+      passage: { quote: "Order", before: "", after: WORD },
+      edit: (paragraph: Element) =>
+        paragraph.lastElementChild?.replaceWith("🙃"),
+    },
+    {
+      what: "another emoji with the same second half before its words",
+      markup: `<p><i>\u{1F600}</i>${WORD}<b>Order</b></p>`,
+      passage: { quote: "Order", before: WORD, after: "" },
+      edit: (paragraph: Element) =>
+        paragraph.firstElementChild?.replaceWith("\u{1F200}"),
+    },
+    {
+      what: "a digit typed after it where the page is too long to be read on",
+      markup: `<h1>Plan</h1>${PARTED}<p>Due <b>June 1</b></p>`,
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      edit: (paragraph: Element, title: Element | null) => {
+        paragraph.append("5");
+        // All that is read before the quote, with the end of each line.
+        const read = `\n\n${WORD} ${WORD} \nDue `.length;
+        title?.replaceChildren("x".repeat(SEARCHED_PAGE_MAX_CHARS - read));
+      },
+    },
+  ])("has no box for a quote with $what", ({ markup, passage, edit }) => {
+    const place = locatePassage(new HtmlSource(markup), passage)?.place;
+    if (place === undefined) throw new Error("the file has no quote");
+    const boxAfter = (
+      change: (paragraph: Element, title: Element | null) => void,
+    ) => {
+      const page = runCanvasPage(markup);
+      const { x, y, width, height } = QUOTED;
+      Object.defineProperty(
+        page.window.Range.prototype,
+        "getBoundingClientRect",
+        { value: () => new DOMRect(x, y, width, height) },
+      );
+      loaded(page);
+      const { document } = page.window;
+      const paragraph = document.querySelector("p:last-of-type");
+      if (paragraph === null) throw new Error("the page has no paragraph");
+      change(paragraph, document.querySelector("h1"));
+      page.deliver(request(1, "passage-box", { ...place, reveal: false }));
+      return page.canvasPosts().at(-1)?.result;
+    };
+
+    expect(boxAfter(() => {})).toEqual({ box: QUOTED, nonce: NONCE });
+    expect(boxAfter(edit)).toEqual({ box: null, nonce: NONCE });
   });
 
   it("scrolls nothing for a box that is only measured", () => {

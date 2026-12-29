@@ -114,10 +114,10 @@ describe("a page's text as one string", () => {
     ).toBe(joinText([piece("one", true), piece("two", true)], 100).text);
   });
 
-  it("stops once it has more characters than it may read", () => {
+  it("stops once it has more characters than it may read, and ends no line there", () => {
     const pieces = piecesOf("<p>one</p><p>two</p><p>three</p>");
 
-    expect(joinText(pieces, 4).text).toBe("\none\ntwo\n");
+    expect(joinText(pieces, 4).text).toBe("\none\ntwo");
   });
 
   it("has a digest that tells every one of many texts apart", () => {

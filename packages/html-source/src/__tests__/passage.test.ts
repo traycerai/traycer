@@ -340,6 +340,8 @@ describe("where a quote stands for a page on show", () => {
   const RECONSTRUCTED = "<p><b>one<p>two";
   const LIST = "<ul><li>Basic $10<li>Teams $20</ul>";
   const PARAGRAPHS = "<p>one</p><p>two</p>";
+  /** As many letters as are read on one side of a quote. */
+  const WORD = "abcdefgh".repeat(8);
 
   it.each([
     {
@@ -378,12 +380,53 @@ describe("where a quote stands for a page on show", () => {
       text: "\nBasic $10\nTeams $20\n",
       element: "Teams $20",
     },
+    {
+      what: "past all that nobody sees after it, to the end of the line",
+      page: "<p>Due <b>June 1</b>&#8203;&shy;<i>&#8205;</i></p>",
+      passage: { quote: "June 1", before: "Due ", after: "" },
+      tag: "<b>",
+      text: "\nDue June 1\u200B\u00AD\u200D\n",
+      element: "June 1",
+    },
+    {
+      what: "past all that nobody sees before it, to a space",
+      page: "<p>&nbsp;&#8288;<i>&#xFEFF;</i><b>$10</b> a month</p>",
+      passage: { quote: "$10", before: "", after: " a month" },
+      tag: "<b>",
+      text: "\u00A0\u2060\uFEFF$10 a month\n",
+      element: "$10",
+    },
+    {
+      what: "with a whole emoji at each of its ends",
+      page: `<p>🙂&#8203;<i>${WORD}</i><b>Order</b><i>${WORD}</i>&#8203;🙃</p>`,
+      passage: { quote: "Order", before: WORD, after: WORD },
+      tag: "<b>",
+      text: `🙂\u200B${WORD}Order${WORD}\u200B🙃`,
+      element: "Order",
+    },
   ])("is $what", ({ page, passage, tag, text, element }) => {
     expect(locate(page, passage)?.place).toEqual({
       marker: page.indexOf(tag),
       ...placeIn(text, element, passage.quote),
     });
   });
+
+  it.each([
+    { count: 1000, found: true },
+    { count: 1001, found: false },
+  ])(
+    "is told past $count characters nobody sees: $found",
+    ({ count, found }) => {
+      const unseen = "&#8203;".repeat(count);
+      const passage = { quote: "June 1", before: "Due ", after: "" };
+
+      for (const page of [
+        `<p>Due <b>June 1</b>${unseen}</p>`,
+        `<p>${unseen}<b>Due June 1</b></p>`,
+      ])
+        expect(locate(page, passage) !== null).toBe(found);
+    },
+  );
 
   it.each([PARAGRAPHS, `<body>${PARAGRAPHS}</body>`])(
     "is the page's body for a quote across two paragraphs: %s",
