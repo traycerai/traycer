@@ -69,3 +69,40 @@ export function installPdfCanvas() {
   });
   return canvas;
 }
+
+export function tablePictureRequest(headerAlt: string) {
+  const canvas = installPdfCanvas();
+  const png = canvas
+    .createCanvas(400, 600)
+    .toDataURL("image/png")
+    .split(",")[1];
+  const bytes = Uint8Array.from(atob(png), (character) =>
+    character.charCodeAt(0),
+  );
+  const row = (type: string, key: string, alt: string) => {
+    const image = {
+      type: "image",
+      attrs: { attachmentHash: key.repeat(64), mediaType: "image/png", alt },
+    };
+    return { type: "tableRow", content: [{ type, content: [image] }] };
+  };
+  const table = {
+    type: "table",
+    content: [row("tableHeader", "a", headerAlt), row("tableCell", "b", "")],
+  };
+  return {
+    artifacts: [
+      {
+        id: "pictures",
+        title: "Table images",
+        parentId: null,
+        markdown: null,
+        pdfBody: JSON.stringify({ type: "doc", content: [table] }),
+      },
+    ],
+    format: "pdf" as const,
+    archive: false,
+    archiveTitle: "ignored",
+    readImage: () => Promise.resolve({ bytes, mediaType: "image/png" }),
+  };
+}

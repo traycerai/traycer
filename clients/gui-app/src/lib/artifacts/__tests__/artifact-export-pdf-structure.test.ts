@@ -1,4 +1,4 @@
-import { installPdfCanvas } from "./pdf-canvas";
+import { installPdfCanvas, tablePictureRequest } from "./pdf-canvas";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -295,20 +295,31 @@ describe("PDF artifact export", () => {
     },
   );
 
-  it("rebuilds the PDF with descriptions when the writer cannot place a picture", async () => {
+  it("falls back to descriptions when both table layouts reject pictures", async () => {
     const { createArtifactExport } = await import("@/lib/artifacts");
-    pdfMake.createPdf.mockImplementationOnce(() => ({
+    const rejectLayout = () => ({
       getBlob: () =>
         Promise.reject(
           new Error("Content cannot fit on a page within the available space."),
         ),
-    }));
-    await createArtifactExport(pictureRequest(new AbortController().signal));
-    expect(JSON.stringify(pdfMake.createPdf.mock.calls[0][0])).toContain(
-      "data:image/png;base64,",
+    });
+    pdfMake.createPdf
+      .mockImplementationOnce(rejectLayout)
+      .mockImplementationOnce(rejectLayout);
+
+    await createArtifactExport(tablePictureRequest("Picture description"));
+    expect(pdfMake.createPdf).toHaveBeenCalledTimes(3);
+    const originalLayout = JSON.stringify(pdfMake.createPdf.mock.calls[0]?.[0]);
+    const noHeaderRepeatLayout = JSON.stringify(
+      pdfMake.createPdf.mock.calls[1]?.[0],
     );
+    expect(originalLayout).toContain('"headerRows":1');
+    expect(noHeaderRepeatLayout).not.toContain('"headerRows":1');
+    expect(originalLayout).toContain("data:image/png;base64,");
+    expect(noHeaderRepeatLayout).toContain("data:image/png;base64,");
     const rendered = JSON.stringify(pdfMake.state.definition?.content);
     expect(rendered).toContain("Picture description");
+    expect(rendered).toContain("Image unavailable");
     expect(rendered).not.toContain("data:image/png;base64,");
   });
 

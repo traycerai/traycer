@@ -1,4 +1,4 @@
-import { installPdfCanvas } from "./pdf-canvas";
+import { installPdfCanvas, tablePictureRequest } from "./pdf-canvas";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -532,6 +532,31 @@ describe("createArtifactExport", () => {
       }
     },
   );
+
+  it("paints images in a single-column table header and body across all pages", async () => {
+    const result = await createArtifactExport(tablePictureRequest(""));
+    const pdfBytes = new Uint8Array(await result.blob.arrayBuffer());
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({ data: pdfBytes });
+    const document = await task.promise;
+    try {
+      let painted = 0;
+      for (
+        let pageNumber = 1;
+        pageNumber <= document.numPages;
+        pageNumber += 1
+      ) {
+        const page = await document.getPage(pageNumber);
+        const operators = await page.getOperatorList();
+        painted += operators.fnArray.filter(
+          (operator) => operator === pdfjs.OPS.paintImageXObject,
+        ).length;
+      }
+      expect(painted).toBe(2);
+    } finally {
+      await task.destroy();
+    }
+  });
 
   it("reports which selected artifact is unavailable", async () => {
     await expect(

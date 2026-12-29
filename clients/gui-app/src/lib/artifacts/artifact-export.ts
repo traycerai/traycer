@@ -440,12 +440,10 @@ function orderedListPdfContent(node: JSONContent): Content[] {
 function tablePdfContent(node: JSONContent): Content[] {
   const rows = node.content ?? [];
   const columnCount = rows[0]?.content?.length ?? 0;
-  const hasHeader =
-    rows[0]?.content?.some((cell) => cell.type === "tableHeader") ?? false;
   return [
     {
       table: {
-        headerRows: hasHeader ? 1 : 0,
+        headerRows: node.attrs?.repeatHeader === true ? 1 : 0,
         widths: Array.from({ length: columnCount }, () => "*"),
         body: rows.map((row) => (row.content ?? []).map(tableCellPdfContent)),
       },
@@ -641,12 +639,17 @@ async function picturePng(
   }
 }
 
+function imageDescription(alt: string): string {
+  return alt.trim() ? alt : "Image unavailable";
+}
+
 async function preparePictures(
   root: JSONContent,
   artifactId: string,
   { readImage: read, signal }: ArtifactExportRequest,
 ) {
   const pictures: JSONContent[] = [];
+  const repeatingTables: JSONContent[] = [];
   const cache = new Map<string, string>();
   async function prepareImage(
     node: JSONContent,
@@ -656,7 +659,7 @@ async function preparePictures(
     signal?.throwIfAborted();
     const src = stringAttribute(node, "src").trim();
     const hash = stringAttribute(node, "attachmentHash");
-    node.attrs = { alt: stringAttribute(node, "alt") };
+    node.attrs = { alt: imageDescription(stringAttribute(node, "alt")) };
     if (
       !read ||
       !imageSha256HexSchema.safeParse(hash).success ||
@@ -690,12 +693,17 @@ async function preparePictures(
     const only = children[0];
     if (node.type === "paragraph" && children.length === 1 && only.text) {
       const image = decodeUnresolvedArtifactImageText(only.text);
-      if (image) node.content = [{ type: "text", text: image.alt }];
+      if (image)
+        node.content = [{ type: "text", text: imageDescription(image.alt) }];
       return;
     }
     // Equal star columns with lightHorizontalLines have 8pt of padding per side.
     if (node.type === "table") {
-      width = width / Math.max(1, children[0]?.content?.length ?? 0) - 16;
+      const cells = children[0]?.content ?? [];
+      const repeatHeader = cells.some((cell) => cell.type === "tableHeader");
+      node.attrs = { repeatHeader };
+      if (repeatHeader) repeatingTables.push(node);
+      width = width / Math.max(1, cells.length) - 16;
       // Leave space for cell padding and up to three lines of repeated heading.
       height = Math.max(1, height - 64);
     }
@@ -709,7 +717,7 @@ async function preparePictures(
       if (child.type !== "text") await visit(child, width, height);
   }
   await visit(root, 515, 761);
-  return pictures;
+  return { pictures, repeatingTables };
 }
 
 async function pdfBytes(
@@ -724,7 +732,11 @@ async function pdfBytes(
       : JSON.parse(body);
   if (!artifactDocumentBundle.isJsonContent(doc))
     throw new Error("Invalid PDF document");
-  const pictures = await preparePictures(doc, artifact.id, request);
+  const { pictures, repeatingTables } = await preparePictures(
+    doc,
+    artifact.id,
+    request,
+  );
   const render = () => {
     request.signal?.throwIfAborted();
     const definition: TDocumentDefinitions = {
@@ -734,13 +746,24 @@ async function pdfBytes(
     };
     return pdfMake.createPdf(definition).getBlob();
   };
-  let blob: Blob;
+  let blob: Blob | undefined;
   try {
     blob = await render();
   } catch (error) {
     if (!pictures.length || request.signal?.aborted) throw error;
-    // A repeating table header may itself wrap beyond the space reserved.
-    // Rebuild from the snapshot because pdfmake mutates its input.
+    // A large header may leave too little room for a body picture even
+    // on a new page. Rebuild from the snapshot because pdfmake mutates its input.
+    if (repeatingTables.length) {
+      for (const table of repeatingTables)
+        table.attrs = { repeatHeader: false };
+      try {
+        blob = await render();
+      } catch {
+        request.signal?.throwIfAborted();
+      }
+    }
+  }
+  if (!blob) {
     for (const picture of pictures) delete picture.attrs?.png;
     blob = await render();
   }
