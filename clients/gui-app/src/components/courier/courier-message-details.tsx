@@ -7,6 +7,7 @@ import {
   CourierFocusSlotPortal,
 } from "@/components/courier/courier-focus-menu";
 import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import {
   actionTabIndex,
@@ -102,6 +103,7 @@ export function CourierMessageDetailsButton(props: {
   // while the card is open; closing the card closes the overlay too.
   const focusMenu = useCourierFocusMenu();
   const dotsMenu = useCourierDotsMenu();
+  const { rowRef, submenuRef, boundary } = useDotsSubmenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
   // to the tile's view eye, under the composer: it names the view the person
@@ -124,11 +126,13 @@ export function CourierMessageDetailsButton(props: {
   if (dotsMenu !== null) {
     return (
       <DropdownMenuSub>
-        <DropdownMenuSubTrigger>
+        <DropdownMenuSubTrigger ref={rowRef}>
           <Info className="size-3.5" aria-hidden />
           {LABEL}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
+          ref={submenuRef}
+          collisionBoundary={boundary}
           layout="panel"
           appearance="tooltip"
           className="w-72"

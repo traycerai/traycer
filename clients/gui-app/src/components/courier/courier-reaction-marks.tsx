@@ -49,6 +49,7 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
 import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { scrollParent } from "@/components/courier/scroll-parent";
 import {
@@ -650,6 +651,7 @@ function CourierReactionSubmenu(props: {
   const offReason = useChatSendOffReason();
   // One opening sends at most once, as in `CourierReactionMenu`.
   const picked = useRef(false);
+  const { rowRef, submenuRef, boundary } = useDotsSubmenu();
   if (offReason !== null) {
     return (
       <DropdownMenuItem
@@ -665,11 +667,15 @@ function CourierReactionSubmenu(props: {
   }
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
+      <DropdownMenuSubTrigger ref={rowRef}>
         <SmilePlus className="size-3.5" aria-hidden />
         React
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent aria-label="Reactions">
+      <DropdownMenuSubContent
+        ref={submenuRef}
+        collisionBoundary={boundary}
+        aria-label="Reactions"
+      >
         <CourierReactionRows
           current={props.current}
           onChoose={(emoji) => {

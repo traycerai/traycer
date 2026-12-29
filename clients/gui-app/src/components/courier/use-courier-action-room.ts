@@ -45,10 +45,9 @@ export function courierActionRoom(input: {
   const free = input.marksAtRight
     ? transcriptWidth - marksInset - marksWidth - columnRight
     : gutter;
-  const buttonsFit = free >= BUTTONS_REM * remPx;
   return {
-    buttonsFit,
-    dotsInset: buttonsFit ? 0 : Math.max(0, DOTS_REM * remPx - free),
+    buttonsFit: free >= BUTTONS_REM * remPx,
+    dotsInset: Math.max(0, DOTS_REM * remPx - free),
   };
 }
 

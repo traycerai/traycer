@@ -1,4 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   Check,
   Copy,
@@ -15,6 +24,7 @@ import {
 } from "@/components/courier/use-courier-focus-menu";
 import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import { useOpenAfterMenu } from "@/components/chat/segments/use-open-after-menu";
 import {
   CourierDotsMenuContext,
@@ -30,6 +40,7 @@ import {
   ownHitArea,
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -55,8 +66,9 @@ import {
 /**
  * Off a touch screen: shown while the pointer is anywhere on the bubble's row
  * of the list ({@link POINTED}), the bubble and the capsule beside it
- * included, unless a menu opened from another bubble's actions is open in the
- * pane ({@link MENU_OPEN}); while a
+ * included, unless something else lies over them ({@link lineIsClear}) or a
+ * menu opened from another bubble's actions is open in the pane
+ * ({@link MENU_OPEN}); while a
  * key's focus is on the bubble or on one of its actions; and while a menu
  * opened from one of them is open. A click leaves nothing that shows them:
  * the bubble takes focus from a click, and only a key's focus
@@ -84,7 +96,7 @@ const SHOWN_WHILE_POINTED = cn(
  * (`CourierFloatingEye`).
  */
 const CAPSULE = cn(
-  "sticky top-10 rounded-full p-1",
+  "sticky top-[calc(var(--courier-eye-bottom,2rem)_+_0.5rem)] rounded-full p-1",
   "bg-canvas shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_12%,transparent),0_2px_4px_rgb(0_0_0/0.05),0_6px_16px_rgb(0_0_0/0.09)] dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--canvas))]",
   "text-[color-mix(in_oklab,var(--foreground)_81%,var(--canvas))] [&_svg]:size-4 [&_svg]:stroke-[1.8]",
   "[&_button]:rounded-full [&_button]:transition-colors [&_button]:duration-90 [&_button]:ease-out [&_button:is(:hover,:focus-visible,[data-state=open])]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--canvas))] [&_button:is(:hover,:focus-visible,[data-state=open])]:text-foreground",
@@ -134,22 +146,61 @@ const POINTED = "data-courier-pointed";
  */
 const MENU_OPEN = "data-courier-menu-open";
 
+/** Less than the narrowest thing that can lie over the list, in px. */
+const CLEAR_STEP_PX = 16;
+
 /**
- * Marks `parts` while the pointer is on `row`, from now on. Returns what ends
- * that.
+ * Whether a click anywhere on `line` lands in `list`, and not on something
+ * that lies over it there: the round arrow or eye, the find bar, the message
+ * box. Asked of the browser over the whole of the line's box.
+ */
+function lineIsClear(line: HTMLElement, list: HTMLElement): boolean {
+  const box = line.getBoundingClientRect();
+  const steps = Math.ceil(box.width / CLEAR_STEP_PX);
+  return [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((y) =>
+    Array.from(
+      { length: steps + 1 },
+      (_, step) => box.left + 1 + ((box.width - 2) * step) / steps,
+    ).every((x) => list.contains(document.elementFromPoint(x, y))),
+  );
+}
+
+/**
+ * Marks `parts` while the pointer is on `row`, from now on, and the bubble's
+ * `line` with them while nothing lies over it ({@link lineIsClear}): what does
+ * keeps its click, and a small scroll brings the line out from under it.
+ * Returns what ends that.
  */
 function markPointed(
   row: HTMLElement,
   parts: ReadonlyArray<Element | null>,
+  line: HTMLElement | null,
 ): () => void {
-  const mark = (pointed: boolean): void => {
-    for (const part of parts) part?.toggleAttribute(POINTED, pointed);
+  // The list the row scrolls in, found as the pointer enters it.
+  let list: HTMLElement | null = null;
+  let frame = 0;
+  const markLine = (): void => {
+    line?.toggleAttribute(POINTED, list === null || lineIsClear(line, list));
   };
+  // The list moves under what lies over it while the pointer rests on the row.
+  const moved = (): void => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(markLine);
+  };
+  const sized = new ResizeObserver(moved);
   const enter = (): void => {
-    mark(true);
+    list = line === null ? null : scrollParent(line);
+    for (const part of parts) part?.toggleAttribute(POINTED, true);
+    markLine();
+    if (list === null) return;
+    list.addEventListener("scroll", moved, { passive: true });
+    sized.observe(list);
   };
   const leave = (): void => {
-    mark(false);
+    list?.removeEventListener("scroll", moved);
+    sized.disconnect();
+    cancelAnimationFrame(frame);
+    for (const part of [...parts, line]) part?.toggleAttribute(POINTED, false);
   };
   const cameBack = (): void => {
     if (row.matches(":hover")) enter();
@@ -164,7 +215,7 @@ function markPointed(
   };
   // At once, so that a capsule drawn anew under a resting pointer is there
   // instead of fading in.
-  mark(row.matches(":hover"));
+  if (row.matches(":hover")) enter();
   row.addEventListener("mouseenter", enter);
   row.addEventListener("mouseleave", leave);
   row.addEventListener("dragend", dropped);
@@ -187,7 +238,7 @@ function useMarkPointedBubble(bubble: HTMLElement | null): void {
     const box =
       bubble?.closest(BUBBLE_GROUP)?.querySelector(BUBBLE_BOX) ?? null;
     if (row === null || box === null) return;
-    return markPointed(row, [box]);
+    return markPointed(row, [box], null);
   }, [bubble]);
 }
 
@@ -240,6 +291,13 @@ function CourierBubbleCapsule(props: {
   const { bubble } = props;
   const buttonsFit = useCourierButtonsFit();
   const lineRef = useRef<HTMLDivElement>(null);
+  const holdsFocus = useRef(false);
+  // The buttons and the dots give way to each other as the pane is resized: a
+  // key's place among them goes on to the first of what is drawn now.
+  useLayoutEffect(() => {
+    if (!holdsFocus.current) return;
+    lineRef.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [buttonsFit]);
   // The pane a key's label stays inside.
   const pane = useMemo(
     () => bubble?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null,
@@ -252,11 +310,11 @@ function CourierBubbleCapsule(props: {
     const box = group.querySelector<HTMLElement>(BUBBLE_BOX);
     // Drawn outside a list, a bubble has no row: its group stands in.
     const rowBox = group.closest<HTMLElement>(ROW_BOX);
-    const stopMarking = markPointed(rowBox ?? group, [
+    const stopMarking = markPointed(
+      rowBox ?? group,
+      [box, rowBox?.parentElement ?? null],
       line,
-      box,
-      rowBox?.parentElement ?? null,
-    ]);
+    );
     // Escape on one of its keys hands the focus back to the bubble, without
     // a key's ring, so the actions go once the pointer is off the row, even
     // while that key's label shows. A menu or card open from them takes its
@@ -301,6 +359,12 @@ function CourierBubbleCapsule(props: {
           data-testid="courier-bubble-line"
           data-courier-line=""
           className={cn(CAPSULE, SHOWN_WHILE_POINTED)}
+          onFocus={() => {
+            holdsFocus.current = true;
+          }}
+          onBlur={() => {
+            holdsFocus.current = false;
+          }}
         >
           <div
             data-testid="courier-bubble-actions"
@@ -320,12 +384,29 @@ function CourierBubbleCapsule(props: {
 
 /**
  * The three dots and the menu behind them: a bubble's actions, each drawn as a
- * row of it ({@link useCourierDotsMenu}).
+ * row of it ({@link useCourierDotsMenu}). It closes with its message
+ * ({@link CourierDotsMenuInView}).
  */
 function CourierActionDots(props: { readonly children: ReactNode }): ReactNode {
   const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
+  const { tooltipBoundary } = useCourierActionLine();
+  const [open, setOpen] = useState(false);
+  const gone = useRef(false);
+  const closeGone = useCallback((): void => {
+    gone.current = true;
+    setOpen(false);
+  }, []);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        gone.current = false;
+        setOpen(next);
+      }}
+    >
+      {open ? (
+        <CourierDotsMenuInView dots={triggerRef} onGone={closeGone} />
+      ) : null}
       <DropdownMenuTrigger asChild>
         <Button
           ref={triggerRef}
@@ -344,7 +425,16 @@ function CourierActionDots(props: { readonly children: ReactNode }): ReactNode {
       <DropdownMenuContent
         align="end"
         className="w-48"
-        onCloseAutoFocus={onCloseAutoFocus}
+        collisionBoundary={tooltipBoundary}
+        onCloseAutoFocus={(event) => {
+          if (!gone.current) {
+            onCloseAutoFocus(event);
+            return;
+          }
+          // The chat stays where it was scrolled to.
+          event.preventDefault();
+          triggerRef.current?.focus({ preventScroll: true });
+        }}
       >
         <CourierDotsMenuContext value={openAfterMenu}>
           {props.children}
@@ -352,6 +442,35 @@ function CourierActionDots(props: { readonly children: ReactNode }): ReactNode {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/**
+ * While the menu behind the three `dots` is open: closes it (`onGone`) once
+ * the dots are out of the view, or their pane is no longer the focused one.
+ * Not on each scroll, as a bot that is writing keeps its chat scrolling.
+ */
+function CourierDotsMenuInView(props: {
+  readonly dots: RefObject<HTMLElement | null>;
+  readonly onGone: () => void;
+}): ReactNode {
+  const { dots, onGone } = props;
+  const paneFocused = usePaneFocused();
+  useEffect(() => {
+    const element = dots.current;
+    if (element === null) return;
+    if (!paneFocused) {
+      onGone();
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)?.isIntersecting === false) onGone();
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [dots, onGone, paneFocused]);
+  return null;
 }
 
 /**
