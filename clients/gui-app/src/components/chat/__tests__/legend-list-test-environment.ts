@@ -5,8 +5,8 @@ const defaultViewport = { width: 800, height: 700 };
 let viewport = defaultViewport;
 let courierActionRoomLayout: "not-laid-out" | "narrow" = "not-laid-out";
 
-/** The fixture's measuring copy is absent by default; use the narrow viewport when a test needs the dots. */
-export function useNarrowCourierLayout(): void {
+/** By default a chat here has room for the buttons; call this for the narrow layout with the dots. */
+export function setNarrowCourierLayout(): void {
   courierActionRoomLayout = "narrow";
   onTestFinished(() => {
     courierActionRoomLayout = "not-laid-out";
@@ -265,7 +265,7 @@ function topFor(element: HTMLElement): number {
  * context had no LegendList equivalent, so this replaces it.
  * By default the action-room measuring copy has zero width, as an unlaid-out
  * element does, so its first button layout is retained. Tests that call
- * `useNarrowCourierLayout` measure it at the viewport width like other elements.
+ * `setNarrowCourierLayout` measure it at the viewport width like other elements.
  */
 export function installLegendListViewportMetrics(): void {
   const scrollTopByElement = new WeakMap<HTMLElement, number>();

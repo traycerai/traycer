@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { groupOf } from "./support/courier-bubble-line.ts";
 
-test.setTimeout(30_000);
+test.setTimeout(15_000);
 
 async function open(
   page: Page,
@@ -94,13 +94,6 @@ async function setReadingWidth(
 
 test("React and Message details stay inside a 700px pane", async ({ page }) => {
   await open(page, 700, "widths");
-  await page.evaluate(() => {
-    const tile = document.querySelector<HTMLElement>(
-      "[data-testid='chat-tile']",
-    );
-    if (tile === null) throw new Error("Missing chat pane");
-    tile.style.marginLeft = "auto";
-  });
   const pane = page.getByTestId("chat-tile");
   const own = groupOf(page, "we will do the prod later");
   const line = await openActions(page, own);

@@ -565,25 +565,15 @@ for (const width of [1350, 1440]) {
 }
 
 for (const [view, writer, question] of [
-  [
-    "delivery",
-    "Omar Farouk",
-    "Does the export include archived projects from every folder, including older releases and their saved attachments?",
-  ],
-  [
-    "activity",
-    "Mia Chen",
-    "Can you invite me to the channel and add me to the project updates before the next release?",
-  ],
+  ["delivery", "Omar Farouk", "Does the export include archived projects?"],
+  ["activity", "Mia Chen", "Can you invite me to the channel?"],
 ] as const) {
   test(`a narrow desktop column keeps the ${view} preview and message readable`, async ({
     page,
   }) => {
     // Three columns between the sidebars leave 250px each, with desktop bubbles.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(
-      fixture("bot-chat-outside") + "?view=" + view + "&action-room",
-    );
+    await page.goto(fixture("bot-chat-outside") + "?view=" + view);
     await page.addStyleTag({ content: "#root { width: 250px; }" });
     if (view === "delivery")
       await page.getByTestId("outside-fold").getByRole("button").click();
@@ -603,34 +593,30 @@ for (const [view, writer, question] of [
     const messageColumn = bubble.locator(
       "xpath=ancestor::*[@data-courier-bubble-group][1]",
     );
-    const actions = messageColumn.locator("[data-courier-action-dots]");
+    const actions = messageColumn.locator(
+      '[data-testid="courier-bubble-line"]',
+    );
     await expect(actions).toBeVisible();
     const layout = await bubble.evaluate((element, activity) => {
       const bubbleBox = element.getBoundingClientRect();
       const messageColumn = element.closest<HTMLElement>(
         "[data-courier-bubble-group]",
       );
-      let list = element.closest<HTMLElement>(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      for (
-        let ancestor = element.parentElement;
-        list === null && ancestor !== null;
-        ancestor = ancestor.parentElement
-      ) {
-        const overflow = getComputedStyle(ancestor);
-        if (
-          /auto|scroll/u.test(`${overflow.overflowX} ${overflow.overflowY}`)
-        ) {
-          list = ancestor;
-        }
-      }
       if (messageColumn === null) throw new Error("message column is missing");
-      if (list === null) throw new Error("chat list is missing");
+      const line = messageColumn.querySelector<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      );
+      if (line === null) throw new Error("message action line is missing");
       const dots = messageColumn.querySelector<HTMLElement>(
         "[data-courier-action-dots]",
       );
       if (dots === null) throw new Error("message action dots are missing");
+      const marks =
+        element
+          .closest<HTMLElement>("[data-chat-transcript]")
+          ?.querySelector<HTMLElement>(
+            '[data-testid="chat-turn-minimap-hit-strip"]',
+          ) ?? null;
       const style = getComputedStyle(element);
       const inset = activity
         ? 2.375 *
@@ -644,22 +630,45 @@ for (const [view, writer, question] of [
         inset,
         bubbleLeft: bubbleBox.left,
         bubbleRight: bubbleBox.right,
+        lineRight: line.getBoundingClientRect().right,
         dotsLeft: dots.getBoundingClientRect().left,
         dotsRight: dots.getBoundingClientRect().right,
-        listRight:
-          list.getBoundingClientRect().left +
-          list.clientLeft +
-          list.clientWidth,
+        marksLeft: marks?.getBoundingClientRect().left ?? null,
+        allMarks: [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-testid="chat-turn-minimap-hit-strip"]',
+          ),
+        ].map((mark) => mark.getBoundingClientRect().left),
         clockLeft: clockBox?.left ?? null,
         clockRight: clockBox?.right ?? null,
       };
     }, view === "activity");
     expect(layout.inset).toBeGreaterThan(0);
+    const listRight = await bubble.evaluate((element) => {
+      for (
+        let ancestor = element.parentElement;
+        ancestor !== null;
+        ancestor = ancestor.parentElement
+      ) {
+        const overflow = getComputedStyle(ancestor);
+        if (
+          /auto|scroll/u.test(`${overflow.overflowX} ${overflow.overflowY}`)
+        ) {
+          const bounds = ancestor.getBoundingClientRect();
+          return bounds.left + ancestor.clientLeft + ancestor.clientWidth;
+        }
+      }
+      throw new Error("chat list is missing");
+    });
+    // The minimap hit strip begins 2px inside the pane's free edge.
+    const freeRoomRight =
+      layout.marksLeft === null ? listRight : layout.marksLeft - 2;
+    expect(Math.abs(layout.lineRight - freeRoomRight)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(layout.bubbleWidth - (layout.messageColumnWidth - layout.inset)),
     ).toBeLessThanOrEqual(1);
     expect(layout.dotsLeft).toBeGreaterThanOrEqual(layout.bubbleRight - 0.5);
-    expect(layout.dotsRight).toBeLessThanOrEqual(layout.listRight + 0.5);
+    expect(layout.dotsRight).toBeLessThanOrEqual(listRight + 0.5);
     if (view === "delivery") {
       expect(layout.clockLeft).not.toBeNull();
       expect(layout.clockRight).not.toBeNull();

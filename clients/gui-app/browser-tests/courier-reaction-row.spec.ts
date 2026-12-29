@@ -79,7 +79,7 @@ async function actionPillGeometry(pill: Locator) {
 }
 
 test.describe("desktop reaction row", () => {
-  test.setTimeout(20_000);
+  test.setTimeout(10_000);
   test.use({
     viewport: { width: 1440, height: 800 },
     isMobile: false,
@@ -236,7 +236,7 @@ test.describe("desktop reaction row", () => {
 });
 
 test.describe("reaction row keyboard and dismissal", () => {
-  test.setTimeout(20_000);
+  test.setTimeout(10_000);
   test.use({
     viewport: { width: 1440, height: 800 },
     isMobile: false,
@@ -314,9 +314,6 @@ test.describe("reaction row keyboard and dismissal", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
     await openCapsule(page, "thumbs-up");
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -381,9 +378,6 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await openCapsule(page, "thumbs-up");
-    await page.waitForFunction(
-      () => window.__courierBubbleLineRoom?.ready === true,
-    );
     const group = groupOf(page, "I traced the missing rows");
     const react = group.getByRole("button", { name: "React", exact: true });
     await group.getByText("I traced the missing rows").hover();

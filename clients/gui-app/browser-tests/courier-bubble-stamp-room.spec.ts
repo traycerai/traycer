@@ -234,6 +234,10 @@ function measureInlineStamp(node: Element) {
     throw new Error("the bubble has no text and time");
   }
   const timeBox = time.getBoundingClientRect();
+  const whiteSpace = time.style.whiteSpace;
+  time.style.whiteSpace = "nowrap";
+  const timeSingleLineWidth = time.getBoundingClientRect().width;
+  time.style.whiteSpace = whiteSpace;
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   const textRects: DOMRect[] = [];
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -245,6 +249,8 @@ function measureInlineStamp(node: Element) {
   const bodyBox = body.getBoundingClientRect();
   const border = parseFloat(getComputedStyle(node).borderRightWidth);
   return {
+    bubbleWidth: bubble.width,
+    timeSingleLineWidth,
     timeVisible: timeBox.width > 0 && timeBox.height > 0,
     timeInsideBubble:
       timeBox.left >= bubble.left &&
@@ -298,7 +304,7 @@ test("a message that fits exactly after the font loads loses Show more", async (
 test("a narrow bubble keeps Yesterday at 10:02 AM inside its edge beside short and clamped text", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 250, height: 844 });
+  await page.setViewportSize({ width: 185, height: 844 });
   await openLoaded(page, "?text=OK");
   const bubble = personBubble(page);
   const yesterday = new Date();
@@ -311,6 +317,7 @@ test("a narrow bubble keeps Yesterday at 10:02 AM inside its edge beside short a
   await expect(bubble.locator("time")).toHaveText("Yesterday at 10:02 AM");
 
   const shortText = await bubble.evaluate(measureInlineStamp);
+  expect(shortText.timeSingleLineWidth).toBeGreaterThan(shortText.bubbleWidth);
   expect(shortText.timeVisible).toBe(true);
   expect(shortText.timeInsideBubble).toBe(true);
   expect(shortText.overlapsText).toBe(false);
@@ -323,6 +330,9 @@ test("a narrow bubble keeps Yesterday at 10:02 AM inside its edge beside short a
   await expect(bubble.getByRole("button", { name: "Show more" })).toBeVisible();
   await expect(bubble.locator("time")).toHaveText("Yesterday at 10:02 AM");
   const clampedText = await bubble.evaluate(measureInlineStamp);
+  expect(clampedText.timeSingleLineWidth).toBeGreaterThan(
+    clampedText.bubbleWidth,
+  );
   expect(clampedText.timeVisible).toBe(true);
   expect(clampedText.timeInsideBubble).toBe(true);
   expect(clampedText.overlapsText).toBe(false);

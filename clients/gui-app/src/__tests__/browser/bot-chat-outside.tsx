@@ -825,15 +825,9 @@ function linksTranscript(): ChatMessage[] {
 
 function deliveryTranscript(): ChatMessage[] {
   const delayed = PARAMS.has("delayed");
-  const actionRoom = PARAMS.has("action-room");
   return [
     outside(0, {
-      ...said(
-        "Omar Farouk",
-        actionRoom
-          ? "Does the export include archived projects from every folder, including older releases and their saved attachments?"
-          : "Does the export include archived projects?",
-      ),
+      ...said("Omar Farouk", "Does the export include archived projects?"),
       ended: true,
     }),
     ...(delayed ? [written(1, "I checked the export settings.")] : []),
@@ -1226,6 +1220,15 @@ const SCOPE = {
   client: null,
   imageWaitsFor: null,
 };
+const COURIER_SCOPE = {
+  taskId: "task-outside",
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  botChatId: CHAT_ID,
+  botName: "Reviewer",
+  botTitle: null,
+  canCreateThread: false,
+};
 
 if (VIEW === "lists") {
   const store = useEpicCanvasStore.getState();
@@ -1365,12 +1368,7 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
       "Admin access to",
     ),
     outside(2, {
-      ...said(
-        "Mia Chen",
-        PARAMS.has("action-room")
-          ? "Can you invite me to the channel and add me to the project updates before the next release?"
-          : "Can you invite me to the channel?",
-      ),
+      ...said("Mia Chen", "Can you invite me to the channel?"),
       ended: true,
     }),
     turn(3, [failedReply(refused)]),
@@ -1403,7 +1401,7 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
   );
   return (
     <ActivityGroupOpenStoreProvider store={null}>
-      <CourierChatScopeContext value={SCOPE}>
+      <CourierChatScopeContext value={COURIER_SCOPE}>
         <OutsideActivityView
           node={node}
           line={line}

@@ -32,7 +32,7 @@ import {
 import {
   advanceLegendListTime,
   setLegendListViewportSize,
-  useNarrowCourierLayout,
+  setNarrowCourierLayout,
 } from "./legend-list-test-environment";
 
 beforeEach(installOldHistoryEnvironment);
@@ -140,7 +140,7 @@ describe("an old chat once the person writes again", () => {
     ).toBeGreaterThan(0);
     const actions = within(bubbleRowNode).getByTestId("courier-bubble-line");
     expect(
-      within(actions).getByRole("button", { name: "Reply", exact: true }),
+      within(actions).getByRole("button", { name: "Reply" }),
     ).not.toBeNull();
     expect(
       within(actions).queryByRole("button", { name: "Message actions" }),
@@ -148,7 +148,7 @@ describe("an old chat once the person writes again", () => {
   });
 
   it("uses Message actions when the measured action room is a narrow viewport", async () => {
-    useNarrowCourierLayout();
+    setNarrowCourierLayout();
     setLegendListViewportSize(800, 700);
     mount(scene(FOLDED, TRANSCRIPT));
     await settle();
@@ -161,7 +161,6 @@ describe("an old chat once the person writes again", () => {
     expect(
       within(bubbleRowNode).queryByRole("button", {
         name: "Reply",
-        exact: true,
       }),
     ).toBeNull();
   });
