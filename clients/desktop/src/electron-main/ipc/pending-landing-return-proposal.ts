@@ -10,6 +10,30 @@ import {
 import { pendingLandingRunExpectation } from "./pending-landing-run-match";
 import type { PendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
 
+function returnedMirrorFields(record: PendingLandingReturnRecord) {
+  const source = record.landingSource;
+  const sent = source?.sentLanding;
+  if (
+    !source ||
+    !sent ||
+    sent.accountId !== record.accountId ||
+    sent.hostId !== record.raw.sourceMirrorHostId ||
+    typeof record.raw.createdAt !== "number"
+  )
+    return {};
+  const { storeId, expectedRevision } = sent.landing;
+  if (!storeId || !expectedRevision) return {};
+  return {
+    returnedMirror: {
+      draftId: source.draftId,
+      hostId: sent.hostId,
+      storeId,
+      revision: expectedRevision,
+      submittedAt: record.raw.createdAt,
+    },
+  };
+}
+
 /** A main-owned proposal whose full projected value is derived from the pending row. */
 export function pendingLandingReturnProposal(
   record: PendingLandingReturnRecord,
@@ -64,6 +88,7 @@ export function pendingLandingReturnProposal(
     return null;
   const draft: PerWindowLandingDraft = {
     id: draftId,
+    ...returnedMirrorFields(record),
     content: deviceOnly === undefined ? content : null,
     selection: null,
     lastTouchedAt: now,

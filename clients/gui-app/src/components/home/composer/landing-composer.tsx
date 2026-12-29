@@ -178,6 +178,7 @@ import {
   landingSiblingPending,
   useLandingSiblingPending,
   useLandingDraftStore,
+  projectLandingDraftForDesktop,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
@@ -281,6 +282,7 @@ import {
 import {
   captureDesktopStagedLandingRemovalCapability,
   desktopPendingLandingReturn,
+  desktopLandingSourceConflict,
   desktopUndeliveredSends,
 } from "@/lib/persist/undelivered-sends-port";
 import {
@@ -2729,6 +2731,31 @@ function ComputerLandingComposer(
             (issuingFact !== null &&
               issuingAuth.localCredentialIssueCurrent(issuingFact)));
       };
+      const checkSibling = (source: PreparedDesktopLandingSource | null) => {
+        if (source && staged.target.kind === "new") {
+          // Check before taking the stage or changing the split. Main still
+          // checks the current rows when removing the source.
+          const conflict = desktopLandingSourceConflict({
+            kind: "source-conflict",
+            accountId: source.accountId,
+            clearRevision: source.source.clearRevision,
+            writeAdmissionId: source.writeAdmissionId,
+            expectedSource: projectLandingDraftForDesktop(source.row),
+          });
+          if (conflict) {
+            if (stillCurrent())
+              raiseHostNotice({
+                ...MESSAGE_NOT_SENT_NOTICE,
+                message:
+                  conflict === "different-content"
+                    ? "Another window has different text for this draft. Review both copies before sending."
+                    : "Another window has a copy of this draft. Review both copies before sending.",
+              });
+            return { refused: true, source: null };
+          }
+        }
+        return { refused: source === null, source };
+      };
       /** The desktop source this send removes once its task exists; refused when the press no longer owns it. */
       const prepareDesktopSource = (
         issueCurrent: () => boolean,
@@ -2778,7 +2805,7 @@ function ComputerLandingComposer(
             leases.push(lease);
           },
         });
-        return { refused: source === null, source };
+        return checkSibling(source);
       };
       const settlePlacement = (
         placement: LandingStagedSandboxResult,

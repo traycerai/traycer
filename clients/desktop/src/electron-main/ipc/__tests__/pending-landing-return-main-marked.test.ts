@@ -126,6 +126,7 @@ beforeEach(async () => {
       restorePendingLandingReturn: notReached,
       retireStagedLandingSource: notReached,
       stagedSourceRemovalInstalled: notReached,
+      stagedSourceConflict: notReached,
     },
     {
       checkPendingLandingRunPick: notReached,

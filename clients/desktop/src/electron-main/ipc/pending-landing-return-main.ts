@@ -165,6 +165,7 @@ type ReturnWindows = Pick<
   | "stagedLandingSourceAbsent"
   | "stagedLandingSourceRetired"
   | "stagedSourceRemovalInstalled"
+  | "stagedSourceConflict"
 > &
   Partial<Pick<PerWindowState, "bindPendingLandingSource">>;
 type ReturnPreferences = Pick<
@@ -1905,6 +1906,22 @@ export class PendingLandingReturnMain {
     } catch {
       return false;
     }
+  }
+
+  sourceConflict(
+    windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "source-conflict" }>,
+  ) {
+    const expected = parseLandingDraft(request.expectedSource);
+    return expected === null
+      ? "held"
+      : this.windows.stagedSourceConflict(
+          windowId,
+          request.accountId,
+          request.writeAdmissionId,
+          request.clearRevision,
+          expected,
+        );
   }
 
   /** Whether `removeSource` and `retireSource` can complete in this process. */

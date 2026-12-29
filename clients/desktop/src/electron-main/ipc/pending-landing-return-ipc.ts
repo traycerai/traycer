@@ -132,6 +132,9 @@ export function registerPendingLandingReturnIpc(
       | "source-retired"
       | "claimed"
       | "recorded"
+      | "same-content"
+      | "different-content"
+      | "no-conflict"
       | "source-removal-v1" => {
       const request = pendingLandingReturnSyncSchema.safeParse(raw);
       const frame = event.senderFrame;
@@ -147,6 +150,8 @@ export function registerPendingLandingReturnIpc(
       )
         return "held";
       switch (request.data.kind) {
+        case "source-conflict":
+          return returns.sourceConflict(windowId, request.data);
         case "source-removal-capability":
           return returns.sourceRemovalInstalled()
             ? "source-removal-v1"

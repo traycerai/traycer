@@ -161,6 +161,14 @@ export interface PerWindowLandingDraft {
     readonly earlier?: string[];
   };
   readonly mirrorBase?: LandingMirrorSave;
+  /** The host revision already represented by a returned sandbox draft. */
+  readonly returnedMirror?: {
+    readonly draftId: string;
+    readonly hostId: string;
+    readonly storeId: string;
+    readonly revision: number;
+    readonly submittedAt: number;
+  };
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;
   /** Closed on this device only, never sent to a host; present only while set. */
