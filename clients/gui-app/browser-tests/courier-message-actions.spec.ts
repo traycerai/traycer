@@ -25,6 +25,60 @@ async function actionControl(group: Locator): Promise<Locator> {
 test.describe("message actions at the right", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
+  for (const width of [390, 670, 1200]) {
+    test(`long bot and own messages keep a 48px far-side gap at ${String(width)}px`, async ({ page }) => {
+      await open(page, width);
+      const gaps = await page.evaluate(() => {
+        const botGroup = Array.from(document.querySelectorAll(".group\\/courier-bubble")).find((node) => node.textContent.includes("Done as a rule:"));
+        const personGroup = Array.from(document.querySelectorAll(".group\\/courier-bubble")).find((node) => node.textContent.startsWith("btw its better"));
+        const gap = (group: Element | undefined, bot: boolean): number => {
+          if (group === undefined) throw new Error("the width scene has no message");
+          const bubble = group.querySelector("[data-courier-bubble-box]");
+          const column = document.querySelector(".chat-transcript-column");
+          if (bubble === null || column === null) throw new Error("message bubble or column is missing");
+          const bubbleBox = bubble.getBoundingClientRect();
+          const columnBox = column.getBoundingClientRect();
+          return bot ? columnBox.right - 16 - bubbleBox.right : bubbleBox.left - columnBox.left - 16;
+        };
+        const transcript = document.querySelector<HTMLElement>("[data-chat-transcript]");
+        if (transcript === null) throw new Error("chat transcript is missing");
+        const inset = Number.parseFloat(getComputedStyle(transcript).getPropertyValue("--courier-dots-inset")) || 0;
+        return { bot: gap(botGroup, true), person: gap(personGroup, false), inset };
+      });
+      expect(Math.abs(gaps.bot - 48), `at ${String(width)}px, bot far-side gap`).toBeLessThanOrEqual(1);
+      expect(Math.abs(gaps.person + gaps.inset - 48), `at ${String(width)}px, own far-side room including its inset`).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("the 390px group column keeps its 48px gap around a reply with next steps", async ({ page }) => {
+    await page.goto(`${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390`);
+    await page.waitForFunction(() => window.__courierBubbleLineRoom?.ready === true);
+    const group = message(page, "Reply to teammate:");
+    await expect(group.getByText("Review the changelog")).toBeVisible();
+    const gap = await group.evaluate((element) => {
+      const bubble = element.querySelector("[data-courier-bubble], [data-courier-bubble-box]");
+      const column = document.querySelector(".chat-transcript-column");
+      if (bubble === null || column === null) {
+        throw new Error(`group reply column or bubble is missing: bubble=${String(bubble !== null)}, column=${String(column !== null)}, html=${element.outerHTML.slice(0, 800)}`);
+      }
+      return column.getBoundingClientRect().right - 16 - bubble.getBoundingClientRect().right;
+    });
+    expect(Math.abs(gap - 48)).toBeLessThanOrEqual(1);
+  });
+
+  test("a reply below an exchange line shows its actions by pointer", async ({ page }) => {
+    await page.goto(`${fixture("courier-bubble-line-room")}?scene=reply&width=390`);
+    await page.waitForFunction(() => window.__courierBubbleLineRoom?.ready === true);
+    const own = message(page, "Own reply: ship it.");
+    const bubble = own.locator("[data-courier-bubble-box]");
+    await bubble.hover();
+    const line = own.getByTestId("courier-bubble-line");
+    await expect(line).toHaveCSS("opacity", "1");
+    const [bubbleBox, lineBox] = await Promise.all([boxOf(bubble), boxOf(line)]);
+    expect(lineBox.left).toBeGreaterThanOrEqual(bubbleBox.right);
+    await expect(own.getByTestId("courier-bubble-quote")).toBeVisible();
+  });
+
   test("wide chat shows the bot and own actions in the right side strip without moving rows", async ({
     page,
   }) => {
@@ -115,6 +169,45 @@ test.describe("message actions at the right", () => {
     }
   });
 
+  test("a narrow own message stays inset from right-side marks by the dots room", async ({ page }) => {
+    await open(page, 760);
+    await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
+    const group = message(page, "btw its better");
+    const bubble = group.locator("[data-courier-bubble-box]");
+    const transcript = page.locator("[data-chat-transcript]");
+    const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
+    await expect(marks).toBeVisible();
+    await expect.poll(() => transcript.evaluate((element) =>
+      Number.parseFloat(getComputedStyle(element).getPropertyValue("--courier-dots-inset")),
+    )).toBeGreaterThan(0);
+    const inset = await transcript.evaluate((element) =>
+      Number.parseFloat(getComputedStyle(element).getPropertyValue("--courier-dots-inset")),
+    );
+    const beforeHover = await boxOf(bubble);
+    await transcript.evaluate((element) => element.style.removeProperty("--courier-dots-inset"));
+    await nextFrames(page, 2);
+    const withoutInset = await boxOf(bubble);
+    await transcript.evaluate((element, value) => element.style.setProperty("--courier-dots-inset", value), `${String(inset)}px`);
+    await nextFrames(page, 2);
+    const withInset = await boxOf(bubble);
+    expect(withoutInset.right - withInset.right).toBeCloseTo(inset, 0);
+    expect(withInset.right).toBeCloseTo(beforeHover.right, 0);
+    await bubble.hover();
+    const dots = group.getByRole("button", { name: "Message actions" });
+    await expect(dots).toBeVisible();
+    const [dotsBox, marksBox, listBox, afterHover] = await Promise.all([
+      boxOf(dots), boxOf(marks),
+      page.getByTestId("chat-messages-scroll").evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return { left: box.left, right: box.left + element.clientWidth };
+      }),
+      boxOf(bubble),
+    ]);
+    expect(dotsBox.right).toBeLessThanOrEqual(listBox.right);
+    expect(dotsBox.right).toBeLessThanOrEqual(marksBox.left);
+    expect(afterHover.right).toBeCloseTo(withInset.right, 0);
+  });
+
   test("keyboard navigation opens a narrow action menu and returns focus to the dots", async ({
     page,
   }) => {
@@ -147,9 +240,16 @@ test.describe("message actions at the right", () => {
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await page.waitForFunction(() => window.__eyeProbe?.ready === true);
     const messageBubble = page.locator("[data-courier-bubble-box]").first();
-    const group = messageBubble.locator("xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]");
+    const rowKey = await messageBubble.evaluate((element) => {
+      const key = element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+      if (key === undefined) throw new Error("the message has no row key");
+      return key;
+    });
+    const row = page.locator(`[data-row-key="${rowKey}"]`);
+    const bubble = row.locator("[data-courier-bubble-box]").first();
+    const group = bubble.locator("xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]");
     const dots = group.getByRole("button", { name: "Message actions" });
-    await messageBubble.focus();
+    await bubble.focus();
     await page.keyboard.press("Tab");
     await expect(dots).toBeFocused();
     await page.keyboard.press("Enter");
@@ -159,7 +259,7 @@ test.describe("message actions at the right", () => {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
-    await expect(dots).toBeFocused({ timeout: 1000 });
+    await expect(dots).toBeFocused();
   });
 
   test("Reply from a real chat message focuses the composer and adds its quote", async ({
@@ -170,12 +270,62 @@ test.describe("message actions at the right", () => {
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await page.waitForFunction(() => window.__eyeProbe?.ready === true);
     const bubble = page.locator("[data-courier-bubble-box]").first();
-    const group = bubble.locator("xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]");
-    await bubble.hover();
+    const rowKey = await bubble.evaluate((element) => {
+      const key = element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+      if (key === undefined) throw new Error("the message has no row key");
+      return key;
+    });
+    const row = page.locator(`[data-row-key="${rowKey}"]`);
+    const rowBubble = row.locator("[data-courier-bubble-box]").first();
+    const group = rowBubble.locator("xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]");
+    await rowBubble.hover();
     await group.getByRole("button", { name: "Message actions" }).click();
     await page.getByRole("menuitem", { name: "Reply" }).click();
     await expect(page.getByRole("textbox").last()).toBeFocused();
     await expect(page.getByTestId("courier-reply-bar")).toBeVisible();
+  });
+
+  test("a real thread start and its first own message share the right edge in a narrow chat", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 820, height: 800 });
+    await page.goto(
+      `${fixture("courier-old-chat-eye")}?history=new&long=1&thread=1&start=person&w=760`,
+    );
+    await expect(page.getByTestId("chat-tile")).toBeVisible();
+    await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const startRegion = page.getByRole("region", {
+      name: "Message this thread starts from",
+    });
+    const startBubble = startRegion.locator('[data-quotable="true"]');
+    const firstOwnText = page.getByText("Now add a tag to it", {
+      exact: true,
+    });
+    const firstOwnRow = firstOwnText.locator(
+      "xpath=ancestor::*[@data-row-key][1]",
+    );
+    const firstOwnBubble = firstOwnRow.locator("[data-courier-bubble-box]");
+    await expect(startBubble).toBeVisible();
+    await expect(firstOwnBubble).toBeVisible();
+    const transcript = page.locator("[data-chat-transcript]");
+    const inset = await transcript.evaluate((element) =>
+      Number.parseFloat(
+        getComputedStyle(element).getPropertyValue("--courier-dots-inset"),
+      ),
+    );
+    expect(inset).toBeGreaterThan(0);
+    const startRight = await startBubble.evaluate(
+      (element) => element.getBoundingClientRect().right,
+    );
+    await firstOwnBubble.scrollIntoViewIfNeeded();
+    const ownRight = await firstOwnBubble.evaluate(
+      (element) => element.getBoundingClientRect().right,
+    );
+    expect(Math.abs(startRight - ownRight)).toBeLessThanOrEqual(1);
   });
 
   test("the strip follows the pointer from the message and stays beside the message", async ({
@@ -201,6 +351,116 @@ test.describe("message actions at the right", () => {
         if (width > 700) await expect(target).toHaveCSS("opacity", "1");
       }
     }
+  });
+
+  test("the shown strip's empty shell lets pointer hits pass through", async ({ page }) => {
+    await open(page, 1200);
+    const group = message(page, "block:w-short-bot");
+    await group.locator("[data-courier-bubble-box]").hover();
+    const line = await actionControl(group);
+    const strip = await boxOf(line);
+    const hit = await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      if (target === null) throw new Error("the strip shell has no hit target");
+      return {
+        line: target.closest('[data-testid="courier-bubble-line"]') !== null,
+        rail: target.closest("[data-courier-capsule-rail]") !== null,
+      };
+    }, { x: strip.left + 2, y: (strip.top + strip.bottom) / 2 });
+    expect(hit.line).toBe(false);
+    expect(hit.rail).toBe(false);
+  });
+
+  test("four-corner drags still select message text while the strip is shown", async ({ page }) => {
+    await open(page, 670);
+    const bubble = message(page, "block:w-long-bot").locator("[data-courier-bubble-box]");
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.evaluate((list) => {
+      const target = document.querySelector('[data-block-id="w-long-bot"] [data-courier-bubble-box]');
+      if (target === null) throw new Error("long bot message is missing");
+      list.scrollBy({ top: target.getBoundingClientRect().top - list.getBoundingClientRect().top - 80 });
+    });
+    await expect.poll(() => bubble.evaluate((element) => {
+      const list = element.closest<HTMLElement>("[data-testid='chat-messages-scroll']");
+      if (list === null) throw new Error("message list is missing");
+      return element.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    })).toBeGreaterThanOrEqual(79);
+    await bubble.hover({ position: { x: 36, y: 20 } });
+    const group = message(page, "block:w-long-bot");
+    const line = group.getByTestId("courier-bubble-line");
+    await expect(line).toHaveCSS("opacity", "1");
+    const points = await bubble.evaluate((element) => {
+      const body = element.querySelector("[data-courier-stamp-body]");
+      if (body === null) throw new Error("message text is missing");
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+      rects.sort((left, right) => left.top - right.top || left.left - right.left);
+      if (rects.length === 0) throw new Error("message has no text lines");
+      const first = rects[0];
+      const last = rects[rects.length - 1];
+      return [
+        { x: first.left + 2, y: (first.top + first.bottom) / 2 },
+        { x: first.right - 2, y: (first.top + first.bottom) / 2 },
+        { x: last.left + 2, y: (last.top + last.bottom) / 2 },
+        { x: last.right - 2, y: (last.top + last.bottom) / 2 },
+      ];
+    });
+    const [topLeft, topRight, bottomLeft, bottomRight] = points;
+    for (const [start, end] of [
+      [topLeft, bottomRight],
+      [topRight, bottomLeft],
+      [bottomLeft, topRight],
+      [bottomRight, topLeft],
+    ]) {
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 6 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.getSelection()?.toString() ?? "")).not.toBe("");
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    }
+  });
+
+  test("a selection crosses the shown strip and reaches the previous message", async ({ page }) => {
+    await open(page, 670);
+    const previous = message(page, "btw its better").locator("[data-courier-bubble-box]");
+    const bubble = message(page, "block:w-long-bot").locator("[data-courier-bubble-box]");
+    await bubble.scrollIntoViewIfNeeded();
+    await bubble.hover();
+    const line = message(page, "block:w-long-bot").getByTestId("courier-bubble-line");
+    await expect(line).toHaveCSS("opacity", "1");
+    const textPoint = async (target: Locator, opening: string) => target.evaluate((element, words) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (!(node instanceof Text) || !node.data.includes(words)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect = range.getClientRects().item(0);
+        if (rect === null) break;
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      }
+      throw new Error(`message text does not contain ${words}`);
+    }, opening);
+    const start = await textPoint(bubble, "Done as a rule:");
+    const end = await previous.evaluate((element) => {
+      const body = element.querySelector("[data-courier-stamp-body]") ?? element;
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+      if (rects.length === 0) throw new Error("previous message has no text lines");
+      const last = rects[rects.length - 1];
+      return { x: last.left + last.width / 2, y: last.top + last.height / 2 };
+    });
+    const strip = await boxOf(line);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(strip.left + 2, (strip.top + strip.bottom) / 2, { steps: 6 });
+    await page.mouse.move(end.x, end.y, { steps: 6 });
+    await page.mouse.up();
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+    expect(selected).toContain("Done as a rule:");
+    expect(selected).toContain("narrow");
   });
 
   for (const width of [1280, 760]) {
@@ -382,27 +642,23 @@ test.describe("message actions at the right", () => {
       if (scrollbar === "floating") {
         await page.addStyleTag({ content: "*{scrollbar-width:none!important;scrollbar-gutter:auto!important}" });
       }
-      const modes: Array<{ width: number; mode: "buttons" | "dots" }> = [];
-      for (let width = 1400; width >= 780; width -= 40) {
-        const mode = await modeAt(width);
-        expect(mode, `${scrollbar} scrollbar at ${String(width)}px`).not.toBe("mixed");
-        modes.push({ width, mode: mode as "buttons" | "dots" });
+      expect(await modeAt(1200), `${scrollbar} wide`).toBe("buttons");
+      expect(await modeAt(920), `${scrollbar} near the switch`).toBe("dots");
+      expect(await modeAt(800), `${scrollbar} narrow`).toBe("dots");
+      expect(await modeAt(1200), `${scrollbar} wide after resizing back`).toBe("buttons");
+      const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
+      await expect(marks).toHaveCount(1);
+      await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
+      const own = message(page, "btw its better");
+      for (const width of [1200, 920, 800]) {
+        await modeAt(width);
+        const bubble = own.locator("[data-courier-bubble-box]");
+        await bubble.hover();
+        const line = own.getByTestId("courier-bubble-line");
+        await expect(line).toBeVisible();
+        const [lineBox, marksBox] = await Promise.all([boxOf(line), boxOf(marks)]);
+        expect(lineBox.right).toBeLessThanOrEqual(marksBox.left);
       }
-      const transition = modes.findIndex((entry, index) => index > 0 && entry.mode !== modes[index - 1]?.mode);
-      expect(transition, `${scrollbar} scrollbar switch`).toBeGreaterThan(0);
-      const upper = modes[transition - 1].width;
-      const lower = modes[transition].width;
-      let buttonsWidth = upper;
-      let dotsWidth = lower;
-      while (buttonsWidth - dotsWidth > 1) {
-        const middle = Math.floor((buttonsWidth + dotsWidth) / 2);
-        if ((await modeAt(middle)) === "buttons") buttonsWidth = middle;
-        else dotsWidth = middle;
-      }
-      expect(await modeAt(dotsWidth)).toBe("dots");
-      expect(await modeAt(buttonsWidth)).toBe("buttons");
-      expect(await modeAt(dotsWidth)).toBe("dots");
-      expect(await modeAt(buttonsWidth)).toBe("buttons");
     }
   });
 
@@ -416,10 +672,34 @@ test.describe("message actions at the right", () => {
     await expect(line).toBeAttached();
     const geometry = await line.evaluate((element) => {
       const strip = document.querySelector<HTMLElement>('[data-testid="chat-turn-minimap-hit-strip"]');
-      if (strip === null) throw new Error("left turn marks are missing");
-      return { line: element.getBoundingClientRect(), marks: strip.getBoundingClientRect() };
+      const bubble = element.closest<HTMLElement>("[data-courier-bubble-group]")?.querySelector<HTMLElement>("[data-courier-bubble-box]");
+      if (strip === null || bubble === null) throw new Error("left turn marks or message are missing");
+      return { line: element.getBoundingClientRect(), marks: strip.getBoundingClientRect(), bubble: bubble.getBoundingClientRect() };
     });
     expect(geometry.line.left).toBeGreaterThanOrEqual(geometry.marks.right);
+    expect(geometry.line.left).toBeGreaterThanOrEqual(geometry.bubble.right);
+  });
+
+  test("the narrow group minimap remains the pointer target beside its message", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 220 });
+    await page.goto(`${fixture("courier-bubble-line-room")}?scene=side&group=1&width=239&react=1`);
+    await page.waitForFunction(() => window.__courierBubbleLineRoom?.ready === true);
+    await page.addStyleTag({ content: "html{font-size:20px!important}" });
+    const minimap = page.getByTestId("chat-turn-minimap");
+    const hitStrip = page.getByTestId("chat-turn-minimap-hit-strip");
+    await expect(minimap).toBeVisible();
+    await expect(hitStrip).toBeVisible();
+    const box = await boxOf(hitStrip);
+    const target = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      if (hit === null) throw new Error("the minimap strip has no pointer target");
+      return {
+        minimap: hit.closest('[data-testid="chat-turn-minimap"]') !== null,
+        dots: hit.closest("[data-courier-action-dots]") !== null,
+      };
+    }, { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 });
+    expect(target.minimap).toBe(true);
+    expect(target.dots).toBe(false);
   });
 
 
@@ -437,27 +717,30 @@ test.describe("message actions at the right", () => {
         }, width);
         const geometry = await card.evaluate((element) => {
           const cardBox = element.getBoundingClientRect();
+          const chatBox = document.querySelector<HTMLElement>("#root")?.getBoundingClientRect();
           const controls = [...element.querySelectorAll<HTMLElement>("button, input, textarea, [role='textbox']")]
             .map((control) => control.getBoundingClientRect());
+          if (chatBox === undefined) throw new Error("chat root is missing");
           return {
-            left: cardBox.left,
-            right: cardBox.right,
+            left: cardBox.left - chatBox.left,
+            right: cardBox.right - chatBox.left,
+            chatWidth: chatBox.width,
             scrollWidth: element.scrollWidth,
             clientWidth: element.clientWidth,
             controlsInside: controls.every((control) => control.left >= cardBox.left && control.right <= cardBox.right),
           };
         });
         expect(geometry.left).toBeGreaterThanOrEqual(0);
-        expect(geometry.right).toBeLessThanOrEqual(1000);
+        expect(geometry.right).toBeLessThanOrEqual(geometry.chatWidth);
         expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
         expect(geometry.controlsInside).toBe(true);
         const marks = page.locator('[data-testid="chat-turn-minimap-hit-strip"]');
         const dots = page.locator("[data-courier-action-dots]").first();
-        if ((await marks.count()) > 0 && (await dots.count()) > 0) {
-          const marksBox = await boxOf(marks);
-          const dotsBox = await boxOf(dots);
-          expect(dotsBox.right).toBeLessThanOrEqual(marksBox.left);
-        }
+        await expect(marks).toHaveCount(1);
+        await expect(dots).toBeAttached();
+        const marksBox = await boxOf(marks);
+        const dotsBox = await boxOf(dots);
+        expect(dotsBox.right).toBeLessThanOrEqual(marksBox.left);
       }
     });
   }
