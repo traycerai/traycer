@@ -152,14 +152,26 @@ export async function readHostStagedRecord(
   return readHostStagedRecordAt(hostStagedDir(environment));
 }
 
-/** Shared tolerant staged-sidecar reader for explicit CLI reconcile paths. */
+/** A read-only status check can live without the staging hint. */
 export async function readHostStagedRecordAt(
   stagedDir: string,
 ): Promise<HostStagedRecord | null> {
-  const record = await readTolerantRecord(
+  return readHostStagedRecordForMutationAt(stagedDir).catch(() => null);
+}
+
+/** Before replacing or deleting a stage, propagate disk errors to the caller. */
+export async function readHostStagedRecordForMutationAt(
+  stagedDir: string,
+): Promise<HostStagedRecord | null> {
+  const record = await readRecord(
     join(stagedDir, HOST_STAGED_RECORD_FILENAME),
     hostStagedRecordSchema,
-  );
+  ).catch((error: unknown) => {
+    // A bad sidecar can be discarded. A failed disk read proves nothing.
+    if (error instanceof SyntaxError || error instanceof z.ZodError)
+      return null;
+    throw error;
+  });
   if (record === null) return null;
   return isStructurallyValidStagedExecutablePath(
     stagedDir,

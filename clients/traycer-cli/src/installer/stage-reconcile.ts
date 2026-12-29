@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation";
+import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -75,12 +76,13 @@ export interface StageReconcileResult {
   readonly tempsSwept: readonly string[];
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function installPathExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -98,8 +100,9 @@ async function stagedExecutableIsFile(
   try {
     const st = await stat(join(stagedDirLikePath, executablePath));
     return st.isFile();
-  } catch {
-    return false;
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -149,7 +152,7 @@ async function sweepInstallTrashIfTargetExists(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<boolean> {
   const installDir = hostInstallDir(environment);
-  if (!(await pathExists(installDir))) return false;
+  if (!(await installPathExists(installDir))) return false;
   await sweepOldTrash(
     installDir,
     "install.json",
@@ -167,7 +170,7 @@ async function evaluateStageForDeletion(
   installRecord: HostInstallRecord | null,
 ): Promise<StageDeletionReason | null> {
   const stagedDir = hostStagedDir(environment);
-  if (!(await pathExists(stagedDir))) return null;
+  if (!(await installPathExists(stagedDir))) return null;
   const record = await readHostStagedRecordAt(stagedDir);
   if (record === null) return "invalid-sidecar";
   if (
@@ -219,7 +222,7 @@ async function reconcileStagedAside(
   const stagedDir = hostStagedDir(environment);
   const candidates = await listOldAsideDirsNewestFirst(stagedDir);
   if (candidates.length === 0) return "none";
-  const stagedExists = await pathExists(stagedDir);
+  const stagedExists = await installPathExists(stagedDir);
   if (!stagedExists) {
     // Without a baked key this is the old scan: the newest aside that passes
     // the checks below. A build that requires the ML-DSA countersignature
@@ -374,6 +377,15 @@ async function reconcileHostStageWithVerifier(
       logger,
       verifyMutationCapability,
     ));
+  if (installRestore.kind === "unread") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message:
+        "Could not read the previous host installation. Restore read access and try again.",
+      details: { environment },
+      exitCode: 1,
+    });
+  }
   const installRecord = await readHostInstallRecord(environment);
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,

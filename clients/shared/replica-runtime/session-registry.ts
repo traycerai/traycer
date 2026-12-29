@@ -939,6 +939,7 @@ export function createSessionRegistry<TSession>(
           cancelIdleTimer(existing);
           try {
             policy.onRevived(existing.session);
+            requestNotify();
           } catch (error) {
             // FAIL TOWARD DISPOSAL, the same answer `park` gives a failed
             // `onParked`, and for a sharper reason. The terminal plane's
@@ -993,6 +994,7 @@ export function createSessionRegistry<TSession>(
     if (entry.demand > 0) return;
     transact(() => {
       park(entry, disposition);
+      requestNotify();
     });
   }
 

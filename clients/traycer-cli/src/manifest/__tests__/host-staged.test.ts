@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readHostStagedRecordAt as readStageHint } from "@traycer/protocol/config/installation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let sandboxRoot = "";
@@ -82,6 +83,12 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
 
   it("returns null when staged.json is absent", async () => {
     expect(await readHostStagedRecordAt(dir)).toBeNull();
+  });
+
+  it("keeps host status available but refuses a CLI decision on an unreadable sidecar", async () => {
+    mkdirSync(join(dir, "staged.json"));
+    await expect(readStageHint(dir)).resolves.toBeNull();
+    await expect(readHostStagedRecordAt(dir)).rejects.toThrow();
   });
 
   it("returns null for malformed JSON instead of throwing", async () => {

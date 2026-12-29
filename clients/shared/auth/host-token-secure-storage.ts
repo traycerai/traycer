@@ -1,4 +1,8 @@
-import type { ISecureStorage } from "../platform/runner-host";
+import { readAccessTokenFamilyId } from "./jwt-exp";
+import type {
+  ISecureStorage,
+  StoredCredentials,
+} from "../platform/runner-host";
 import type { HostTokenPersistence } from "./host-token-source";
 import {
   parseHostTokenFile,
@@ -19,20 +23,34 @@ function readTable(raw: string | null): HostTokenTable {
 export function createSecureStorageHostTokenPersistence(
   storage: ISecureStorage,
   key: string,
+  withCredentials: <T>(
+    run: (credentials: StoredCredentials | null) => Promise<T>,
+  ) => Promise<T>,
 ): HostTokenPersistence {
   let queue: Promise<unknown> = Promise.resolve();
+  const update: HostTokenPersistence["update"] = (change) => {
+    const run = queue.then(async () => {
+      const latest = readTable(await storage.get(key));
+      const next = change(latest);
+      if (next !== latest)
+        await storage.set(key, JSON.stringify(serializeHostTokenFile(next)));
+      return next;
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  };
   return {
     load: async () => readTable(await storage.get(key)),
-    update: (change) => {
-      const run = queue.then(async () => {
-        const latest = readTable(await storage.get(key));
-        const next = change(latest);
-        if (next !== latest)
-          await storage.set(key, JSON.stringify(serializeHostTokenFile(next)));
-        return next;
-      });
-      queue = run.catch(() => undefined);
-      return run;
-    },
+    update,
+    writeSession: (userId, familyId, change) =>
+      withCredentials(async (stored) => {
+        const current =
+          stored?.user.id === userId &&
+          readAccessTokenFamilyId(stored.token) === familyId;
+        const table = await update((latest) =>
+          current ? change(latest) : latest,
+        );
+        return { table, current };
+      }),
   };
 }

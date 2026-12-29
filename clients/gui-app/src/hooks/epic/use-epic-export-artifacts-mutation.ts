@@ -224,6 +224,7 @@ async function exportLatestFromHost({
           (signal) =>
             readArtifactExportBodies({
               client: peer.stream,
+              format: input.format,
               epicId: handle.epicId,
               authorityEpoch: mode.authorityEpoch,
               sources: plan,
@@ -244,6 +245,8 @@ async function exportLatestFromHost({
       throw new Error("No artifacts could be exported.");
     const output = await createArtifactExport({
       artifacts,
+      signal: abort.signal,
+      readImage: peer.imageReader(abort.signal),
       format: input.format,
       archive: input.archive,
       skipUnreadable: true,

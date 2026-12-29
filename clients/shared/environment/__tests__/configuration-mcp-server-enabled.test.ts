@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { connectorKey } from "@traycer/protocol/environment/custom-connector-requests";
 import {
   deleteConfigurationItem,
   listConfigurationMcpServers,
@@ -8,6 +9,7 @@ import {
   setConfigurationMcpServerEnabled,
   type RenderedMcpServerFence,
 } from "../configuration-settings";
+import { saveCustomConnector } from "../configuration-custom-connectors";
 import { listMcpServerNames } from "../host-overrides";
 import {
   SETTINGS_REFUSED_MESSAGE,
@@ -22,6 +24,10 @@ import {
 } from "./environment-cloud-test-support";
 
 const GITHUB_CONNECT_REQUIRED_MESSAGE = "Connect GitHub in Connectors.";
+const FENCE: RenderedMcpServerFence = {
+  catalogueId: "github",
+  actionSnapshot: { tools: null, install: null },
+};
 const ENVIRONMENT_ID = "env-1";
 const SERVER_ID = MCP_SERVER_BODY.server.id;
 const ITEM_KEY = MCP_SERVER_BODY.server.name;
@@ -485,6 +491,68 @@ describe("GitHub managed server reads and writes", () => {
   });
 });
 
+describe("renaming an MCP server with aliased installation items", () => {
+  it.each([false, true])(
+    "uses the listed key and revision (key replaced: %s)",
+    async (replaced) => {
+      const alias = mcpServerRow(2);
+      alias.key = "alpha";
+      alias.value.mcpServerId = SERVER_ID.toUpperCase();
+      const { rows, transport } = authnHolding(alias, () => undefined, false);
+      rows.set(ITEM_KEY, mcpServerRow(3));
+      const patches: unknown[] = [];
+      const cloud: EnvironmentCloud = {
+        ...createEnvironmentCloud("bearer"),
+        transport: async (request) => {
+          if (new URL(request.url).pathname === SERVERS_PATH)
+            return {
+              status: 200,
+              text: JSON.stringify({ servers: [MCP_SERVER_BODY.server] }),
+            };
+          if (request.method === "PATCH") patches.push(request.body);
+          return transport(request);
+        },
+      };
+      const listed = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
+      const seen = listed.servers[0];
+      expect(seen.item).toMatchObject({ key: "docs", revision: 3 });
+      if (replaced) {
+        rows.delete(ITEM_KEY);
+        alias.revision = 3;
+      }
+      const result = await saveCustomConnector(cloud, {
+        environmentId: ENVIRONMENT_ID,
+        serverId: SERVER_ID,
+        seen,
+        definition: {
+          name: "wiki",
+          transport: "http",
+          url: MCP_SERVER_BODY.server.url,
+          command: null,
+          args: [],
+        },
+        credential: {},
+        awaitsSignIn: false,
+        switchOn: false,
+        fence: null,
+      });
+      if (replaced) {
+        expect(result.reason).toBe("revision_conflict");
+        expect(patches).toEqual([]);
+        return;
+      }
+      expect(result.outcome).toBe("saved");
+      expect(patches[0]).toMatchObject({
+        item: {
+          key: "wiki",
+          revision: null,
+          retire: { key: "docs", revision: 3 },
+        },
+      });
+    },
+  );
+});
+
 /**
  * A small in-memory authn: the `mcp_server` rows, a PATCH that applies
  * `onPatch` to them, and an item DELETE that checks the sent revision. With
@@ -744,6 +812,93 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
   });
 });
 
+describe("setConfigurationMcpServerEnabled switching off aliases", () => {
+  const serverName = "Acme mcp";
+  const named = connectorKey(serverName);
+  it.each([
+    [named, serverName],
+    [serverName, "alpha"],
+    ["alpha", "beta"],
+  ])(
+    "keeps switches from %s and deletes each refreshed alias",
+    async (key, otherKey) => {
+      const other = mcpServerRow(2);
+      other.key = otherKey;
+      other.value.mcpServerId = SERVER_ID.toUpperCase();
+      other.value.toolToggles = { claude: { search: false } };
+      const selected = mcpServerRow(5);
+      selected.key = key;
+      const authn = authnHolding(
+        other,
+        (row) => {
+          row.revision += 1;
+        },
+        false,
+      );
+      authn.rows.set(key, selected);
+      const patches: unknown[] = [];
+      const result = await switchOff(async (request) => {
+        if (new URL(request.url).pathname === SERVERS_PATH) {
+          return {
+            status: 200,
+            text: JSON.stringify({
+              servers: [{ ...MCP_SERVER_BODY.server, name: serverName }],
+            }),
+          };
+        }
+        if (request.method === "PATCH") patches.push(request.body);
+        return authn.transport(request);
+      }, FENCE);
+      expect(result).toEqual({
+        outcome: "saved",
+        reason: null,
+        itemWritten: { method: "DELETE", revision: 6 },
+      });
+      expect(patches).toEqual([
+        { toolToggles: selected.value.toolToggles, ...FENCE },
+      ]);
+      expect(authn.rows.size).toBe(0);
+    },
+  );
+
+  it("refuses a newly seen alias before deleting any held aliases", async () => {
+    const added = { ...mcpServerRow(8), key: "new-alias" };
+    const { rows, transport } = authnHolding(
+      mcpServerRow(3),
+      () => {
+        rows.set(added.key, added);
+      },
+      false,
+    );
+    expect(await switchOff(transport, FENCE)).toEqual({
+      outcome: "refused",
+      reason: "revision_conflict",
+      itemWritten: null,
+    });
+    expect([...rows.keys()]).toEqual([ITEM_KEY, added.key]);
+  });
+
+  it("refuses a later alias delete when its switches changed", async () => {
+    const { rows, transport } = authnHolding(
+      mcpServerRow(3),
+      (row) => {
+        if (row.key === "second") {
+          row.revision += 1;
+          row.value.offFor = [];
+        }
+      },
+      false,
+    );
+    rows.set("second", { ...mcpServerRow(8), key: "second" });
+    expect(await switchOff(transport, FENCE)).toEqual({
+      outcome: "refused",
+      reason: "revision_conflict",
+      itemWritten: null,
+    });
+    expect([...rows.keys()]).toEqual(["second"]);
+  });
+});
+
 /** authn holding `items`, answering the switch's item PUT with `put`. */
 function switchOnTransport(
   items: readonly ItemRow[],
@@ -812,11 +967,6 @@ describe("setConfigurationMcpServerEnabled switching on", () => {
 });
 
 describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
-  const FENCE: RenderedMcpServerFence = {
-    catalogueId: "github",
-    actionSnapshot: { tools: null, install: null },
-  };
-
   it("sends the catalogue and rendered snapshot on the fenced server PATCH", async () => {
     const { transport, requests } = fencedTransport(() => ({
       status: 200,
