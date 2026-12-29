@@ -141,8 +141,9 @@ vi.mock("@/lib/host/serving-decision", () => ({
 // The row actions are exercised directly against real stores/a fake host in
 // `lib/drafts/__tests__/draft-inventory-actions.test.ts`; this file is only
 // about what rows the dialog lists and which gesture reaches which action.
-// The host-starting case is the exception: whether a gesture reaches the host
-// is its whole claim, so it runs the real actions against a mirror session.
+// Two kinds of case run the real actions: whether a gesture reaches the host is
+// the host-starting case's whole claim, against a mirror session, and where the
+// focus goes is read from a row that really left.
 const actionsMock = vi.hoisted(() => ({
   real: false,
   calls: [] as Array<{ hostId: string | null }>,
@@ -253,9 +254,13 @@ function highlightedOptionId(): string | undefined {
   return screen.getByRole("option", { selected: true }).dataset.draftRowId;
 }
 
-/** The real inventory over the store, so a deleted row leaves the list. */
+/**
+ * The real inventory and delete over the store, so a deleted row leaves. Each
+ * case names its own drafts: a deleted id stays deleted for the whole file.
+ */
 function renderDialogOfStoredDrafts(ids: ReadonlyArray<string>): void {
   inventoryMock.real = true;
+  actionsMock.real = true;
   useLandingDraftStore.setState({
     drafts: ids.map((id, index) =>
       landingTab({ id, lastTouchedAt: 4_000 - index }),
@@ -264,11 +269,6 @@ function renderDialogOfStoredDrafts(ids: ReadonlyArray<string>): void {
   });
   onTestFinished(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-  });
-  actionsMock.deleteRow.mockImplementation((row) => {
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.filter((draft) => draft.id !== row.id),
-    }));
   });
   renderDialog({ activeEpicId: null, onClose: noop });
 }
@@ -508,13 +508,13 @@ describe("<DraftsDialog />", () => {
   });
 
   it("deletes one draft for an Enter held on a row's Delete", async () => {
-    renderDialogOfStoredDrafts(["d-a", "d-b", "d-c"]);
+    renderDialogOfStoredDrafts(["held-a", "held-b", "held-c"]);
     const user = userEvent.setup();
-    act(() => deleteButtonOf("d-a").focus());
+    act(() => deleteButtonOf("held-a").focus());
 
     await user.keyboard("{Enter>3/}");
 
-    expect(optionIds()).toEqual(["d-b", "d-c"]);
+    expect(optionIds()).toEqual(["held-b", "held-c"]);
   });
 
   it.each([
@@ -522,35 +522,35 @@ describe("<DraftsDialog />", () => {
     { pointer: "finger", coarse: true },
   ])(
     "a $pointer on Delete never focuses the next row's Delete",
-    async ({ coarse }) => {
+    async ({ pointer, coarse }) => {
       vi.spyOn(coarsePointer, "isCoarsePointer").mockReturnValue(coarse);
-      renderDialogOfStoredDrafts(["d-a", "d-b"]);
+      renderDialogOfStoredDrafts([`${pointer}-a`, `${pointer}-b`]);
       // The modal marks `body` inert to the pointer.
       const user = userEvent.setup({ pointerEventsCheck: 0 });
 
-      await user.click(deleteButtonOf("d-a"));
+      await user.click(deleteButtonOf(`${pointer}-a`));
 
-      expect(highlightedOptionId()).toBe("d-b");
-      expect(document.activeElement).not.toBe(deleteButtonOf("d-b"));
+      expect(highlightedOptionId()).toBe(`${pointer}-b`);
+      expect(document.activeElement).not.toBe(deleteButtonOf(`${pointer}-b`));
       // A finger's focus there would raise the phone's keyboard.
       expect(document.activeElement === searchBox()).toBe(!coarse);
     },
   );
 
   it("moves the highlight by the arrows from a row's button and puts focus in the search box", async () => {
-    renderDialogOfStoredDrafts(["d-a", "d-b"]);
+    renderDialogOfStoredDrafts(["arrow-a", "arrow-b"]);
     const user = userEvent.setup();
-    act(() => deleteButtonOf("d-a").focus());
+    act(() => deleteButtonOf("arrow-a").focus());
 
     await user.keyboard("{ArrowDown}");
 
-    expect(highlightedOptionId()).toBe("d-b");
+    expect(highlightedOptionId()).toBe("arrow-b");
     expect(document.activeElement).toBe(searchBox());
 
-    act(() => deleteButtonOf("d-b").focus());
+    act(() => deleteButtonOf("arrow-b").focus());
     await user.keyboard("{ArrowUp}");
 
-    expect(highlightedOptionId()).toBe("d-a");
+    expect(highlightedOptionId()).toBe("arrow-a");
     expect(document.activeElement).toBe(searchBox());
   });
 
