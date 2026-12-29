@@ -5000,13 +5000,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
       const timers = captureTimeouts([2_000], "snapshot-error-banner");
       onTestFinished(timers.restore);
-      await userEvent.setup().click(screen.getByTestId("snapshot-error-retry"));
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
       expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
       expect(
         source.store.getState().snapshotFetchError?.hostAccessRevoked,
       ).toBe(true);
       async function unlock() {
-        const button = screen.getByTestId("snapshot-error-retry");
+        const button = screen.getByRole("button", { name: "Retry" });
         expect(button.hasAttribute("disabled")).toBe(true);
         act(() => {
           expect(timers.fire(2_000)).toBe(1);
@@ -5038,12 +5040,23 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(streams).toHaveLength(2);
         expect(reset).not.toHaveBeenCalled();
       }
-      return { source, binding, reset, unlock, answer, expectHandoff, view };
+      return {
+        source,
+        binding,
+        reset,
+        unlock,
+        answer,
+        expectHandoff,
+        view,
+        timers,
+      };
     }
 
     it("does not reset on a cancelled Retry when the banner disappears", async () => {
-      const { view, reset, answer } = await pressRetry("missing");
+      const { view, reset, answer, timers } = await pressRetry("missing");
+      expect(timers.pending(2_000)).toBe(1);
       view.unmount();
+      expect(timers.pending(2_000)).toBe(0);
       await answer({ kind: "network-error", detail: "cancelled" });
       expect(reset).not.toHaveBeenCalled();
     });
@@ -5074,7 +5087,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await unlock();
       const next = Promise.withResolvers<SandboxFetchResult>();
       binding.auth.getSandbox.mockReturnValueOnce(next.promise);
-      await userEvent.setup().click(screen.getByTestId("snapshot-error-retry"));
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
       await answer({
         kind: "ok",
         sandbox: sandboxSummaryFixture({ state: "awake" }),
@@ -5094,7 +5109,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const { answer, reset, source } = await pressRetry("destroying");
       await answer({ kind: "network-error", detail: "timed out" });
       expect(
-        screen.getByTestId("snapshot-error-retry").hasAttribute("disabled"),
+        screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
       ).toBe(false);
       expect(reset).not.toHaveBeenCalled();
       expect(
@@ -5195,6 +5210,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ),
       );
       confirmEnd();
+      pokeSelectionAuthorityNoOp();
       expect(read().presentation.targetHostId).toBe(sandboxHost);
       expect(streams).toHaveLength(1);
     });

@@ -72,11 +72,13 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const check = useRevokedSandboxQuery(line === null ? revokedHostId : null);
   const [checking, setChecking] = useState(false);
   const latestPress = useRef(0);
+  const retryTimer = useRef<number | undefined>(undefined);
   // When the last observer leaves, cancellation can return the cached row.
   // That row cannot authorize a reset on behalf of a dismissed banner.
   useEffect(
     () => () => {
       latestPress.current++;
+      window.clearTimeout(retryTimer.current);
     },
     [],
   );
@@ -91,10 +93,10 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
     const chosen = binding.auth.chosenSignIn();
     const press = ++latestPress.current;
     setChecking(true);
-    const timer = window.setTimeout(() => setChecking(false), 2_000);
+    retryTimer.current = window.setTimeout(() => setChecking(false), 2_000);
     const result = await check.refetch();
-    window.clearTimeout(timer);
     if (latestPress.current !== press) return;
+    window.clearTimeout(retryTimer.current);
     setChecking(false);
     // A failed refetch retains the last successful row.
     if (result.data === "destroying" || result.data === "destroyed") return;

@@ -24,7 +24,7 @@ export function useRevokedSandboxQuery(hostId: string | null) {
       queryKey: sandboxQueryKeys.revokedHost(auth, userId, hostId, sandboxId),
       meta: signInReadMeta(userId, null),
       enabled: auth !== null && userId !== null && sandboxId !== null,
-      queryFn: async ({ signal }) => {
+      queryFn: async ({ client, queryKey, signal }) => {
         if (!auth || !userId || !sandboxId || !hostId) return null;
         const chosen = auth.chosenSignIn();
         if (chosen.userId !== userId) return null;
@@ -41,9 +41,17 @@ export function useRevokedSandboxQuery(hostId: string | null) {
           (result.kind === "refused" && result.status >= 500)
         )
           throw new Error(sandboxFailureMessage(result));
-        if (result.kind !== "ok") return null;
+        if (
+          result.kind !== "ok" ||
+          result.sandbox.hostId !== hostId ||
+          result.sandbox.id !== sandboxId
+        ) {
+          // An inconclusive read cannot undo a confirmed teardown in progress.
+          return client.getQueryData(queryKey) === "destroying"
+            ? "destroying"
+            : null;
+        }
         const row = result.sandbox;
-        if (row.hostId !== hostId || row.id !== sandboxId) return null;
         recordListedEnd(row);
         return row.state;
       },

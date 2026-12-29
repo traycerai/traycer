@@ -2641,6 +2641,43 @@ describe("a destroy records its host as ended", () => {
     expect(get).toHaveBeenCalledTimes(17);
   });
 
+  it.each(["refused", "other host", "other sandbox"])(
+    "keeps checking a destroying sandbox after an inconclusive answer (%s)",
+    async (answer) => {
+      vi.useFakeTimers();
+      const get = state.binding?.auth.getSandbox;
+      if (!get) throw new Error("expected a signed-in binding");
+      const row = sandboxSummaryFixture({ state: "destroying" });
+      get
+        .mockResolvedValueOnce({ kind: "ok", sandbox: row })
+        .mockResolvedValueOnce(
+          answer === "refused"
+            ? refusal(404, "sandbox_not_found")
+            : {
+                kind: "ok",
+                sandbox: {
+                  ...row,
+                  state: "destroyed",
+                  ...(answer === "other host"
+                    ? { hostId: "host-other" }
+                    : { id: "sbx_other" }),
+                },
+              },
+        )
+        .mockResolvedValueOnce({
+          kind: "ok",
+          sandbox: { ...row, state: "destroyed" },
+        });
+      const current = renderRevokedTaskAndChat();
+      await advance(5_000);
+      expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+      await advance(5_000);
+      expect(current.getByTestId("chat-sandbox-destroyed").textContent).toBe(
+        "This sandbox was destroyed.",
+      );
+    },
+  );
+
   it("restarts a spent read on Retry without a list fallback", async () => {
     vi.useFakeTimers();
     const auth = state.binding?.auth;
