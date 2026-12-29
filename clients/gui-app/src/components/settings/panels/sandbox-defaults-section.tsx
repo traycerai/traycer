@@ -1,3 +1,5 @@
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { useConfigurationSaving } from "@/hooks/environment/team/use-configuration-saving";
 import { useId, useState, type ReactNode } from "react";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
@@ -22,7 +24,7 @@ import {
   canChangeNames,
   canChangeSentence,
 } from "@/hooks/environment/team/can-change-names";
-import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { useScopedConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import {
   SANDBOX_DEFAULTS_KEY,
@@ -233,16 +235,16 @@ function useDefaultsSave(
   body: DefaultsCardBody,
   read: SandboxDefaultsRead | null,
 ) {
-  const { put } = useConfigurationItemMutations();
-  // The write resolves before its invalidated read replaces the form.
-  const saving =
-    body.kind === "form" &&
-    put.variables?.environmentId === body.environmentId &&
-    (put.isPending ||
-      (put.data?.outcome === "saved" &&
-        body.revision === put.variables.revision &&
-        read?.kind === "ready" &&
-        read.refreshing));
+  const { saving, mutationKey } = useConfigurationSaving(
+    environmentMutationKeys.configurationItemsPut(),
+    {
+      environmentId: body.kind === "form" ? body.environmentId : null,
+      revision: body.kind === "form" ? body.revision : null,
+      item: { kind: SANDBOX_DEFAULTS_KIND, key: SANDBOX_DEFAULTS_KEY },
+    },
+    read?.kind === "ready" && read.refreshing,
+  );
+  const { put } = useScopedConfigurationItemMutations(mutationKey);
   const issue =
     put.data === undefined ? null : configurationWriteIssue(put.data);
   return { saving, issue, put };

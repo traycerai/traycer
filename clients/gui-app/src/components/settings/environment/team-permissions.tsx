@@ -1,3 +1,5 @@
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { useConfigurationSaving } from "@/hooks/environment/team/use-configuration-saving";
 import { useState, type ReactNode } from "react";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
@@ -57,11 +59,16 @@ function TeamPolicyEditor(props: {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const namesThatCanChange = useConfigurationCanChangeNames();
-  const mutation = useConfigurationPolicyMutation();
-  // The editor remounts when the saved revision reaches the policy query.
-  const saving =
-    mutation.isPending ||
-    (props.refreshing && mutation.data?.outcome === "saved");
+  const { saving, mutationKey } = useConfigurationSaving(
+    environmentMutationKeys.configurationPolicyPut(),
+    {
+      environmentId: source.kind === "pool" ? source.environmentId : null,
+      revision: props.revision,
+      item: null,
+    },
+    props.refreshing,
+  );
+  const mutation = useConfigurationPolicyMutation(mutationKey);
   const [body, setBody] = useState(props.body);
   const [confirm, setConfirm] = useState(false);
   const save = (text: string): void => {

@@ -518,7 +518,7 @@ describe("EnvironmentPolicy", () => {
         reason: null,
       }),
     });
-    render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    const view = render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
 
     const editor = await screen.findByRole("textbox", {
       name: "Approval policy",
@@ -541,6 +541,14 @@ describe("EnvironmentPolicy", () => {
     });
 
     expect(initialView.state.readOnly).toBe(true);
+    view.unmount();
+    render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    const remountedEditor = await screen.findByRole("textbox", {
+      name: "Approval policy",
+    });
+    const remountedView = EditorView.findFromDOM(remountedEditor);
+    if (remountedView === null) throw new Error("no remounted policy editor");
+    expect(remountedView.state.readOnly).toBe(true);
     await act(async () => {
       reread.resolve({ items: [policy(4, "Ask first")] });
       await reread.promise;
@@ -550,7 +558,7 @@ describe("EnvironmentPolicy", () => {
         name: "Approval policy",
       });
       const currentView = EditorView.findFromDOM(currentEditor);
-      expect(currentView).not.toBe(initialView);
+      expect(currentView).not.toBe(remountedView);
       expect(currentView?.state.readOnly).toBe(false);
     });
     expect(harness.paramsOf("environment.configuration.policy.put")).toEqual([

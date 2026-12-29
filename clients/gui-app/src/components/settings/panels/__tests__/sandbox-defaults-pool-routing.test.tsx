@@ -340,7 +340,7 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
           </output>
         );
       }
-      render(
+      const editor = (
         <>
           <SandboxDefaultsSection
             configuration={{
@@ -351,9 +351,9 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
             }}
           />
           <ReadRevision />
-        </>,
-        { wrapper: harness.Wrapper },
+        </>
       );
+      const view = render(editor, { wrapper: harness.Wrapper });
 
       const input = "sandboxes-defaults-idle-input";
       const idle = await screen.findByTestId(input);
@@ -390,6 +390,9 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
           ).toHaveLength(2);
           expect(harness.queryClient.isMutating()).toBe(0);
         });
+        locked();
+        view.unmount();
+        render(editor, { wrapper: harness.Wrapper });
         locked();
         savedRead.resolve({ items: [defaults(7, 45)] });
         await waitFor(() =>

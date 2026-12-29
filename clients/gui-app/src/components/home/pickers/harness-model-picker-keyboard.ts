@@ -32,7 +32,7 @@ export function handleHarnessModelPickerKeyDown(
   } = input;
 
   if (
-    event.key !== "Escape" &&
+    ["ArrowUp", "ArrowDown", "Home", "End", "Enter"].includes(event.key) &&
     event.target instanceof Element &&
     event.target.closest('[role="slider"]') !== null
   )

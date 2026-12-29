@@ -1352,6 +1352,67 @@ describe("useTabStripController", () => {
     ).toBe(true);
   });
 
+  it.each(["before confirmation", "before Undo"])(
+    "drops a pin's effects when the sign-in changes %s",
+    async (when) => {
+      const delayed = Promise.withResolvers<SetEpicPinnedResponse>();
+      const toastSpy = vi.spyOn(toast, "success");
+      const epicId = "pool-pin-sign-in";
+      const { messenger, getController } = await mountPoolOnlyTaskMenu({
+        epicId,
+        listed: false,
+        taskPeer: "pool",
+        setPinnedAnswer: () => delayed.promise,
+      });
+      await screen.findByText("Open task menu");
+      act(() => {
+        getController().onSetTaskPinned(
+          epicId,
+          true,
+          "Previous viewer's task",
+          {
+            pinned: false,
+            pinnedKnown: true,
+            home: undefined,
+            hostId: POOL_HOST_ID,
+          },
+        );
+      });
+      await waitFor(() =>
+        expect(
+          messenger.calls.filter((call) => call.method === "epic.setPinned"),
+        ).toHaveLength(1),
+      );
+      if (when === "before confirmation") {
+        cleanup();
+        useAuthStore.setState({ status: "signed-out" });
+        toast.dismiss();
+      }
+      delayed.resolve(poolPinAcknowledgementAt11(true));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      if (when === "before confirmation") {
+        expect(toastSpy).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledTimes(1));
+      const action = toastSpy.mock.calls[0]?.[1]?.action;
+      if (!isToastAction(action)) throw new Error("expected Undo action");
+      act(() => {
+        useAuthStore.getState().setSignedIn(
+          {
+            userId: "another-viewer",
+            userName: "Another",
+            email: "other@example.invalid",
+          },
+          { userId: "another-viewer", username: "another" },
+          [],
+        );
+        action.onClick();
+      });
+      expect(queryClient.isMutating()).toBe(0);
+    },
+  );
+
   it("keeps one live registration per id under the real header strip", async () => {
     openEpicTab("e-a");
     render(<RouterProvider router={buildRouter("/elsewhere", <TabStrip />)} />);

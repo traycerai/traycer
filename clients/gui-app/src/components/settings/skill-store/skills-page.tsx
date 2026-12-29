@@ -33,6 +33,7 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { HostOverviewTabCount } from "@/components/settings/panels/host-overview-tabs";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
+import { useSkillOpenGuard } from "./open-skills-page";
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
@@ -992,6 +993,7 @@ interface SkillRequests {
 
 /** A request can arrive while editing, or the editor can become dirty during its list read. */
 function useSkillRequests(input: SkillRequests) {
+  const held = useSkillOpenGuard(input.protect, input.discard);
   const page = useSkillPageAsked(input.environmentId);
   const review = useSkillReviewAsked(input.environmentId);
   const { clearReview, pending } = useBellReview(
@@ -1005,7 +1007,8 @@ function useSkillRequests(input: SkillRequests) {
     clearReview,
     pageAsked: input.protect ? null : page,
     discardRequest:
-      input.protect && waiting
+      held ??
+      (input.protect && waiting
         ? {
             cancel: () => {
               if (current !== null) acknowledgeSettingsOpenIntent(current.id);
@@ -1013,7 +1016,7 @@ function useSkillRequests(input: SkillRequests) {
             },
             discard: input.discard,
           }
-        : null,
+        : null),
   };
 }
 

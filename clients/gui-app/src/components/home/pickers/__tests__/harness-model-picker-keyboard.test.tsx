@@ -1,3 +1,4 @@
+import { createPlatformMock } from "@/__tests__/create-platform-mock";
 import { useRef } from "react";
 import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -14,6 +15,8 @@ import {
 } from "@/components/ui/slider";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { handleHarnessModelPickerKeyDown } from "../harness-model-picker-keyboard";
+
+vi.mock("@/lib/keybindings/platform", () => createPlatformMock({ mac: true }));
 
 const model = guiAgentModelOptionSchema.parse({
   harnessId: "codex",
@@ -46,6 +49,7 @@ const visibleRows = buildHarnessModelRows(harness, [model, secondModel]);
 
 describe("handleHarnessModelPickerKeyDown", () => {
   it("selects model rows on Enter but keeps Thinking effort keys out of model navigation", () => {
+    const onClose = vi.fn();
     const onSelectRow = vi.fn();
     const onActiveRowId = vi.fn();
     function Picker() {
@@ -65,7 +69,7 @@ describe("handleHarnessModelPickerKeyDown", () => {
               onActiveRowId,
               onSelectRow,
               onQueryChange: () => undefined,
-              onClose: () => undefined,
+              onClose,
             })
           }
         >
@@ -123,6 +127,17 @@ describe("handleHarnessModelPickerKeyDown", () => {
     }
 
     expect(onActiveRowId).not.toHaveBeenCalled();
+    fireEvent.keyDown(slider, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    for (const key of ["n", "j", "p", "k"]) {
+      fireEvent.keyDown(slider, { key, ctrlKey: true });
+    }
+    expect(onActiveRowId.mock.calls).toEqual([
+      [visibleRows[1].id],
+      [visibleRows[1].id],
+      [visibleRows[0].id],
+      [visibleRows[0].id],
+    ]);
     expect(onSelectRow).toHaveBeenCalledTimes(2);
   });
 });
