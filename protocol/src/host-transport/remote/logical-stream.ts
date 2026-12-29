@@ -42,6 +42,7 @@ export interface LogicalStreamPort {
   closeStream(streamId: number, reason: string): void;
   /** A remote session can retire one failed delivery and replay its subscription. */
   reopenAfterHandlerFailure?(streamId: number): void;
+  receivingFrame?(streamId: number): boolean;
   /**
    * Asks the SHARED session to drop its socket and re-dial through its own
    * backoff state machine. Per-stream by API (`IStreamSession.requestReconnect`)
@@ -228,6 +229,17 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.port.requestSessionReconnect("caller-requested-reconnect");
   }
 
+  requestFreshSubscription(): void {
+    if (this.disposed) return;
+    if (this.port.reopenAfterHandlerFailure)
+      this.port.reopenAfterHandlerFailure(this.streamId);
+    else this.requestReconnect();
+  }
+
+  receivingFrame(): boolean {
+    return this.port.receivingFrame?.(this.streamId) ?? false;
+  }
+
   close(): void {
     if (this.disposed) {
       return;
@@ -356,7 +368,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     }
     try {
       handler(envelope, binaryPayload);
-      return true;
+      // The handler itself can request a new baseline on a different wire id.
+      return wireId === this.streamId;
     } catch (error) {
       this.logHandlerFailure(error);
       if (!this.disposed) this.port.reopenAfterHandlerFailure?.(wireId);

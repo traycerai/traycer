@@ -1,3 +1,4 @@
+import type { TimerHandle } from "./timer-handle";
 import {
   ChatRecordTransfer,
   type RecordStreamFrame,
@@ -584,6 +585,8 @@ export class ChatStreamClient {
   private closed: boolean;
   private transfer: ChatRecordTransfer | null = null;
   private rejectedTransfer = false;
+  private held = false;
+  private partDeadline?: TimerHandle;
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -617,6 +620,7 @@ export class ChatStreamClient {
     const paramsProvider = (onWireVersion: SchemaVersion | null) => {
       this.resetTransfer();
       this.rejectedTransfer = false;
+      this.held = false;
       this.callbacks.onSubscribeAttempt?.();
       return {
         epicId: options.epicId,
@@ -653,6 +657,8 @@ export class ChatStreamClient {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
+      this.held = continuity === "held";
+      if (this.transfer) this.watchTransfer();
       if (
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")
@@ -932,10 +938,13 @@ export class ChatStreamClient {
     );
   }
 
-  requestTurn(frame: ReadTurnFrame | ReleaseTurnFrame): void {
-    if (this.closed || this.rejectedTransfer || !this.usesRecords()) return;
-    if (frame.epicId !== this.epicId || frame.chatId !== this.chatId) return;
+  requestTurn(frame: ReadTurnFrame | ReleaseTurnFrame): boolean {
+    if (this.closed || this.rejectedTransfer || !this.usesRecords())
+      return false;
+    if (frame.epicId !== this.epicId || frame.chatId !== this.chatId)
+      return false;
     this.session.sendClientFrame(frame, null);
+    return true;
   }
 
   /**
@@ -947,7 +956,12 @@ export class ChatStreamClient {
    * looking at.
    */
   requestTranscriptRange(request: ChatLoadRangeRequest): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
+    if (this.usesRecords() && request.heldTurn) {
+      request = { ...request };
+      delete request.heldTurn;
+    }
     this.session.sendClientFrame(
       {
         kind: "loadRange",
@@ -970,7 +984,8 @@ export class ChatStreamClient {
    * against a coordinate space the client has already left.
    */
   requestResnapshot(): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
     this.session.sendClientFrame(
       {
         kind: "resnapshot",
@@ -1280,8 +1295,20 @@ export class ChatStreamClient {
     );
   }
 
+  /** The mux resets its own watchdog on every chunk. This deadline covers
+   * the gap between complete parts, including on a direct socket. */
+  private watchTransfer(): void {
+    clearTimeout(this.partDeadline);
+    if (this.held || !this.transfer) return;
+    this.partDeadline = setTimeout(() => {
+      if (this.session.receivingFrame?.()) this.watchTransfer();
+      else this.rejectRecordStream();
+    }, 60_000);
+  }
+
   private resetTransfer(): void {
     if (!this.transfer) return;
+    clearTimeout(this.partDeadline);
     this.transfer = null;
     this.callbacks.onRecordTransferBytes?.(0);
   }
@@ -1289,7 +1316,9 @@ export class ChatStreamClient {
   private rejectRecordStream(): void {
     this.rejectedTransfer = true;
     this.resetTransfer();
-    this.session.requestReconnect();
+    if (this.session.requestFreshSubscription)
+      this.session.requestFreshSubscription();
+    else this.session.requestReconnect();
   }
 
   /** Every part is contiguous in the subscriber FIFO. Resuming after a
@@ -1332,7 +1361,7 @@ export class ChatStreamClient {
     if (complete) {
       this.resetTransfer();
       this.dispatchRecordFrame(complete);
-    }
+    } else this.watchTransfer();
   }
 
   private dispatchRecordFrame(frame: RecordStreamFrame): void {

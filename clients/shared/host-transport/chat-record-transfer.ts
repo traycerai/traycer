@@ -1,3 +1,5 @@
+import { muxMessageBodySize } from "@traycer/protocol/host-transport/chunking";
+import { MAX_MUX_MESSAGE_BYTES } from "@traycer/protocol/host-transport/mux";
 import type {
   PartFrame,
   RecordRef,
@@ -6,6 +8,10 @@ import {
   openChatSubscribeWindowedServerFrameSchemaV182,
   type OpenChatSubscribeWindowedServerFrameV182,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+
+// Same admission limits as the host pump. Cap metadata even for tiny parts.
+const MAX_PARTS = 2048;
+const MAX_JSON_BYTES = MAX_MUX_MESSAGE_BYTES - muxMessageBodySize(null, null);
 
 export type RecordStreamFrame = Extract<
   OpenChatSubscribeWindowedServerFrameV182,
@@ -48,11 +54,17 @@ export class ChatRecordTransfer {
   private readonly decoder = new TextDecoder("utf-8", { fatal: true });
   private readonly chunks: string[] = [];
   private received = 0;
-  constructor(private readonly header: PartFrame) {}
+  private readonly header: PartFrame;
+  constructor(part: PartFrame) {
+    // Retain routing facts only. A full first part costs 699052 base64 characters.
+    this.header = { ...part, data: "" };
+  }
 
   append(part: PartFrame): RecordStreamFrame | null {
     const h = this.header;
     if (
+      part.totalBytes > MAX_JSON_BYTES ||
+      this.chunks.length >= MAX_PARTS ||
       part.offset !== this.received ||
       part.totalBytes !== h.totalBytes ||
       part.transferId !== h.transferId ||
