@@ -153,6 +153,8 @@ export type HostBearerSourceProvider = (
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
 > {
+  /** Only for replayable local subscriptions outside the shared carrier. */
+  readonly watchLocalReplacement?: (listener: () => void) => () => void;
   readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
   /**
@@ -800,6 +802,7 @@ export class WsStreamClient<
       registry: this.options.registry,
       endpoint: this.options.endpoint,
       boundHostId: this.options.hostId,
+      watchLocalReplacement: this.options.watchLocalReplacement,
       bearer: (hostId) => this.bearer(hostId, caller),
       probeToken: this.options.probeToken,
       localOpenAuth: this.options.localOpenAuth,
@@ -1927,6 +1930,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door a session reaches, fenced by host instance. */
   readonly door: InstanceDoor | undefined;
+  readonly watchLocalReplacement: WsStreamClientOptions<Registry>["watchLocalReplacement"];
   readonly hosts: ReleasedHostMemory;
   readonly releasedWayTaken: ((instance: HostInstance) => void) | undefined;
   readonly releasedSignOn: ReleasedSignOn | null;
@@ -2317,6 +2321,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    */
   private oldestUnansweredPingSentAt: number | null = null;
   private backoffTimer: TimerHandle | null = null;
+  private stopWatchingReplacement: (() => void) | undefined;
   /**
    * Armed when the subscribe completes; fires after
    * `HEALTHY_SUBSCRIBED_DWELL_MS` of SUSTAINED subscription and performs the
@@ -2425,7 +2430,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.teardownSocket(1000, "reconnect-requested-by-consumer");
-    this.onTransportDrop();
+    this.onTransportDrop(null);
   }
 
   /**
@@ -2470,7 +2475,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.teardownSocket(1000, reason);
     this.reconnectAttempt = 0;
     this.slowClientReconnectStreak = 0;
-    this.onTransportDrop();
+    this.onTransportDrop(null);
   }
 
   /**
@@ -2479,7 +2484,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    */
   redialIfWaiting(): void {
     if (this.backoffTimer === null) return;
-    clearTimeout(this.backoffTimer);
+    this.clearBackoff();
     this.backoffTimer = setTimeout(() => {
       this.backoffTimer = null;
       this.connect();
@@ -3043,8 +3048,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
             selected.hostId,
             grantSeq,
           );
-          this.teardownSocket(4000, "dial-timeout");
-          this.onTransportDrop();
+          this.onTransportDrop({ code: 4000, reason: "dial-timeout" });
         }
       }, this.config.dialTimeoutMs);
     });
@@ -3073,8 +3077,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // transport heard, and the invitation.
     const owner = this.socketOwner;
     if (owner === null || !this.config.hosts.isCurrent(owner)) {
-      this.teardownSocket(1000, "earlier-host-instance");
-      this.onTransportDrop();
+      this.onTransportDrop({ code: 1000, reason: "earlier-host-instance" });
       return;
     }
     if (this.releasedPlan !== "host-token" && this.signInWithdrawn(true))
@@ -3085,7 +3088,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const token = this.usesSessionGrant ? this.openFrameToken : liveBearer;
     if (liveBearer === null || token === null) {
       this.teardownSocket(4000, "missing-open-token");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     this.openFrameToken = token;
@@ -3129,8 +3132,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.openAckTimer = setTimeout(() => {
       this.openAckTimer = null;
       if (this.phase === "awaitingOpenAck") {
-        this.teardownSocket(4000, "openAck-timeout");
-        this.onTransportDrop();
+        this.onTransportDrop({ code: 4000, reason: "openAck-timeout" });
       }
     }, this.config.openAckTimeoutMs);
   }
@@ -3144,8 +3146,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // observed with no plan inherited.
     const owner = this.socketOwner;
     if (owner !== null && !this.config.hosts.isCurrent(owner)) {
-      this.teardownSocket(1000, "earlier-host-instance");
-      this.onTransportDrop();
+      this.onTransportDrop({ code: 1000, reason: "earlier-host-instance" });
       return;
     }
     if (event.type === "binary") {
@@ -3160,7 +3161,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // A prior envelope said `hasBinaryPayload: true` but a fresh text
       // frame arrived before its paired binary - protocol violation.
       this.teardownSocket(4003, "missing-binary-payload");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
 
@@ -3170,13 +3171,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     } catch (cause) {
       void cause;
       this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
 
     if (!isObjectLike(parsed)) {
       this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
 
@@ -3196,14 +3197,14 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const envelopeParse = streamMethodFrameEnvelopeSchema.safeParse(parsed);
     if (!envelopeParse.success) {
       this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     const envelope: StreamFrameEnvelope = envelopeParse.data;
 
     if (this.phase !== "subscribed") {
       this.teardownSocket(4003, "stream-frame-before-subscribe");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
 
@@ -3293,7 +3294,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private handleBinaryFrame(data: Uint8Array): void {
     if (this.pendingBinaryEnvelope === null) {
       this.teardownSocket(4003, "unexpected-binary-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     const envelope = this.pendingBinaryEnvelope;
@@ -3304,13 +3305,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private handleOpenAckFrame(parsed: object): void {
     if (this.phase !== "awaitingOpenAck") {
       this.teardownSocket(4003, "unexpected-openAck");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     const ackParse = hostStreamOpenAckFrameSchema.safeParse(parsed);
     if (!ackParse.success) {
       this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     this.notifyDiscovery((observer) =>
@@ -3840,7 +3841,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const termParse = hostStreamFatalErrorFrameSchema.safeParse(parsed);
     if (!termParse.success) {
       this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop();
+      this.onTransportDrop(null);
       return;
     }
     const details = readHostRefusal(termParse.data.details);
@@ -3857,7 +3858,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       owner.probeAnswered?.(probeUser, reason === "registering");
       if (reason === "registering") {
         this.teardownSocket(1000, "no-host-token-probe");
-        this.onTransportDrop();
+        this.onTransportDrop(null);
         return;
       }
     }
@@ -3963,8 +3964,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
           this.activeSocket === null &&
           this.grantMintAbort === null
         ) {
-          clearTimeout(timer);
-          this.backoffTimer = null;
+          this.clearBackoff();
           this.connect();
         }
       }
@@ -4040,8 +4040,18 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.lastRetryableCloseLine = line;
         console.warn(line);
       }
-      this.teardownSocket(1000, "host-retryable");
-      this.dropAndReconnect(finalStop ? null : details);
+      const cause = finalStop ? null : details;
+      if (details.code === HOST_RESTARTING_FATAL_CODE) {
+        // The restart notice can beat publication of its successor.
+        this.onTransportDrop({
+          code: 1000,
+          reason: "host-retryable",
+          retryCause: cause,
+        });
+      } else {
+        this.teardownSocket(1000, "host-retryable");
+        this.dropAndReconnect(cause);
+      }
       return;
     }
     if (releasedWay) {
@@ -4758,8 +4768,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (socket === null) {
       return;
     }
-    this.teardownSocket(4005, "socket-error");
-    this.onTransportDrop();
+    this.onTransportDrop({ code: 4005, reason: "socket-error" });
   }
 
   private handleSocketClose(event: WebSocketCloseEvent): void {
@@ -4771,7 +4780,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // backoff escalates across repeated evictions instead of retrying at the
     // fixed initial delay. `onTransportDrop` consumes the flag.
     this.lastCloseWasSlowClient = isSlowClientCloseReason(event.reason);
-    this.onTransportDrop();
+    this.onTransportDrop(null);
   }
 
   private startHeartbeat(): void {
@@ -4779,8 +4788,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.pingIntervalTimer = setInterval(() => {
       const now = Date.now();
       if (now - this.lastPongAt >= this.config.pongTimeoutMs) {
-        this.teardownSocket(4004, "missed-pongs");
-        this.onTransportDrop();
+        this.onTransportDrop({ code: 4004, reason: "missed-pongs" });
         return;
       }
       const activeSocket = this.activeSocket;
@@ -4817,8 +4825,45 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
   }
 
-  private onTransportDrop(): void {
-    this.dropAndReconnect(null);
+  private onTransportDrop(
+    close: {
+      code: number;
+      reason: string;
+      retryCause?: FatalErrorDetails | null;
+    } | null,
+  ): void {
+    const { socketOwner: owner, socketEndpointUrl: url, dialsStarted } = this;
+    if (close) this.teardownSocket(close.code, close.reason);
+    this.dropAndReconnect(close?.retryCause ?? null);
+
+    const watch = this.config.watchLocalReplacement;
+    const wait = this.backoffTimer;
+    if (
+      !watch ||
+      !owner ||
+      !url ||
+      wait === null ||
+      this.dialsStarted !== dialsStarted
+    )
+      return;
+    // Bind the hint to this socket's wait. A late notification must not
+    // shorten a failure already earned by its successor, even on a PID flap.
+    const reconsider = () => {
+      if (wait !== this.backoffTimer || this.config.hosts.isCurrent(owner))
+        return;
+      const endpoint = this.config.endpoint();
+      if (
+        endpoint?.hostId === owner.hostId &&
+        endpoint.websocketUrl === url &&
+        this.backoffTimer === wait &&
+        this.dialsStarted === dialsStarted
+      )
+        this.redialIfWaiting();
+    };
+    this.stopWatchingReplacement = watch(reconsider);
+    // The row is published just after the PID. The notification may have
+    // run before the obsolete socket closed or received its first frame.
+    if (!this.config.hosts.isCurrent(owner)) queueMicrotask(reconsider);
   }
 
   /**
@@ -5014,10 +5059,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (this.disposed) {
       return;
     }
-    if (this.backoffTimer !== null) {
-      clearTimeout(this.backoffTimer);
-      this.backoffTimer = null;
-    }
+    this.clearBackoff();
     // Fold the slow-client eviction streak into the attempt count so repeated
     // host evictions of a too-slow renderer escalate toward `maxBackoffMs`
     // rather than retrying at the initial delay (which resets on every
@@ -5030,9 +5072,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     );
     this.reconnectAttempt += 1;
     this.backoffTimer = setTimeout(() => {
-      this.backoffTimer = null;
+      this.clearBackoff();
       this.connect();
     }, delay);
+  }
+
+  private clearBackoff(): void {
+    if (this.backoffTimer !== null) clearTimeout(this.backoffTimer);
+    this.backoffTimer = null;
+    this.stopWatchingReplacement?.();
+    this.stopWatchingReplacement = undefined;
   }
 
   private teardownTimers(): void {
@@ -5048,10 +5097,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       clearTimeout(this.openAckTimer);
       this.openAckTimer = null;
     }
-    if (this.backoffTimer !== null) {
-      clearTimeout(this.backoffTimer);
-      this.backoffTimer = null;
-    }
+    this.clearBackoff();
     this.clearHealthyDwell();
   }
 
@@ -5140,8 +5186,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (this.disposed || this.activeSocket !== socket) {
       return;
     }
-    this.teardownSocket(4005, "send-failed");
-    this.onTransportDrop();
+    this.onTransportDrop({ code: 4005, reason: "send-failed" });
   }
 
   private emitServerFrame(

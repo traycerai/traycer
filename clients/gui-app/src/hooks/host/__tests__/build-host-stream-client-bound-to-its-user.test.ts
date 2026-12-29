@@ -3472,4 +3472,54 @@ describe("buildHostStreamClient for a local host", () => {
       client.close("test-finished");
     }
   });
+
+  it.each([
+    { replayEligible: true, expectedWatchers: 1 },
+    { replayEligible: false, expectedWatchers: 0 },
+  ])(
+    "wires replacement hints only to a replay-eligible local legacy socket (%s)",
+    async ({ replayEligible, expectedWatchers }) => {
+      localStorage.setItem("traycer:disable-local-stream-mux", "");
+      const socketCreated = nextCreatedSocket();
+      const provider = newProvider();
+      signIn(provider, USER_A, "token-a");
+      const subscribeInstanceChange = vi.spyOn(
+        processReleasedHosts,
+        "subscribeInstanceChange",
+      );
+      let client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+      let stream: IStreamSession | null = null;
+      try {
+        client = replayEligible
+          ? await buildDurableFor(
+              provider,
+              cloudVerdictOf(provider),
+              mockLocalHostEntry,
+              null,
+            )
+          : await build(provider, cloudVerdictOf(provider));
+        const opened = Promise.withResolvers<void>();
+        const subscribed = Promise.withResolvers<void>();
+        stream = client.subscribe("epic.status.subscribe", {
+          epicId: "epic-replacement-watch",
+        });
+        const native = await socketCreated;
+        native.onTextSend = (data) => {
+          const frame = JSON.parse(data) as { readonly kind?: unknown };
+          if (frame.kind === "open") opened.resolve();
+          if (frame.kind === "subscribe") subscribed.resolve();
+        };
+        native.fireOpen();
+        await opened.promise;
+        native.fireMessage(openAckFrame([], null));
+        await subscribed.promise;
+        native.fireClose(1006, "test-drop");
+        expect(subscribeInstanceChange).toHaveBeenCalledTimes(expectedWatchers);
+      } finally {
+        stream?.close();
+        client?.close("test-finished");
+        subscribeInstanceChange.mockRestore();
+      }
+    },
+  );
 });

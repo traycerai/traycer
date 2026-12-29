@@ -519,9 +519,17 @@ export function buildHostStreamClient(
   // A mint reports only while a session that asked for it is open (the client
   // passes each session as the caller): a longer-lived surface's own next dial
   // asks again.
-  const makeLegacy = (): WsStreamClient<HostStreamRpcRegistry> =>
+  const makeLegacy = (
+    watchReplacement: boolean,
+  ): WsStreamClient<HostStreamRpcRegistry> =>
     new WsStreamClient<HostStreamRpcRegistry>({
       registry: hostStreamRpcRegistry,
+      ...(watchReplacement
+        ? {
+            watchLocalReplacement: (listener: () => void) =>
+              processReleasedHosts.subscribeInstanceChange(hostId, listener),
+          }
+        : {}),
       // THE SAME READ THE REMOTE BRANCH ABOVE IS GIVEN, now honoured on the local
       // leg too. It was previously consulted only for the remote attach-grant
       // mint, which made "local, and therefore indifferent to cloud
@@ -591,7 +599,9 @@ export function buildHostStreamClient(
       // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
       takesOwnDeleteVerdict: true,
     });
-  const legacy = makeLegacy();
+  const legacy = makeLegacy(
+    params.target.kind === "local" && params.proactiveWakeEligible,
+  );
   const source = params.bearer();
   let client: IHostStreamClient<HostStreamRpcRegistry> = legacy;
   if (
@@ -669,7 +679,7 @@ export function buildHostStreamClient(
             localGeneration,
           },
           { proactiveWakeEligible: params.proactiveWakeEligible },
-          makeLegacy(),
+          makeLegacy(false),
           false,
           (
             onLegacyRequired,

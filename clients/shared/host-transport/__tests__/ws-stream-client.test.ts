@@ -59,6 +59,7 @@ import type {
 } from "../i-stream-session";
 import { WsStreamClient } from "../ws-stream-client";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
+import { processReleasedHosts } from "../released-sign-on";
 import {
   getNegotiatedStreamMethodVersion,
   resetNegotiatedStreamVersions,
@@ -336,6 +337,7 @@ function makeClientWithEvidence(options: {
   readonly authToken: string | null;
   readonly evidence: TransportEvidenceReporter;
   readonly endpoint: () => HostDirectoryEntry | null;
+  readonly watchLocalReplacement?: (listener: () => void) => () => void;
 }): WsStreamClient<typeof hostStreamRpcRegistry> {
   const ctx =
     options.authToken === null ? null : makeRequestContext(options.authToken);
@@ -362,6 +364,9 @@ function makeClientWithEvidence(options: {
     pongTimeoutMs: 50_000,
     initialBackoffMs: 10,
     maxBackoffMs: 1_000,
+    ...(options.watchLocalReplacement === undefined
+      ? {}
+      : { watchLocalReplacement: options.watchLocalReplacement }),
   });
 }
 
@@ -7985,5 +7990,223 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
 
     expect(client.getMethodSupport(SEED_METHOD)).toBe("unknown");
     session.close();
+  });
+});
+
+describe("WsStreamClient local replacement", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetStreamMethodSupportMemo();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it("wakes a replayable local retry once when the same address names a replacement process, and fences late events from the old socket", async () => {
+    const { factory, sockets } = makeFactory();
+    const hostId = mockLocalHostEntry.hostId;
+    processReleasedHosts.observeInstance(hostId, "pr-a-old-instance");
+    const client = makeClientWithEvidence({
+      factory,
+      authToken: "local-replacement-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => mockLocalHostEntry,
+
+      watchLocalReplacement: (listener) =>
+        processReleasedHosts.subscribeInstanceChange(hostId, listener),
+    });
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "epic-local-replacement",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const old = sockets[0].socket;
+    old.fireClose(1006, "old process dropped", false);
+
+    // A same-address owner replacement arrives while this session is in its
+    // ordinary reconnect wait. The hint must consume that wait exactly once.
+    processReleasedHosts.observeInstance(hostId, "pr-a-new-instance");
+    processReleasedHosts.observeInstance(hostId, "pr-a-flapped-instance");
+    processReleasedHosts.observeInstance(hostId, "pr-a-final-instance");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+    const replacement = sockets[1].socket;
+
+    // The retired socket can still deliver queued callbacks. None may advance
+    // the replacement session or create another dial.
+    old.fireOpen();
+    old.fireText({ kind: "openAck", manifest: {} });
+    old.fireText({ kind: "snapshot", hasBinaryPayload: false, payload: {} });
+    old.fireClose(1006, "late close", false);
+    old.fireError();
+    expect(sockets).toHaveLength(2);
+    expect(replacement.textSent).toHaveLength(0);
+
+    completeHandshake(replacement);
+    expect(
+      replacement.textSent.map(
+        (raw) => (JSON.parse(raw) as { kind: string }).kind,
+      ),
+    ).toContain("subscribe");
+    session.close();
+    client.close("test complete");
+  });
+
+  it.each([
+    "before-open",
+    "before-ack",
+    "after-ack",
+    "error",
+    "close",
+  ] as const)(
+    "rejects the old socket and reuses the wait when replacement lands %s",
+    async (stage) => {
+      const { factory, sockets } = makeFactory();
+      const hostId = mockLocalHostEntry.hostId;
+      processReleasedHosts.observeInstance(hostId, `pr-a-${stage}-old`);
+      const client = makeClientWithEvidence({
+        factory,
+        authToken: "local-replacement-token",
+        evidence: NO_TRANSPORT_EVIDENCE,
+        endpoint: () => mockLocalHostEntry,
+
+        watchLocalReplacement: (listener) =>
+          processReleasedHosts.subscribeInstanceChange(hostId, listener),
+      });
+      const session = client.subscribe("epic.subscribe", {
+        epicId: `epic-${stage}`,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const stale = sockets[0].socket;
+      if (stage === "before-ack") stale.fireOpen();
+      if (stage === "after-ack") {
+        completeHandshake(stale);
+        expect(stale.textSent).toHaveLength(2);
+      }
+
+      processReleasedHosts.observeInstance(hostId, `pr-a-${stage}-new`);
+      // The old socket's next callback proves its process is stale and enters
+      // the normal retry wait; the directory signal consumes that wait at tick 0.
+      await vi.advanceTimersByTimeAsync(0);
+      if (stage === "before-open") stale.fireOpen();
+      else if (stage === "error") stale.fireError();
+      else if (stage === "close") stale.fireClose(1006, "dropped", false);
+      else if (stage === "before-ack")
+        stale.fireText({ kind: "openAck", manifest: {} });
+      else
+        stale.fireText({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          payload: {},
+        });
+      if (stage !== "error" && stage !== "close")
+        expect(stale.closed).toEqual({
+          code: 1000,
+          reason: "earlier-host-instance",
+        });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+
+      stale.fireText({ kind: "openAck", manifest: {} });
+      stale.fireText({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        payload: {},
+      });
+      stale.fireClose(1006, "late close", false);
+      stale.fireError();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      session.close();
+      client.close("test complete");
+    },
+  );
+
+  it("does not let a captured replacement callback shorten a genuine successor failure wait", async () => {
+    const { factory, sockets } = makeFactory();
+    const hostId = mockLocalHostEntry.hostId;
+    processReleasedHosts.observeInstance(hostId, "pr-a-late-hint-old");
+    const listeners = new Set<() => void>();
+    const client = makeClientWithEvidence({
+      factory,
+      authToken: "local-replacement-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => mockLocalHostEntry,
+
+      watchLocalReplacement: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "epic-late-hint",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const old = sockets[0].socket;
+    old.fireClose(1006, "first drop", false);
+    const oldHint = [...listeners][0];
+    if (oldHint === undefined) throw new Error("replacement watcher missing");
+    processReleasedHosts.observeInstance(hostId, "pr-a-late-hint-new");
+    oldHint();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+
+    sockets[1].socket.fireClose(1006, "successor drop", false);
+    const successorHint = [...listeners].find(
+      (listener) => listener !== oldHint,
+    );
+    if (successorHint === undefined)
+      throw new Error("successor watcher missing");
+    oldHint();
+    successorHint();
+    // The first wait was brought forward, not forgiven. Rung two remains.
+    await vi.advanceTimersByTimeAsync(19);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(3);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("uses a PID hint to wake a retryable restart tombstone wait and retains its evidence", async () => {
+    const { factory, sockets } = makeFactory();
+    const hostId = mockLocalHostEntry.hostId;
+    const recorder = new RecordingTransportEvidence();
+    processReleasedHosts.observeInstance(hostId, "pr-a-tombstone-old");
+    const client = makeClientWithEvidence({
+      factory,
+      authToken: "local-replacement-token",
+      evidence: recorder,
+      endpoint: () => mockLocalHostEntry,
+
+      watchLocalReplacement: (listener) =>
+        processReleasedHosts.subscribeInstanceChange(hostId, listener),
+    });
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "epic-restart-hint",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0].socket;
+    socket.fireOpen();
+    socket.fireText({
+      kind: "fatalError",
+      details: {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "The host is restarting and expects to be back shortly",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "tombstone-replacement-test",
+          expiresAt: null,
+        },
+      },
+    });
+    expect(recorder.ofKind("restartIntent")).toHaveLength(1);
+
+    processReleasedHosts.observeInstance(hostId, "pr-a-tombstone-new");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+    expect(recorder.ofKind("restartIntent")).toHaveLength(1);
+    session.close();
+    client.close("test complete");
   });
 });
