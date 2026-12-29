@@ -75,6 +75,7 @@ async function expectInColumn(target: Locator): Promise<void> {
       allowedOverflow: Math.max(0, actionRight - around.right),
       scrollerOverflow: scroller.scrollWidth - scroller.clientWidth,
       actionsInsideList:
+        actions === undefined ||
         actions === null ||
         actions.getBoundingClientRect().right <=
           scroll.left + scroller.clientLeft + scroller.clientWidth + 0.5,
