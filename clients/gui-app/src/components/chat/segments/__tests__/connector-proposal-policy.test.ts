@@ -545,14 +545,14 @@ describe("proposalCardView", () => {
       ).toEqual({ kind: "connected", name: "PagerDuty" });
     });
 
-    it("is an ordinary Connect while nothing is connected", () => {
+    it("hides a saved request for notes after PagerDuty is disconnected", () => {
       expect(
         view({
           catalogueId: "pagerduty",
           purpose: "notes",
           services: success([row("pagerduty", null, "disconnected")]),
         }),
-      ).toMatchObject({ kind: "connect", forNotes: false });
+      ).toEqual({ kind: "hidden" });
     });
   });
 });

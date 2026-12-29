@@ -38,6 +38,7 @@ import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host
 import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -95,8 +96,18 @@ const harness = vi.hoisted(() => ({
   reach: vi.fn<(hostId: string, signal: AbortSignal) => Promise<boolean>>(),
   clone: vi.fn(),
   finishClone: null as (() => void) | null,
+  scope: { kind: "unknown", teamId: null } as TaskSandboxScope,
+  olderHostId: null as string | null,
 }));
 
+vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
+  useHostReportsOlderTraycer: (hostId: string | null) =>
+    hostId !== null && hostId === harness.olderHostId,
+}));
+
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => harness.scope,
+}));
 vi.mock("sonner", () => ({ toast: harness.toast }));
 vi.mock("@/lib/host-error-toast", () => ({
   toastFromHostError: harness.toastFromHostError,
@@ -333,6 +344,7 @@ beforeEach(() => {
   harness.ownerLoading = false;
   harness.clientHostIds.length = 0;
   harness.finishClone = null;
+  harness.scope = { kind: "unknown", teamId: null };
   for (const mock of [
     harness.retryFailed,
     harness.openTile,
@@ -730,6 +742,18 @@ describe("who can receive the chat", () => {
     );
   });
 
+  it("says a team's task keeps a person's chat off their own computers", () => {
+    harness.scope = { kind: "known", teamId: TEAM_ID };
+    openDialog(null);
+
+    expect(
+      screen.getByText(
+        "This task belongs to a team, so this agent can’t move to your own computers.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
   it("speaks of Personal, not the team, for another person's chat", () => {
     harness.owner = "viewer-2";
     openDialog(null);
@@ -880,6 +904,25 @@ describe("a refused move", () => {
       expect(screen.getByRole("dialog").textContent).not.toContain(
         "KIND_UNSTATED",
       );
+    },
+  );
+
+  it.each(HELD)(
+    "asks to update a source on an older Traycer, and offers Clone: %s",
+    async (_, arrange) => {
+      harness.olderHostId = SOURCE_HOST_ID;
+      onTestFinished(() => {
+        harness.olderHostId = null;
+      });
+      arrange();
+      moveToPicked();
+
+      expect(
+        await screen.findByText(
+          "Update Traycer on Old Mac and open this task there first. Then this agent can move. You can clone it instead.",
+        ),
+      ).toBeTruthy();
+      expect(button("Clone")).toBeTruthy();
     },
   );
 

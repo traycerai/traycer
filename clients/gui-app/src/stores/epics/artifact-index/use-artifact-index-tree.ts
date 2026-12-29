@@ -57,6 +57,7 @@ export interface ArtifactIndexTree {
    * are held for their totals alone.
    */
   readonly setWindow: (window: IndexLevelWindow | null) => void;
+  readonly holdRows?: (keys: readonly string[]) => void;
 }
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;

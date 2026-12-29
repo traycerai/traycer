@@ -1,3 +1,4 @@
+import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
 import {
@@ -3550,6 +3551,7 @@ export function applyWindowedSnapshot(
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
+    readonly focusedTurn?: FocusedTurn | undefined;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
   /**
@@ -3990,6 +3992,7 @@ function seatWindowSnapshot(
       activeTurnId,
       witnesses,
       confirmsBodyProof: input.indexRevision !== null && base.skeletonComplete,
+      focusedTurn: input.focusedTurn,
       interviewAuthority: input.interviewAuthority,
     });
   };
@@ -4253,6 +4256,7 @@ interface SnapshotTailSeat {
   readonly activeTurnId: string | null;
   readonly witnesses: ImageWitnessStore | null;
   readonly confirmsBodyProof: boolean;
+  readonly focusedTurn: FocusedTurn | undefined;
   readonly interviewAuthority: SnapshotInterviewSeatAuthority | undefined;
 }
 
@@ -4345,7 +4349,7 @@ function seatSnapshotTailRecords(
     servedBase,
     tail.messages,
     input.activeTurnId,
-    witnesses,
+    { witnesses, focusedTurn: input.focusedTurn },
   );
   const { window: completeBase, messages: confirmed } =
     tail.rowIds !== undefined
@@ -4533,6 +4537,7 @@ function seatNonConflictingTailRuns(
         clock: input.clock,
         activeTurnId: input.activeTurnId,
         witnesses: input.witnesses,
+        focusedTurn: input.focusedTurn,
         interviewAuthority: input.interviewAuthority,
       });
       runStart = -1;
@@ -8367,6 +8372,7 @@ export interface SnapshotInterviewSeatAuthority extends InterviewSeatAuthority {
 }
 
 export interface RangeBodyAuthority extends InterviewSeatAuthority {
+  readonly focusedTurn?: FocusedTurn | undefined;
   readonly activeTurnId: string | null;
   readonly writtenTurns: ReadonlySet<string>;
   readonly servedOnly?: boolean;
@@ -8449,7 +8455,13 @@ function preferFresherHeldMessages(
   window: TranscriptWindow,
   messages: readonly OpenMessage[],
   heldAuthority: HeldBodyAuthority,
-  witnesses: ImageWitnessStore | null,
+  {
+    witnesses,
+    focusedTurn,
+  }: {
+    readonly witnesses: ImageWitnessStore | null;
+    readonly focusedTurn: FocusedTurn | undefined;
+  },
 ): readonly OpenMessage[] {
   // A Map rather than a copied-array-in-a-closure: an assignment inside a
   // callback is invisible to control-flow narrowing, which this module has
@@ -8503,7 +8515,8 @@ function preferFresherHeldMessages(
         : held,
     );
   });
-  if (substitutions.size === 0) return messages;
+  if (substitutions.size === 0)
+    return carryFocusedReplies(focusedTurn, messages, messages);
   const chosen = messages.map(
     (message, index) => substitutions.get(index) ?? message,
   );
@@ -8512,7 +8525,7 @@ function preferFresherHeldMessages(
     if (chosen[index] !== messages[index])
       reconcileCheckingPosts(messages, chosen, index, witnesses);
   }
-  return chosen;
+  return carryFocusedReplies(focusedTurn, messages, chosen);
 }
 
 interface ServedPost {
@@ -10857,14 +10870,14 @@ function seatCompleteRangeResponse(
     response.fromOrdinal,
     response.rowIds,
   );
+  const interviewAuthority =
+    typeof heldAuthority === "object" ? heldAuthority : null;
   const selected = preferFresherHeldMessages(
     servedWindow,
     response.messages,
     heldAuthority,
-    witnesses,
+    { witnesses, focusedTurn: interviewAuthority?.focusedTurn },
   );
-  const interviewAuthority =
-    typeof heldAuthority === "object" ? heldAuthority : null;
   const reconciled =
     interviewAuthority !== null
       ? reconcileRangeInterviews({
@@ -12045,6 +12058,24 @@ function firstRequiredGap(
 }
 
 /**
+ * The spans no budget may drop: those that reach the end of the transcript,
+ * and the one with the last row that takes a place. Rows that take none can
+ * follow that row, and the planner asks for it wherever the reader is
+ * ({@link tailReadRange}), so dropping it would fetch it again at once.
+ */
+function tailSpans(window: TranscriptWindow): (span: HydratedSpan) => boolean {
+  const { rowCount } = window;
+  const tailEnd = transcriptTailEnd(window);
+  return (span) => {
+    const end = spanEnd(span);
+    return (
+      (rowCount > 0 && end >= rowCount) ||
+      (span.fromOrdinal < tailEnd && end >= tailEnd)
+    );
+  };
+}
+
+/**
  * Evict the coldest spans until the window fits its byte budget.
  *
  * The tail is never evicted, however cold it looks. It is where a live turn
@@ -12137,11 +12168,12 @@ function evictTranscriptWindowWithRecordOverhead(
       : { ...window, evictionTerminal: "none" };
   }
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const isProtected = (span: HydratedSpan): boolean => {
     // A fresh answer can move a reply before the next viewport report.
     // Keep its charged span until the newly drawn screen takes over.
     if (screen && span.rowIds.some((id) => screen.has(id))) return true;
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return true;
+    if (holdsTail(span)) return true;
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,
@@ -12408,9 +12440,10 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
   recordOverheadBytes: number,
 ): readonly ProtectedBytes[] {
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const byKind = new Map<ProtectedRegionKind, HydratedSpan[]>();
   const classify = (span: HydratedSpan): ProtectedRegionKind | null => {
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return "tail";
+    if (holdsTail(span)) return "tail";
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,

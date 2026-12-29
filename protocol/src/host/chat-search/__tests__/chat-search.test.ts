@@ -13,6 +13,7 @@ import {
   chatSearchV12,
   chatSearchV13,
   chatSearchV14,
+  chatSearchV15,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   CHAT_SEARCH_MAX_PAGE_SIZE,
@@ -40,13 +41,16 @@ const baseRequest = {
 };
 
 describe("chat.search is optional, not floor", () => {
-  it("is registered at 1.4, keeps the earlier contracts, and has an unsupported degrade", () => {
+  it("is registered at 1.5, keeps the earlier contracts, and has an unsupported degrade", () => {
     expect(chatSearchV10.method).toBe(METHOD);
     expect(chatSearchV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(chatSearchV11.schemaVersion).toEqual({ major: 1, minor: 1 });
-    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(4);
+    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(5);
+    expect(hostRpcRegistry[METHOD][1].versions[5]?.contract).toBe(
+      chatSearchV15,
+    );
     expect(hostRpcRegistry[METHOD][1].versions[4]?.contract).toBe(
       chatSearchV14,
     );
@@ -79,7 +83,7 @@ describe("chat.search is optional, not floor", () => {
     );
     expect(split.optionalManifest[METHOD]).toEqual({
       major: 1,
-      minor: 4,
+      minor: 5,
     });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
@@ -117,6 +121,19 @@ describe("chatSearchRequestSchema", () => {
         messageCursor: null,
       }).success,
     ).toBe(true);
+  });
+
+  it("takes the event filter from 1.5 on", () => {
+    const request = { ...baseRequest, roleFilter: "event" as const };
+    expect(chatSearchV15.requestSchema.safeParse(request).success).toBe(true);
+    for (const { requestSchema } of [
+      chatSearchV11,
+      chatSearchV12,
+      chatSearchV13,
+      chatSearchV14,
+    ]) {
+      expect(requestSchema.safeParse(request).success).toBe(false);
+    }
   });
 
   it("rejects a query longer than CHAT_SEARCH_MAX_QUERY_CHARS", () => {

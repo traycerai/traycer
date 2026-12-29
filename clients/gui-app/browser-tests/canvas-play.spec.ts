@@ -1,6 +1,18 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { drag, draw, markNode } from "./support/canvas-draw.ts";
+import {
+  board,
+  commentsToggle,
+  loadCanvas,
+  openCanvas,
+  openTwoPanes,
+  pointOnBoard,
+  type ProbeWindow,
+  serveBoardsFromPage,
+  waitForSettle,
+  walkBothPagesInFullView,
+} from "./support/canvas-play.ts";
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
   centreOf,
@@ -20,40 +32,6 @@ import {
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
-interface PlayProbe {
-  readonly ready: boolean;
-  readonly splitCanvasPane: () => string | null;
-  readonly closeCanvasPane: (paneId: string) => void;
-  readonly addPointThread: () => void;
-  readonly addItemThread: (noteId: string, threadId: string) => void;
-  readonly draftAnchor: () => unknown;
-  readonly addNote: (
-    noteId: string,
-    note: Readonly<Record<string, string | number>>,
-  ) => void;
-  readonly addSavingComment: (
-    threadId: string,
-    on: { readonly noteId: string } | { readonly elementId: string },
-  ) => void;
-  readonly addSecondThreadOnBoardA: () => void;
-  readonly makeBoardBThreadOlder: () => void;
-  readonly seedSidebarPinLayout: () => void;
-  readonly rewriteBoardA: () => void;
-  readonly holdBoardReloadRead: () => void;
-  readonly isBoardReloadReadHeld: () => boolean;
-  readonly releaseBoardReloadRead: () => void;
-  readonly isBoardReloadReadComplete: () => boolean;
-  readonly publishStampedBoardA: () => boolean;
-  readonly changeStylesheet: () => void;
-  readonly serve: (url: string) => Promise<{
-    readonly status: number;
-    readonly mediaType: string;
-    readonly base64: string;
-  }>;
-}
-interface ProbeWindow extends Window {
-  __playProbe?: PlayProbe;
-}
 /** What board A's page on screen showed, sampled on every painted frame. */
 interface ShownNames {
   readonly names: readonly string[];
@@ -75,10 +53,6 @@ interface LaggingSchedulerWindow extends Window {
   __deferredPassiveTurns?: () => number;
 }
 
-function board(within: Page | Locator, title: string) {
-  return within.frameLocator(`iframe[title="${title}"]`);
-}
-
 function canvasSurface(page: Page) {
   return page.getByRole("application", { name: "Canvas", exact: true });
 }
@@ -87,50 +61,8 @@ async function tokenOf(page: Page, title: string): Promise<string> {
   return board(page, title).locator('[data-tid="token"]').innerText();
 }
 
-/**
- * Boards come from an address no network answers; the page serves them, each
- * with `appended` at its end.
- */
-async function serveBoardsFromPage(
-  page: Page,
-  appended: string,
-): Promise<void> {
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__playProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.concat([
-          Buffer.from(served.base64, "base64"),
-          Buffer.from(appended),
-        ]),
-      });
-    },
-  );
-}
-
-async function loadCanvas(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("canvas-play")}${query}`);
-  await page.waitForFunction(
-    () => (window as ProbeWindow).__playProbe?.ready === true,
-  );
-  // The positive event: both boards' pages are drawn.
-  await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A");
-  await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
-}
-
-async function open(page: Page): Promise<void> {
-  await serveBoardsFromPage(page, "");
-  await loadCanvas(page, "");
+function open(page: Page): Promise<void> {
+  return openCanvas(page, "");
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -176,30 +108,6 @@ async function clickWhenBoardOwnsPoint(
       },
     )
     .toBe("owned");
-}
-
-/** The centre of an element of a board's page, where the canvas draws it. */
-async function pointOnBoard(
-  within: Page | Locator,
-  title: string,
-  selector: string,
-): Promise<{ readonly x: number; readonly y: number }> {
-  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
-  const inBoard = await board(within, title)
-    .locator(selector)
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / inBoard.viewportWidth;
-  return {
-    x: frameBox.x + inBoard.x * scale,
-    y: frameBox.y + inBoard.y * scale,
-  };
 }
 
 test("a canvas keeps its zoom, its place and comment mode when its pane is split and when the new pane closes", async ({
@@ -356,6 +264,145 @@ test.describe("fullscreen steps through the reading order", () => {
     await page.keyboard.press("ArrowLeft");
     await expect(fullscreenBoardChoice(page)).toHaveText("A");
   });
+});
+
+// A frame that changes places in the document loads again, and there it cannot:
+// the board would say that it could not load.
+test("keeps the pages of the boards that full view has run, as the canvas page is turned", async ({
+  page,
+}) => {
+  await walkBothPagesInFullView(page);
+  await page.getByRole("button", { name: "Back to canvas" }).click();
+  const pages = page.getByRole("button", { name: "Pages", exact: true });
+  await expect(pages).toHaveText("Page 2");
+  // Each load of a page writes a token of its own into it.
+  const ofA = await tokenOf(page, "A");
+  const ofC = await tokenOf(page, "C");
+
+  await pages.click();
+  await page.getByRole("button", { name: "Page", exact: true }).click();
+  await expect(pages).toHaveText("Page");
+
+  expect(await tokenOf(page, "A")).toBe(ofA);
+  expect(await tokenOf(page, "C")).toBe(ofC);
+});
+
+const BOARD_A = "boards/a.html";
+const BOARD_B = "boards/b.html";
+const BOARD_C = "boards/c.html";
+
+/** With `?teammate`, someone else changes boards and the reading order. */
+function changeAsTeammate(
+  page: Page,
+  boards: Readonly<Record<string, Readonly<Record<string, string | number>>>>,
+  order: readonly string[],
+): Promise<void> {
+  return page.evaluate(
+    (change) => (window as ProbeWindow).__playProbe?.changeAsTeammate(change),
+    { boards, order },
+  );
+}
+
+test("keeps the pages of the boards as someone else reorders them under full view", async ({
+  page,
+}) => {
+  await walkBothPagesInFullView(page);
+  const ofA = await tokenOf(page, "A");
+  const ofC = await tokenOf(page, "C");
+
+  await changeAsTeammate(page, {}, [BOARD_B, BOARD_A, BOARD_C]);
+  // The order has arrived: C, between the other two until now, is the last.
+  await expect(page.getByRole("button", { name: "Next board" })).toBeDisabled();
+  await expect(fullscreenBoardChoice(page)).toHaveText("C");
+
+  expect(await tokenOf(page, "C")).toBe(ofC);
+  await page.getByRole("button", { name: "Back to canvas" }).click();
+  expect(await tokenOf(page, "A")).toBe(ofA);
+});
+
+test("draws the later of two overlapping boards in reading order on top, also once someone else reorders them", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page, "?teammate");
+  /** The node on top in the middle of where the two boards overlap. */
+  const onTop = async (): Promise<string | null> => {
+    const a = await boxOf(page.locator('iframe[title="A"]'));
+    const b = await boxOf(page.locator('iframe[title="B"]'));
+    return page.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest(".react-flow__node")
+          ?.getAttribute("data-id") ?? null,
+      { x: (b.x + a.x + a.width) / 2, y: a.y + a.height / 2 },
+    );
+  };
+  // Board B over the right part of board A.
+  await changeAsTeammate(page, { [BOARD_B]: { x: 300 } }, [BOARD_A, BOARD_B]);
+  await expect.poll(onTop).toBe(`board:${BOARD_B}`);
+
+  await changeAsTeammate(page, {}, [BOARD_B, BOARD_A]);
+
+  await expect.poll(onTop).toBe(`board:${BOARD_A}`);
+});
+
+// A frame put before others moves none of them: a board takes its place in the
+// reading order there, and theirs are not loaded again.
+test("puts a board that comes to the page later in its reading place in the document, and reloads no other", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await page.goto(`${fixture("canvas-play")}?threeBoards`);
+  const ofA = await tokenOf(page, "A");
+  const ofC = await tokenOf(page, "C");
+
+  // Board B, on the second page until now, between the two here.
+  await changeAsTeammate(page, { [BOARD_B]: { page: "page" } }, [
+    BOARD_A,
+    BOARD_B,
+    BOARD_C,
+  ]);
+  await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
+
+  await expect
+    .poll(() =>
+      page
+        .locator(".react-flow__node iframe")
+        .evaluateAll((frames) =>
+          frames.map((frame) => frame.getAttribute("title")),
+        ),
+    )
+    .toEqual(["A", "B", "C"]);
+  expect(await tokenOf(page, "A")).toBe(ofA);
+  expect(await tokenOf(page, "C")).toBe(ofC);
+});
+
+// Tab goes by the order in the document, where a board that was dropped while
+// its page was away must not come back behind one that stayed loaded.
+test("tabs into the boards in reading order after the page is turned away and back", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await page.goto(`${fixture("canvas-play")}?threeBoards`);
+  await expect(board(page, "C").locator('[data-tid="name"]')).toHaveText("C");
+  // Full view of C keeps it loaded while its page is away, and A is not.
+  await page.getByRole("button", { name: "Play C fullscreen" }).click();
+  await page.getByRole("button", { name: "Back to canvas" }).click();
+  const pages = page.getByRole("button", { name: "Pages", exact: true });
+  for (const name of ["Page 2", "Page"]) {
+    await pages.click();
+    await page.getByRole("button", { name, exact: true }).click();
+    // The closed menu hands the keyboard to its button from a timer.
+    await expect(pages).toBeFocused();
+  }
+
+  await page.getByRole("application", { name: "Canvas", exact: true }).focus();
+  await page.keyboard.press("Tab");
+
+  await expect(
+    page.locator(`.react-flow__node[data-id="board:${BOARD_A}"]`),
+  ).toBeFocused();
 });
 
 /**
@@ -1365,15 +1412,6 @@ function sampleDuringWheelZoom(
   }, deltaY);
 }
 
-/** React Flow has the zoom once the pane no longer carries the stretch. */
-async function waitForSettle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      document.querySelector<HTMLElement>(".react-flow__pane")?.style
-        .transform === "",
-  );
-}
-
 /** What the header, the dots and the readout show for a zoom the reader sees:
  *  the same as at rest, whether or not the boards have been redrawn yet. */
 function expectSeenZoomShown(mid: StageSample, settled: StageSample): void {
@@ -1841,9 +1879,6 @@ async function installFingers(page: Page): Promise<{ x: number; y: number }> {
 // `epic.createCommentThread@1.2` so `useFrameCommentsEnabled` admits the
 // toolbar's Comments control.
 
-function commentsToggle(page: Page) {
-  return page.getByRole("button", { name: "Comments" });
-}
 function commentPin(page: Page, number: number) {
   return page.getByRole("button", { name: `Open comment ${number}` });
 }
@@ -4663,16 +4698,6 @@ test.describe("a comment with words in it, and a press outside its box", () => {
       markNode(page, "rect").locator("[data-canvas-selection-outline]"),
     ).toHaveCount(1);
   });
-
-  /** The canvas twice, side by side. */
-  async function openTwoPanes(page: Page): Promise<Locator> {
-    await serveBoardsFromPage(page, "");
-    await page.goto(`${fixture("canvas-play")}?twoPanes`);
-    await page.waitForFunction(
-      () => (window as ProbeWindow).__playProbe?.ready === true,
-    );
-    return page.locator("[data-fixture-pane]");
-  }
 
   for (const pick of [
     { where: "its own pane", picking: 0 },

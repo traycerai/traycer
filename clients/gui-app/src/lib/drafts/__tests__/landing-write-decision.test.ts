@@ -177,3 +177,43 @@ it("leaves a clean row alone and holds a submitting editor through deletion", ()
     }),
   ).toEqual({ kind: "separate" });
 });
+
+it.each([
+  "old proof",
+  "different store",
+  "unchecked",
+  "replacement",
+  "unknown workspace",
+  "changed attachments",
+  "different mode",
+  "outstanding",
+  "protected",
+  "only close",
+])("advances an edit only over a proven change of view (%s)", (mode) => {
+  const installed = mode === "old proof" ? proof : { ...proof, closed: false };
+  const incoming = { ...same, portable: { ...same.portable, closed: true } };
+  if (mode === "replacement") incoming.supersedes = "ancestor";
+  if (mode === "unknown workspace")
+    Reflect.deleteProperty(incoming, "workspace");
+  if (mode === "changed attachments")
+    incoming.portable.blobHashes = ["b".repeat(64)];
+  if (mode === "different mode") incoming.portable.composerMode = "terminal";
+  const result = decideLandingWrite({
+    ...facts,
+    phase: "refused",
+    checked: mode !== "unchecked",
+    storeId: mode === "different store" ? "another" : proof.storeId,
+    proof: installed,
+    local: {
+      ...local,
+      closed: false,
+      content: other.portable.content,
+      mirrorBase: installed,
+      localContentGeneration: 2,
+      mirrorOutstanding: mode === "outstanding" ? attempt : undefined,
+      keepSubmittedContent: mode === "protected" ? true : undefined,
+    },
+    incoming,
+  });
+  expect(result.kind).toBe(mode === "only close" ? "rebase" : "separate");
+});

@@ -91,6 +91,8 @@ import {
   listCommentThreadsResponseSchemaPreAnchor,
   listCommentThreadsResponseSchemaPreCanvasPoint,
   listCommentThreadsResponseSchemaPreNoteId,
+  listCommentThreadsResponseSchemaPreBesideQuote,
+  listCommentThreadsResponseSchemaPreBoardSpot,
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
@@ -247,6 +249,10 @@ import {
   epicIndexDeleteSubtreeRequestSchema,
   epicIndexDeleteSubtreeResponseSchema,
 } from "@traycer/protocol/host/epic/index-delete";
+import {
+  epicIndexReadRequestSchema,
+  epicIndexReadResultSchema,
+} from "@traycer/protocol/host/epic/index-read";
 import {
   epicIndexCanExportSelectionRequestSchema,
   epicIndexCanExportSelectionResponseSchema,
@@ -1631,7 +1637,7 @@ export const epicListCommentThreadsV14 = defineRpcContract({
   method: "epic.listCommentThreads",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: listCommentThreadsRequestSchema,
-  responseSchema: listCommentThreadsResponseSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBesideQuote,
 });
 export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
   typeof epicListCommentThreadsV13,
@@ -1639,6 +1645,40 @@ export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: epicListCommentThreadsV13.schemaVersion,
   to: epicListCommentThreadsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const epicListCommentThreadsV15 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBoardSpot,
+});
+export const epicListCommentThreadsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicListCommentThreadsV14,
+  typeof epicListCommentThreadsV15
+>({
+  from: epicListCommentThreadsV14.schemaVersion,
+  to: epicListCommentThreadsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const epicListCommentThreadsV16 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchema,
+});
+export const epicListCommentThreadsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListCommentThreadsV15,
+  typeof epicListCommentThreadsV16
+>({
+  from: epicListCommentThreadsV15.schemaVersion,
+  to: epicListCommentThreadsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -2241,6 +2281,14 @@ export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
   to: epicListChatRecordsV118.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// Bounded windows and ids read from the selected task's artifact index.
+export const epicIndexReadV10 = defineRpcContract({
+  method: "epic.index.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexReadRequestSchema,
+  responseSchema: epicIndexReadResultSchema,
 });
 
 // The artifact index questions (`index-questions.ts`), answered by the

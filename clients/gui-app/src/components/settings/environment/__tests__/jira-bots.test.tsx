@@ -43,6 +43,179 @@ function pressTile(): void {
   act(() => tile.click());
 }
 
+/** Atlassian's row while it says `line`. */
+async function waitingRow(line: string): Promise<HTMLElement> {
+  await waitFor(() => expect(standingOf(connectorNamed(ROW))).toContain(line));
+  return connectorNamed(ROW);
+}
+
+function openPart(): string | null | undefined {
+  return screen.queryByRole("tab", { selected: true })?.textContent;
+}
+
+describe("Atlassian while a bot is on its way into Jira", () => {
+  const WAITING = "Waiting for a Jira admin";
+  const row = {
+    jiraBots: NO_BOTS,
+    tools: "disconnected",
+    shared: "none",
+  } as const;
+
+  it("stands among the person's connectors and goes on with the one bot", async () => {
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "install");
+    const page = await mountAtlassian({ row, world, role: "editor" });
+    const user = setupConnectorUser();
+    await waitFor(() => expect(openPart()).toContain("Your connectors"));
+    const waiting = await waitingRow(WAITING);
+    expect(offeredBy(waiting)).toEqual([
+      "Continue adding Reviewer to Jira",
+      "Add a bot",
+      "Connect tools",
+    ]);
+
+    await user.click(
+      within(waiting).getByRole("button", {
+        name: "Continue adding Reviewer to Jira",
+      }),
+    );
+
+    await screen.findByRole("dialog", { name: "Add Reviewer to Jira" });
+    await settled(page.harness);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-app.connect"),
+    ).toEqual([]);
+  });
+
+  it("becomes a row once its tile's window is closed, and a tile again after Cancel", async () => {
+    const world = new JiraAppWorld();
+    await mountAtlassian({ row, world, role: "editor" });
+    const user = setupConnectorUser();
+    pressTile();
+    await user.click(
+      await screen.findByRole("button", { name: "Add Reviewer to Jira" }),
+    );
+    const adding = await screen.findByRole("dialog", {
+      name: "Add Reviewer to Jira",
+    });
+    await within(adding).findByText(
+      "Press Get app and Install on Atlassian's page",
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await waitFor(() => expect(openPart()).toContain("Your connectors"));
+    const waiting = await waitingRow(WAITING);
+    await waitFor(() =>
+      expect(waiting.contains(document.activeElement)).toBe(true),
+    );
+
+    await user.click(
+      within(waiting).getByRole("button", {
+        name: "Continue adding Reviewer to Jira",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "More for Jira" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(isTile(connectorNamed(ROW))).toBe(true));
+  });
+
+  it("shows the bot in Jira by itself, also while the services still count none", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "install");
+    await mountAtlassian({ row, world, role: "editor" });
+    await waitingRow(WAITING);
+
+    world.move("Reviewer", "connected");
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+
+    const connected = await waitingRow("Jira connected · acme");
+    expect(offeredBy(connected)).toContain("Add a bot");
+  });
+
+  it("is no tile where a bot got into Jira after the services were read", async () => {
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "connected");
+    await mountAtlassian({ row, world, role: "editor" });
+
+    await waitingRow("Jira connected · acme");
+  });
+
+  it("goes by the bots while the services count none", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "connected");
+    const { harness } = await mountAtlassian({ row, world, role: "editor" });
+    await waitingRow("Jira connected · acme");
+
+    // A quiet reread that fails keeps the answer from before.
+    harness.cloudResponses.set(SERVICES_ROUTE, () => ({
+      status: 503,
+      text: "{}",
+    }));
+    await act(() => rereadServices(harness));
+    await settled(harness);
+    expect(isTile(connectorNamed(ROW))).toBe(false);
+
+    world.move("Reviewer", "none");
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(isTile(connectorNamed(ROW))).toBe(true));
+  });
+
+  it("doesn't move the person for a wait that another window began", async () => {
+    const world = new JiraAppWorld();
+    const { harness } = await mountAtlassian({ row, world, role: "editor" });
+    const user = setupConnectorUser();
+    pressTile();
+    await screen.findByRole("button", { name: "Add Reviewer to Jira" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await settled(harness);
+
+    world.move("Reviewer", "install");
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+      }),
+    );
+    const waiting = await waitingRow(WAITING);
+    await settled(harness);
+
+    expect(waiting.contains(document.activeElement)).toBe(false);
+  });
+
+  it("stays a tile for a bot the person can't change", async () => {
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "install");
+    world.bots[0].canEdit = false;
+    const page = await mountAtlassian({ row, world, role: "editor" });
+    await settled(page.harness);
+
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+    ).toHaveLength(1);
+    expect(isTile(connectorNamed(ROW))).toBe(true);
+  });
+
+  it("isn't read for someone who can't edit", async () => {
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "install");
+    const page = await mountAtlassian({ row, world, role: "viewer" });
+    await settled(page.harness);
+
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+    ).toEqual([]);
+    expect(isTile(connectorNamed(ROW))).toBe(true);
+  });
+});
+
 describe("Atlassian where no bot can be in Jira under its own name", () => {
   it("connects from the tile as it does today, asking no question", async () => {
     const page = await mountAtlassian({
@@ -155,7 +328,10 @@ describe("Atlassian with no bot in Jira yet", () => {
       role: "editor",
     });
     const user = setupConnectorUser();
-    pressTile();
+    // What the person can answer comes first.
+    const row = await waitingRow("Installed in acme.atlassian.net");
+    expect(offeredBy(row)).toEqual(["Continue", "Add a bot", "Connect tools"]);
+    await user.click(within(row).getByRole("button", { name: "Continue" }));
 
     const picker = await screen.findByRole("dialog", { name: PICKER });
     const reviewer = await within(picker).findByRole("button", {
@@ -602,15 +778,17 @@ describe("Atlassian with no bot in Jira yet", () => {
       role: "editor",
     });
 
-    pressTile();
+    const row = await waitingRow("Installed in acme.atlassian.net");
+    act(() => within(row).getByRole("button", { name: "Continue" }).click());
     await screen.findByRole("button", {
       name: "Continue adding Reviewer to Jira",
     });
     await settled(page.harness);
 
+    // One for the page and one for the picker.
     expect(
       page.client.requests.filter(({ op }) => op === "jira-apps.list"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       page.client.requests.filter(({ op }) => op === "jira-app.get"),
     ).toEqual([]);
@@ -648,7 +826,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     await settled(page.harness);
     expect(
       page.client.requests.filter(({ op }) => op === "jira-apps.list"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       page.client.requests.filter(({ op }) => op === "jira-app.get"),
     ).toEqual([]);
@@ -663,7 +841,7 @@ describe("Atlassian with no bot in Jira yet", () => {
 
     expect(
       page.client.requests.filter(({ op }) => op === "jira-apps.list"),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(
       page.client.requests.filter(({ op }) => op === "jira-app.get"),
     ).toEqual([]);

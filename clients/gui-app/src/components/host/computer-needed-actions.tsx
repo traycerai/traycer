@@ -47,6 +47,7 @@ import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
+import { useTaskSandboxScope } from "@/hooks/sandboxes/use-task-sandbox-scope";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -235,6 +236,54 @@ export function ComputerNeededActions(props: {
   );
 }
 
+/** Starts `row`; `undefined` while the task's owner is being read. */
+function StartSandboxButton(props: {
+  readonly size: "sm" | "default";
+  /** The arrow that opens the other sandboxes sits right beside it. */
+  readonly joined: boolean;
+  readonly row: NewRowFacts | undefined;
+  readonly loading: boolean;
+  readonly rereading: boolean;
+  readonly pending: boolean;
+  readonly onStart: (row: NewRowFacts) => void;
+}): ReactNode {
+  const { row } = props;
+  const uncreatable = row?.uncreatable === true;
+  const loading = props.loading || row === undefined;
+  const button = (
+    <Button
+      type="button"
+      size={props.size}
+      className={cn(props.joined && "rounded-r-none")}
+      disabled={props.pending || loading || uncreatable}
+      aria-busy={props.rereading}
+      onClick={() => {
+        if (row !== undefined) props.onStart(row);
+      }}
+    >
+      {loading || props.rereading ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Start a sandbox
+    </Button>
+  );
+  if (!uncreatable) return button;
+  // A disabled button takes no pointer events: the tooltip sits on an
+  // enabled wrapper around it.
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">{button}</span>
+      </TooltipTrigger>
+      <TooltipContent>{SANDBOXES_CANT_BE_CREATED}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function StartSandbox(props: {
   readonly size: "sm" | "default";
   readonly arrowSize: "icon-sm" | "icon";
@@ -267,8 +316,16 @@ function StartSandbox(props: {
   });
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
-  const rows = newRowFacts({ user, teamBalanceMc, catalogue, defaults });
-  const personal = rows[0];
+  const scope = useTaskSandboxScope(epicId);
+  const rows = newRowFacts({
+    user,
+    teamBalanceMc,
+    catalogue,
+    defaults,
+    scope,
+  });
+  // Personal, or the team's own in a team's task.
+  const primary = rows.at(0);
 
   const teamEnvironmentForCreate = async (
     teamId: string,
@@ -407,6 +464,7 @@ function StartSandbox(props: {
       teamBalanceMc,
       catalogue: read.data,
       defaults,
+      scope,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
@@ -429,43 +487,24 @@ function StartSandbox(props: {
   };
 
   const rereading = catalogueState === "error" && catalogueQuery.isFetching;
-  const startButton = (
-    <Button
-      type="button"
+  // No sandbox of the viewer's may join the task.
+  if (primary === undefined && scope.kind !== "pending") return null;
+  const primaryButton = (
+    <StartSandboxButton
       size={props.size}
-      className={cn(placement !== null && "rounded-r-none")}
-      disabled={pending || catalogueState === "loading" || personal.uncreatable}
-      aria-busy={rereading}
-      onClick={() => void pressStart(personal)}
-    >
-      {catalogueState === "loading" || rereading ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : null}
-      Start a sandbox
-    </Button>
+      joined={placement !== null}
+      row={primary}
+      loading={catalogueState === "loading"}
+      rereading={rereading}
+      pending={pending}
+      onStart={(row) => void pressStart(row)}
+    />
   );
-
-  const personalButton = personal.uncreatable ? (
-    // A disabled button takes no pointer events: the tooltip sits on an
-    // enabled wrapper around it.
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex">{startButton}</span>
-      </TooltipTrigger>
-      <TooltipContent>{SANDBOXES_CANT_BE_CREATED}</TooltipContent>
-    </Tooltip>
-  ) : (
-    startButton
-  );
-  if (placement === null) return personalButton;
+  if (placement === null) return primaryButton;
 
   return (
     <div className="inline-flex">
-      {personalButton}
+      {primaryButton}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -473,7 +512,7 @@ function StartSandbox(props: {
             size={props.arrowSize}
             className="rounded-l-none"
             aria-label="Host: none selected"
-            disabled={pending}
+            disabled={pending || primary === undefined}
           >
             <ChevronDown aria-hidden />
           </Button>

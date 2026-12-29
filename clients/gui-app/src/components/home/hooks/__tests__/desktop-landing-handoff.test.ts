@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { captureSentLanding } from "@/lib/persist/confirmed-landing-source";
+import { localLandingAuthoredDigest } from "@/lib/drafts/landing-authored-digest";
+import { landingSaveScope } from "@/lib/drafts/landing-save-scope";
 import { createDesktopLandingHandoff } from "../desktop-landing-handoff";
 import {
   desktopPendingLandingReturn,
@@ -8,17 +15,23 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
-import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  pendingSend,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import * as pendingOwnership from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  type LandingDraftTab,
   projectLandingDraftForDesktop,
+  resetLandingDraftsForTests,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  pendingSandboxSendRecordText,
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -35,9 +48,54 @@ const EPIC_ID = "epic-handoff-proof";
 const SOURCE_TOKEN = "00000000-0000-4000-8000-000000000001";
 const SURFACE = pendingSendSurfaceKey(SEND_ID);
 
+const HOST_ID = "draft-owner";
+interface HandoffCase {
+  name: string;
+  minor: number | null;
+  saved?: true;
+  route?: "legacy" | "cloud" | "foreign";
+}
+
+const cases: HandoffCase[] = [
+  { name: "a saved draft on 1.1", minor: 1, saved: true },
+  { name: "a draft before its first save on 1.1", minor: 1 },
+  { name: "a draft before negotiation", minor: null },
+  { name: "a legacy draft", minor: 0, route: "legacy" },
+  { name: "a cloud draft", minor: 1, route: "cloud" },
+  { name: "a replica", minor: 1, route: "foreign" },
+];
+
+function placedDraft(
+  draft: LandingDraftTab,
+  scenario: HandoffCase,
+): LandingDraftTab {
+  const { route } = scenario;
+  const row: LandingDraftTab = {
+    ...draft,
+    content: MESSAGE_CONTENT,
+    ownerHostId: HOST_ID,
+    adoption: { state: "adopted", hostId: HOST_ID },
+    origin: route === "foreign" ? "replica" : "own",
+    numberedBy: route === "cloud" ? "cloud" : undefined,
+  };
+  if (!scenario.saved) return row;
+  const base = { storeId: crypto.randomUUID(), revision: 1 };
+  return {
+    ...row,
+    hostRevision: base.revision,
+    mirrorBase: {
+      ...base,
+      digest: localLandingAuthoredDigest(row),
+      scope: landingSaveScope(DRAFT_ID, HOST_ID, ACCOUNT_ID, base),
+    },
+  };
+}
+
 describe("desktop landing handoff source proof", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetNegotiatedManifests();
+    resetLandingDraftsForTests();
     resetUndeliveredSendsForTests();
     setLandingDraftDesktopProjectionBridge(null);
     usePendingSandboxSendStore.setState({ sends: {} });
@@ -46,7 +104,7 @@ describe("desktop landing handoff source proof", () => {
     useAuthStore.getState().setSignedOut();
   });
 
-  it("checks a removed source token without rereading the send and stage records", async () => {
+  it.each(cases)("hands off $name", async (scenario) => {
     useAuthStore
       .getState()
       .setSignedIn(
@@ -60,10 +118,23 @@ describe("desktop landing handoff source proof", () => {
       dispose: () => undefined,
     });
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    const row = useLandingDraftStore
+    const draft = useLandingDraftStore
       .getState()
       .drafts.find((draft) => draft.id === DRAFT_ID);
-    if (row === undefined) throw new Error("landing draft was not created");
+    if (draft === undefined) throw new Error("landing draft was not created");
+    if (scenario.minor !== null) {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "drafts.deleteChecked": { major: 1, minor: scenario.minor },
+      });
+    }
+    const row = placedDraft(draft, scenario);
+    useLandingDraftStore.setState({ drafts: [row] });
+    const sentLanding = captureSentLanding(row, ACCOUNT_ID);
+    if (!sentLanding) throw new Error("no source captured");
+    expect(sentLanding.landing.expectedRevision).toBe(
+      scenario.saved ? 1 : null,
+    );
+    expect(sentLanding.landing.route).toBe(scenario.route);
     draftRuntimeRegistry.configure({
       read: (id) =>
         id === DRAFT_ID
@@ -85,6 +156,7 @@ describe("desktop landing handoff source proof", () => {
       runtime,
       claim,
       source: {
+        sentLanding,
         draftId: DRAFT_ID,
         windowId: landingImagePartition(),
         ownershipEpoch: row.ownershipEpoch ?? null,
@@ -104,7 +176,7 @@ describe("desktop landing handoff source proof", () => {
       dispatch: null,
       landingSource: source.source,
     });
-    const raw = JSON.stringify(send);
+    const raw = pendingSandboxSendRecordText(send);
     usePendingSandboxSendStore.setState({ sends: { [SEND_ID]: send } });
     useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
     const stage = readStagedSandbox(SURFACE);
@@ -183,6 +255,7 @@ describe("desktop landing handoff source proof", () => {
       expect(handoff.consume()).toBe("consumed");
       expect(await handoff.removeSource()).toBe(true);
 
+      // Once removed, only the source token must be checked again.
       getReads = 0;
       sourceCurrentChecks = 0;
       expect(handoff.issueCurrent()).toBe(true);

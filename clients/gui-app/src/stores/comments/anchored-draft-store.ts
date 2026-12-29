@@ -42,6 +42,10 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly artifactType: "html" | "canvas" | "file";
   readonly anchor: AnchoredDraftAnchor;
   readonly quotedText: string;
+  /**
+   * What was pressed, as the surface the comment is on measures it: in its
+   * page's frame, on the canvas, or for a document in the window.
+   */
   readonly rect: CanvasBox;
   /** Frozen source identity for the first-comment id insertion. */
   readonly selection: CanvasSelection | null;

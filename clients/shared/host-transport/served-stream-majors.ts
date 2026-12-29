@@ -1,6 +1,6 @@
 import {
   offeredStreamVersion,
-  type ServedMajorsByMethod,
+  type ServedStreamVersionsByMethod,
 } from "@traycer/protocol/framework/capability-manifest";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
@@ -30,8 +30,8 @@ import {
  * default: the overwhelmingly common case is one client implementation
  * covering the whole line.
  */
-export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
-  /** Whole-list tasks use `@1`. Paged tasks pair `@2` with the artifact index. */
+export const CLIENT_SERVED_STREAM_MAJORS: ServedStreamVersionsByMethod = {
+  /** Whole-list tasks use state 1 and indexed tasks use state 2. */
   "epic.state.subscribe": [1, 2],
   /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`

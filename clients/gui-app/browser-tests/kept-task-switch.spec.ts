@@ -916,9 +916,10 @@ test.describe("return to the task restored at startup", () => {
     // The timestamp can cover the paragraph's center.
     await question.hover({ position: { x: 8, y: 10 } });
     await first.record
-      .getByRole("button", { name: "Edit", exact: true })
+      .getByRole("button", { name: "Message actions" })
       .first()
       .click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     const edit = first.record.locator("[data-courier-user-message-editor]");
     await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
     await show(second);
@@ -929,5 +930,40 @@ test.describe("return to the task restored at startup", () => {
     await page.keyboard.type("z");
     await expect(first.box).toHaveText("z");
     await edit.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  test("switching tasks closes an open message actions menu in both chats", async () => {
+    const question = first.record
+      .locator("[data-courier-bubble-group]")
+      .filter({ hasText: "First question" });
+    await question
+      .locator("[data-courier-bubble-box]")
+      .hover({ position: { x: 8, y: 10 } });
+    const dots = question.getByRole("button", { name: "Message actions" });
+    await dots.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await show(second);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => document.activeElement?.closest('[aria-hidden="true"]') === null,
+      ),
+    ).toBe(true);
+
+    await show(first);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
   });
 });
