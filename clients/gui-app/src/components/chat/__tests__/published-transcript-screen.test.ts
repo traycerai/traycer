@@ -1,15 +1,21 @@
 import {
-  useChatTimelineRowShare,
-  useChatTimelineRowSharedStore,
-} from "../chat-timeline-row-share";
-import { publishedReadingRecord } from "../chat-reader-anchor";
+  editingUserActions,
+  INLINE_EDIT_INITIAL_CONTENT,
+} from "./chat-message-user-body-fixtures";
 import {
-  act,
-  cleanup,
-  fireEvent,
-  renderHook,
-  screen,
-} from "@testing-library/react";
+  choiceField,
+  inputRequest,
+  openRequestSession,
+  OWNER_ACCESS,
+  permissionRequest,
+  questionInput,
+  seatRequests,
+  settlement,
+  stampOf,
+  type RequestSession,
+} from "@/stores/chats/__tests__/request-test-support";
+import { publishedReadingRecord } from "../chat-reader-anchor";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import {
   bubbleRow,
   cleanUpOldHistoryEnvironment,
@@ -20,6 +26,8 @@ import {
   userRow,
   rowOf,
   scene,
+  sendTool,
+  type SceneProps,
   settle,
 } from "./chat-messages-old-history-helpers";
 import {
@@ -58,6 +66,53 @@ import {
   screenFor,
 } from "@/stores/chats/drawn-screen";
 import { heldPresentation } from "../drawn-transcript-screen";
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("../segments/use-approval-settings-reach", () => ({
+  useApprovalSettingsReach: () => ({
+    canOpenJudge: false,
+    canDraftRule: false,
+  }),
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({
+    fileDrops: { readNativeClipboardFilePaths: () => Promise.resolve([]) },
+  }),
+}));
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
+}));
+vi.mock("../composer/picker/use-composer-picker-items", () => ({
+  useComposerPickerItems: () => undefined,
+}));
+const implement = vi.hoisted(() => vi.fn(() => true));
+vi.mock("../chat-plan-actions-context", async (original) => ({
+  ...(await original<typeof import("../chat-plan-actions-context")>()),
+  useChatPlanActions: () => ({
+    ...identity,
+    canSend: true,
+    pending: false,
+    onImplement: implement,
+  }),
+}));
+let requests: RequestSession | undefined;
+vi.mock("@/lib/registries/chat-session-registry", async (original) => ({
+  ...(await original<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
+  useExistingChatSessionHandle: () => requests?.handle ?? null,
+}));
+const copyMessage = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/ui/use-clipboard-copy", async (original) => ({
+  ...(await original<typeof import("@/hooks/ui/use-clipboard-copy")>()),
+  useClipboardCopy: () => ({
+    copied: false,
+    copy: copyMessage,
+    copyWith: copyMessage,
+  }),
+}));
 
 const identity = { epicId: "e", chatId: "c", tileInstanceId: "manifest-tile" };
 function group(id: string, rows: [string, number][]): TurnSelection {
@@ -228,6 +283,8 @@ describe("mounted manifest timeline", () => {
   beforeEach(installOldHistoryEnvironment);
   afterEach(() => {
     cleanup();
+    requests?.handle.dispose();
+    requests = undefined;
     cleanUpOldHistoryEnvironment();
     vi.restoreAllMocks();
   });
@@ -264,50 +321,214 @@ describe("mounted manifest timeline", () => {
     );
   }
 
-  it("gates retained callbacks independently of the DOM and leaves status queries live", () => {
-    let active = true;
-    const send = vi.fn(() => true);
-    const fork = vi.fn();
-    const retry = vi.fn();
-    const message = model("assistant:a");
-    const input = {
-      blockId: "block",
-      settlementId: "s",
-      deliveryId: "d",
-      generation: 1,
-    };
-    const { result } = renderHook(() => {
-      const store = useChatTimelineRowSharedStore({
-        taskTitle: "chat",
-        backgroundToolBlockIds: new Set(),
-        onRowMount: undefined,
-        canActOnRow: (id) => id === message.id && active,
-        getMessageActions: () => ({
-          type: "assistant",
-          fork: { enabled: true, pending: false, onFork: fork },
-          interviewDeliveryRetry: { isPending: () => true, onRetry: retry },
-        }),
-        nextStepActions: { canSend: true, onSend: send },
+  async function freezeRow(
+    message: ChatMessage,
+    getMessageActions: SceneProps["getMessageActions"],
+  ) {
+    const id = message.id;
+    const groups = [group(id, [[id, 0]])];
+    const start = frame(groups, [id]);
+    const mounted = mountChat(
+      {
+        ...scene(null, [message]),
+        courierSkin: false,
+        transcriptWindow: start,
+        getMessageActions,
+      },
+      "agent",
+    );
+    await tick();
+    const frozen = installTurnPublication(start, publish(groups, ["t/" + id]));
+    mounted.update({ transcriptWindow: frozen });
+    await tick();
+    return async (next: ChatMessage | null) => {
+      mounted.update({
+        messages: [next ?? message],
+        transcriptWindow: installTurnPublication(
+          frozen,
+          publish([group(id, [[id, 0]])], []),
+        ),
       });
-      return useChatTimelineRowShare(store, message);
-    });
-    const { actions, nextStepActions } = result.current;
-    if (actions?.type !== "assistant") throw new Error("missing actions");
-    const actOnRow = () => {
-      actions.fork?.onFork();
-      actions.interviewDeliveryRetry?.onRetry(input);
-      return nextStepActions?.onSend({ id: "n", prompt: "next" });
+      await tick();
     };
-    active = false;
-    expect(actions.interviewDeliveryRetry?.isPending(input)).toBe(true);
-    expect(actOnRow()).toBe(false);
-    for (const handler of [fork, send, retry])
-      expect(handler).not.toHaveBeenCalled();
-    active = true;
-    expect(actOnRow()).toBe(true);
-    for (const handler of [fork, send, retry])
-      expect(handler).toHaveBeenCalledOnce();
+  }
+
+  function approval(withdrawn: boolean): ChatMessage {
+    return {
+      ...proseRow(0, "", 1000, false),
+      segments: [
+        {
+          id: "approval-block",
+          kind: "approval",
+          toolName: "bash",
+          description: "Apply the migration",
+          inputSummary: "psql -f 0042.sql",
+          inputDetail: null,
+          decision: null,
+          request: stampOf(
+            "permission",
+            null,
+            withdrawn ? settlement({ outcome: "withdrawn" }) : null,
+          ),
+        },
+      ],
+    };
+  }
+
+  it("sends Allow once on the first click during a repair", async () => {
+    requests = openRequestSession(true);
+    seatRequests(requests, OWNER_ACCESS, [permissionRequest("permission", {})]);
+    const thaw = await freezeRow(approval(false), null);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await thaw(null);
+    expect(
+      requests.sent.filter((frame) => frame.kind === "requestDecide"),
+    ).toEqual([
+      expect.objectContaining({
+        requestId: "permission",
+        decision: "allowOnce",
+      }),
+    ]);
   });
+
+  it("shows the usual explanation when the request was withdrawn during repair", async () => {
+    const session = openRequestSession(true);
+    requests = session;
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("permission", {})]);
+    const thaw = await freezeRow(approval(false), null);
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
+    act(() => seatRequests(session, OWNER_ACCESS, []));
+    await thaw(approval(true));
+    fireEvent.click(screen.getByText("Taken back"));
+    expect(
+      screen.getByText("The agent no longer needs this. It did not run."),
+    ).toBeDefined();
+  });
+
+  it("sends the selected answer once on the first click during a repair", async () => {
+    const question = questionInput("Choose", [choiceField("field", {})]);
+    requests = openRequestSession(true);
+    seatRequests(requests, OWNER_ACCESS, [
+      inputRequest("question", question, {}),
+    ]);
+    const thaw = await freezeRow(
+      {
+        ...proseRow(0, "", 1000, false),
+        segments: [
+          {
+            ...sendTool("question", ""),
+            toolName: "request_input",
+            agentMessageSend: null,
+            request: stampOf("question", question, null),
+          },
+        ],
+      },
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Option B" }));
+    await tick();
+    await thaw(null);
+    expect(
+      requests.sent.filter((frame) => frame.kind === "requestAnswer"),
+    ).toEqual([
+      expect.objectContaining({
+        requestId: "question",
+        answers: [
+          { fieldId: "field", value: { optionIds: ["b"], text: null } },
+        ],
+      }),
+    ]);
+  });
+
+  it("sends Implement once on the first click during a repair", async () => {
+    const thaw = await freezeRow(
+      {
+        ...proseRow(0, "", 1000, false),
+        segments: [
+          {
+            kind: "plan",
+            id: "plan",
+            planId: "plan",
+            planStatus: "ready",
+            harnessId: "codex",
+            source: {
+              harnessId: "codex",
+              sessionId: "s",
+              turnId: "t",
+              kind: "structured",
+            },
+            title: "Plan",
+            summary: "Preview",
+            markdownPreview: "Preview",
+            fullContentRef: null,
+            steps: [],
+            actions: [],
+            approvalId: null,
+            supersededByPlanId: null,
+            isStreaming: false,
+            contentIdentity: "one",
+          },
+        ],
+      },
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Implement" }));
+    await thaw(null);
+    expect(implement).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "submits the visible pasted draft once with thaw before Send edit=%s",
+    async (thawFirst) => {
+      const content = INLINE_EDIT_INITIAL_CONTENT;
+      const actions = editingUserActions(content);
+      if (!actions.editing) throw new Error("missing editor");
+      let draft = content;
+      const submit = vi.fn<(value: typeof content) => void>();
+      const editing = {
+        ...actions.editing,
+        canSubmit: true,
+        onSnapshot: (next: typeof content) => {
+          draft = next;
+        },
+        onSubmit: () => submit(draft),
+      };
+      const message = {
+        ...userRow(0, "Edit this message", 1000),
+        structuredContent: content,
+      };
+      const thaw = await freezeRow(message, () => ({
+        ...actions,
+        editing: { ...editing, currentContent: draft },
+      }));
+      const editor = () =>
+        screen.getByRole("textbox", { name: "Edit message" });
+      fireEvent.paste(editor(), {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? " latest" : ""),
+        },
+      });
+      await tick();
+      const shown = editor().textContent;
+      expect(shown).toContain("latest");
+      if (thawFirst) await thaw(null);
+      expect(editor().textContent).toBe(shown);
+      fireEvent.click(screen.getByRole("button", { name: "Send edit" }));
+      await tick();
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          content: [
+            expect.objectContaining({
+              content: [{ type: "text", text: shown }],
+            }),
+          ],
+        }),
+      );
+    },
+  );
 
   it("locates the captured record inside its own published row", () => {
     const start = frame([a, b], ["a", "b"]);
@@ -315,9 +536,122 @@ describe("mounted manifest timeline", () => {
     expect(publishedReadingRecord(start, "a", "b-text", "b")).toBeNull();
   });
 
-  it.each([true, false])(
-    "leaves a split out of the old picture until publication with courierSkin=%s",
-    async (courierSkin) => {
+  it("leaves a hole for the unrelated row following a completed split", () => {
+    const published = group("a", [["assistant:a", 0]]);
+    const ids = [
+      "assistant:a:part:0",
+      "steer:x",
+      "assistant:a:part:1",
+      "unrelated",
+    ];
+    const window = installTurnPublication(
+      {
+        ...emptyTranscriptWindow(),
+        rowCount: ids.length,
+        skeletonComplete: true,
+        skeleton: ids.map(skeletonEntry),
+        indexRevision: 1,
+      },
+      publish([published], ["t/a"]),
+    );
+    const rows = draw(window, [model("assistant:a")], null);
+    expect(rows.map((row) => row.kind)).toEqual(["hydrated", "placeholder"]);
+    expect(rows[1].ordinal).toBe(3);
+  });
+
+  it("keeps the published rows through random deliveries of repeated steers and splits", () => {
+    let seed = 189;
+    function random(limit: number) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed % limit;
+    }
+    for (let trial = 0; trial < 100; trial++) {
+      const split = ["assistant:a:part:0"];
+      const count = 3 + random(6);
+      for (let part = 1; part <= count; part++) {
+        const steers = 1 + random(3);
+        for (let i = 0; i < steers; i++) {
+          const prefix = random(2) === 0 ? "steer:" : "user-";
+          split.push(prefix + part + "-" + i);
+        }
+        split.push("assistant:a:part:" + part);
+      }
+      const old =
+        trial % 2 === 0
+          ? ["assistant:a"]
+          : split.slice(0, split.indexOf("assistant:a:part:1") + 1);
+      const tail = trial % 3 === 0 ? [] : ["assistant:b"];
+      const start = [...old, ...tail];
+      const index = [...split, ...tail];
+      function selections(rows: string[]) {
+        const result = [
+          group(
+            "a",
+            rows.map((id, i) => [id, i]),
+          ),
+        ];
+        if (tail.length)
+          result.push(group("b", [["assistant:b", rows.length]]));
+        return result;
+      }
+      const groups = selections(old);
+      const frozen = installTurnPublication(
+        frame(groups, start),
+        publish(groups, ["t/a"]),
+      );
+      let window = applyWindowedSnapshot(
+        frozen,
+        {
+          epoch: 1,
+          rowCount: index.length,
+          recordGeneration: 1,
+          recordIndexRevision: 1,
+          indexRevision: null,
+          tail: { fromOrdinal: index.length, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      for (let from = 0; from < index.length;) {
+        const end = Math.min(from + 1 + random(4), index.length);
+        window = applySkeletonChunk(window, {
+          epoch: 1,
+          recordIndexRevision: 1,
+          fromOrdinal: from,
+          isFinal: end === index.length,
+          entries: index
+            .slice(from, end)
+            .map((id) =>
+              id.startsWith("user-")
+                ? { ...skeletonEntry(id), role: "user" as const }
+                : skeletonEntry(id),
+            ),
+        });
+        expect(
+          draw(window, start.map(model), null).map((row) => row.key),
+        ).toEqual(start);
+        from = end;
+      }
+      const next = selections(split);
+      for (const selection of next) {
+        selection.manifest.placement.epoch = 1;
+        selection.manifest.placement.indexRevision = 1;
+      }
+      window = installTurnPublication(window, publish(next, []));
+      expect(
+        draw(window, index.map(model), null).map((row) => row.key),
+      ).toEqual(index);
+    }
+  });
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const)(
+    "leaves a split out of the old picture until publication with courierSkin=%s, tall=%s",
+    async (courierSkin, tall) => {
       const messages = Array.from({ length: 2 }, (_, i) => ({
         ...(courierSkin ? bubbleRow : proseRow)(
           i,
@@ -330,6 +664,12 @@ describe("mounted manifest timeline", () => {
       const ids = messages.map((message) => message.id);
       const groups = ids.map((id, i) => group(id, [[id, i]]));
       const start = frame(groups, ids);
+      if (tall) {
+        setLegendListMessageRowHeightOverrides(new Map([[ids[0], 1200]]));
+        setLegendListScrollContainerScrollHeightOverride(
+          1200 + 80 + ITEM_HEIGHT_PX,
+        );
+      }
       const mounted = mountChat(
         { ...scene(null, messages), courierSkin, transcriptWindow: start },
         "agent",
@@ -347,24 +687,39 @@ describe("mounted manifest timeline", () => {
         "assistant:0:part:0",
         "steer:x",
         "assistant:0:part:1",
+        "steer:y",
+        "assistant:0:part:2",
         ids[1],
       ];
       const opened = applyWindowedSnapshot(
         frozen,
         {
           epoch: 1,
-          rowCount: 4,
+          rowCount: index.length,
+          recordGeneration: 1,
+          recordIndexRevision: 1,
           indexRevision: null,
-          tail: { fromOrdinal: 4, messages: [], events: [] },
+          tail: { fromOrdinal: index.length, messages: [], events: [] },
         },
         null,
         null,
       );
-      const indexed = applySkeletonChunk(opened, {
+      const partial = applySkeletonChunk(opened, {
         epoch: 1,
+        recordIndexRevision: 1,
         fromOrdinal: 0,
+        isFinal: false,
+        entries: index.slice(0, 4).map(skeletonEntry),
+      });
+      mounted.update({ transcriptWindow: partial });
+      await tick();
+      expect(positions()).toEqual(before);
+      const indexed = applySkeletonChunk(partial, {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 4,
         isFinal: true,
-        entries: index.map(skeletonEntry),
+        entries: index.slice(4).map(skeletonEntry),
       });
       mounted.update({ transcriptWindow: indexed });
       await tick();
@@ -409,8 +764,39 @@ describe("mounted manifest timeline", () => {
     },
   );
 
+  it("allows copying a frozen message through its portal", async () => {
+    const message = userRow(0, "upload", 1000);
+    const id = message.id;
+    const groups = [group(id, [[id, 0]])];
+    const start = frame(groups, [id]);
+    const mounted = mountChat(
+      {
+        ...scene(null, [message]),
+        courierSkin: false,
+        transcriptWindow: start,
+      },
+      "agent",
+    );
+    await tick();
+    mounted.update({
+      transcriptWindow: installTurnPublication(
+        start,
+        publish(groups, ["t/" + id]),
+      ),
+    });
+    await tick();
+    const trigger = rowOf(id)?.querySelector('[aria-label="Message actions"]');
+    if (!trigger) throw new Error("missing copy menu");
+    fireEvent.pointerDown(trigger, { button: 0 });
+    await settle();
+    copyMessage.mockClear();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
+    await settle();
+    expect(copyMessage).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])(
-    "checks the current publication inside a menu opened before freeze=%s",
+    "starts editing from a menu opened before freeze=%s",
     async (before) => {
       const message = userRow(0, "upload", 1000);
       const id = message.id;
@@ -455,13 +841,6 @@ describe("mounted manifest timeline", () => {
       await settle();
       if (!before) await open();
       const edit = () => screen.getByRole("menuitem", { name: "Edit" });
-      fireEvent.keyDown(edit(), { key: "Enter" });
-      await settle();
-      expect(onEdit).not.toHaveBeenCalled();
-      mounted.update({
-        transcriptWindow: installTurnPublication(frozen, publish(groups, [])),
-      });
-      await settle();
       fireEvent.keyDown(edit(), { key: "Enter" });
       await settle();
       expect(onEdit).toHaveBeenCalledOnce();
@@ -522,7 +901,7 @@ describe("mounted manifest timeline", () => {
         action.remove();
         return pressed.mock.calls.length;
       };
-      expect(click()).toBe(0);
+      expect(click()).toBe(1);
       if (!following) {
         await act(async () => {
           fireEvent.wheel(node, { deltaY: -95 });

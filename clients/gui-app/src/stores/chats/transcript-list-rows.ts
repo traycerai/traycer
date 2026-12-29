@@ -1871,9 +1871,8 @@ function foldedTurnKey(
   return turn;
 }
 
-// The next index can already split a reply whose old single row is
-// still published. Its slices and the steers between them occupy that
-// one seat until the manifest commits, even at the end of the screen.
+// The next index can split a reply again before its replacement is ready.
+// Keep the old published rows and skip the new slices and steers as a unit.
 const splitEndsBySeats = new WeakMap<
   NonNullable<TranscriptWindow["turnLayout"]>["rows"],
   ReadonlyMap<number, number>
@@ -1889,24 +1888,72 @@ function frozenSplitEnds(
   const turns = window.turns;
   if (!turns?.frozen.size) return ends;
   const index = skeletonOrdinalByRowId(window.skeleton);
+  const through = currentIndexEnd(window);
+  const position = (id: string) => {
+    const at = index.get(id);
+    return at !== undefined && at < through ? at : undefined;
+  };
   for (const id of turns.frozen) {
     const rows = turns.published.get(id)?.manifest.placement.rows;
     if (!rows) continue;
     for (const { rowId } of rows) {
       const key = assistantRowTurnKey(rowId);
-      if (key === null || index.has(rowId)) continue;
-      const start = index.get(assistantSliceRowId(key, 0, true));
-      if (start === undefined) continue;
+      if (key === null) continue;
+      const start = position(assistantSliceRowId(key, 0, true));
+      if (start === undefined || ends.has(start)) continue;
       let end = start;
       for (let part = 1; ; part++) {
-        const at = index.get(assistantSliceRowId(key, part, true));
+        const at = position(assistantSliceRowId(key, part, true));
         if (at === undefined || at <= end) break;
         end = at;
       }
-      ends.set(start, end + 1);
+      ends.set(start, afterFrozenSplit(window, end + 1, through));
     }
   }
   return ends;
+}
+
+// A delivery can stop between any two slices, even midway through
+// consecutive steers. Persisted steers carry ordinary user message IDs.
+// Defer an ambiguous suffix only until the next part tells us what follows.
+function afterFrozenSplit(
+  window: TranscriptWindow,
+  from: number,
+  through: number,
+): number {
+  let end = from;
+  while (
+    end < through &&
+    window.skeleton[end]?.rowId.startsWith(queueSteerRowId(""))
+  )
+    end++;
+  if (window.skeletonComplete) return end;
+  for (let at = end; at < through; at++) {
+    const entry = window.skeleton[at];
+    if (entry?.role !== "user" && !entry?.rowId.startsWith(queueSteerRowId("")))
+      return end;
+  }
+  // The unverified suffix may still belong to the turn even when all
+  // previously published slices already have ordinals.
+  return window.rowCount;
+}
+
+function currentIndexEnd(window: TranscriptWindow) {
+  return window.skeletonComplete
+    ? window.rowCount
+    : window.skeletonStreamCoveredThrough;
+}
+
+// A published row still awaiting its new ordinal is already on screen.
+// Draw holes in the verified prefix and leave the suffix in published order.
+function placeholderLimit(
+  window: TranscriptWindow,
+  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+) {
+  if (window.skeletonComplete) return window.rowCount;
+  return seats.some((row) => row.ordinal === null)
+    ? window.skeletonStreamCoveredThrough
+    : window.rowCount;
 }
 
 // The published manifest already names every slice of the turn and every
@@ -1939,9 +1986,10 @@ function publishedTranscriptRows(
     } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
       pending.push(model);
   }
+  const limit = placeholderLimit(window, seats);
   let next = 0;
   const fill = (end: number) => {
-    while (next < end && next < window.rowCount) {
+    while (next < end && next < limit) {
       const ordinal = next++;
       const afterSplit = splits.get(ordinal);
       if (afterSplit !== undefined) {

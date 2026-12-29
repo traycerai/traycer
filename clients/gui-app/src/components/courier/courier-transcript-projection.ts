@@ -1644,6 +1644,8 @@ export function courierAnsweredEvent(segment: MessageSegment): string | null {
 }
 
 function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  if (call.sourceMessageId !== undefined)
+    segment.sourceMessageId = call.sourceMessageId;
   const event = stampedEvent(call);
   if (event !== null) answeredEvents.set(segment, event);
   return segment;
@@ -1742,7 +1744,7 @@ function nestedKeptCalls(
   children: ReadonlyArray<SubagentChildSegment>,
   cardId: string,
 ): ReadonlyArray<MessageSegment> {
-  return children.flatMap((child) => {
+  return children.flatMap<MessageSegment>((child) => {
     if (child.kind === "subagent") {
       return nestedKeptCalls(child.children, cardId);
     }

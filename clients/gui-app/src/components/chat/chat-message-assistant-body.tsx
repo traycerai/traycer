@@ -7,6 +7,7 @@ import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -441,7 +442,7 @@ export function AssistantMessageBody({
     () =>
       distinctRenderKeys(
         timeline.map((item) => ({
-          id: item.id,
+          id: item.kind === "segment" ? segmentKey(item.segment) : item.id,
           kind: item.kind === "segment" ? item.segment.kind : item.kind,
         })),
       ),
@@ -628,7 +629,11 @@ export function AssistantMessageBody({
               if (ownItem !== null) return ownItem;
             }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                blockId={item.id}
+                segment={item.segment}
+              >
                 <AssistantSegment
                   id={item.id}
                   segment={item.segment}
@@ -1148,6 +1153,7 @@ function CourierTextBubble({
           pointerBubbles={pointerBubbles}
         >
           <ChatBlockNavigationAnchor
+            segment={segment}
             blockId={id}
             className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
           >
@@ -1165,7 +1171,7 @@ function CourierTextBubble({
               >
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
-                  findUnitId={chatFindSegmentUnitId(id)}
+                  findUnitId={chatFindSegmentUnitId(segmentKey(segment))}
                   markdown={segment.markdown}
                   isStreaming={segment.isStreaming}
                   nextStepActions={nextStepActions}
@@ -2258,7 +2264,9 @@ export function AssistantSegment({
   settledNoticeFindUnitId,
   backgroundCard,
 }: AssistantSegmentProps) {
-  const findUnitId = chatFindSegmentUnitId(id);
+  const findUnitId = chatFindSegmentUnitId(
+    segment.kind === "text" ? segmentKey(segment) : id,
+  );
   // Read here rather than taken as a prop: this renderer also draws every
   // subagent card's conversation, at any depth, under the same row.
   const reportTurnId = useChatRowTurnId();

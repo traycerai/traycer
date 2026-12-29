@@ -12139,6 +12139,67 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it.each(["Wrong text", "Right text"])(
+      "matches the record on the segment when a steer splits two copies of p (%s)",
+      (otherText) => {
+        const paragraph = (
+          sourceMessageId: string,
+          markdown: string,
+          part: number,
+        ) => ({
+          ...anchorModel("assistant:new:part:" + String(part)),
+          turnMessageIds: ["other", "orig"],
+          segments: [
+            {
+              kind: "text" as const,
+              id: "p",
+              sourceMessageId,
+              markdown,
+              isStreaming: false,
+            },
+          ],
+        });
+        const messages = [
+          paragraph("other", otherText, 0),
+          paragraph("orig", "Right text", 1),
+        ];
+        const rows = messages.map((model, ordinal) => ({
+          kind: "hydrated" as const,
+          model,
+          ordinal,
+          key: model.id,
+          part: null,
+        }));
+        const listIndex = new Map(rows.map((row, i) => [row.key, i]));
+        const capture = {
+          generation: 1,
+          reading: {
+            row: { rowId: "assistant:old", segmentId: null, screenTop: -180 },
+            blockId: "p",
+            recordId: "orig",
+            element: null,
+            head: "Right text",
+            offsetInRow: 190,
+            screenOffset: 10,
+            rowWidth: 300,
+          },
+          rows: [],
+        };
+        for (const focused of [true, false]) {
+          const placements = placeChatReaderAnchor(
+            capture,
+            { rows, listIndex, focused },
+            messages,
+            true,
+          );
+          expect(placements[0]).toMatchObject({
+            key: messages[1].id,
+            screenOffset: 10,
+          });
+        }
+      },
+    );
+
     it("takes a measured neighbour when the sole visible published message is deleted", () => {
       const { result, node } = mountDetached(
         [

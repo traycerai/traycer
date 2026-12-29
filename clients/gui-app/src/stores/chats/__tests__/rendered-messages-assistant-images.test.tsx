@@ -7,9 +7,9 @@ import {
   AssistantMarkdownImageNode,
   AssistantMarkdownImageProvider,
 } from "@/components/chat/segments/assistant-markdown-image";
-import { ImageGenerationCard } from "@/components/chat/segments/image-generation-card";
+import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
-import { isLocalImageCard } from "../segment-block-ids";
+import { isLocalBlockTarget } from "../segment-block-ids";
 import { emptyTranscriptWindow } from "../transcript-window";
 import {
   chatTimelineRowKeyForBlock,
@@ -23,7 +23,15 @@ import {
   landingOfJumpTarget,
   messageIdForBlock,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { assistantTurnPartIndexOfSegment } from "../assistant-turn-parts";
+import { buildChatFindRows } from "@/components/chat/chat-find-projection";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
+import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
+import {
+  assistantTurnPartCuts,
+  assistantTurnPartKey,
+  assistantTurnPartIndexOfSegment,
+} from "../assistant-turn-parts";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   AgentSender,
@@ -292,6 +300,118 @@ function textSegmentContexts(
 }
 
 describe("useRenderedMessages assistant image echo dedup", () => {
+  describe.each(["focused", "detailed"] as const)(
+    "%s record owners",
+    (recordView) => {
+      const picture = toolCallWithImages({
+        blockId: "img",
+        timestamp: 101,
+        imageResults: [imageResult({ attachmentHash: "ha" })],
+      });
+      const record = (messageId: string, blocks: ContentBlock[]): Message => ({
+        ...assistantMessage("t", 100),
+        messageId,
+        blocks,
+      });
+      const partsOf = (segments: readonly MessageSegment[]) => {
+        const timeline = buildChatActivityTimeline(segments, {
+          turnState: "complete",
+          promotedToolBlockIds: new Set(),
+          hideReasoning: false,
+        });
+        const cuts = assistantTurnPartCuts(segments);
+        const parts = assistantTurnPartIndexes(timeline, cuts);
+        return {
+          parts,
+          keys: parts.map((index) =>
+            assistantTurnPartKey("assistant:t", cuts, index),
+          ),
+        };
+      };
+      it("cuts at the text of b even when a has a tool with its id", () => {
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [picture]),
+            record("b", [textBlock("img", 107, "Later text")]),
+          ],
+        });
+        const { segments } = result.current[0];
+        expect(partsOf(segments).parts).toEqual([0, 1]);
+        expect(segments.map((s) => s.sourceMessageId)).toEqual(["a", "b"]);
+        expect(
+          assistantTurnPartIndexOfSegment(segments, 'image:["a","img"]'),
+        ).toBe(0);
+      });
+      it("names the two x parts independently even for shared block objects", () => {
+        const blocks = [picture, textBlock("x", 102, "Echo")];
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [record("a", blocks), record("b", blocks)],
+        });
+        const { segments } = result.current[0];
+        const { parts, keys } = partsOf(segments);
+        expect(parts).toEqual([0, 1, 1, 2]);
+        expect(new Set(keys).size).toBe(3);
+        const marks = buildChatFindRows(result.current, "tile", new Set(), {
+          ...PLAIN_FIND_RENDERING,
+          splitLongTurns: true,
+        })[0].units.filter((unit) => unit.text === "Echo");
+        expect(marks.map((mark) => mark.rowKey)).toEqual([keys[1], keys[3]]);
+        expect(marks[0].unitId).not.toBe(marks[1].unitId);
+        expect(segments.map((s) => s.sourceMessageId)).toEqual([
+          "a",
+          "a",
+          "b",
+          "b",
+        ]);
+      });
+      it("follows a moved picture across a steer in its own turn", () => {
+        const steer: ContentBlock = {
+          type: "steer",
+          blockId: "steer",
+          status: "completed",
+          timestamp: 103,
+          queueItemId: "queue",
+          messageId: "prompt",
+          mode: "safe_point",
+          sender: null,
+          content: CONTENT,
+        };
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            { ...assistantMessage("previous", 50), blocks: [picture] },
+            record("a", [textBlock("old", 101, "A")]),
+            record("b", [steer, picture]),
+          ],
+        });
+        const input = {
+          target: { kind: "block" as const, blockId: "img", messageId: "a" },
+          messages: result.current,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+          }),
+          pendingInterviewBlockId: null,
+        };
+        expect(
+          landingOfJumpTarget({
+            ...input,
+            locateGivenUp: true,
+            located: {
+              status: "found",
+              ordinal: 1,
+              row: { rowId: "assistant:t:part:0", blockId: null },
+            },
+          }),
+        ).toEqual({
+          rowId: "assistant:t:part:1",
+          blockId: 'image:["b","img"]',
+        });
+        expect(hostLocatorForJumpTarget(input)).toBeNull();
+      });
+    },
+  );
   it.each(["focused", "detailed"] as const)(
     "keeps the original image block address through a %s jump and save",
     (recordView) => {
@@ -334,10 +454,10 @@ describe("useRenderedMessages assistant image echo dedup", () => {
         }),
       ).toEqual({ rowId, blockId });
       const key = chatTimelineRowKeyForBlock(messages, rowId, blockId, true);
-      expect(key).toBe("assistant:t#s2");
+      expect(key).toBe('assistant:t#part:["m","text","s2"]');
       expect(jumpLandingPlace(rowId, key)).toMatchObject({
         anchorRowKey: rowId,
-        anchorMessageId: "assistant:t#s2",
+        anchorMessageId: 'assistant:t#part:["m","text","s2"]',
       });
       expect(buildReplyQuoteIndex(messages, null).blockIds).toEqual(
         new Set(["s1", "s2", "img"]),
@@ -433,8 +553,8 @@ describe("useRenderedMessages assistant image echo dedup", () => {
         turns: {},
       });
       const blockId = expected[1].toolBlockId;
-      expect(isLocalImageCard(transcriptWindow, blockId)).toBe(true);
-      expect(isLocalImageCard(emptyTranscriptWindow(), blockId)).toBe(false);
+      expect(isLocalBlockTarget(transcriptWindow, blockId)).toBe(true);
+      expect(isLocalBlockTarget(emptyTranscriptWindow(), blockId)).toBe(false);
       expect(
         hostLocatorForJumpTarget({
           target: { kind: "block", blockId },
@@ -472,7 +592,12 @@ describe("useRenderedMessages assistant image echo dedup", () => {
                         key={segment.imageCardId ?? segment.id}
                         data-block-id={segment.id}
                       >
-                        <ImageGenerationCard {...segment} />
+                        <ToolSegment
+                          {...segment}
+                          skillChange={segment.skillChange ?? null}
+                          variant="card"
+                          headerFindUnitId={null}
+                        />
                       </div>
                     );
                   if (segment.kind !== "text" || !segment.assistantImageContext)

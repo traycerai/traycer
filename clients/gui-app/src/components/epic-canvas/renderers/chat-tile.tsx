@@ -509,7 +509,7 @@ import {
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
-import { isLocalImageCard } from "@/stores/chats/segment-block-ids";
+import { isLocalBlockTarget } from "@/stores/chats/segment-block-ids";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   lastTurnPromisesContinuation,
@@ -4543,7 +4543,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       clearComposerHighlight();
       const messageId =
         heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
-      const localCard = isLocalImageCard(transcriptWindow, blockId);
+      const localCard = isLocalBlockTarget(transcriptWindow, blockId);
       if (messageId === null) {
         // On a window of the chat, a block the held rows cannot place may sit
         // in an unloaded row, or in one Focused left out: park the press so

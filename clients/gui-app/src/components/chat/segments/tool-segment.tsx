@@ -400,8 +400,7 @@ export function ToolSegment(props: ToolSegmentProps) {
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (
       <ImageGenerationCard
-        id={props.id}
-        imageCardId={props.imageCardId}
+        id={props.imageCardId ?? props.id}
         inputSummary={props.inputSummary}
         inputDetail={props.inputDetail}
         error={props.error}
