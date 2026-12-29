@@ -805,6 +805,11 @@ export const HOST_METHOD_POLL_TABLE = {
     latestScope: (params) => [params.epicId, params.chatId],
     poll: null,
   },
+  "chat.settleWaitingRequest": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "chat.search": { ...LATEST_SCHEDULING, poll: null },
   // Settings are successive intents for one chat's runtime. Keep one active
   // request and replace its waiting tail with the newest complete payload.
