@@ -480,7 +480,12 @@ function insertedRows(
       continue;
     const drawsOn = writesOn(pinned.artifact, writes, publication);
     if (!reparentedIds(drawsOn.overlay).has(id)) continue;
-    const parentId = movedParent(id, pinned, drawsOn);
+    // A cached level may still lag even after the pin has reached the move.
+    const pinnedPublication = artifactCopyPublication(pinned.artifact);
+    const placement = writesOn(pinned.artifact, writes, pinnedPublication);
+    const parentId = reparentedIds(placement.overlay).has(id)
+      ? movedParent(id, pinned, placement)
+      : pinned.artifact.parentId;
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
     if (!samePosition(position, level.key.position)) continue;
@@ -501,7 +506,7 @@ function insertedRows(
         childCount: drawnIndexChildCount(
           id,
           pinned.childCount,
-          artifactCopyPublication(pinned.artifact),
+          pinnedPublication,
           writes,
         ),
       },

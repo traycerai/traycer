@@ -1142,3 +1142,54 @@ it("clears a waiting create on a numbered delete before its destination publishe
   expect(reopened.row(artifact.id)).toBeUndefined();
   expect(reopened.waiting()).toEqual([]);
 });
+
+it.each([
+  { caseName: "back to the root", parentId: null },
+  { caseName: "on to another folder", parentId: "other" },
+])(
+  "keeps a peer move $caseName when the former destination is reopened",
+  async ({ parentId }) => {
+    const t = task([
+      { id: "folder" },
+      { id: "existing", parentId: "folder" },
+      { id: "other" },
+      { id: "other-child", parentId: "other" },
+      { id: "moved" },
+    ]);
+    const before = await sidebar(t, ["folder", "other"]);
+    expect(before.row("existing")?.parent).toBe("folder");
+    before.unmount();
+    const closed = await sidebar(t, ["other"]);
+
+    const sequence = await t.change("moved", {
+      kind: "reparent-artifact",
+      parentId: "folder",
+    });
+    await t.publish(sequence);
+    await t.settle();
+    expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+      1,
+    );
+
+    const later = t.peer((truth) => {
+      const artifact = truth.get("moved");
+      if (artifact === undefined) throw new Error("Missing moved artifact");
+      truth.set(artifact.id, { ...artifact, parentId });
+    });
+    await t.publish(later);
+    await t.settle();
+    expect(closed.row("moved")?.parent).toBe(parentId);
+    closed.unmount();
+
+    const reopened = mountSidebar(t, ["folder", "other"]);
+    const parents = () =>
+      reopened
+        .rows()
+        .filter(({ id }) => id === "moved")
+        .map(({ parent }) => parent);
+    expect(parents()).toEqual([parentId]);
+    await reopened.window(0, 30);
+    await t.settle();
+    expect(parents()).toEqual([parentId]);
+  },
+);
