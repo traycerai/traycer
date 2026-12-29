@@ -603,7 +603,7 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
           {...surfaceProps({ interview: interviewState({ pending }) })}
         />
         <ArtifactExpansion title="Doc" commentsInline>
-          <ArtifactExpandButton />
+          <ArtifactExpandButton appearance="icon" />
         </ArtifactExpansion>
       </>,
       {},

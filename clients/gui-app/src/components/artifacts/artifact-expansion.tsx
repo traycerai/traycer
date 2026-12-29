@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { XIcon } from "lucide-react";
 
@@ -21,7 +22,9 @@ import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-
 import { RaisedSurfaceCallControl } from "@/components/layout/voice/header-call-control";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { Button } from "@/components/ui/button";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
+  blurComposerIfSoleBlocker,
   claimFullscreen,
   releaseFullscreen,
   transcriptRowKeyOf,
@@ -36,6 +39,7 @@ import {
   ArtifactExpansionContext,
   EXPAND_TOGGLE_ATTRIBUTE,
   type ArtifactEscapeHandler,
+  type ArtifactExpandSource,
 } from "./artifact-expanded-context";
 
 /**
@@ -65,6 +69,90 @@ const NESTED_ESCAPE_OWNER = [
 /** A search open in the surface takes the focus of a raise and of a return. */
 function openFindBox(surface: HTMLElement | null): HTMLElement | null {
   return surface?.querySelector<HTMLElement>("search input") ?? null;
+}
+
+/**
+ * Height to hold in place while a transcript card's `<dialog>` is lifted out
+ * of flow with `fixed`. Returns `null` outside a transcript row or when the
+ * parent has no measured height.
+ */
+function transcriptPlaceholderHeightOf(
+  surface: HTMLElement | null,
+): number | null {
+  if (transcriptRowKeyOf(surface) === null) return null;
+  const height = surface?.parentElement?.getBoundingClientRect().height ?? 0;
+  return height > 0 ? height : null;
+}
+
+const EXPANDED_DIALOG_CLASS = cn(
+  // The UA sheet styles an open dialog: `fit-content` sizing, `margin: auto`,
+  // a `max-width`/`max-height` pair, a border, padding and `Canvas`/`CanvasText`
+  // colours. Each is undone, as `mcp-app-row`'s surface undoes the popover set.
+  "m-0 size-full max-h-none max-w-none border-0 bg-transparent p-0 text-inherit",
+  // The top layer escapes `#root`'s safe-area reservation, so the surface
+  // restores all four insets itself. The gutter tokens are `max(1rem, inset)`,
+  // which is also the 1rem the expanded dialog used to inset by.
+  // `overflow-auto` plus `overscroll-contain` traps native scroll chaining here
+  // rather than letting it reach the DOM-ancestor transcript.
+  "fixed inset-0 grid place-items-center overflow-auto overscroll-contain pt-safe-top-gutter pr-safe-right-gutter pb-safe-bottom-gutter pl-safe-left-gutter",
+  // No transform here: a transformed ancestor becomes the containing block for
+  // the `fixed` menus portalled into this element, which would clip and
+  // mis-place them.
+  "backdrop:bg-black/10 backdrop:backdrop-blur-xs",
+);
+
+function dialogPresentationProps(expanded: boolean, title: string) {
+  if (!expanded) {
+    return {
+      // An open `<dialog>` is a dialog to assistive tech, and this one is
+      // always open - collapsed it is the tile's own content, in place. `none`
+      // suppresses the element's own semantics while no global ARIA attribute
+      // is set on it.
+      role: "none" as const,
+      "aria-modal": undefined,
+      "aria-label": undefined,
+      "data-state": "closed" as const,
+      className: "contents",
+    };
+  }
+  return {
+    role: undefined,
+    "aria-modal": true as const,
+    "aria-label": title,
+    "data-state": "open" as const,
+    className: EXPANDED_DIALOG_CLASS,
+  };
+}
+
+function RaisedDialogHeader({
+  title,
+  ref,
+  coarsePointer,
+  onClose,
+}: {
+  readonly title: string;
+  readonly ref: RefObject<HTMLButtonElement | null>;
+  readonly coarsePointer: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b px-5 py-3">
+      <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
+        {title}
+      </h2>
+      <RaisedSurfaceCallControl />
+      <Button
+        ref={ref}
+        type="button"
+        variant="ghost"
+        size={coarsePointer ? "icon-sm-touch" : "icon-sm"}
+        aria-label="Close"
+        onClick={onClose}
+      >
+        <XIcon className="size-4" />
+      </Button>
+    </div>
+  );
 }
 
 /**
@@ -108,6 +196,13 @@ export function ArtifactExpansion(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  // A card inside the virtualized transcript has no fixed height reservation
+  // on desktop (unlike the phone preview's fixed room). Lifting `<dialog>` out
+  // of flow with `fixed` would collapse `<figure>` to 0 px while raised and
+  // trigger a LegendList resize / scroll anchor shift behind the modal.
+  const [placeholderHeight, setPlaceholderHeight] = useState<number | null>(
+    null,
+  );
   // State, not a ref: the portal containers below are published during render.
   // The element is created with the surface and never replaced.
   const [surface, setSurface] = useState<HTMLDialogElement | null>(null);
@@ -129,6 +224,7 @@ export function ArtifactExpansion(props: {
   // The host the comment draft and its mentions portal into, below. State, not
   // a ref: the context value is published during render.
   const [commentHost, setCommentHost] = useState<HTMLElement | null>(null);
+  const coarsePointer = useCoarsePointer();
   const paneFocused = usePaneFocused();
   // Both default to `true`, so a surface rendered without the hosts - a chat
   // row, an isolated test - is treated as on screen. Read separately: `&&`
@@ -149,6 +245,7 @@ export function ArtifactExpansion(props: {
   /** Lowers the surface without moving focus. */
   const leave = (): void => {
     releaseClaim();
+    setPlaceholderHeight(null);
     setExpanded(false);
   };
   /**
@@ -172,6 +269,7 @@ export function ArtifactExpansion(props: {
       // needed the reader.
       exit: () => {
         claimRef.current = null;
+        setPlaceholderHeight(null);
         setExpanded(false);
       },
       // A surface outside the transcript (a tile) has no row and pins nothing.
@@ -185,7 +283,7 @@ export function ArtifactExpansion(props: {
     claimRef.current = claim;
     return true;
   };
-  const expand = (): boolean => {
+  const expand = (source: ArtifactExpandSource): boolean => {
     // Asks whatever holds the top layer to give it up, as an app's Expand
     // does, and takes it in the SAME press: a surface the yield has lowered
     // does not read as a blocker of this one - an expanded artifact is a
@@ -195,12 +293,22 @@ export function ArtifactExpansion(props: {
     // the first.
     //
     // A refusal that survives the yield is something that needs the reader: an
-    // approval, a link confirm, or a layer still open inside the surface that
-    // just came down. Then the press lowers that surface and this one stays
-    // inline, where its toggle is. Either way, never two raised at once.
+    // approval, a link confirm, composer focus, or a layer still open inside
+    // the surface that just came down. On iOS / WebKit, tapping Expand does not
+    // blur a focused composer before `click` runs, so an explicit toggle press
+    // blurs the composer ONLY when composer focus is the sole remaining blocker.
+    const wasExpanded = claimRef.current !== null;
     if (!take()) {
       yieldFullscreen();
-      if (!take()) return false;
+      if (!take()) {
+        if (source !== "toggle" || !blurComposerIfSoleBlocker(surface)) {
+          return false;
+        }
+        if (!take()) return false;
+      }
+    }
+    if (!wasExpanded) {
+      setPlaceholderHeight(transcriptPlaceholderHeightOf(surface));
     }
     setExpanded(true);
     return true;
@@ -318,10 +426,21 @@ export function ArtifactExpansion(props: {
     [],
   );
 
+  const placeholder =
+    expanded && placeholderHeight !== null ? (
+      <div
+        aria-hidden="true"
+        data-slot="artifact-expansion-placeholder"
+        className="w-full shrink-0"
+        style={{ height: placeholderHeight }}
+      />
+    ) : null;
+
   return (
     <ArtifactExpansionContext.Provider
       value={{ expanded, expand, collapse: leave, registerEscape }}
     >
+      {placeholder}
       {/* THE SAME container in both states, which is the contract this
           context carries: the comment composer is the only thing holding the
           reader's unsent text, and a `createPortal` whose container changes
@@ -342,40 +461,10 @@ export function ArtifactExpansion(props: {
         >
           <dialog
             ref={surfaceRef}
-            // An open `<dialog>` is a dialog to assistive tech, and this one
-            // is always open (see the effect above) - but collapsed it is not
-            // a dialog, it is the tile's own content, in place. `none`
-            // suppresses the element's own semantics and leaves every child
-            // exactly as accessible as it was. It holds only while no global
-            // ARIA attribute is set here, which is why the label and
-            // `aria-modal` below arrive with the raise and leave with it.
-            role={expanded ? undefined : "none"}
-            aria-modal={expanded ? true : undefined}
-            aria-label={expanded ? props.title : undefined}
-            data-state={expanded ? "open" : "closed"}
+            {...dialogPresentationProps(expanded, props.title)}
             // Escape is handled on keydown, where the real event is, so the
             // browser's own close request must not also lower the surface.
             onCancel={(event) => event.preventDefault()}
-            className={cn(
-              expanded
-                ? [
-                    // The UA sheet styles an open dialog: `fit-content` sizing,
-                    // `margin: auto`, a `max-width`/`max-height` pair, a border,
-                    // padding and `Canvas`/`CanvasText` colours. Each is undone,
-                    // as `mcp-app-row`'s surface undoes the popover set.
-                    "m-0 size-full max-h-none max-w-none border-0 bg-transparent p-0 text-inherit",
-                    // The top layer escapes `#root`'s safe-area reservation, so
-                    // the surface restores all four insets itself. The gutter
-                    // tokens are `max(1rem, inset)`, which is also the 1rem the
-                    // expanded dialog used to inset by.
-                    "fixed inset-0 grid place-items-center pt-safe-top-gutter pr-safe-right-gutter pb-safe-bottom-gutter pl-safe-left-gutter",
-                    // No transform here: a transformed ancestor becomes the
-                    // containing block for the `fixed` menus portalled into
-                    // this element, which would clip and mis-place them.
-                    "backdrop:bg-black/10 backdrop:backdrop-blur-xs",
-                  ]
-                : "contents",
-            )}
           >
             {expanded ? <BackdropDimSource strength="10" /> : null}
             <div
@@ -386,22 +475,12 @@ export function ArtifactExpansion(props: {
               )}
             >
               {expanded ? (
-                <div className="flex shrink-0 items-center gap-2 border-b px-5 py-3">
-                  <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
-                    {props.title}
-                  </h2>
-                  <RaisedSurfaceCallControl />
-                  <Button
-                    ref={closeRef}
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Close"
-                    onClick={() => leave()}
-                  >
-                    <XIcon className="size-4" />
-                  </Button>
-                </div>
+                <RaisedDialogHeader
+                  title={props.title}
+                  ref={closeRef}
+                  coarsePointer={coarsePointer}
+                  onClose={leave}
+                />
               ) : null}
               <div className={cn(expanded ? "min-h-0 flex-1" : "contents")}>
                 {props.children}

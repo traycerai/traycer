@@ -3,6 +3,14 @@ import { createContext, use, useEffectEvent, useLayoutEffect } from "react";
 export type ArtifactEscapeHandler = (event: KeyboardEvent) => boolean;
 
 /**
+ * Who asked to raise the surface: `"toggle"` is an explicit press on Expand
+ * (which may blur a focused composer when that is the sole blocker, as on
+ * iOS/WebKit); `"reveal"` is a programmatic raise such as revealing a comment
+ * thread, which must never take focus from a composer.
+ */
+export type ArtifactExpandSource = "toggle" | "reveal";
+
+/**
  * The expansion an artifact surface lives in: one per surface, mounted whether
  * or not it is expanded, because the surface itself is what gets raised
  * (`artifact-expansion.tsx`).
@@ -14,7 +22,7 @@ export interface ArtifactExpansionControls {
    * Raise it, and say whether it is up. Does nothing, and answers `false`,
    * while something needs the reader.
    */
-  readonly expand: () => boolean;
+  readonly expand: (source: ArtifactExpandSource) => boolean;
   /** Lower it and return focus to the toggle. */
   readonly collapse: () => void;
   /**

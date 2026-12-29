@@ -16,9 +16,11 @@ import {
   sessionReads,
   sessionRequester,
 } from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
-import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import {
+  HtmlArtifactLinkContext,
+  type HtmlArtifactLinkOpener,
+} from "@/components/html-artifact/html-artifact-link-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -43,9 +45,7 @@ const mocks = vi.hoisted(() => ({
     import("@/lib/host").HostRpcRegistry
   > | null,
   frameMounts: 0,
-  openPageLink: null as
-    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
-    | null,
+  openPageLink: null as HtmlArtifactLinkOpener | null,
   openTile: vi.fn(() => null),
 }));
 
@@ -141,6 +141,7 @@ function clickPageLink(): void {
         pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
       },
       new AbortController().signal,
+      () => true,
     ),
   );
 }

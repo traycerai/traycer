@@ -19,10 +19,18 @@
  * Do not duplicate the hook-level numeric sequences; only real-library wiring
  * proofs belong here.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
+import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
@@ -2120,5 +2128,72 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
       });
     }
+
+    it("keeps follow enabled when wheel or touch hits a raised artifact surface header before message growth", async () => {
+      const messages = makeMessages(ROW_COUNT);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightForRowCount(ROW_COUNT),
+      );
+      const onFollowIntentChange = vi.fn<(isFollowing: boolean) => void>();
+      const { listRef, rerenderMessages } = renderTimeline({
+        messages,
+        header: (
+          <ArtifactExpansion title="Raised card" commentsInline={false}>
+            <ArtifactExpandButton appearance="icon" />
+          </ArtifactExpansion>
+        ),
+        onFollowIntentChange,
+      });
+      await settleLegendList();
+      const node = requireScrollNode(listRef);
+      parkAtStrictBottom(node);
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+      const dialog = screen.getByRole("dialog", { name: "Raised card" });
+      expect(node.contains(dialog)).toBe(true);
+      const heading = dialog.querySelector("h2");
+      if (heading === null) throw new Error("missing raised header");
+
+      const fireTouch = (
+        type: "touchstart" | "touchmove" | "touchend",
+        clientY: number,
+      ): void => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "touches", {
+          configurable: true,
+          value: {
+            length: type === "touchend" ? 0 : 1,
+            item: (index: number) =>
+              type === "touchend" || index !== 0 ? null : { clientY },
+          },
+        });
+        heading.dispatchEvent(event);
+      };
+
+      // Real native wheel upward and full touch pan + lift on the raised
+      // header inside the same React root: must not arm reader departure.
+      act(() => {
+        heading.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -120,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        fireTouch("touchstart", 300);
+        fireTouch("touchmove", 420);
+        fireTouch("touchend", 420);
+      });
+
+      const grown = appendAssistantRows(messages, 2, "stream");
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightForRowCount(grown.length),
+      );
+      rerenderMessages(grown, undefined);
+      await settleLegendList();
+
+      expectAtTrueEnd(node);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+    });
   });
 });

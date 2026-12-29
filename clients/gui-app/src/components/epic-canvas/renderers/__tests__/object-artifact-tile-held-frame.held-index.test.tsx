@@ -13,7 +13,10 @@ import {
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import {
+  HtmlArtifactLinkContext,
+  type HtmlArtifactLinkOpener,
+} from "@/components/html-artifact/html-artifact-link-context";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -21,7 +24,6 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
@@ -38,9 +40,7 @@ const NO_VERSIONS = {
 
 const mocks = vi.hoisted(() => ({
   frameMounts: 0,
-  openPageLink: null as
-    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
-    | null,
+  openPageLink: null as HtmlArtifactLinkOpener | null,
   openTile: vi.fn(() => null),
   sessionClient: null as HostClient<
     import("@/lib/host").HostRpcRegistry
@@ -152,6 +152,7 @@ function clickPageLink(): void {
         pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
       },
       new AbortController().signal,
+      () => true,
     ),
   );
 }

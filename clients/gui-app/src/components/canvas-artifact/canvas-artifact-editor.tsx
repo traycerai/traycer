@@ -352,6 +352,7 @@ function CanvasFloatingControls(props: {
   readonly zoom: CanvasZoomModel;
 }) {
   const shareButton = useContext(CanvasShareButtonContext);
+  const phone = useIsMobileViewport();
   return (
     <div className="mb-auto flex min-w-0 items-start justify-between gap-2">
       <div className="min-w-0 [&]:pointer-events-auto">
@@ -372,7 +373,7 @@ function CanvasFloatingControls(props: {
             <>
               {props.events?.renderToolbarControls?.(null)}
               {shareButton}
-              <ArtifactExpandButton />
+              {phone ? null : <ArtifactExpandButton appearance="icon" />}
             </>
           }
           undo={props.store.undo}

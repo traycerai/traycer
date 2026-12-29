@@ -498,7 +498,7 @@ describe("<KeybindingProvider /> visual leader hints", () => {
       buildMutableRouterSource("/epics/e1").router,
       <TooltipProvider>
         <ArtifactExpansion title="Doc" commentsInline>
-          <ArtifactExpandButton />
+          <ArtifactExpandButton appearance="icon" />
         </ArtifactExpansion>
       </TooltipProvider>,
     );

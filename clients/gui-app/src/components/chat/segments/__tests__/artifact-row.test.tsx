@@ -250,6 +250,7 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 interface CapturedFrame {
   readonly source: SandboxFrameProps["source"];
   readonly height: number | null;
+  readonly displayMode: SandboxFrameProps["displayMode"];
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onSize: SandboxFrameProps["onSize"];
   readonly pageNavigation: SandboxFrameProps["pageNavigation"];
@@ -275,6 +276,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
     sandboxFrameMocks.renders.push({
       source: props.source,
       height: props.height,
+      displayMode: props.displayMode,
       onStatus: props.onStatus,
       onSize: props.onSize,
       pageNavigation: props.pageNavigation,
@@ -291,6 +293,7 @@ type ArtifactSandboxSource = Extract<
 interface ArtifactFrame {
   readonly source: ArtifactSandboxSource;
   readonly height: number | null;
+  readonly displayMode: SandboxFrameProps["displayMode"];
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onSize: SandboxFrameProps["onSize"];
   readonly pageNavigation: SandboxFrameProps["pageNavigation"];
@@ -315,6 +318,7 @@ function requireArtifactFrame(frame: CapturedFrame | undefined): ArtifactFrame {
   return {
     source: frame.source,
     height: frame.height,
+    displayMode: frame.displayMode,
     onStatus: frame.onStatus,
     onSize: frame.onSize,
     pageNavigation: frame.pageNavigation,
@@ -1644,7 +1648,7 @@ describe("<ArtifactRow />", () => {
     beforeEach(() => setPhoneLayoutOnly(true));
     afterEach(() => setPhoneLayoutOnly(false));
 
-    it("is a preview with one button, which opens the artifact at the version shown", () => {
+    it("is a preview with Open and Expand, and Open opens the artifact at the version shown", () => {
       storeMocks.current = {
         artifacts: {
           byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
@@ -1662,7 +1666,11 @@ describe("<ArtifactRow />", () => {
       );
 
       const buttons = screen.getAllByRole("button");
-      expect(buttons.map((button) => button.textContent)).toEqual(["Open"]);
+      expect(buttons.map((button) => button.textContent)).toEqual([
+        "Open",
+        "Expand",
+      ]);
+      expect(buttons[1].dataset.variant).toBe("outline");
       fireEvent.click(buttons[0]);
 
       expect(lastOpenedIntent()).toMatchObject({
@@ -1701,6 +1709,57 @@ describe("<ArtifactRow />", () => {
       act(() => latestArtifactFrame().onSize({ width: null, height: 2_000 }));
       return container;
     }
+
+    it("expands the whole page in place, and Close returns to the preview", () => {
+      const container = renderLongPage();
+      const inlineHeight = latestArtifactFrame().height;
+      expect(inlineHeight).not.toBeNull();
+      expect(pageCover(container)).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+
+      const dialog = screen.getByRole("dialog", { name: "My Artifact" });
+      expect(within(dialog).getByTestId("sandbox-frame-mock")).toBeTruthy();
+      expect(latestArtifactFrame()).toMatchObject({
+        height: null,
+        displayMode: "fullscreen",
+      });
+      expect(pageCover(container)).toBeNull();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(latestArtifactFrame()).toMatchObject({
+        height: inlineHeight,
+        displayMode: "inline",
+      });
+      expect(pageCover(container)).not.toBeNull();
+      expect(sandboxFrameMocks.mounts).toBe(1);
+      expect(expandMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("collapses the raised card before opening the artifact at the version shown", () => {
+      renderLongPage();
+      fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+      const dialog = screen.getByRole("dialog", { name: "My Artifact" });
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Open My Artifact" }),
+      );
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(expandMocks.openTile).toHaveBeenCalledOnce();
+      expect(lastOpenedIntent()).toMatchObject({
+        node: {
+          id: ARTIFACT_ID,
+          htmlVersion: {
+            manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+            entryPath: "index.html",
+          },
+        },
+        adoptHtmlVersion: true,
+      });
+    });
 
     it("opens the same older version from a press on a cut page as from Open", () => {
       const cover = pageCover(renderLongPage());

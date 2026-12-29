@@ -47,8 +47,10 @@ import {
   type PlacedFields,
 } from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
-import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
+import {
+  HtmlArtifactLinkContext,
+  type HtmlArtifactLinkOpener,
+} from "@/components/html-artifact/html-artifact-link-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -84,9 +86,7 @@ const mocks = vi.hoisted(() => ({
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
   history: null as EpicListHtmlArtifactVersionsResponse | null,
   // The link opener the frame is given by the card's own link provider.
-  openPageLink: null as
-    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
-    | null,
+  openPageLink: null as HtmlArtifactLinkOpener | null,
   toast: vi.fn<(message: string) => void>(),
   openTile: vi.fn<(intent: TileOpenIntent) => null>(() => null),
   sessionClient: null as HostClient<
@@ -1265,7 +1265,11 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
 
     function openLink(href: string): void {
       if (mocks.openPageLink === null) throw new Error("no link opener");
-      mocks.openPageLink({ href, ...MOVED_LINK }, new AbortController().signal);
+      mocks.openPageLink(
+        { href, ...MOVED_LINK },
+        new AbortController().signal,
+        () => true,
+      );
     }
 
     it("serves the captured bytes but refuses its relative links, which would name the wrong place", async () => {

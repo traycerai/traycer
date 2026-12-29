@@ -147,6 +147,21 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
   applyPageInset(config.pageInset);
 
+  // While a non-canvas frame is raised in a top-layer modal, stop native wheel
+  // and touch scroll chaining from escaping the iframe to the hidden
+  // DOM-ancestor transcript. Canvas boards keep native chaining because their
+  // scrollable stage lives outside the iframe.
+  const overscrollRule = document.createElement("style");
+  const applyOverscroll = (): void => {
+    if (fullscreen && !config.canvas) {
+      overscrollRule.textContent =
+        ":root{overscroll-behavior:contain !important}";
+      if (!overscrollRule.isConnected) document.head.append(overscrollRule);
+    } else if (overscrollRule.isConnected) {
+      overscrollRule.remove();
+    }
+  };
+
   // A later theme change restyles the page without a reload: the same
   // variables the first paint took from the loader, applied to :root.
   const applyHostContext = (context: Record<string, unknown>): void => {
@@ -156,6 +171,7 @@ function bootstrapMain(config: BootstrapConfig): void {
       context.displayMode === "fullscreen"
     ) {
       fullscreen = context.displayMode === "fullscreen";
+      applyOverscroll();
     }
     if (!config.applyTheme) return;
     if (context.theme === "light" || context.theme === "dark") {

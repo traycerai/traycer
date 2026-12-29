@@ -11,6 +11,7 @@ import { snapshotFromFixture } from "./canvas-fixtures";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 const BOARD = { x: 0, y: 0, w: 320, h: 240 };
@@ -128,6 +129,19 @@ describe("<CanvasFullscreen /> and the artifact expansion", () => {
     const raised = screen.getByRole("dialog", { name: "Canvas" });
     expect(within(raised).queryByRole("button", { name: "Expand" })).toBeNull();
     expect(within(raised).getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("offers no Expand in the mobile layout", () => {
+    vi.stubGlobal("innerWidth", 390);
+    render(
+      <TooltipProvider>
+        <ArtifactExpansion title="Canvas" commentsInline>
+          {fullscreenHeader("home.html", {}, undefined)}
+        </ArtifactExpansion>
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
   });
 
   it("offers no Expand where nothing can raise the surface", () => {

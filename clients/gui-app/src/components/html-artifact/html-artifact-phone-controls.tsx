@@ -1,6 +1,7 @@
 import { use, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, House, Minus, MoreHorizontal, Plus } from "lucide-react";
+import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { ArtifactTileRow } from "@/components/artifacts/artifact-tile-row";
 import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
 import { ActualSizeGlyph } from "@/components/epic-canvas/zoom-controls/zoom-controls";
@@ -44,6 +45,7 @@ interface PhoneControlsProps {
  */
 export function HtmlArtifactPhoneControls(props: PhoneControlsProps) {
   const barSlot = use(TileBarSlotContext);
+  const expanded = useArtifactExpanded();
   const paneFocused = usePaneFocused();
   // The phone's Back goes back a page before it leaves the artifact.
   useSystemBackClaim(
@@ -56,7 +58,9 @@ export function HtmlArtifactPhoneControls(props: PhoneControlsProps) {
       <PhoneMoreActions {...props} />
     </>
   );
-  if (props.pages === null && barSlot !== null)
+  // While raised in the top-layer modal, the tile bar sits behind an inert
+  // document, so the controls stay inside the dialog in their own row.
+  if (props.pages === null && barSlot !== null && !expanded)
     return createPortal(controls, barSlot);
   return (
     <ArtifactTileRow label="HTML artifact controls">

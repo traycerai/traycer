@@ -256,7 +256,7 @@ export function CanvasFullscreen({
           ))}
         </div>
         {events.renderToolbarControls?.(path)}
-        <ArtifactExpandButton />
+        <ArtifactExpandButton appearance="icon" />
       </div>
       <TileFindBarPlace top="100%" />
     </div>

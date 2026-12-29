@@ -830,13 +830,13 @@ function artifactForPageLink(
 export function useArtifactTreeOnlyOpener(args: {
   readonly epicId: string;
   readonly viewTabId: string;
-}): (link: ArtifactPageLink) => void {
+}): (link: ArtifactPageLink, beforeOpenTile: () => boolean) => void {
   const { epicId, viewTabId } = args;
   const tabHostId = useTabHostId();
   const epicHandle = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
   return useCallback(
-    (link: ArtifactPageLink): void => {
+    (link: ArtifactPageLink, beforeOpenTile: () => boolean): void => {
       const state = epicHandle.store.getState();
       if (linkSessionEnded(state)) {
         toast("Couldn't open link");
@@ -856,6 +856,9 @@ export function useArtifactTreeOnlyOpener(args: {
           name: displayTitle(artifact.title, artifact.kind),
           hostId: tabHostId,
         });
+        // Lower the originating raised surface before opening the destination
+        // tile, or drop the navigation if a different artifact surface is up.
+        if (!beforeOpenTile()) return;
         // `explicit` gives it a tab of its own, see `useTreeLinkRuntime`.
         openTile(
           tileIntent(tile, { tabId: viewTabId }, "explicit", "direct_ui"),

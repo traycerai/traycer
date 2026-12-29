@@ -57,6 +57,7 @@ import type {
 import type { CanvasTextSelection } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
 import { registerHistoryGestureFrame } from "@/components/layout/shell/desktop-history-frame-wheel";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useHtmlArtifactLinkOpener } from "./html-artifact-link-context";
 import {
@@ -275,9 +276,23 @@ function PageControls(
   },
 ) {
   const phone = useIsMobileViewport();
-  if (!phone) return <ArtifactPageControls {...props} />;
+  if (!phone)
+    return (
+      <ArtifactPageControls
+        {...props}
+        toolbarControls={
+          <>
+            {props.toolbarControls}
+            <ArtifactExpandButton appearance="icon" />
+          </>
+        }
+      />
+    );
   return props.zoom === null ? (
-    <PhonePreviewControls>{props.toolbarControls}</PhonePreviewControls>
+    <PhonePreviewControls>
+      {props.toolbarControls}
+      <ArtifactExpandButton appearance="outline" />
+    </PhonePreviewControls>
   ) : (
     <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
   );
@@ -299,7 +314,7 @@ function PhonePreviewControls(props: { readonly children: ReactNode }) {
         data-mobile-shell-touch-scope=""
         style={{ top: stickyOffset }}
         // The chat's own round button hangs over the card's edge beside it.
-        className="pointer-events-auto sticky ml-auto w-fit py-2 pr-5"
+        className="pointer-events-auto sticky ml-auto flex w-fit items-center gap-1.5 py-2 pr-5"
       >
         {props.children}
       </div>
@@ -925,12 +940,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         onHome={goHome}
         zoom={zoom}
         onScale={changeScale}
-        toolbarControls={
-          <>
-            {props.toolbarControls}
-            <ArtifactExpandButton />
-          </>
-        }
+        toolbarControls={props.toolbarControls}
         versionItem={props.versionItem}
         menuItems={props.menuItems}
       />

@@ -3228,6 +3228,20 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
     act(() => useCanvasSelectionStore.getState().clear());
   });
 
+  describe("on a phone", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([true, false])(
+      "offers no Expand on a mobile-layout canvas (viewOnly=%s)",
+      (viewOnly) => {
+        vi.stubGlobal("innerWidth", 390);
+        mountExpandable({ viewOnly });
+
+        expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+      },
+    );
+  });
+
   describe("presence", () => {
     it("shows a collaborator's cursor on the expanded canvas", () => {
       const store = mountExpandable({});

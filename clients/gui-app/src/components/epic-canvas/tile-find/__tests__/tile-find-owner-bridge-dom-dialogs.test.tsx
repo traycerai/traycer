@@ -90,7 +90,7 @@ describe("TileFindOwnerBridge's DOM dialog blocker", () => {
         <TileFindOwnerBridge />
         <TooltipProvider>
           <ArtifactExpansion title="Doc" commentsInline>
-            <ArtifactExpandButton />
+            <ArtifactExpandButton appearance="icon" />
           </ArtifactExpansion>
         </TooltipProvider>
       </>,
@@ -109,7 +109,7 @@ describe("TileFindOwnerBridge's DOM dialog blocker", () => {
     render(
       <TooltipProvider>
         <ArtifactExpansion title="Doc" commentsInline>
-          <ArtifactExpandButton />
+          <ArtifactExpandButton appearance="icon" />
         </ArtifactExpansion>
       </TooltipProvider>,
     );

@@ -211,6 +211,122 @@ describe("<SandboxFrame /> canvas notifications", () => {
     ]);
   });
 
+  it("stops wheel chaining and gesture events while fullscreen so a hidden transcript does not scroll", async () => {
+    const scrollBy = vi.fn();
+    const onBridge = vi.fn<(bridge: SandboxBridgeHost | null) => void>();
+    const host = runnerHost();
+    const source = artifactSource(true);
+    const renderTree = (displayMode: "inline" | "fullscreen") => (
+      <RunnerHostContext.Provider value={host}>
+        <div
+          data-testid="transcript-scroller"
+          style={{ overflowY: "auto", height: "200px" }}
+        >
+          <SandboxFrame
+            source={source}
+            kind="page"
+            title="Canvas page"
+            appName={null}
+            networkPolicy="https-only"
+            appCsp={null}
+            permissions={[]}
+            appRequests={null}
+            className=""
+            height={null}
+            onSize={() => undefined}
+            onStatus={() => undefined}
+            onRequestTeardown={() => undefined}
+            displayMode={displayMode}
+            pageNavigation={null}
+            onBridge={onBridge}
+            ref={null}
+          />
+        </div>
+      </RunnerHostContext.Provider>
+    );
+
+    const view = render(renderTree("fullscreen"));
+    const scroller = screen.getByTestId("transcript-scroller");
+    Object.defineProperty(scroller, "scrollHeight", {
+      value: 1000,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 200,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollBy", {
+      value: scrollBy,
+      configurable: true,
+    });
+
+    const iframe = await screen.findByTitle("Canvas page");
+    await vi.waitFor(() =>
+      expect(onBridge.mock.calls.at(-1)?.[0]).toBeTruthy(),
+    );
+    const frameWindow =
+      iframe instanceof HTMLIFrameElement ? iframe.contentWindow : null;
+    const nonce = artifactServerCalls.at(-1)?.document.nonce;
+    if (frameWindow === null || nonce === undefined) {
+      throw new Error("the served frame never mounted");
+    }
+
+    const details: unknown[] = [];
+    iframe.addEventListener(SANDBOX_SCROLL_GESTURE_EVENT, (event) => {
+      if (event instanceof CustomEvent) details.push(event.detail);
+    });
+    post(documentReady(nonce), frameWindow);
+
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/wheel",
+        params: { deltaX: 0, deltaY: -40 },
+      },
+      frameWindow,
+    );
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/scroll-gesture",
+        params: { direction: "away-from-end" },
+      },
+      frameWindow,
+    );
+
+    expect(details).toEqual([]);
+    expect(scrollBy).not.toHaveBeenCalled();
+
+    // Returning to inline restores chaining and gesture forwarding.
+    view.rerender(renderTree("inline"));
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/wheel",
+        params: { deltaX: 0, deltaY: 25 },
+      },
+      frameWindow,
+    );
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/scroll-gesture",
+        params: { direction: "toward-end" },
+      },
+      frameWindow,
+    );
+
+    expect(details).toEqual([
+      { direction: "toward-end", source: "wheel" },
+      "toward-end",
+    ]);
+    expect(scrollBy).toHaveBeenCalledWith({
+      left: 0,
+      top: 25,
+      behavior: "instant",
+    });
+  });
+
   it("delivers a canvas notification from the frame's own window once the nonce is proven", async () => {
     const { listeners, frameWindow, nonce } = await mountServed(true);
     post(documentReady(nonce), frameWindow);

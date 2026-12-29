@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { domMax, LazyMotion } from "motion/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -30,6 +31,7 @@ import type {
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { fetchRemoteHosts } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentReadClient,
@@ -50,6 +52,11 @@ import {
 } from "@/lib/host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setPhoneLayoutOnly,
+} from "@/lib/mobile-app";
 import { createAppQueryClient } from "@/lib/query-client";
 import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
@@ -89,6 +96,12 @@ import "@/index.css";
  * subagent card within another, and `?last` makes it the chat's last message.
  * `?late` has each page draw most of itself a moment after it has loaded, and
  * `?gone` loses the files each card captured, so it shows the latest ones.
+ *
+ * `?shell` puts the chat in a shell, with the navigation drawer mounted shut as
+ * the phone's shell keeps it; `?sidebar` docks a sidebar at its left and
+ * `?rail` a column at its right, which on a screen with a right inset lies in
+ * that inset. `?app` is the installed app, which has the phone layout at any
+ * width.
  */
 const EPIC_ID = "chat-card-epic";
 const CHAT_ID = "chat-card-chat";
@@ -114,6 +127,14 @@ const NESTED_CARD = PARAMS.has("nested");
 const CARD_A_LAST = PARAMS.has("last");
 const LATE_PAGES = PARAMS.has("late");
 const CAPTURES_GONE = PARAMS.has("gone");
+const IN_SHELL = PARAMS.has("shell");
+const DOCKED_SIDEBAR = PARAMS.has("sidebar");
+const RIGHT_RAIL = PARAMS.has("rail");
+if (PARAMS.has("app")) {
+  setMobileApp(true);
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+}
 
 const CARDS: readonly CardSpec[] = [
   {
@@ -876,6 +897,75 @@ function Transcript(): ReactNode {
   );
 }
 
+function ChatColumn(): ReactNode {
+  return (
+    <div className="flex h-full w-full min-w-0 flex-col">
+      <Transcript />
+      {/* Outside the transcript, as a pending approval is. */}
+      <div className="flex shrink-0 items-center gap-2 border-t p-2">
+        <button
+          type="button"
+          onClick={() => {
+            const body = document.body;
+            body.dataset.approves = String(
+              Number(body.dataset.approves ?? "0") + 1,
+            );
+          }}
+        >
+          Approve
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What an expanded card has to cover: stand-ins where the app docks its
+ * sidebar and rail, and the real drawer surface, shut.
+ */
+function Shell(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div
+      className="flex h-full w-full"
+      // The rail takes what the right inset does not already keep clear.
+      style={
+        RIGHT_RAIL
+          ? { paddingRight: "calc(5.25rem - var(--safe-area-inset-right))" }
+          : undefined
+      }
+    >
+      {DOCKED_SIDEBAR ? (
+        <aside
+          data-testid="fixture-sidebar"
+          className="w-60 shrink-0 border-r bg-canvas"
+        >
+          Sidebar
+        </aside>
+      ) : null}
+      {props.children}
+      {RIGHT_RAIL ? (
+        <aside
+          data-testid="fixture-rail"
+          className="fixed inset-y-0 right-0 w-21 border-l bg-canvas"
+        >
+          Rail
+        </aside>
+      ) : null}
+      <LazyMotion features={domMax}>
+        <MobileNavDrawerSurface
+          open={false}
+          onOpenChange={() => undefined}
+          widthClassName="w-3/4"
+          label="Menu"
+          followsOpenDrag={false}
+        >
+          <div>Menu</div>
+        </MobileNavDrawerSurface>
+      </LazyMotion>
+    </div>
+  );
+}
+
 export function ChatArtifactCardFixture(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -894,23 +984,13 @@ export function ChatArtifactCardFixture(): ReactNode {
                 <TabHostContext.Provider value={HOST_ID}>
                   <ChatAttachmentScopeContext.Provider value={scope}>
                     <TooltipProvider>
-                      <div className="flex h-full w-full flex-col">
-                        <Transcript />
-                        {/* Outside the transcript, as a pending approval is. */}
-                        <div className="flex shrink-0 items-center gap-2 border-t p-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const body = document.body;
-                              body.dataset.approves = String(
-                                Number(body.dataset.approves ?? "0") + 1,
-                              );
-                            }}
-                          >
-                            Approve
-                          </button>
-                        </div>
-                      </div>
+                      {IN_SHELL ? (
+                        <Shell>
+                          <ChatColumn />
+                        </Shell>
+                      ) : (
+                        <ChatColumn />
+                      )}
                     </TooltipProvider>
                   </ChatAttachmentScopeContext.Provider>
                 </TabHostContext.Provider>
