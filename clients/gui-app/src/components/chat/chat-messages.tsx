@@ -14,6 +14,7 @@ import {
   closedFoldEnd,
 } from "@/components/chat/drawn-transcript-screen";
 import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import {
   NewestConnectionNotesContext,
@@ -6723,6 +6724,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
 
   const minimapSide = useArrangementValue("minimapSide");
+  const marksAtRight = railDrawsTurns && minimapSide === "right";
   // The rows' column reads the wide reading width from the transcript, to
   // know the gutter it leaves (`chat-transcript-column` in `index.css`).
   const readingWidth = useReadingWidthStyle();
@@ -11403,7 +11405,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                             enabled={courierSkin}
                             holdView={holdCourierView}
                           >
-                            {transcript}
+                            <CourierActionRoom
+                              enabled={courierSkin}
+                              marksAtRight={marksAtRight}
+                            >
+                              {transcript}
+                            </CourierActionRoom>
                           </CourierTouchLayer>
                         </CourierThreadProvider>
                       </DetailedUnreadRowContext>

@@ -10,6 +10,7 @@ import {
   commentsListThreadsResponseSchemaPreHtml,
   commentsListThreadsResponseSchemaPreNoteId,
   commentsListThreadsResponseSchemaPreBesideQuote,
+  commentsListThreadsResponseSchemaPreBoardSpot,
   commentsSetThreadStatusRequestSchema,
   commentsSetThreadStatusResponseSchema,
 } from "./schemas";
@@ -105,7 +106,7 @@ export const commentsListThreadsV15 = defineRpcContract({
   method: "comments.listThreads",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: commentsListThreadsRequestSchema,
-  responseSchema: commentsListThreadsResponseSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreBoardSpot,
 });
 export const commentsListThreadsUpgradeV14ToV15 = defineUpgradePath<
   typeof commentsListThreadsV14,
@@ -113,6 +114,23 @@ export const commentsListThreadsUpgradeV14ToV15 = defineUpgradePath<
 >({
   from: commentsListThreadsV14.schemaVersion,
   to: commentsListThreadsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentsListThreadsV16 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchema,
+});
+export const commentsListThreadsUpgradeV15ToV16 = defineUpgradePath<
+  typeof commentsListThreadsV15,
+  typeof commentsListThreadsV16
+>({
+  from: commentsListThreadsV15.schemaVersion,
+  to: commentsListThreadsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

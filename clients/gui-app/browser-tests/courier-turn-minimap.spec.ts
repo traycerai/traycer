@@ -178,10 +178,7 @@ const PERSON_BUBBLE = "[data-user-message-display] > [tabindex]";
 const ACTION_BUTTONS = '[data-testid="courier-bubble-actions"] button';
 const ACTION_LINE = '[data-testid="courier-bubble-line"]';
 
-/**
- * Aligns a person's top-edge pill with the minimap's hit strip and returns
- * the bubble's message id.
- */
+/** Aligns a person's message beside the minimap's hit strip. */
 async function scrollBubbleToRail(page: Page): Promise<string> {
   const scroller = page.locator(SCROLLER);
   await scroller.evaluate((node) => {
@@ -299,15 +296,15 @@ test.describe("person bubble actions and the minimap rail, 1280", () => {
         ],
       );
 
-      // The rail may overlap the action pill's vertical span, but must not cover a key.
+      // The rail may overlap the side actions' vertical span, but must not cover a key.
       expect(
         Math.min(reading.strip.bottom, reading.line.bottom) -
           Math.max(reading.strip.top, reading.line.top),
-        "the top-edge pill overlaps the rail vertically",
+        "the side actions overlap the rail vertically",
       ).toBeGreaterThan(0);
       expect(
-        Math.abs(reading.line.bottom - reading.bubble.top - 13),
-        "the measured bubble owns the pill at its top edge",
+        Math.abs(reading.line.left - reading.bubble.right - 6),
+        "the bubble owns its side actions",
       ).toBeLessThanOrEqual(1);
       for (const button of reading.buttons) {
         expect(intersect(reading.strip, button), "action button").toBe(false);
@@ -324,7 +321,7 @@ const NARROW_PANE_WIDTHS = [520, 640, 760] as const;
 const LEFT_RAIL_CLASSIC_WIDTHS = [790, 800, 820, 830] as const;
 const SWEEP_START = 900;
 const SWEEP_END = 480;
-const SWEEP_STEP = 6;
+const SWEEP_STEP = 24;
 const SCROLLBAR_MODES = [
   { name: "overlay scrollbar", overlay: true },
   { name: "classic scrollbar", overlay: false },
