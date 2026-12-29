@@ -305,6 +305,58 @@ test("beside a second tile, a swipe carries the sidebar over the content and a t
   await expect(showButton(page)).toBeVisible();
 });
 
+for (const upright of [true, false]) {
+  test(`slid over the content ${upright ? "upright" : "beside a second tile"}, the sidebar is as wide as the phone's menu, whatever its docked width`, async ({
+    page,
+  }, testInfo) => {
+    await showButton(page).tap();
+    await expect.poll(() => stripWidth(page)).toBe(240);
+    await (
+      await holdSidebarEdge(page, BESIDE_EDGE, -40)
+    )();
+    await expect.poll(() => stripWidth(page)).toBe(200);
+    await page.getByTestId("side-tab-strip-collapse").tap();
+    await expect(showButton(page)).toBeVisible();
+    if (upright) await turn(page, true);
+    else await setSecondTile(page, true);
+
+    await swipeHorizontally(page, 8, 200, 400);
+    await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+    await page.screenshot({ path: testInfo.outputPath("over.png") });
+    // `max-w-sm`, less the panel's own border.
+    const menuWidth = await page.evaluate(
+      () =>
+        24 *
+        Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    expect(await stripWidth(page)).toBe(menuWidth - 1);
+    await expect(
+      strip(page).getByTestId("phone-strip-resize-handle"),
+    ).toHaveCount(0);
+    if (upright) {
+      // The inset under the strip shows the panel's ground. The page's `md:`
+      // styles clear the strip's own in the wider frame.
+      const grounds = await drawer(page).evaluate((panel) =>
+        [panel, panel.querySelector('[data-testid="side-tab-strip"]')].map(
+          (node) => node && getComputedStyle(node).backgroundColor,
+        ),
+      );
+      expect(grounds[0]).toBe(grounds[1]);
+    }
+
+    // Docked again, it has the person's width.
+    await page.getByTestId("side-tab-strip-collapse").tap();
+    await expect(drawer(page)).toHaveAttribute(
+      "data-overlay-surface",
+      "closed",
+    );
+    if (upright) await turn(page, false);
+    else await setSecondTile(page, false);
+    await showButton(page).tap();
+    await expect.poll(() => stripWidth(page)).toBe(200);
+  });
+}
+
 test("a turn upright under the finger leaves the sidebar closed on the way back", async ({
   page,
 }) => {
