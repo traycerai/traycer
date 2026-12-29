@@ -13,16 +13,19 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "pre_commit_workspace_checks.sh");
@@ -52,6 +55,13 @@ const BASH_PRELUDE = [
   '    printf "%s" "origin/main"',
   "    return 0",
   "  fi",
+  // The files the commit stages: WORKSPACE_CHECK_STAGED, one a line, or what
+  // the fixture has staged when it is a real repository.
+  '  if [ "${1-}" = "diff" ] && [ "${2-}" = "--cached" ]; then',
+  '    if [ -d "$WORKSPACE_CHECK_ROOT/.git" ]; then command git "$@"; return; fi',
+  '    printf "%s" "${WORKSPACE_CHECK_STAGED-}" | tr "\\n" "\\0"',
+  "    return",
+  "  fi",
   // `git diff --exit-code`, the CI lint lane's check that --fix changed nothing.
   '  if [ "${1-}" = "diff" ]; then',
   '    printf "%s\\0" "$#" >> "$WORKSPACE_CHECK_CALLS"',
@@ -76,9 +86,40 @@ function createStub(name, body) {
   return { directory, file };
 }
 
+function fixtureGit(cwd, ...args) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Hook Test",
+      GIT_AUTHOR_EMAIL: "hook@example.invalid",
+      GIT_COMMITTER_NAME: "Hook Test",
+      GIT_COMMITTER_EMAIL: "hook@example.invalid",
+    },
+  });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
-// laptop shell may set CI alone.
-function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
+// laptop shell may set CI alone. `byHand` unset is a commit's own hook run, for
+// which Git names the index. `a.ts` is the one file on disk before `prepare`.
+function runHook({
+  ci,
+  githubActions,
+  base,
+  head,
+  affected,
+  lane,
+  dirty,
+  byHand,
+  staged,
+  prepare,
+}) {
   const fixture = mkdtempSync(join(tmpdir(), "oss-workspace-checks-root-"));
   const slotDir = mkdtempSync(join(tmpdir(), "oss-workspace-checks-slot-"));
   const callsFile = join(fixture, "calls.bin");
@@ -106,8 +147,15 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
   else env.NX_BASE = base;
   if (head === undefined) delete env.NX_HEAD;
   else env.NX_HEAD = head;
+  if (byHand) delete env.GIT_INDEX_FILE;
+  else env.GIT_INDEX_FILE = ".git/index";
+  env.WORKSPACE_CHECK_STAGED = (staged ?? [])
+    .map((name) => `${name}\n`)
+    .join("");
 
   try {
+    writeFileSync(join(fixture, "a.ts"), "after\n");
+    prepare?.(fixture);
     const result = spawnSync(
       "/bin/bash",
       ["-c", BASH_PRELUDE, "hook", SCRIPT],
@@ -152,7 +200,11 @@ function anyArgvContains(calls, substring) {
 
 describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
   it("runs lint-changed-files, format, and an nx affected compile - no build when protocol is unaffected", () => {
-    const { result, calls, slotLockFiles } = runHook({ ci: false });
+    const { result, calls, slotLockFiles } = runHook({
+      ci: false,
+      byHand: true,
+      staged: ["a.ts"],
+    });
 
     expect(result.status, result.stderr).toBe(0);
 
@@ -160,8 +212,9 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     expect(
       hasArgs(calls, "scripts/lint-changed-files.mjs", "origin/main"),
     ).toBe(true);
-    // `bun run format`
+    // `bun run format`: a run by hand checks everything, whatever is staged.
     expect(hasArgs(calls, "run", "format")).toBe(true);
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
     // `bun x nx affected --target=compile --base=origin/main ...`
     const compileCall = calls.find(
       (args) =>
@@ -191,6 +244,69 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
 
     // The machine-wide slot was actually acquired: its lock file exists.
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+  });
+
+  it("formats only the staged files, odd names and all", () => {
+    const { calls } = runHook({
+      ci: false,
+      prepare: (fixture) => {
+        fixtureGit(fixture, "init", "-q");
+        writeFileSync(join(fixture, "gone.ts"), "before\n");
+        fixtureGit(fixture, "add", "-A");
+        fixtureGit(fixture, "commit", "-q", "-m", "base");
+        fixtureGit(fixture, "rm", "-q", "gone.ts");
+        for (const name of ["-flag.ts", "[id].ts", "two words.ts"]) {
+          writeFileSync(join(fixture, name), "after\n");
+        }
+        symlinkSync("-flag.ts", join(fixture, "link.ts"));
+        fixtureGit(fixture, "add", "-A");
+        const head = fixtureGit(fixture, "rev-parse", "HEAD");
+        mkdirSync(join(fixture, "submodule"));
+        fixtureGit(
+          fixture,
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          `160000,${head},submodule`,
+        );
+        writeFileSync(join(fixture, "not-staged.ts"), "after\n");
+      },
+    });
+
+    expect(calls.filter((args) => args.includes("oxfmt"))).toEqual([
+      [
+        "x",
+        "--no-install",
+        "oxfmt",
+        "--ignore-path=.gitignore",
+        "--ignore-path=.prettierignore",
+        "--no-error-on-unmatched-pattern",
+        "./-flag.ts",
+        "./[id].ts",
+        "./two words.ts",
+      ],
+    ]);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+  });
+
+  it("formats nothing for a commit that only deletes", () => {
+    const { calls } = runHook({ ci: false, staged: ["gone.ts"] });
+
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+  });
+
+  it.each([
+    ["the formatter's rules change or go", ["a.ts", ".prettierignore"]],
+    [
+      "more files are staged than one command line should carry",
+      Array.from({ length: 501 }, () => "a.ts"),
+    ],
+  ])("formats the whole repository when %s", (_reason, staged) => {
+    const { calls } = runHook({ ci: false, staged });
+
+    expect(hasArgs(calls, "run", "format")).toBe(true);
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
   });
 
   it("builds only @traycer/protocol, by name, when it is affected", () => {
@@ -287,6 +403,7 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
       ci: true,
       githubActions: false,
       lane: "lint",
+      byHand: true,
     });
 
     expect(result.status, result.stderr).toBe(0);

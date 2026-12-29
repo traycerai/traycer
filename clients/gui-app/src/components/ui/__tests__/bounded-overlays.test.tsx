@@ -4,13 +4,7 @@
  * and `overflow-y-auto` on that body, and a pinned control outside it.
  */
 import "../../../../__tests__/test-browser-apis";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -25,8 +19,6 @@ import type { CanvasPageItems } from "@/components/canvas-artifact/canvas-model"
 import { GithubMentionFilterPopover } from "@/components/chat/composer/menu/github-mention-filter-popover";
 import { BrowserOfflineFilter } from "@/components/epic-canvas/sidebar/epic-browser-sidebar-header";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
-import { HomeFocusTaskStopCluster } from "@/components/home-focus/home-focus-rows";
-import type { HomeFocusRowActions } from "@/components/home-focus/home-focus-rows";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
 import { AddConnectorDialog } from "@/components/settings/environment/mcp-server-dialog";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
@@ -38,7 +30,6 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrReferencePills } from "@/components/worktree/worktree-pr-metadata";
 import type { WorktreePrReference } from "@/components/worktree/worktree-pr-metadata-model";
-import type { FocusAgentRow, FocusTaskRow } from "@/lib/home-focus/focus-model";
 import { DEFAULT_PULL_REQUEST_MENTION_FILTER } from "@/lib/composer/mentions";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -341,43 +332,6 @@ function innerOverflowYAuto(root: HTMLElement): HTMLElement {
   return requireElement(match ?? null, "inner overflow-y-auto");
 }
 
-function focusAgent(index: number): FocusAgentRow {
-  return {
-    agentId: `agent-${String(index + 1)}`,
-    title: `Agent ${String(index + 1)}`,
-    surface: "chat",
-    tier: "turn",
-    parentId: null,
-    hostId: "host-1",
-    hostUnattributed: false,
-    stoppable: true,
-  };
-}
-
-function focusTaskRow(): FocusTaskRow {
-  return {
-    epicId: "epic-1",
-    taskTitle: "Focus task",
-    mountedHere: true,
-    agents: Array.from({ length: ROW_COUNT }, (_, index) => focusAgent(index)),
-    needsYou: false,
-    stoppable: true,
-  };
-}
-
-function focusActions(): HomeFocusRowActions {
-  return {
-    openPrompt: () => undefined,
-    openAgent: () => undefined,
-    openTask: () => undefined,
-    openBackground: () => undefined,
-    openBrowser: () => undefined,
-    stopAgent: () => undefined,
-    stopManagedCommand: () => undefined,
-    stopping: new Set<string>(),
-  };
-}
-
 function queuedCommand(
   commandId: string,
   title: string,
@@ -601,26 +555,6 @@ describe("overlay cap and scroll classes", () => {
     );
     assertOutsideScroll(screen.getByTestId("confirm-cancel"), body);
     assertOutsideScroll(screen.getByTestId("confirm-action"), body);
-  });
-
-  it("HomeFocusTaskStopCluster dialog carries the dialog cap and the agent list carries the scroll classes", async () => {
-    render(
-      withTooltip(
-        <HomeFocusTaskStopCluster
-          row={focusTaskRow()}
-          actions={focusActions()}
-          hostLabel={null}
-        />,
-      ),
-    );
-    fireEvent.click(screen.getByTestId("home-focus-task-stop-all"));
-    const dialog = await screen.findByTestId("home-focus-stop-all-dialog");
-    assertCapClass(dialog, DIALOG_CAP);
-    assertColumn(dialog);
-    const list = screen.getByTestId("home-focus-stop-all-list");
-    assertScrollClasses(list);
-    expect(within(list).getAllByRole("listitem")).toHaveLength(ROW_COUNT);
-    assertOutsideScroll(screen.getByTestId("home-focus-stop-all-cancel"), list);
   });
 
   it("EpicWriteCommandsDialog content carries the dialog cap and the command list carries the scroll classes", () => {

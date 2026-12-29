@@ -11,10 +11,10 @@ const WIDE_PANEL_MAX_WIDTH = "max-w-[96rem]";
 
 interface SettingsPanelShellProps {
   title: string;
-  /** An information mark beside the title, where the page explains itself in a tooltip instead of a line. */
-  titleInfo?: ReactNode;
   scopeControl?: ReactNode;
   description?: ReactNode;
+  /** The description already names the selected environment. */
+  descriptionIncludesScope?: boolean;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
   /**
@@ -56,7 +56,6 @@ interface SettingsPanelShellProps {
 export function SettingsPanelShell(props: SettingsPanelShellProps) {
   const {
     title,
-    titleInfo,
     description,
     headerAction,
     headerControls,
@@ -68,12 +67,16 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
   } = props;
   const compact = useSettingsDensity() === "compact";
   const hasTabs = tabs !== undefined;
+  // Beside a search field only the title should take horizontal space.
+  // Let the environment line use the full width below the controls.
+  const shareHeader = Boolean(headerControls) && props.descriptionIncludesScope;
   const content = (
     <>
       <header
         className={cn(
           // Wraps so a long title + trailing action don't overflow a phone.
           "flex flex-wrap items-start justify-between gap-4",
+          { "sm:gap-x-2 sm:gap-y-1": shareHeader },
           compact ? "mb-4" : "mb-8",
           hasTabs && (compact ? "mb-2" : "mb-6"),
         )}
@@ -82,22 +85,26 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           className={cn(
             "min-w-0 space-y-2",
             headerControls !== undefined && "mr-auto",
+            { "sm:contents sm:space-y-0": shareHeader },
           )}
         >
-          <div className="flex items-center gap-2">
-            <h1
+          <h1
+            className={cn(
+              "font-semibold text-foreground",
+              { "sm:mr-auto": shareHeader },
+              compact ? "text-title-md" : "text-title-lg",
+            )}
+          >
+            {title}
+          </h1>
+          {props.descriptionIncludesScope ? null : <SettingsPhoneScopeLine />}
+          {description ? (
+            <p
               className={cn(
-                "font-semibold text-foreground",
-                compact ? "text-title-md" : "text-title-lg",
+                "max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground",
+                { "sm:order-last sm:max-w-none sm:basis-full": shareHeader },
               )}
             >
-              {title}
-            </h1>
-            {titleInfo}
-          </div>
-          <SettingsPhoneScopeLine />
-          {description ? (
-            <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">
               {description}
             </p>
           ) : null}

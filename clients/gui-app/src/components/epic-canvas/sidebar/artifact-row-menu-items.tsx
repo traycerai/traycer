@@ -1,5 +1,9 @@
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
+import { useIndexArtifactNestedExportOffer } from "./use-index-artifact-nested-export-offer";
+import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
 import { FileDown, Pencil, Trash2 } from "lucide-react";
 import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
@@ -9,24 +13,16 @@ import {
   SidebarDropdownMenuItems,
   type SidebarRowMenuEntry,
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
-import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
+import { useArtifactRenameRefused } from "@/hooks/epic/use-opened-artifact";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
-import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import {
-  useIndexArtifactExportAvailability,
-  useIndexArtifactExportRow,
-} from "@/hooks/epic/use-index-artifact-export";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  countsNestedMarkdown,
-  hasNestedMarkdownArtifacts,
-} from "@/lib/artifacts/artifact-export-selection";
+import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowMenuInput {
   readonly epicId: string;
@@ -36,10 +32,12 @@ export interface ArtifactRowMenuInput {
   readonly markdown: boolean;
   readonly artifactType: string;
   readonly canMutate: boolean;
-  /** A rename is in flight: Rename waits for it. */
+  /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
+  readonly renameIdentity?: LaneArtifactIdentity | null;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
+  readonly deletePending: boolean;
   readonly onExport: (input: EpicExportArtifactsInput) => void;
   readonly onShare: () => void;
   readonly onStartRename: () => void;
@@ -51,22 +49,16 @@ interface RowMenuItemsProps {
   readonly surface: "context" | "dropdown";
 }
 
-/**
- * The row's entries. `nested` says whether a nested export would carry a
- * Markdown artifact besides the row, or is `null` while that is not known.
- */
 function RowMenuEntries(
   props: RowMenuItemsProps & {
-    readonly nested: boolean | null;
     readonly exportAvailable: boolean;
-    readonly nestedExportAvailable: boolean;
+    readonly nested: boolean | null;
   },
 ) {
   const entries = useArtifactRowMenuEntries(
     props.input,
-    props.nested,
     props.exportAvailable,
-    props.nestedExportAvailable,
+    props.nested,
   );
   return props.surface === "context" ? (
     <SidebarContextMenuItems entries={entries} />
@@ -77,9 +69,8 @@ function RowMenuEntries(
 
 function useArtifactRowMenuEntries(
   input: ArtifactRowMenuInput,
-  nested: boolean | null,
   exportAvailable: boolean,
-  nestedExportAvailable: boolean,
+  nested: boolean | null,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const {
     nodeId,
@@ -88,6 +79,7 @@ function useArtifactRowMenuEntries(
     canMutate,
     renameBusy,
     exportPending,
+    deletePending,
     onExport,
     onStartRename,
     onPerformDelete,
@@ -160,8 +152,6 @@ function useArtifactRowMenuEntries(
           },
           onSelect: () => exportOne("pdf"),
         },
-        // Present but not pressable while the answer is awaited, so the
-        // entries never appear in a menu already open.
         ...(nested === false
           ? []
           : (["markdown", "pdf"] as const).map(
@@ -173,8 +163,7 @@ function useArtifactRowMenuEntries(
                     ? "Export with nested artifacts as Markdown ZIP"
                     : "Export with nested artifacts as PDF ZIP",
                 icon: exportIcon,
-                disabled:
-                  exportPending || !nestedExportAvailable || nested === null,
+                disabled: exportDisabled || nested === null,
                 disabledTooltip: null,
                 variant: "default",
                 testIds: {
@@ -212,8 +201,16 @@ function useArtifactRowMenuEntries(
       kind: "item",
       id: "delete",
       label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled: !canMutate,
+      icon: deletePending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={`epic-sidebar-delete-menu-progress-${nodeId}`}
+          variant={undefined}
+        />
+      ) : (
+        <Trash2 className="size-3.5" />
+      ),
+      disabled: !canMutate || deletePending,
       disabledTooltip: null,
       variant: "destructive",
       testIds: {
@@ -225,59 +222,46 @@ function useArtifactRowMenuEntries(
   ];
 }
 
-/** The row's entries, with what a nested export carries read off the tree. */
 function TreeArtifactRowMenuItems(props: RowMenuItemsProps) {
-  const { nodeId, markdown } = props.input;
+  const { markdown, nodeId } = props.input;
   const nested = useEpicStore(
     (state) => markdown && hasNestedMarkdownArtifacts(state, nodeId),
   );
-  return (
-    <RowMenuEntries
-      {...props}
-      nested={nested}
-      exportAvailable
-      nestedExportAvailable
-    />
-  );
+  return <RowMenuEntries {...props} exportAvailable nested={nested} />;
 }
 
 /**
- * The row's entries, with what a nested export carries asked of the computer
- * that serves a task read through the index lane.
+ * The row actions on an indexed task. A pin supplies evidence for Rename.
  */
 function LaneArtifactRowMenuItems(
-  props: RowMenuItemsProps & { readonly session: ArtifactIndexSession },
+  props: RowMenuItemsProps & {
+    readonly session: ArtifactIndexSession;
+    readonly renameIdentity: LaneArtifactIdentity | null;
+  },
 ) {
-  const { session, ...items } = props;
-  const availability = useIndexArtifactExportAvailability(session);
-  const { epicId, nodeId, markdown } = items.input;
+  const { session, renameIdentity, ...items } = props;
+  const active = useArtifactIndexSession() === session;
+  const availability = useIndexArtifactExportAvailable(session);
+  const { nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
-  const { pin, confirmed } = useIndexArtifactExportRow(
+  useConfirmedArtifactRow(session, open ? nodeId : null);
+  const refused = useArtifactRenameRefused(session, nodeId, renameIdentity);
+  const nested = useIndexArtifactNestedExportOffer(
     session,
-    open && markdown && availability.body ? nodeId : null,
+    nodeId,
+    markdown,
+    open,
   );
-  const exportAvailable =
-    availability.body &&
-    pin?.state === "live" &&
-    confirmed &&
-    isMarkdownArtifactKind(pin.row.artifact.kind);
-  const descendants = useEpicIndexSubtreeDescendants({
-    session,
-    client: useEpicSessionHostClient(),
-    epicId,
-    artifactId: open && markdown ? nodeId : null,
-  });
-  let answered: boolean | null = false;
-  if (markdown) {
-    answered = descendants === null ? null : countsNestedMarkdown(descendants);
-  }
-  const nested = useRemovedWhileOpen(answered, open);
   return (
     <RowMenuEntries
       {...items}
+      input={{
+        ...items.input,
+        canMutate: active && items.input.canMutate,
+        renameBusy: refused || items.input.renameBusy,
+      }}
+      exportAvailable={availability}
       nested={nested}
-      exportAvailable={exportAvailable}
-      nestedExportAvailable={availability.plan}
     />
   );
 }
@@ -287,19 +271,22 @@ function LaneArtifactRowMenuItems(
  * mounts only while the menu is open or closing, so what the entries read is
  * read for that menu alone, not for every row in the tree. The serving
  * computer is asked only while the menu is open (`RowMenuOpenContext`):
- * whether the artifact can be shared, and in a task read through the index
- * lane what an export would carry.
+ * whether the artifact can be shared and whether Rename still applies.
  */
 export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (session === null && !projected) return null;
   return session === null ? (
     <TreeArtifactRowMenuItems {...props} />
   ) : (
-    <LaneArtifactRowMenuItems {...props} session={session} />
+    <LaneArtifactRowMenuItems
+      {...props}
+      session={session}
+      renameIdentity={props.input.renameIdentity ?? null}
+    />
   );
 }

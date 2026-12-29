@@ -12,7 +12,7 @@
  * covers the page): the row reads what the panel publishes, never the stored
  * layout. Settings paints `--background` with its rail, the sidebar's
  * fill, down its left edge: "panel" on the left strip, "surface" on the right.
- * Home and History paint nothing and show the sheet's canvas.
+ * History paints nothing and shows the sheet's canvas.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -135,21 +135,11 @@ const HISTORY_TAB: Extract<HeaderTab, { kind: "history" }> = {
   lastPath: null,
 };
 
-const HOME_TAB: Extract<HeaderTab, { kind: "home" }> = {
-  kind: "home",
-  id: "home",
-  route: "/",
-  name: "Home",
-  icon: null,
-  canDuplicate: false,
-  canOpenInNewWindow: false,
-};
-
 /**
  * What each non-epic surface paints along the edge its row runs into, so the
  * pane the join takes, with no start-page panel open: a draft paints
  * `--background` ("surface"), Settings paints it with its rail down the left
- * edge ("panel" there), Home and History paint nothing and show the sheet's
+ * edge ("panel" there), History paints nothing and shows the sheet's
  * canvas.
  */
 const NON_EPIC_PANES: ReadonlyArray<
@@ -158,7 +148,6 @@ const NON_EPIC_PANES: ReadonlyArray<
   { tab: DRAFT_TAB, left: "surface", right: "surface" },
   { tab: SETTINGS_TAB, left: "panel", right: "surface" },
   { tab: HISTORY_TAB, left: "canvas", right: "canvas" },
-  { tab: HOME_TAB, left: "canvas", right: "canvas" },
 ];
 
 const NON_EPIC_PANES_BY_EDGE = EDGES.flatMap((edge) =>

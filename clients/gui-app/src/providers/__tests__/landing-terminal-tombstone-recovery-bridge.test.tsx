@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => {
     },
     binding: {
       directory: {
+        awaitsFirstListing: () => !fleetSettled.current,
         hasSettledFleet: (): boolean => fleetSettled.current,
         onChange: (listener: () => void): { dispose: () => void } => {
           directoryListeners.add(listener);

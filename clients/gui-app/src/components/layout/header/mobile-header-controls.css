@@ -1,10 +1,79 @@
-/* The clock and radios occupy the first 96pt in the open Duo screenshot.
-   Only these controls enter the column. The shell keeps its full inset. */
+/* Only these controls enter the column, the bell first. The shell keeps its full
+   inset. The bell starts where the clock and radios end: at 96pt on the open
+   Duo and at 167pt on the closed one held upright. iOS says how far they reach
+   (`--clock-reach`), which is more while a badge beside them shows music. */
+[data-mobile-rail-bell],
 [data-mobile-status-rail] {
-  top: 112px;
+  --bell-start: max(112px, var(--clock-reach, 0px));
 }
 
+[data-mobile-rail-bell] {
+  top: var(--bell-start);
+}
+
+/* Ends above the keyboard, or above New Task at the column's foot, and scrolls
+   there when it is too short. */
+[data-mobile-status-rail] {
+  --rail-top: calc(var(--bell-start) + 48px);
+  --rail-foot: 90px;
+
+  top: var(--rail-top);
+  max-height: calc(
+    100dvh - var(--rail-top) - max(var(--rail-foot), var(--keyboard-inset))
+  );
+}
+
+[data-mobile-rail-bell="closed-upright"],
+[data-mobile-status-rail="closed-upright"] {
+  --bell-start: max(180px, var(--clock-reach, 0px));
+}
+
+/* On its side the closed Duo shows no clock. Its camera is in the column's top
+   corner, down to 67pt, when the column is at the left, and in the bottom
+   corner, up from 67pt, when it is at the right. */
+[data-mobile-rail-bell="closed-left"],
+[data-mobile-status-rail="closed-left"] {
+  --bell-start: max(80px, var(--clock-reach, 0px));
+}
+
+[data-mobile-rail-bell="closed-right"],
+[data-mobile-status-rail="closed-right"] {
+  --bell-start: 16px;
+}
+
+[data-mobile-status-rail="closed-right"] {
+  --rail-foot: calc(max(64px, var(--clock-reach, 0px)) + 56px);
+}
+
+[data-mobile-rail-new-task="closed-right"] {
+  bottom: max(64px, var(--clock-reach, 0px));
+}
+
+/* Open and upright the clock and radios are at the strip's right end, from
+   545pt, and a tap in its top 20pt is the system's, to scroll to the top. The
+   buttons go from the clock to the left in the column's order, and leave the
+   other end free over the sidebar's button. */
+[data-mobile-rail-bell="open-upright"],
+[data-mobile-status-rail="open-upright"] {
+  --bell-start: max(129px, var(--clock-reach, 0px));
+
+  top: 26px;
+}
+
+[data-mobile-rail-bell="open-upright"] {
+  right: var(--bell-start);
+}
+
+[data-mobile-status-rail="open-upright"] {
+  right: calc(var(--bell-start) + 48px);
+  max-width: calc(100vw - var(--bell-start) - 48px - 56px);
+  max-height: none;
+}
+
+[data-mobile-rail-bell] button,
+[data-mobile-rail-new-task] button,
 [data-mobile-status-rail] button {
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
   padding-inline: 4px;

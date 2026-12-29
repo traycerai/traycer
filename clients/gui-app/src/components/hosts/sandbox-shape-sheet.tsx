@@ -31,8 +31,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
+import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
@@ -125,10 +126,7 @@ export function SandboxShapeSheet(props: {
       <DialogContent
         className={cn(
           "flex w-[min(92vw,31rem)] flex-col sm:max-w-[min(92vw,31rem)]",
-          USAGE_DIALOG_SHEET_CLASSES,
-          // It is typed into, so it stands on the phone's keyboard, and leaves
-          // a gap at the top so it still reads as a sheet.
-          "max-[28rem]:bottom-(--keyboard-inset) max-[28rem]:max-h-[calc(var(--spacing-safe-dvh)-1.75rem)]",
+          TYPED_PHONE_SHEET_CLASSES,
         )}
         data-phone-sheet=""
         data-mobile-shell-touch-scope=""
@@ -539,6 +537,7 @@ function ShapeSheetForm(props: {
   const { catalogue, initialShape, configuration } = props;
   const ids = useId();
   const user = useAuthUser().data ?? null;
+  useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =

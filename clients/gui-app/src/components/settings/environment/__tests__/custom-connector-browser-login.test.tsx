@@ -104,7 +104,9 @@ describe("Browser login from the custom connector form", () => {
 
     press("Cancel");
     await waitFor(() => expect(cancelled).toHaveLength(1));
-    expect(dialog().getByText(WAITING)).toBeTruthy();
+    expect(
+      dialog().getByText("Finish signing in to Acme in your browser"),
+    ).toBeTruthy();
     expect(screen.queryByText("Sign-in wasn’t finished")).toBeNull();
     for (const call of cancelled)
       cancel.release(wireEnvelope(call, { kind: "cancelled" }, WIRE_PHASE_ID));

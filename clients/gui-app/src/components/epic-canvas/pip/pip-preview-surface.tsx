@@ -43,7 +43,7 @@ export function PipPreviewSurface(props: {
       logicalViewport?.width !== previous.logicalViewport?.width ||
       logicalViewport?.height !== previous.logicalViewport?.height
     )
-      geometry.current?.changeEpoch();
+      geometry.current?.changeEpoch(false);
   }, [selectionId, viewportEpoch, logicalViewport]);
   const frameSize =
     videoActive && preview.logicalViewport !== null

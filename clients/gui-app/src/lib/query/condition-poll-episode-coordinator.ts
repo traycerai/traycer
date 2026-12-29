@@ -82,6 +82,11 @@ export class ConditionPollEpisodeCoordinator {
     ConditionPollRefetchInterval,
     HostRpcMethod
   >();
+  private readonly inputByInterval = new WeakMap<
+    ConditionPollRefetchInterval,
+    string
+  >();
+  private readonly inputByObserver = new Map<CacheObserver, string>();
   private readonly configurationIntervals = new Map<
     HostRpcMethod,
     ConditionPollRefetchInterval
@@ -116,6 +121,8 @@ export class ConditionPollEpisodeCoordinator {
         : { refetchInterval: this.refetchIntervalFor(method), retry: false };
     }
     if (poll !== true) return { refetchInterval: false };
+    if (policy.kind === "after-error")
+      return this.afterErrorOptionsFor(method, null);
     if (!("requiresWindowAttention" in policy)) {
       return {
         refetchInterval: policy.intervalMs,
@@ -132,6 +139,37 @@ export class ConditionPollEpisodeCoordinator {
       // Native window events own this gate; TanStack only follows visibility.
       refetchIntervalInBackground: true,
       refetchOnWindowFocus: false,
+    };
+  }
+
+  /** The pause also covers a shared input that another reader asked more recently. */
+  afterErrorOptionsFor(
+    method: HostRpcMethod,
+    inputHash: string | null,
+  ): HostQueryPollingOptions {
+    const policy = HOST_METHOD_POLL_TABLE[method].poll;
+    if (policy?.kind !== "after-error")
+      throw new Error(`${method} does not declare error-only polling.`);
+    const interval: ConditionPollRefetchInterval = ({ state }) => {
+      if (state.status !== "error" || state.fetchStatus !== "idle")
+        return false;
+      const input =
+        inputHash === null
+          ? undefined
+          : this.client.getQueryCache().get(inputHash)?.state;
+      if (input && input.fetchStatus !== "idle") return false;
+      const failedAt = Math.max(
+        state.errorUpdatedAt,
+        input?.errorUpdatedAt ?? 0,
+      );
+      return Math.max(1, failedAt + policy.intervalMs - Date.now());
+    };
+    if (inputHash !== null) this.inputByInterval.set(interval, inputHash);
+    this.brandedMethodByInterval.set(interval, method);
+    return {
+      refetchInterval: interval,
+      retry: false,
+      refetchIntervalInBackground: false,
     };
   }
 
@@ -191,6 +229,7 @@ export class ConditionPollEpisodeCoordinator {
     this.disposed = true;
     this.unsubscribe();
     this.stopAttentionEvents();
+    this.inputByObserver.clear();
     this.configurationObservers.clear();
     this.configurationIntervals.clear();
     this.episodes.clear();
@@ -216,6 +255,7 @@ export class ConditionPollEpisodeCoordinator {
     // another assertion failure.
     if (event.type === "observerRemoved") {
       this.updateConfigurationObserver(event.query, event.observer, false);
+      this.inputByObserver.delete(event.observer);
       this.handleObserverRemoved(event.query, event.observer);
       return;
     }
@@ -225,6 +265,8 @@ export class ConditionPollEpisodeCoordinator {
       event.type === "observerAdded" ||
       event.type === "observerOptionsUpdated"
     ) {
+      if (method === "environment.list")
+        this.trackInput(event.query, event.observer);
       this.updateConfigurationObserver(
         event.query,
         event.observer,
@@ -244,11 +286,33 @@ export class ConditionPollEpisodeCoordinator {
         this.handleObserverOptionsUpdated(event.query, event.observer, method);
         return;
       case "updated":
+        if (method === "environment.list")
+          this.rescheduleDependents(event.query);
         this.handleSettlement(event.query, method);
         return;
       default:
         return;
     }
+  }
+
+  private trackInput(query: CacheQuery, observer: CacheObserver): void {
+    const interval = observer.options.refetchInterval;
+    const input =
+      typeof interval === "function"
+        ? this.inputByInterval.get(interval)
+        : undefined;
+    if (input !== undefined && query.observers.includes(observer))
+      this.inputByObserver.set(observer, input);
+    else this.inputByObserver.delete(observer);
+  }
+
+  // Stop the list timer as soon as a shared directory read starts. On failure
+  // the delay may again be exactly 30 s, which on its own would leave TanStack's
+  // old timer running. A render could also miss a fast read's start entirely.
+  private rescheduleDependents(input: CacheQuery): void {
+    this.inputByObserver.forEach((hash, observer) => {
+      if (hash === input.queryHash) observer.setOptions(observer.options);
+    });
   }
 
   private updateConfigurationObserver(
@@ -600,7 +664,17 @@ export class ConditionPollEpisodeCoordinator {
     );
     if (method === undefined) return;
 
+    const policy = HOST_METHOD_POLL_TABLE[method].poll;
     const brandedMethod = this.brandedMethodFor(observer);
+    if (policy?.kind === "after-error") {
+      this.assertPolicy(
+        brandedMethod === method &&
+          observer.options.retry === false &&
+          observer.options.refetchIntervalInBackground === false,
+        `Polling ${method} on ${policySubject(query.queryKey)} must use its error-only interval.`,
+      );
+      return;
+    }
     if (brandedMethod !== undefined) {
       this.assertPolicy(
         method === brandedMethod,
@@ -613,7 +687,6 @@ export class ConditionPollEpisodeCoordinator {
       return;
     }
 
-    const policy = HOST_METHOD_POLL_TABLE[method].poll;
     if (policy === null) {
       this.assertPolicy(
         false,

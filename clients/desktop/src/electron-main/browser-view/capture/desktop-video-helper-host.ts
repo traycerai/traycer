@@ -379,7 +379,21 @@ function annotateCpuShortageSignals(
   };
 }
 
+type ViewportProbe = (expression: string) => (() => void) | null;
+
+function falseEvaluation(response: unknown): boolean {
+  if (!isRecord(response) || response["exceptionDetails"] !== undefined)
+    return false;
+  const result = response["result"];
+  return (
+    isRecord(result) &&
+    result["type"] === "boolean" &&
+    result["value"] === false
+  );
+}
+
 interface ActiveHelperRecord {
+  readonly viewportProbe: ViewportProbe | undefined;
   readonly helperId: string;
   readonly owner: symbol;
   readonly entry: BrowserViewEntry;
@@ -438,6 +452,7 @@ export class DesktopVideoHelperHost {
   }
 
   async openHelper(input: {
+    readonly viewportProbe?: ViewportProbe;
     readonly helperId: string;
     readonly owner: symbol;
     readonly entry: BrowserViewEntry;
@@ -491,6 +506,7 @@ export class DesktopVideoHelperHost {
     input.entry.webContents.on("destroyed", onGuestDestroyed);
     const closing = Promise.withResolvers<void>();
     const record: ActiveHelperRecord = {
+      viewportProbe: input.viewportProbe,
       helperId: input.helperId,
       owner: input.owner,
       entry: input.entry,
@@ -648,14 +664,28 @@ export class DesktopVideoHelperHost {
     ) {
       throw new Error("Video helper is not open.");
     }
+    const failed =
+      method === "Runtime.evaluate" && typeof params["expression"] === "string"
+        ? record.viewportProbe?.(params["expression"])
+        : null;
     const response = await record.view.webContents.debugger.sendCommand(
       method,
       params,
     );
     if (method === "Runtime.evaluate") {
+      if (failed && falseEvaluation(response) && this.isOpen(record)) failed();
       return annotateCpuShortageSignals(response, this.cpuShort);
     }
     return response;
+  }
+
+  private isOpen(record: ActiveHelperRecord): boolean {
+    return (
+      this.helpers.get(record.helperId) === record &&
+      !record.closed &&
+      !record.view.webContents.isDestroyed() &&
+      !record.entry.webContents.isDestroyed()
+    );
   }
 
   repaint(helperId: string, owner: symbol): void {

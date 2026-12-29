@@ -2,7 +2,7 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   type RenderResult,
   screen,
 } from "@testing-library/react";
@@ -67,11 +67,39 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { commentThreadWireSchema } from "@traycer/protocol/host/epic/unary-schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   AttentionContext,
   orderAttention,
   type AttentionItem,
 } from "@/components/task-bots/task-panel/task-attention";
+import {
+  epicCommentThreadRecordSchema,
+  type EpicCommentThreadRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
@@ -87,7 +115,16 @@ interface TestState {
   droppableInputs: CapturedDroppableInput[];
   draggableInputs: CapturedDroppableInput[];
   activeArtifactId: string | null;
-  activeArtifact: { readonly kind: "spec" } | null;
+  activeArtifact:
+    | { readonly kind: "spec" }
+    | { readonly kind: "spec"; readonly title: string }
+    | {
+        readonly kind: "file";
+        readonly title: string;
+        readonly relativePath: string;
+        readonly object: { readonly mediaType: string };
+      }
+    | null;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -198,7 +235,14 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
   EmptyArtifacts: () => null,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+// The list has suites of its own; here it only has to be the panel showing.
+vi.mock("@/components/comments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/comments")>()),
+  CommentSidebarPanel: () => <div data-testid="epic-test-comments-body" />,
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifact: () => testState.activeArtifact,
   useChatById: () => null,
   useEpicChatRecords: () => [],
@@ -207,6 +251,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useRootIds: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
+  useEpicShown: () => true,
 }));
 
 // The rail and panel hosts read PR presence under the CANVAS host - the Epic
@@ -286,6 +331,17 @@ const testQueryClient = new QueryClient({
   },
 });
 const HOST_ID = "epic-sidebar-host";
+
+/** The rail reads comment threads over a query, so each case needs a client. */
+function render(ui: ReactNode): RenderResult {
+  return renderBare(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={testQueryClient}>
+        {children}
+      </QueryClientProvider>
+    ),
+  });
+}
 
 /**
  * The layout the rail cases are written against: every panel listed, with
@@ -2580,5 +2636,376 @@ describe("the horizontal rail's reported natural width (bug #1)", () => {
     });
 
     expect(reportedWidth()).toBe(300 + RAIL_PADDING_PX);
+  });
+});
+
+function commentThread(
+  resolved: boolean,
+  revision: number,
+): EpicCommentThreadRecord {
+  return epicCommentThreadRecordSchema.parse({
+    threadId: "thread-1",
+    artifactId: "artifact-1",
+    resolved,
+    createdAt: 1,
+    comments: [],
+    data: { createdByUserId: "user-1", quotedText: "quoted" },
+    revision,
+  });
+}
+
+describe("Comments for an artifact with an open thread, never opened here", () => {
+  let handle: OpenedStoreForTest | null = null;
+
+  beforeEach(() => {
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  /** A task read over the lanes, holding `threads` on the active artifact. */
+  function openTask(
+    artifact: NonNullable<TestState["activeArtifact"]>,
+    threads: readonly EpicCommentThreadRecord[],
+  ): LaneSessionDriver {
+    testState.activeArtifactId = "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    lanes.serve(laneTask({ commentThreads: threads }));
+    return lanes;
+  }
+
+  function renderRailAndPanel(): void {
+    render(
+      <QueryClientProvider client={testQueryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <SidebarProvider>
+              <EpicLeftPanelRail
+                epicId={EPIC_ID}
+                tabId={TAB_ID}
+                orientation="vertical"
+              />
+              <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+            </SidebarProvider>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+  }
+
+  /** Artifacts on top of the stack, which is what its one icon opens. */
+  function stackCommentsUnderArtifacts(): void {
+    act(() => {
+      applyRail(
+        stackRailPanels(
+          unstackRail(
+            currentLayoutArrangement(),
+            railStackId(["railBots", "railArtifacts"]),
+          ),
+          "comments",
+          "artifacts",
+          "panel",
+        ).rail,
+      );
+    });
+  }
+
+  function resolveLastThread(lanes: LaneSessionDriver): void {
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(true, 2)],
+      });
+    });
+  }
+
+  const commentsBody = (): HTMLElement | null =>
+    screen.queryByTestId("epic-test-comments-body");
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const pdf = {
+    kind: "file",
+    title: "report.pdf",
+    relativePath: "report.pdf",
+    object: { mediaType: "application/pdf" },
+  } as const;
+
+  it.each(
+    [
+      { what: "a Markdown artifact", artifact: spec },
+      { what: "a PDF", artifact: pdf },
+    ].flatMap((subject) => [
+      { ...subject, threads: [], state: "no thread", shown: false },
+      {
+        ...subject,
+        threads: [commentThread(true, 1)],
+        state: "only a resolved thread",
+        shown: false,
+      },
+      {
+        ...subject,
+        threads: [commentThread(false, 1)],
+        state: "an open thread",
+        shown: true,
+      },
+    ]),
+  )(
+    "puts its icon on the rail of $what with $state: $shown",
+    ({ artifact, threads, shown }) => {
+      openTask(artifact, threads);
+
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionContext.Provider>,
+      );
+
+      expect(screen.queryByTestId("epic-rail-comments") !== null).toBe(shown);
+    },
+  );
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: pdf },
+  ])(
+    "keeps the panel opened from that icon, and the icon, after the last thread of $what is resolved",
+    ({ artifact }) => {
+      const lanes = openTask(artifact, [commentThread(false, 1)]);
+      // The default panel, Bots, draws only inside a task's whole column.
+      useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+      renderRailAndPanel();
+      fireEvent.click(screen.getByTestId("epic-rail-comments"));
+
+      resolveLastThread(lanes);
+
+      expect(
+        screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+      ).toBe("comments");
+      expect(screen.getByTestId("epic-rail-comments")).not.toBeNull();
+    },
+  );
+
+  it("keeps the stacked Comments section its stack's icon opened after the last thread is resolved", () => {
+    const lanes = openTask(spec, [commentThread(false, 1)]);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+    renderRailAndPanel();
+    fireEvent.click(screen.getByTestId("epic-rail-artifacts"));
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
+
+  it("keeps the stacked Comments section a thread arriving drew after that thread is resolved", () => {
+    const lanes = openTask(spec, []);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+    renderRailAndPanel();
+    expect(commentsBody()).toBeNull();
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(false, 1)],
+      });
+    });
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
+});
+
+describe("Comments icon where the task's computer only answers reads", () => {
+  let handle: OpenedStoreForTest | null = null;
+  /** What `epic.listCommentThreads` answers, and how often it was asked. */
+  const reads = { resolved: false, count: 0 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+    reads.resolved = false;
+    reads.count = 0;
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    testQueryClient.clear();
+    useAuthStore.getState().setSignedOut();
+    resetLeftPanelStore();
+    resetTestState();
+    vi.useRealTimers();
+  });
+
+  async function advance(ms: number): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  /** Past the next read, and the zero-delay timer that tells its observers. */
+  async function nextPoll(): Promise<void> {
+    await advance(15_000);
+    await advance(1);
+  }
+
+  function commentsClient() {
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(testQueryClient),
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-comment-threads",
+        handlers: {
+          "epic.listCommentThreads": () => {
+            reads.count += 1;
+            return {
+              threads: [
+                commentThreadWireSchema.parse({
+                  threadId: "thread-1",
+                  resolved: reads.resolved,
+                  createdAt: 1,
+                  comments: [],
+                  data: { createdByUserId: "user-1", quotedText: "quoted" },
+                }),
+              ],
+            };
+          },
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok" }),
+    );
+    return spine.createRequester(mockLocalHostEntry);
+  }
+
+  /** Opens `artifact`; the lanes push `pushed` and no other comment record. */
+  async function openRail(
+    artifact: TestState["activeArtifact"],
+    pushed: readonly EpicCommentThreadRecord[],
+  ): Promise<OpenedStoreForTest> {
+    testState.activeArtifactId = artifact === null ? null : "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const opened = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "user-1",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    handle = opened;
+    lanes.serve(laneTask({ commentThreads: pushed }));
+    render(
+      <EpicSessionContext.Provider value={opened}>
+        <EpicSessionHostClientContext.Provider value={commentsClient()}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    await advance(0);
+    return opened;
+  }
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const file = (name: string, mediaType: string) =>
+    ({
+      kind: "file",
+      title: name,
+      relativePath: name,
+      object: { mediaType },
+    }) as const;
+  const icon = () => screen.queryByTestId("epic-rail-comments");
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: file("report.pdf", "application/pdf") },
+  ])(
+    "shows for an open thread on $what and goes once it is resolved",
+    async ({ artifact }) => {
+      await openRail(artifact, []);
+      expect(icon()).not.toBeNull();
+
+      reads.resolved = true;
+      await nextPoll();
+
+      expect(icon()).toBeNull();
+    },
+  );
+
+  it("takes an answer asked for after a disconnect over the records it kept", async () => {
+    reads.resolved = true;
+    const opened = await openRail(spec, [commentThread(false, 1)]);
+    // Connected, the pushed record stands against the read's answer.
+    expect(reads.count).toBe(1);
+    expect(icon()).not.toBeNull();
+
+    await advance(1);
+    act(() => {
+      opened.store.setState({ recordsTransportStatus: "reconnecting" });
+    });
+    expect(icon()).not.toBeNull();
+    await nextPoll();
+
+    expect(reads.count).toBe(2);
+    expect(icon()).toBeNull();
+  });
+
+  it.each([
+    {
+      what: "a file that takes no comments",
+      artifact: file("totals.xlsx", "application/vnd.ms-excel"),
+    },
+    { what: "no open artifact", artifact: null },
+  ])("asks for no threads with $what", async ({ artifact }) => {
+    await openRail(artifact, []);
+    await advance(30_000);
+
+    expect(reads.count).toBe(0);
+    expect(icon()).toBeNull();
   });
 });

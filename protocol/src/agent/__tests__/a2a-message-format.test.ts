@@ -51,6 +51,53 @@ describe("formatAgentMessage", () => {
     );
   });
 
+  it("uses the receiver-specific instruction for a GUI reply request", () => {
+    expect(
+      formatAgentMessage({
+        receiverChannel: "gui",
+        sender: {
+          agentId: "agent-1",
+          title: "Review Agent",
+          harnessId: "kilocode",
+        },
+        reply: { expectsReply: true, responseId: "response-1" },
+        replyInstruction: "Call traycer_a2a_traycer_send_message",
+        body: "Please review this.",
+      }),
+    ).toBe(
+      [
+        "[traycer:agent-message] from Review Agent (agent agent-1) [kilocode]",
+        '[traycer:agent-message] A reply is expected. Call traycer_a2a_traycer_send_message to reply with responseId="response-1".',
+        "[traycer:agent-message] The responseId names this sender's thread, not this single message: follow-up messages may arrive with the same responseId, and one reply with it answers everything on the thread. Only a reply carrying the responseId completes the request — a fresh message does not.",
+        "",
+        "Please review this.",
+      ].join("\n"),
+    );
+  });
+
+  it("ignores the receiver-specific instruction when no reply is expected", () => {
+    expect(
+      formatAgentMessage({
+        receiverChannel: "gui",
+        sender: {
+          agentId: "agent-1",
+          title: "Review Agent",
+          harnessId: "kilocode",
+        },
+        reply: { expectsReply: false },
+        replyInstruction: "This must not appear",
+        body: "Context only.",
+      }),
+    ).toBe(
+      [
+        "[traycer:agent-message] from Review Agent (agent agent-1) [kilocode]",
+        "[traycer:agent-message] No reply is required.",
+        "",
+        "Context only.",
+      ].join("\n"),
+    );
+  });
+
   it("formats terminal messages with the shared MCP guidance", () => {
     expect(
       formatAgentMessage({

@@ -13,23 +13,44 @@
  * reaches this record.
  */
 import {
+  useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type UIEvent,
 } from "react";
 import { XIcon } from "lucide-react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
-  commGraphCursorForEvent,
-  commGraphEventKey,
-  commGraphUpperBoundIndex,
-} from "@/lib/comm-graph/comm-graph-timeline";
+  TooltipsOnVisibleFocusContext,
+  TooltipWrapper,
+} from "@/components/ui/tooltip-wrapper";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphDrawnRange,
+  nextCommGraphDrawnRows,
+  NO_COMM_GRAPH_ROWS_DRAWN,
+  withCommGraphRowsInView,
+} from "@/lib/comm-graph/comm-graph-drawn-rows";
+import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphIsShown,
+  type CommGraphShownFeed,
+} from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
+import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
+import type { CommGraphOlderPages } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import { commGraphRowsInView } from "@/components/epic-canvas/comm-graph/comm-graph-rows-in-view";
+import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
+import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
+import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
@@ -41,8 +62,13 @@ import {
   useCommGraphPanelStore,
   useCommGraphPanelWidthPx,
 } from "@/stores/epics/comm-graph-panel-store";
-import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphJumps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 
 export interface CommGraphDetailPanelProps {
   readonly title: ReactNode;
@@ -55,8 +81,17 @@ export interface CommGraphDetailPanelProps {
   readonly initialHistoryCaughtUp: boolean;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  /** Tells whether `events` are the ones of the position asked for yet. */
+  readonly held: CommGraphShownFeed;
   readonly emptyLabel: string;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  /**
+   * What stands before the oldest row, and in the place of `emptyLabel`; `null`
+   * where `events` begin at the first message.
+   */
+  readonly olderNote: string | null;
+  /** Older rows than `events` that can be read, `null` where none ever are. */
+  readonly olderPages: CommGraphOlderPages | null;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -66,143 +101,8 @@ export interface CommGraphDetailPanelProps {
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Opens an agent's tile with no scroll - the sender-side heading link. */
-  readonly onOpenAgentId: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
-}
-
-/** Rows drawn when the panel opens, and added as the reader nears either end. */
-const DRAWN_ROWS_STEP = 100;
-
-/**
- * Which rows the panel draws: `events` from `start` up to `end`.
- *
- * One agent can own most of a long feed, and a row costs far more to draw than
- * to hold.
- */
-interface DrawnRows {
-  readonly events: ReadonlyArray<CommGraphEvent>;
-  readonly start: number;
-  readonly end: number;
-  /** Whether the backlog behind `events` was in, or nothing was to come. */
-  readonly settled: boolean;
-  /** The person's own moves of the play position, as counted when last read. */
-  readonly jumps: number;
-  /** Rises each time the reader is to be taken to the newest row. */
-  readonly openings: number;
-}
-
-const NOTHING_DRAWN: DrawnRows = {
-  events: [],
-  start: 0,
-  end: 0,
-  settled: false,
-  jumps: 0,
-  openings: 0,
-};
-
-function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {
-  const newest = events.at(-1);
-  return newest === undefined ? null : commGraphEventKey(newest);
-}
-
-/** Where `event` stands in `events`, or -1 once it has left them. */
-function rowIndex(
-  events: ReadonlyArray<CommGraphEvent>,
-  event: CommGraphEvent,
-): number {
-  const index =
-    commGraphUpperBoundIndex(events, commGraphCursorForEvent(event)) - 1;
-  if (index < 0) return -1;
-  return commGraphEventKey(events[index]) === commGraphEventKey(event)
-    ? index
-    : -1;
-}
-
-/**
- * The drawn rows as they stand in the changed `events`: from the first one
- * left to the last. With none left, the place in the order where they were.
- */
-function drawnRowsLeft(
-  held: DrawnRows,
-  events: ReadonlyArray<CommGraphEvent>,
-): { readonly start: number; readonly end: number } {
-  const drawn = held.events.slice(held.start, held.end);
-  const isLeft = (event: CommGraphEvent) => rowIndex(events, event) !== -1;
-  const oldest = drawn.find(isLeft);
-  const newest = drawn.findLast(isLeft);
-  if (oldest !== undefined && newest !== undefined) {
-    return {
-      start: rowIndex(events, oldest),
-      end: rowIndex(events, newest) + 1,
-    };
-  }
-  const gone = drawn.at(0);
-  const place =
-    gone === undefined
-      ? 0
-      : commGraphUpperBoundIndex(events, commGraphCursorForEvent(gone));
-  return { start: place, end: place };
-}
-
-/**
- * The panel opens at the newest rows once the backlog is in. From then on the
- * rows it draws stay drawn for as long as they are held, whatever arrives or
- * leaves around them, so the feed alone never takes the reader away.
- *
- * Only the person's own move of the play position opens it again, and only when
- * the row it moved to is further from the drawn rows than one step: past the
- * newest of them, or back before the oldest.
- */
-function nextDrawnRows(
-  held: DrawnRows,
-  events: ReadonlyArray<CommGraphEvent>,
-  initialHistoryCaughtUp: boolean,
-  jumps: number,
-): DrawnRows {
-  // An authority handoff empties the list while its new source catches up, so
-  // its rows open the panel afresh. With rows held, a reconnect does not.
-  const settled = initialHistoryCaughtUp || (events.length > 0 && held.settled);
-  if (events === held.events && settled === held.settled) {
-    return jumps === held.jumps ? held : { ...held, jumps };
-  }
-  const newest = {
-    events,
-    start: Math.max(0, events.length - DRAWN_ROWS_STEP),
-    end: events.length,
-    settled,
-    jumps,
-    openings: held.openings,
-  };
-  if (!settled || events.length === 0) return newest;
-  const opened = { ...newest, openings: held.openings + 1 };
-  if (!held.settled) return opened;
-
-  const left = drawnRowsLeft(held, events);
-  if (
-    jumps !== held.jumps &&
-    newestKey(events) !== newestKey(held.events) &&
-    (left.start === left.end || events.length - left.end > DRAWN_ROWS_STEP)
-  ) {
-    return opened;
-  }
-  // An end that was drawn stays drawn, up to one step of what is new there. A
-  // list too short to scroll could never ask for more, so it is filled too.
-  const end = Math.min(
-    events.length,
-    held.end === held.events.length ? left.end + DRAWN_ROWS_STEP : left.end,
-  );
-  const start = Math.max(
-    0,
-    Math.min(
-      held.start === 0 ? left.start - DRAWN_ROWS_STEP : left.start,
-      end - DRAWN_ROWS_STEP,
-    ),
-  );
-  return {
-    ...newest,
-    start,
-    end: Math.min(events.length, Math.max(end, start + DRAWN_ROWS_STEP)),
-  };
 }
 
 export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
@@ -210,43 +110,71 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     actions,
     agentNames,
     ariaLabel,
-    canOpenAgentForEvent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     emptyLabel,
     epicId,
     events,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
+    olderNote,
+    olderPages,
     onClose,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgentId,
+    openerOf,
     testId,
     title,
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
+  const { closeRef, panelRef } = useCommGraphPanelFocus();
+  const passRetryFocus = usePassFocusTo(closeRef);
+  const buttonsRef = useRef<HTMLDivElement | null>(null);
+  useCommGraphCoverBar({ panelRef, buttonsRef, closeRef });
+  const widthRange = usePanelWidthRange(panelRef, closeRef);
+  // A short panel (`styles/comm-graph.css`) has no room for a header above the
+  // list: its title scrolls with the rows, and its buttons stand beside them.
+  const [titleRef, hasHeaderTitle] = useIsDisplayed();
   const jumps = useCommGraphJumps(epicId);
-  const [held, setHeld] = useState(NOTHING_DRAWN);
-  const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp, jumps);
-  if (drawn !== held) setHeld(drawn);
+  const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
+  const [lastDrawn, setLastDrawn] = useState(NO_COMM_GRAPH_ROWS_DRAWN);
+  // A move counts when it is made, and its rows can take longer to come. Until
+  // they do, whatever changes here is the feed's doing.
+  const drawn = nextCommGraphDrawnRows(lastDrawn, {
+    events,
+    initialHistoryCaughtUp,
+    jumps: isShown ? jumps : lastDrawn.jumps,
+  });
+  if (drawn !== lastDrawn) setLastDrawn(drawn);
+  const paneVisible = usePaneVisible();
+  const selected = useTabBodySelected();
+  const { end, reading, start } = commGraphDrawnRange(drawn);
+  const drawnEvents = useMemo(
+    () => events.slice(start, end),
+    [events, start, end],
+  );
+  const details = useCommGraphPanelDetails(
+    drawnEvents,
+    paneVisible && selected,
+  );
 
-  // One step more at each end the reader is within a view's height of.
-  const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
-    const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
-    const below = scrollHeight - clientHeight - scrollTop;
-    const start =
-      scrollTop > clientHeight
-        ? drawn.start
-        : Math.max(0, drawn.start - DRAWN_ROWS_STEP);
-    const end =
-      below > clientHeight
-        ? drawn.end
-        : Math.min(drawn.events.length, drawn.end + DRAWN_ROWS_STEP);
-    if (start === drawn.start && end === drawn.end) return;
-    setHeld({ ...drawn, start, end });
+  const follow = (list: HTMLElement) => {
+    const view = commGraphRowsInView(list);
+    if (view !== null) setLastDrawn(withCommGraphRowsInView(drawn, view));
+  };
+  const onScroll = (scroll: UIEvent<HTMLDivElement>) => {
+    const list = scroll.currentTarget;
+    const { clientHeight, scrollHeight, scrollTop } = list;
+    olderPages?.onReaderMoved({
+      isAtNewest:
+        scrollHeight - clientHeight - scrollTop <= 1 && end === events.length,
+      isNearOldest: scrollTop <= clientHeight && start === 0,
+    });
+    follow(list);
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening
@@ -257,74 +185,150 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     eventList.scrollTop = eventList.scrollHeight;
   }, [drawn.openings]);
 
+  // A list that does not scroll, which the reader could not ask for more.
+  useLayoutEffect(() => {
+    const list = eventListRef.current;
+    if (list === null || list.clientHeight === 0) return;
+    if (list.scrollHeight <= list.clientHeight) follow(list);
+  });
+
+  const listTitle = hasHeaderTitle ? null : (
+    <span className="flex min-w-0 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90">
+      {title}
+    </span>
+  );
+
   return (
     <aside
+      ref={panelRef}
       aria-label={ariaLabel}
       data-testid={testId}
       data-comm-graph-detail-panel
-      // User-adjustable width (drag the left edge), persisted across tiles;
-      // the `50%` cap mirrors the handle's live-drag cap so the canvas always
-      // keeps space on a narrow tile.
-      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background"
+      // User-adjustable width (drag the left edge), persisted across tiles and
+      // drawn within two limits, which the handle reads from here: the canvas
+      // keeps at least half of the tile, and the panel is never narrower than
+      // half of the narrowest tile that shows the two side by side. In a
+      // narrower one the panel covers the canvas and leaves the notice above it
+      // in view (`styles/comm-graph.css`).
+      className="relative col-start-2 row-span-full grid min-h-0 max-w-[min(50cqw,640px)] min-w-[max(17.5rem,280px)] grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)] border-l border-border bg-background [container:comm-graph-panel/size] comm-graph-narrow:col-span-full comm-graph-narrow:row-span-1 comm-graph-narrow:row-start-2 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:min-w-0 comm-graph-narrow:border-l-0"
       style={{ width: panelWidthPx }}
     >
-      <CommGraphPanelResizeHandle />
-      <header className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90">
-          {title}
+      {widthRange === null ? null : (
+        <CommGraphPanelResizeHandle range={widthRange} closeRef={closeRef} />
+      )}
+      {/* In a short panel a column at the right, which the list lies beside. */}
+      <header className="col-span-full flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-2 comm-graph-panel-short:row-span-full comm-graph-panel-short:items-start comm-graph-panel-short:border-b-0 comm-graph-panel-short:px-1 comm-graph-panel-short:py-0">
+        <span
+          ref={titleRef}
+          className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90 comm-graph-panel-short:hidden"
+        >
+          {hasHeaderTitle ? title : null}
         </span>
         {/* One action cluster, tight, so the header reads as title-then-actions
             rather than three separately-floating controls. */}
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div
+          ref={buttonsRef}
+          className="flex shrink-0 items-center gap-0.5 comm-graph-panel-short:flex-col comm-graph-panel-short:gap-0"
+        >
           {actions}
-          <TooltipWrapper
-            label="Close details"
-            side="bottom"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="muted"
-              aria-label="Close details"
-              onClick={onClose}
+          {/* The focus also comes here by itself, after a click too. */}
+          <TooltipsOnVisibleFocusContext value>
+            <TooltipWrapper
+              label="Close details"
+              side="bottom"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <XIcon />
-            </Button>
-          </TooltipWrapper>
+              <Button
+                ref={closeRef}
+                data-comm-graph-panel-close=""
+                type="button"
+                size="icon-xs"
+                variant="muted"
+                aria-label="Close details"
+                onClick={onClose}
+              >
+                <XIcon />
+              </Button>
+            </TooltipWrapper>
+          </TooltipsOnVisibleFocusContext>
         </div>
       </header>
       {events.length === 0 ? (
-        <p
+        <div
           data-testid={`${testId}-empty`}
-          className="px-3 py-4 text-ui-xs text-muted-foreground"
+          className="col-span-full min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1 comm-graph-panel-short:px-2.5 comm-graph-panel-short:py-1.5"
         >
-          {emptyLabel}
-        </p>
+          {listTitle}
+          <p>{olderNote ?? emptyLabel}</p>
+          <CommGraphOlderPagesControl pages={olderPages} closeRef={closeRef} />
+        </div>
       ) : (
-        <CommGraphReaderPlace list={eventListRef}>
+        <CommGraphReaderPlace
+          list={eventListRef}
+          reading={reading}
+          edge={drawn.edge}
+        >
           <div
             ref={eventListRef}
             data-testid={`${testId}-events`}
-            className="min-h-0 flex-1 overflow-y-auto"
-            onScroll={drawMore}
+            // Isolated, so that no heading that stays lies over the handle.
+            className="isolate col-span-full min-h-0 overflow-y-auto comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
+            onScroll={onScroll}
           >
-            {drawn.events.slice(drawn.start, drawn.end).map((event) => (
+            {listTitle === null ? null : (
+              <div data-comm-graph-list-note="" className="px-2.5 pt-1.5">
+                {listTitle}
+              </div>
+            )}
+            {olderNote === null || start > 0 ? null : (
+              <p
+                data-comm-graph-list-note=""
+                data-testid={`${testId}-older-note`}
+                className="px-2.5 py-2 text-ui-xs text-muted-foreground"
+              >
+                {olderNote}
+              </p>
+            )}
+            {start > 0 ? null : (
+              <CommGraphOlderPagesControl
+                pages={olderPages}
+                closeRef={closeRef}
+              />
+            )}
+            {details.retry === null ? null : (
+              <div
+                data-comm-graph-list-note=""
+                role="status"
+                className="flex items-center gap-2 px-2.5 py-2 text-ui-xs text-muted-foreground"
+              >
+                <span>Message details couldn't be loaded.</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  ref={passRetryFocus}
+                  onClick={details.retry}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+            {details.events.map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}
                 epicId={epicId}
                 agentNames={agentNames}
+                foreignEnd={foreignEndOf(event)}
                 testIdPrefix="comm-graph-detail"
-                canOpenAgent={canOpenAgentForEvent(event)}
                 canJump={canJump(event)}
                 onJump={onJump}
                 canJumpToSender={canJumpToSender(event)}
                 onJumpToSender={onJumpToSender}
                 canJumpToCreated={canJumpToCreated(event)}
                 onJumpToCreated={onJumpToCreated}
-                onOpenAgent={onOpenAgentId}
+                openerOf={openerOf}
               />
             ))}
           </div>
@@ -334,19 +338,126 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   );
 }
 
+/**
+ * Asks for older rows. One control in every state, so that the focus stays on
+ * it while they are read.
+ */
+function CommGraphOlderPagesControl(props: {
+  readonly pages: CommGraphOlderPages | null;
+  readonly closeRef: RefObject<HTMLElement | null>;
+}) {
+  const passFocus = usePassFocusTo(props.closeRef);
+  const next = props.pages?.next ?? null;
+  if (next === null) return null;
+  const { hasFailed, isLoading, load } = next;
+  return (
+    <div
+      data-comm-graph-list-note=""
+      role="status"
+      className="flex items-center gap-2 px-2.5 py-2 text-ui-xs text-muted-foreground"
+    >
+      {hasFailed ? <span>Earlier messages couldn't be loaded.</span> : null}
+      <Button
+        ref={passFocus}
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-busy={isLoading}
+        aria-disabled={isLoading || undefined}
+        className="aria-disabled:opacity-50"
+        onClick={isLoading ? undefined : load}
+      >
+        {isLoading ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        {hasFailed ? "Try again" : "Earlier messages"}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * A ref for a control that can go while it has the focus, which `target` then
+ * takes, so that it is not lost with the control.
+ */
+function usePassFocusTo(target: RefObject<HTMLElement | null>) {
+  return useCallback(
+    (control: HTMLElement | null) => {
+      if (control === null) return;
+      return () => {
+        if (document.activeElement !== control) return;
+        queueMicrotask(() => target.current?.focus());
+      };
+    },
+    [target],
+  );
+}
+
 interface PanelDragState {
   readonly startWidth: number;
-  readonly maxWidth: number;
   readonly panelElement: HTMLElement;
   readonly initialStyleWidth: string;
   latestWidth: number;
 }
 
+/** The widths a panel can be drawn at, in pixels. */
+interface PanelWidthRange {
+  readonly min: number;
+  readonly max: number;
+}
+
 /**
- * Live drag additionally caps the panel at half the tile so the canvas always
- * keeps space; the shell's render-time `max-w-[50%]` mirrors it.
+ * The limits the style sheet draws the panel within, or `null` where they leave
+ * nothing to choose: in a tile just wide enough for it, and in a narrower one,
+ * which it covers.
  */
-const MAX_PANEL_DRAG_FRACTION = 0.5;
+function usePanelWidthRange(
+  panelRef: RefObject<HTMLElement | null>,
+  closeRef: RefObject<HTMLElement | null>,
+): PanelWidthRange | null {
+  const [range, setRange] = useState<PanelWidthRange | null>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const tile = panel?.parentElement ?? null;
+    const close = closeRef.current;
+    if (panel === null || tile === null || close === null) return;
+    const read = (): void => {
+      const { maxWidth, minWidth } = getComputedStyle(panel);
+      const min = lengthOr(minWidth, MIN_COMM_GRAPH_PANEL_WIDTH_PX);
+      const max = lengthOr(maxWidth, MAX_COMM_GRAPH_PANEL_WIDTH_PX);
+      // A panel that covers the canvas has no least width.
+      const isFixed = min === 0 || max - min < 1;
+      setRange((current) => {
+        if (isFixed) return null;
+        return current?.min === min && current.max === max
+          ? current
+          : { min, max };
+      });
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(tile);
+    // Its size is in rem, as the least width is: the text size changes both.
+    observer.observe(close);
+    return () => observer.disconnect();
+  }, [closeRef, panelRef]);
+  return range;
+}
+
+/** A computed length in pixels, or `fallback` where there is no style sheet. */
+function lengthOr(computed: string, fallback: number): number {
+  const length = Number.parseFloat(computed);
+  return Number.isNaN(length) ? fallback : length;
+}
+
+function clampTo(range: PanelWidthRange, widthPx: number): number {
+  return Math.min(range.max, Math.max(range.min, widthPx));
+}
+
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
 function isDetailPanelElement(element: Element | null): element is HTMLElement {
@@ -363,28 +474,27 @@ function isDetailPanelElement(element: Element | null): element is HTMLElement {
  * grow arrow key is ArrowLeft. Per-frame direct `style.width` mutation, one
  * store commit on release, double-click resets to the default width.
  */
-function CommGraphPanelResizeHandle() {
-  const panelWidthPx = useCommGraphPanelWidthPx();
+function CommGraphPanelResizeHandle(props: {
+  readonly range: PanelWidthRange;
+  readonly closeRef: RefObject<HTMLElement | null>;
+}) {
+  const { closeRef, range } = props;
+  // As drawn: the width that is set can be past either limit.
+  const panelWidthPx = clampTo(range, useCommGraphPanelWidthPx());
   const setPanelWidthPx = useCommGraphPanelStore((s) => s.setPanelWidthPx);
   const dragRef = useRef<PanelDragState | null>(null);
+  // It goes with the last width to choose.
+  const passFocusToClose = usePassFocusTo(closeRef);
 
   const sliderProps = usePointerDragCommit({
     axis: "horizontal",
     onDragStart: (event) => {
       const panelElement = event.currentTarget.parentElement;
-      const container = panelElement?.parentElement ?? null;
-      if (!isDetailPanelElement(panelElement) || container === null) {
-        return false;
-      }
-      const containerWidth = container.getBoundingClientRect().width;
-      if (containerWidth <= 0) return false;
+      if (!isDetailPanelElement(panelElement)) return false;
       const startWidth = panelElement.getBoundingClientRect().width;
+      if (startWidth <= 0) return false;
       dragRef.current = {
         startWidth,
-        maxWidth: Math.min(
-          MAX_COMM_GRAPH_PANEL_WIDTH_PX,
-          containerWidth * MAX_PANEL_DRAG_FRACTION,
-        ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
         latestWidth: startWidth,
@@ -395,10 +505,7 @@ function CommGraphPanelResizeHandle() {
       const drag = dragRef.current;
       if (drag === null) return;
       // Right-docked: the pointer moving LEFT (negative delta) grows the panel.
-      const nextWidth = Math.min(
-        drag.maxWidth,
-        Math.max(MIN_COMM_GRAPH_PANEL_WIDTH_PX, drag.startWidth - deltaPx),
-      );
+      const nextWidth = clampTo(range, drag.startWidth - deltaPx);
       drag.latestWidth = nextWidth;
       // Direct DOM mutation - zero React renders while the pointer moves.
       drag.panelElement.style.width = `${nextWidth}px`;
@@ -407,6 +514,11 @@ function CommGraphPanelResizeHandle() {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      // A width that was set and is past a limit stays, unless one was chosen.
+      if (drag.latestWidth === drag.startWidth) {
+        drag.panelElement.style.width = drag.initialStyleWidth;
+        return;
+      }
       setPanelWidthPx(drag.latestWidth);
     },
     onDragCancel: () => {
@@ -420,16 +532,21 @@ function CommGraphPanelResizeHandle() {
     },
     onKeyNudge: (nudgeDirection) => {
       // Mirrored axis: ArrowRight (direction 1) SHRINKS a right-docked panel.
-      setPanelWidthPx(panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX);
+      const nextWidth = clampTo(
+        range,
+        panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX,
+      );
+      if (nextWidth !== panelWidthPx) setPanelWidthPx(nextWidth);
     },
   });
 
   return (
     <div
       {...sliderProps}
+      ref={passFocusToClose}
       aria-valuenow={panelWidthPx}
-      aria-valuemin={MIN_COMM_GRAPH_PANEL_WIDTH_PX}
-      aria-valuemax={MAX_COMM_GRAPH_PANEL_WIDTH_PX}
+      aria-valuemin={range.min}
+      aria-valuemax={range.max}
       aria-label="Resize details panel"
       data-testid="comm-graph-detail-resize-handle"
       className={cn(

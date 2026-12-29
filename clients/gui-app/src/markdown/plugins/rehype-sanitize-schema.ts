@@ -35,7 +35,12 @@ const TRAYCER_TAG_NAMES = [
 ] as const;
 
 const TRAYCER_TAG_ATTRIBUTES: Schema["attributes"] = {
-  [TRAYCER_ARTIFACT_PATH_TAG]: ["data-artifact-path", "data-line", "data-col"],
+  [TRAYCER_ARTIFACT_PATH_TAG]: [
+    "data-artifact-path",
+    "data-line",
+    "data-col",
+    "data-open-tail",
+  ],
   [TRAYCER_CHAT_TAG]: ["data-epic-id", "data-chat-id", "data-title"],
   [TRAYCER_AGENT_TAG]: ["data-agent-id", "data-display"],
   [TRAYCER_EPIC_TAG]: ["data-epic-id", "data-title"],

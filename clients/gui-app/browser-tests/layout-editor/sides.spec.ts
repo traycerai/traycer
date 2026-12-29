@@ -112,7 +112,7 @@ const SIDE_TAB_MONOGRAM_CHIP = { width: 26, height: 22 };
 /** A pixel is the session fill when every channel is this close to the painted token. */
 const SOLID_FILL_TOLERANCE = 12;
 
-/** The strip is up and Home is drawn (a `tabs=left` load shows it after every reset). */
+/** The strip is up. */
 const STRIP_READY =
   "document.querySelector('[data-testid=\"side-tab-strip\"]') !== null";
 

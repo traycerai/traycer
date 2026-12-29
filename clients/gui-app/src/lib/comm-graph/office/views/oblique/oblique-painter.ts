@@ -28,11 +28,7 @@ import type {
 
 import { OFFICE_UNCLAIMED_FURNITURE_ALPHA } from "../office-seat-alpha";
 
-import {
-  obliqueIsPlaza,
-  obliquePropsIn,
-  obliqueReserveLabelSeatId,
-} from "./oblique-plan";
+import { obliqueIsPlaza, obliquePropsIn } from "./oblique-plan";
 
 /**
  * How far below a desk seat's own tile the desk FACE hangs, in world pixels.
@@ -374,7 +370,7 @@ function cubbySeatProps(
  * linter allows a function.
  */
 function seatProps(
-  layout: OfficeLayout,
+  _layout: OfficeLayout,
   seat: OfficeSeat,
   state: OfficeDeskState,
   lod: OfficeLod,
@@ -403,10 +399,7 @@ function seatProps(
     // ONCE A STOREY, not once a desk: the storey nominates the seat that says
     // it, and every other empty desk on that floor says it with its own dark,
     // half-lit furniture instead.
-    if (
-      lod === 2 &&
-      obliqueReserveLabelSeatId(layout, seat.floorIndex) === seat.seatId
-    )
+    if (lod === 2 && state.saysReserve === true)
       result.push({
         drawable: {
           kind: "label",

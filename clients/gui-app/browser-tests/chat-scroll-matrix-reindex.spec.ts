@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   expectAtRest,
   intentOf,
+  readView,
   settle,
   type ChatScrollView,
   type ReaderIntent,
@@ -621,6 +622,30 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     });
   });
 
+  test("the reader stays on the same row when a turn above disappears while collapsed", async ({
+    page,
+  }) => {
+    await parkedCase(page, {
+      position: "near the tail",
+      label: "a turn above the reader disappears during collapse",
+      query: "",
+      assertsNoFollow: true,
+      events: async (p) => {
+        const before = await readingOrdinal(p);
+        if (before === null || before < 2) throw new Error("no earlier turn");
+        await p.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+        await nextFrames(p, 10);
+        await p.evaluate(() => window.__chatScrollProbe.dropTurn(0));
+        await nextFrames(p, 10);
+        await p.evaluate(() => window.__chatScrollProbe.show());
+        await expectRecovered(p, 2, 8_000);
+        await restHydrated(p);
+        expect(await readingOrdinal(p)).toBe(before - 2);
+      },
+      check: expectAtRest,
+    });
+  });
+
   test("the pane narrows and widens back with no turn running (near the tail)", async ({
     page,
   }) => {
@@ -637,3 +662,315 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     });
   });
 });
+
+/** How much of the parked row's end stays in view, inside the (1, 4) asserted. */
+const SLIVER_PX = 2.5;
+
+/** Real wheels from the tail to `messageId`'s placeholder, seated so that only
+ *  its last `SLIVER_PX` are in view. Ranges must be held. */
+async function wheelToPlaceholderEnd(
+  page: Page,
+  messageId: string,
+): Promise<void> {
+  const read = () =>
+    page.evaluate((id) => {
+      const probe = window.__chatScrollProbe;
+      const reading = probe.readingRow()?.messageId ?? null;
+      return {
+        top: probe.rowTop(id),
+        row: probe.rowHeight?.(id) ?? null,
+        ordinal: probe.ordinalOf(id),
+        readingOrdinal: reading === null ? null : probe.ordinalOf(reading),
+      };
+    }, messageId);
+
+  await pointAtTranscript(page);
+  let at = await read();
+  // Long steps while far away, short ones once close enough not to overshoot.
+  for (let step = 0; step < MAX_WHEEL_STEPS && at.top === null; step += 1) {
+    if (at.ordinal === null || at.readingOrdinal === null)
+      throw new Error(`no ordinal on the way to ${messageId}`);
+    const rows = at.readingOrdinal - at.ordinal;
+    let size = 300;
+    if (Math.abs(rows) > 38) size = 6000;
+    else if (Math.abs(rows) > 6) size = 1500;
+    await wheel(page, [-Math.sign(rows) * size], 0);
+    await nextFrames(page, 2);
+    at = await read();
+  }
+  // One wheel by the measured error; a second takes up any re-measurement.
+  for (let step = 0; step < 2; step += 1) {
+    await settle(page, 4);
+    at = await read();
+    if (at.top === null || at.row === null)
+      throw new Error(`${messageId} is not mounted`);
+    const error = at.top + at.row.height - SLIVER_PX;
+    if (Math.abs(error) <= 1) return;
+    await wheel(page, [error], 0);
+    await nextFrames(page, 2);
+  }
+}
+
+/** The part of `messageId`'s row below the top of the pane, and its state. */
+async function rowEnd(
+  page: Page,
+  messageId: string,
+): Promise<{ readonly visible: number; readonly placeholder: boolean }> {
+  const end = await page.evaluate((id) => {
+    const probe = window.__chatScrollProbe;
+    const top = probe.rowTop(id);
+    const row = probe.rowHeight?.(id) ?? null;
+    return top === null || row === null
+      ? null
+      : { visible: top + row.height, placeholder: row.placeholder };
+  }, messageId);
+  if (end === null) throw new Error(`${messageId} is not mounted`);
+  return end;
+}
+
+test("R2: a row read by its last pixels, hydrated in place, is held through a narrow and widen", async ({
+  page,
+}) => {
+  const messageId = "assistant:turn-25";
+  // With 42 turns the snapshot starts at ordinal 71. The first held range
+  // (51–70) loads this reply and the rows below it together. Wheeling through
+  // a longer history can fill the request slots before reaching the reply,
+  // so its neighbors can resize in a separate pass and move the reading edge.
+  await openAtRest(page, "&turns=42");
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await wheelToPlaceholderEnd(page, messageId);
+
+  const parked = await settle(page, 12);
+  expect(parked.reading?.messageId).toBe(messageId);
+  const cold = await rowEnd(page, messageId);
+  expect(cold.placeholder, "parked on the placeholder").toBe(true);
+  expect(cold.visible).toBeGreaterThan(1);
+  expect(cold.visible).toBeLessThan(4);
+
+  // No wheel from here on: the row hydrates under a reader who is not moving.
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  const landed = await restHydrated(page);
+  const warm = await rowEnd(page, messageId);
+  expect(warm.placeholder, "the parked row hydrated").toBe(false);
+  expect(warm.visible).toBeGreaterThan(1);
+  expect(warm.visible).toBeLessThan(4);
+  expect(landed.reading?.messageId).toBe(messageId);
+  const intent = intentOf(landed);
+
+  await withTimeline(page, async () => {
+    await narrowAndWidenBack(page);
+    await expectAtRest(
+      page,
+      intent,
+      "R2 hydrated by its end, narrow then wide",
+    );
+  });
+});
+
+// Keep resizing below the reader through the hide. A growing reply changes
+// the scroll extent, while two rows trading height leave the extent fixed.
+async function resizeBelowReader(page: Page, growing: boolean) {
+  return page.evaluateHandle((grow) => {
+    let frames = 0;
+    const resize = (): void => {
+      if (!window.__chatScrollProbe.geometry()?.clientHeight) return;
+      const first = document.querySelector<HTMLElement>(
+        '[data-row-key][data-message-id="message-54"]',
+      );
+      const second = document.querySelector<HTMLElement>(
+        '[data-row-key][data-message-id="message-56"]',
+      );
+      if (first && second) {
+        frames += 1;
+        const alternating = frames % 2 === 0 ? 2 : -2;
+        const delta = grow ? frames * 2 : alternating;
+        first.style.setProperty(
+          "height",
+          `${String(88 + delta)}px`,
+          "important",
+        );
+        if (!grow)
+          second.style.setProperty(
+            "height",
+            `${String(88 - delta)}px`,
+            "important",
+          );
+      }
+      requestAnimationFrame(resize);
+    };
+    requestAnimationFrame(resize);
+    return () => frames;
+  }, growing);
+}
+
+async function pressTranscript(
+  page: Page,
+  contact: "scrollbar" | "touch",
+): Promise<() => Promise<void>> {
+  const cdp =
+    contact === "touch" ? await page.context().newCDPSession(page) : null;
+  if (cdp)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: 180, y: 350 }],
+    });
+  else await page.mouse.down();
+  return async () => {
+    if (cdp) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+    } else await page.mouse.up();
+  };
+}
+
+// Hide without giving a release-time measurement a chance to run.
+async function hideAtRelease(
+  page: Page,
+  release: () => Promise<void>,
+  stillPressed: boolean,
+): Promise<void> {
+  if (!stillPressed) await release();
+  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  if (stillPressed) await release();
+  await nextFrames(page, 20);
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await nextFrames(page, 40);
+}
+
+async function revealIntact(
+  page: Page,
+  hiddenLoad: boolean,
+  parked: ChatScrollView,
+  rowTop: () => Promise<number | null>,
+): Promise<void> {
+  await nextFrames(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+  if (hiddenLoad)
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await nextFrames(page, hiddenLoad ? 24 : 6);
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await nextFrames(page, 10);
+  if (!hiddenLoad) {
+    expect(await rowTop()).toBe(-20);
+    expect((await readView(page)).scrollTop).toBe(parked.scrollTop);
+  }
+}
+
+// Keep the scroll position fixed so no scroll event can repair a stale save.
+// The row at the 49px reading line starts at -20, then moves to -9 and +3.
+// At +3 the preceding row still peeks into view, so track this row by id.
+for (const contact of ["scrollbar", "touch"] as const) {
+  test.describe(contact, () => {
+    test.use({ hasTouch: contact === "touch" });
+    for (const passes of [
+      "one size pass",
+      "hide while pressed",
+      "hide on release",
+      "two size passes",
+      "a growing reply",
+      "load after intact reveal",
+      "load while hidden",
+      "alternating heights",
+    ]) {
+      const intact =
+        passes === "load after intact reveal" || passes === "load while hidden";
+      const growing = passes === "a growing reply";
+      const resizing = growing || passes === "alternating heights";
+      const hiddenLoad = passes === "load while hidden";
+      const earlyHide = passes.startsWith("hide ");
+      const title =
+        intact || earlyHide ? passes : `held through hydration with ${passes}`;
+      test(`${title}, then collapse`, async ({ page }) => {
+        await openAtRest(page, "&turns=42");
+        if (contact === "touch") await setPane(page, 360, 700, 20);
+        await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+        // Send the press to the scroll node itself, as a scrollbar drag does.
+        await page.addStyleTag({
+          content: `
+          [data-testid="chat-messages-scroll"] * { pointer-events: none !important }
+          [data-testid="chat-transcript-placeholder-row"], [data-row-key] {
+            height: 88px !important; padding: 0 !important; overflow: hidden;
+          }
+          [data-row-key][data-message-id="assistant:turn-25"] { height: 99px !important }
+          [data-row-key][data-message-id="message-52"] { height: 77px !important }
+        `,
+        });
+        const id = "message-52";
+        const rowTop = () =>
+          page.evaluate((key) => window.__chatScrollProbe.rowTop(key), id);
+        await wheelToPlaceholderEnd(page, id);
+        await settle(page, 10);
+        const release = await pressTranscript(page, contact);
+        await page.getByTestId("chat-messages-scroll").evaluate((node, key) => {
+          const top = window.__chatScrollProbe.rowTop(key);
+          if (top === null) throw new Error("reading row missing");
+          node.scrollTop += top + 20;
+        }, id);
+        const parked = await settle(page, 10);
+        expect(await rowTop()).toBe(-20);
+        expect(
+          await page.evaluate(
+            (key) => window.__chatScrollProbe.isPlaceholder(key),
+            id,
+          ),
+        ).toBe(true);
+        if (intact) {
+          await release();
+          await revealIntact(page, hiddenLoad, parked, rowTop);
+        }
+        const frames = resizing ? await resizeBelowReader(page, growing) : null;
+        if (!hiddenLoad)
+          await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+        if (frames) {
+          await page.waitForFunction((count) => count() >= 12, frames);
+        } else await restHydrated(page);
+        if (!hiddenLoad) expect(await rowTop()).toBe(-9);
+
+        if (passes === "two size passes") {
+          await page.addStyleTag({
+            content: `
+            [data-row-key][data-message-id="message-50"] { height: 100px !important }
+            [data-row-key][data-message-id="message-52"] { height: 65px !important }
+          `,
+          });
+          await nextFrames(page, 12);
+          expect(await rowTop()).toBe(3);
+        }
+        const measured = await rowTop();
+        // When the row loads while hidden the list can compensate before
+        // reveal. Keep whichever offset the reader actually sees on return.
+        if (hiddenLoad) expect([-20, -9]).toContain(measured);
+        if (earlyHide) {
+          expect((await readView(page)).scrollTop).toBe(parked.scrollTop);
+          await hideAtRelease(page, release, passes === "hide while pressed");
+        } else {
+          if (!intact) await release();
+          await nextFrames(page, 24);
+          const released = frames
+            ? await readView(page)
+            : await settle(page, 4);
+          if (frames)
+            expect(
+              await frames.evaluate((count) => count()),
+            ).toBeGreaterThanOrEqual(36);
+          expect(released.scrollTop).toBe(
+            parked.scrollTop + (hiddenLoad && measured === -20 ? 11 : 0),
+          );
+          if (growing)
+            expect(released.scrollHeight).toBeGreaterThan(parked.scrollHeight);
+          else expect(released.scrollHeight).toBe(parked.scrollHeight);
+          expect(await rowTop()).toBe(measured);
+          await hideAndShow(page, "collapse");
+        }
+        await restHydrated(page);
+        expect(await rowTop()).toBe(measured);
+        expect(
+          await page.evaluate(() => window.__chatScrollProbe.saved()),
+        ).toMatchObject({ anchorMessageId: id, offset: measured });
+      });
+    }
+  });
+}

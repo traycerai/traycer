@@ -8,10 +8,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
-} from "@/lib/drafts/draft-capability";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -1148,6 +1145,7 @@ async function checkRecoveryHostReplacement({
   } = owner.renderer.mirror;
   resetDraftMirrorCoordinatorForTests();
   bindLandingAdoptionHost("host-a");
+  const storeId = owner.renderer.checkedLandingHost("host-a");
   let listedDraft: DraftDocument | null = null;
   const rendererGenerationsBeforeB: {
     readonly generation: number;
@@ -1166,6 +1164,7 @@ async function checkRecoveryHostReplacement({
     "drafts.list",
     DRAFT_LIST_OPTIONS.callerVersion,
     () => ({
+      storeId,
       drafts: listedDraft === null ? [] : [listedDraft],
       tombstones: [],
       snapshotSeq: listedDraft === null ? 0 : listedDraft.revision,
@@ -1174,7 +1173,7 @@ async function checkRecoveryHostReplacement({
   );
   messenger.setHandlerAtVersion(
     "drafts.upsert",
-    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    { major: 2, minor: 1 },
     ({ draft }) => {
       upserts.push(draft);
       const rendererDraft = owner.renderer.landingDrafts.useLandingDraftStore

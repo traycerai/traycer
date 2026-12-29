@@ -52,8 +52,6 @@ function controllerOf(activeItemId: string): TabStripController {
     layoutItems: [],
     tabs: [],
     activeItemId,
-    homeTabDrawn: false,
-    homeIsActive: false,
     tracy: null,
     tracyItemIds: new Set(),
     isEmptyLanding: false,
@@ -67,7 +65,6 @@ function controllerOf(activeItemId: string): TabStripController {
       chatScopes: [],
     },
     onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
     dialogs: null,
   };
 }

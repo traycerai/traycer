@@ -29,6 +29,7 @@ export function ScreencastPixels(props: {
   readonly onImageLoad: (() => void) | null;
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly videoMounted: boolean;
+  readonly relaySurfaces?: ScreencastSession["relaySurfaces"];
   readonly videoActive: boolean;
   readonly videoTestId: string;
   readonly onVideoLoadedData: (() => void) | null;
@@ -39,6 +40,8 @@ export function ScreencastPixels(props: {
   // Destructured to locals before they reach a `ref` prop: `react-hooks/refs`
   // rejects a member expression there.
   const { imageRef, videoRef } = props;
+  const active = props.relaySurfaces?.active ?? 0;
+  const prepare = props.relaySurfaces?.prepare ?? null;
   const painting = props.videoActive || props.imageSrc !== null;
   return (
     <>
@@ -78,31 +81,41 @@ export function ScreencastPixels(props: {
           className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{ containerType: "size" }}
         >
-          <video
-            ref={videoRef}
-            data-testid={props.videoTestId}
-            data-viewport-width={props.frameSize?.width}
-            data-viewport-height={props.frameSize?.height}
-            style={
-              props.frameSize === null
-                ? undefined
-                : {
-                    width: `min(100cqw, ${String((100 * props.frameSize.width) / props.frameSize.height)}cqh)`,
-                    height: `min(100cqh, ${String((100 * props.frameSize.height) / props.frameSize.width)}cqw)`,
-                    left: "50%",
-                    top: "50%",
-                    transform: "translate(-50%, -50%)",
-                  }
-            }
-            autoPlay
-            playsInline
-            muted
-            className={cn(
-              "absolute inset-0 h-full w-full object-contain object-left-top",
-              props.videoActive ? null : "opacity-0",
-            )}
-            onLoadedData={props.onVideoLoadedData ?? undefined}
-          />
+          {[0, 1].map((slot) =>
+            slot === active || prepare !== null ? (
+              <video
+                key={slot}
+                ref={slot === active ? videoRef : prepare}
+                data-testid={slot === active ? props.videoTestId : undefined}
+                aria-hidden={slot !== active}
+                data-viewport-width={props.frameSize?.width}
+                data-viewport-height={props.frameSize?.height}
+                style={
+                  props.frameSize === null
+                    ? undefined
+                    : {
+                        width: `min(100cqw, ${String((100 * props.frameSize.width) / props.frameSize.height)}cqh)`,
+                        height: `min(100cqh, ${String((100 * props.frameSize.height) / props.frameSize.width)}cqw)`,
+                        left: "50%",
+                        top: "50%",
+                        transform: "translate(-50%, -50%)",
+                      }
+                }
+                autoPlay
+                playsInline
+                muted
+                className={cn(
+                  "absolute inset-0 h-full w-full object-contain object-left-top",
+                  props.videoActive && slot === active ? null : "opacity-0",
+                )}
+                onLoadedData={
+                  slot === active
+                    ? (props.onVideoLoadedData ?? undefined)
+                    : undefined
+                }
+              />
+            ) : null,
+          )}
         </div>
       ) : null}
       <AgentCursorOverlay cursor={props.cursor} frameSize={props.frameSize} />
@@ -138,6 +151,7 @@ export function ScreencastSurface(props: {
         }
         videoRef={videoRef}
         videoMounted={video.media !== null}
+        relaySurfaces={session.relaySurfaces}
         videoActive={video.active}
         videoTestId="browser-screencast-video"
         onVideoLoadedData={null}

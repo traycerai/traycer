@@ -95,7 +95,7 @@ type MutationStatusObserver = {
   ): () => void;
 };
 
-function hasMutationStatus(
+export function hasMutationStatus(
   hostController: IpcHostController,
 ): hostController is IpcHostController & MutationStatusObserver {
   return "onMutationStatus" in hostController;

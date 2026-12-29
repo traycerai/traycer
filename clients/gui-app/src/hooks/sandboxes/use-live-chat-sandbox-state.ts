@@ -15,6 +15,8 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
   sandboxListQueryOptions,
+  sandboxListReadAfter,
+  sandboxListReadBoundary,
   useSandboxRow,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { SandboxArrival } from "@/hooks/sandboxes/use-sandbox-arrival";
@@ -28,6 +30,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 interface LifecycleActivity {
   readonly hostId: string;
   readonly known: boolean;
+  readonly listed: boolean;
   readonly disconnected: boolean;
   readonly serving: string | null;
 }
@@ -37,9 +40,14 @@ interface LifecycleSignal extends LifecycleActivity {
   readonly userId: string | null;
 }
 
+interface LifecycleEdge {
+  readonly boundary: number;
+}
+
 interface LifecycleObservation {
   readonly signal: LifecycleSignal;
-  readonly revision: number;
+  readonly edge: LifecycleEdge;
+  readonly revision: LifecycleEdge | null;
 }
 
 /** Only an owner lifecycle edge starts a read, never a pool transcript retry. */
@@ -66,26 +74,32 @@ function lifecycleReadRequired(
 function useLifecycleRevision(
   signal: LifecycleSignal,
   atRest: boolean,
-): number {
-  const [observation, setObservation] = useState<LifecycleObservation>(() => ({
-    signal,
-    revision: signal.known && (signal.disconnected || atRest) ? 1 : 0,
-  }));
+): LifecycleEdge | null {
+  const [observation, setObservation] = useState<LifecycleObservation>(() => {
+    const edge = { boundary: sandboxListReadBoundary() };
+    return {
+      signal,
+      edge,
+      revision: signal.known && (signal.disconnected || atRest) ? edge : null,
+    };
+  });
   const before = observation.signal;
-  if (
+  const sameEdge =
     before.auth === signal.auth &&
     before.userId === signal.userId &&
     before.hostId === signal.hostId &&
-    before.known === signal.known &&
     before.disconnected === signal.disconnected &&
-    before.serving === signal.serving
-  ) {
-    return observation.revision;
-  }
-  const revision =
-    observation.revision +
-    (lifecycleReadRequired(before, signal, atRest) ? 1 : 0);
-  setObservation({ signal, revision });
+    before.serving === signal.serving;
+  if (sameEdge && before.known === signal.known) return observation.revision;
+  // The list sent after a disconnect may itself identify the sandbox.
+  const edge =
+    sameEdge && signal.known && signal.listed
+      ? observation.edge
+      : { boundary: sandboxListReadBoundary() };
+  const revision = lifecycleReadRequired(before, signal, atRest)
+    ? edge
+    : observation.revision;
+  setObservation({ signal, edge, revision });
   return revision;
 }
 
@@ -171,6 +185,7 @@ function useOwnerSandboxState(input: LiveChatOwner): {
     {
       hostId,
       known,
+      listed: row !== undefined,
       disconnected,
       serving: servingKey,
     },
@@ -238,20 +253,25 @@ function useSandboxLifecycleRead(
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   const queryClient = useQueryClient();
   const revision = useLifecycleRevision({ ...activity, auth, userId }, atRest);
-  const [completedRevision, setCompletedRevision] = useState(0);
+  const [completedRevision, setCompletedRevision] =
+    useState<LifecycleEdge | null>(null);
   const directory = binding === null ? null : binding.directory;
   useEffect(() => {
-    if (revision === 0 || auth === null || !signedIn) return;
+    if (revision === null || auth === null || !signedIn) return;
     let active = true;
     const isActive = (): boolean => active;
     const refresh = async (): Promise<void> => {
-      // Neither list can reconcile this edge with a request sent before it.
-      // Cancel both before starting the event's reads under this account.
+      // A list observer may have started the read during this same mount.
+      const queryKey = sandboxQueryKeys.list(auth, userId);
+      const shared = sandboxListReadAfter(
+        queryClient,
+        queryKey,
+        revision.boundary,
+      );
       await Promise.all([
-        queryClient.cancelQueries({
-          queryKey: sandboxQueryKeys.list(auth, userId),
-          exact: true,
-        }),
+        shared === null
+          ? queryClient.cancelQueries({ queryKey, exact: true })
+          : undefined,
         queryClient.cancelQueries({
           queryKey: authQueryKeys.registeredHosts(auth, userId),
           exact: true,
@@ -274,10 +294,11 @@ function useSandboxLifecycleRead(
       });
       void directory?.refresh();
       try {
-        await queryClient.fetchQuery({
-          ...sandboxListQueryOptions(auth, userId, true),
-          staleTime: 0,
-        });
+        await (shared ??
+          queryClient.fetchQuery({
+            ...sandboxListQueryOptions(auth, userId, true),
+            staleTime: 0,
+          }));
       } catch {
         // The shared query retains its error and last good answer.
       }
@@ -289,5 +310,5 @@ function useSandboxLifecycleRead(
     };
   }, [auth, userId, revision, directory, queryClient, signedIn]);
 
-  return auth !== null && signedIn && completedRevision < revision;
+  return auth !== null && signedIn && completedRevision !== revision;
 }

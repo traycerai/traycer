@@ -100,7 +100,6 @@ const SURFACE_OWNED_LEAVES: Readonly<
 };
 
 const EVERY_REGION_HIDDEN: LayoutOverrides = {
-  homeTab: { shown: "hidden" },
   tracyTab: { shown: "hidden" },
   usageLimits: { shown: "hidden" },
   resourceMonitor: { shown: "hidden" },
@@ -177,9 +176,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all thirty regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(30);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(30);
+  it("lists all twenty-nine regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(29);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(29);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -189,13 +188,12 @@ describe("the region registry covers every region", () => {
     expect(surfaceOrder).not.toContain(-1);
   });
 
-  it("shows Tracy by default in every preset, unlike Home", () => {
+  it("shows Tracy by default in every preset", () => {
     for (const preset of ["default", "compact", "detailed"] as const) {
       expect(effectiveLayoutValues(preset, {}).tracyTab.shown, preset).toBe(
         "shown",
       );
     }
-    expect(effectiveLayoutValues("default", {}).homeTab.shown).toBe("hidden");
   });
 
   it("gives every region a name, a place and something to search it by", () => {
@@ -256,7 +254,7 @@ describe("the region registry covers every region", () => {
       "Auto: appears when this task has pull requests.",
     );
     expect(regionFacts("railComments").hint).toBe(
-      "Auto: appears after you open or start a comment on the active artifact.",
+      "Auto: appears when the active artifact has an open thread, or after you open or start one.",
     );
     for (const id of ["railBots", "railTerminals", "railFileTree"] as const) {
       expect(regionFacts(id).hint, id).toBeNull();
@@ -475,7 +473,6 @@ describe("the Position row against the default arrangement (L-57)", () => {
     expect(positionRowChanged(moved, "usageLimits")).toBe(true);
     expect(positionRowChanged(moved, "minimap")).toBe(true);
     expect(positionRowChanged(moved, "resourceMonitor")).toBe(true);
-    expect(positionRowChanged(moved, "homeTab")).toBe(false);
 
     const reordered = {
       ...DEFAULT_LAYOUT_SNAPSHOT,

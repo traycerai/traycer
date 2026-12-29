@@ -202,6 +202,10 @@ const buttonVariants = cva(
         default: DEFAULT_BUTTON_SIZE,
         // A 44 CSS pixel floor holds even when the app scales its root font.
         "default-touch": cn(DEFAULT_BUTTON_SIZE, "pointer-coarse:min-h-[44px]"),
+        // Two lines, start-aligned: a label, and under it what else a press
+        // changes.
+        "two-line":
+          "h-auto min-h-8 gap-1.5 px-2.5 py-1.5 text-left pointer-coarse:min-h-[44px]",
         xs: "h-6 gap-1 rounded-sm px-2 text-ui-xs in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         // One option of a segmented control: `xs` with the side padding
         // trimmed, so a three-option control and its row's label share one
@@ -259,6 +263,12 @@ const buttonVariants = cva(
         // actions a full 44px interactive target.
         "icon-sm-touch":
           "size-7 rounded-sm max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] in-data-[slot=button-group]:rounded-md",
+        // An arrow in the phone's pill on the message box: the pill's height
+        // and a finger's width. The hit area reaches a finger's height up
+        // over the conversation, as far as the surface it stands on does, and never
+        // down into the box.
+        "icon-line-touch":
+          "relative h-7 min-w-[44px] rounded-none before:absolute before:inset-x-0 before:bottom-0 before:min-h-[44px] before:content-['']",
         "icon-lg": "size-9",
         // `icon-sm`'s glyph in a box a finger can find: the phone header's
         // hamburger, where a near miss used to land on the title beside it.
@@ -270,7 +280,7 @@ const buttonVariants = cva(
         // the always-visible actions button a page row wears on a coarse
         // pointer, a 30px circle.
         "icon-round": "size-7.5 rounded-full",
-        // The vertical strip's nav controls (Notifications, All tasks, Home), as a
+        // The vertical strip's nav controls (Notifications, All tasks), as a
         // Button: `nav-tile` is the collapsed rail's 32px tile, `nav-row` the
         // expanded strip's 32px row. The row's padding is 1px short of the
         // nav row's 8px because the base's transparent border sits inside the

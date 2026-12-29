@@ -479,12 +479,36 @@ export interface SweepMount {
   readonly unmount: () => void;
 }
 
+let active: { done: Promise<void>; stopped: boolean } | null = null;
+
+/**
+ * Vitest can leave a timed-out hook or test running. All async work in the
+ * sweep yields inside one of these acts. Stop at that boundary so the abandoned
+ * loop cannot start another write after teardown restores the real clocks.
+ */
+export async function sweepAct(work: () => Promise<void>): Promise<void> {
+  const current = { done: Promise.resolve(act(work)), stopped: false };
+  active = current;
+  try {
+    await current.done;
+    if (current.stopped) throw new Error("the sweep was stopped");
+  } finally {
+    active = null;
+  }
+}
+
+export async function stopSweep(): Promise<void> {
+  if (active === null) return;
+  active.stopped = true;
+  await active.done;
+}
+
 /**
  * Advances the sweep's fake clock inside `act`, so timers, animation frames
  * and the promises they release run, then puts `Date` back where it was held.
  */
 export async function advanceSweepTime(ms: number): Promise<void> {
-  await act(async () => {
+  await sweepAct(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
   if (frozenNowMs !== null) vi.setSystemTime(frozenNowMs);

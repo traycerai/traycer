@@ -20,7 +20,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   CLOUD_DRAFT_STORE_ID,
-  cloudSaveRefusal,
+  draftSaveRefusal,
   draftPlace,
   type DraftPlace,
 } from "@/lib/drafts/draft-place";
@@ -377,22 +377,23 @@ describe("why the cloud did not take a save", () => {
   beforeEach(() => ownedBy("team"));
 
   async function refusalOfSave(draft: DraftWrite) {
-    return cloudSaveRefusal(
+    return draftSaveRefusal(
       await save(place(), draft).then(
         () => null,
         (error: unknown) => error,
       ),
+      true,
     );
   }
 
-  it("names the stored revision of a conflict", async () => {
+  it("returns the stored document on conflict", async () => {
     cloud.put({
       ...composerDocument("draft-1", 7, { epicId: "epic-1", chatId: "chat-1" }),
       ownerHostId: COMPUTER,
     });
     await expect(refusalOfSave(writeOf("draft-1", 2))).resolves.toEqual({
       kind: "conflict",
-      storedRevision: 7,
+      stored: { ...cloud.document("draft-1"), numberedBy: "cloud" },
     });
   });
 
@@ -411,7 +412,7 @@ describe("why the cloud did not take a save", () => {
 
   it("answers null for a failure that sending again may cure", () => {
     expect(
-      cloudSaveRefusal(
+      draftSaveRefusal(
         new HostTransportFailureError({
           // A code that names a refusal, on a failure of the transport.
           code: "NOT_FOUND",
@@ -420,6 +421,7 @@ describe("why the cloud did not take a save", () => {
           method: "drafts.saveForHost",
           fatalDetails: null,
         }),
+        true,
       ),
     ).toBeNull();
   });

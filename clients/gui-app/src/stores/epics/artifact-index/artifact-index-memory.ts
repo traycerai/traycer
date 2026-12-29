@@ -87,6 +87,7 @@ function answerParts(answer: ArtifactPinAnswer): readonly (object | null)[] {
       return [answer.row, answer.content];
     case "deleted":
       return [answer.marker];
+    case "held":
     case "unknownId":
       return [];
   }

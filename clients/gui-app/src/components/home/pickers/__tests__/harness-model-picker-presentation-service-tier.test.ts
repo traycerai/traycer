@@ -34,6 +34,7 @@ function presentationFor(value: ServiceTier, selectedModel: ModelOption) {
     selection: SELECTION,
     models: [],
     heldModelName: "",
+    savedLook: null,
     reasoningFooter: null,
     serviceTierFooter: { selectedModel, value, onChange: vi.fn() },
     harnessesPending: false,

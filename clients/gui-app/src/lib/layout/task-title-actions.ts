@@ -1,4 +1,5 @@
 import {
+  BotMessageSquare,
   Building2,
   LayoutDashboard,
   Paintbrush,
@@ -18,6 +19,7 @@ export const TASK_TITLE_ACTIONS: Readonly<
   >
 > = {
   dashboard: { label: "Dashboard", icon: LayoutDashboard },
-  workerOffice: { label: "Worker office", icon: Building2 },
+  botsDepth: { label: "Workers", icon: BotMessageSquare },
+  workerOffice: { label: "Office", icon: Building2 },
   cleanUpWorktrees: { label: "Clean up worktrees", icon: Paintbrush },
 };

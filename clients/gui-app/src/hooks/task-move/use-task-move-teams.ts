@@ -35,7 +35,8 @@ const NO_TEAMS: TaskMoveTeams = {
  * the environment switcher already read. Empty until it answers.
  */
 export function useTaskMoveTeams(enabled: boolean): TaskMoveTeams {
-  const environments = useEnvironmentListQuery(enabled).data?.environments;
+  const environments = useEnvironmentListQuery(enabled ? "while-open" : false)
+    .data?.environments;
   if (environments === undefined) return NO_TEAMS;
   const teams = environments.filter(
     (environment) =>
@@ -68,16 +69,35 @@ export function rowAllowsTaskMove(source: TaskMoveSource): boolean {
     : source.permissionRole !== null;
 }
 
+/**
+ * What "Move to…" offers the person: the other teams they hold a seat in
+ * and, to an Admin of the team that owns the task, its members
+ * (`toPerson`, that team, whose Admin seat makes it one of the targets).
+ */
 export function taskMoveOfferForSource(
   source: TaskMoveSource,
   teams: TaskMoveTeams,
 ): {
   readonly targets: ReadonlyArray<TaskMoveTeam>;
+  readonly toPerson: TaskMoveTeam | null;
   readonly offered: boolean;
 } {
-  if (source.teamId !== null && !teams.adminOf.has(source.teamId)) {
-    return { targets: [], offered: false };
-  }
   const targets = teams.targets.filter((team) => team.teamId !== source.teamId);
-  return { targets, offered: teams.known && targets.length > 0 };
+  if (source.teamId === null) {
+    return {
+      targets,
+      toPerson: null,
+      offered: teams.known && targets.length > 0,
+    };
+  }
+  if (!teams.adminOf.has(source.teamId)) {
+    return { targets: [], toPerson: null, offered: false };
+  }
+  const toPerson =
+    teams.targets.find((team) => team.teamId === source.teamId) ?? null;
+  return {
+    targets,
+    toPerson,
+    offered: teams.known && (targets.length > 0 || toPerson !== null),
+  };
 }

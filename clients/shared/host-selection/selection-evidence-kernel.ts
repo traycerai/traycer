@@ -52,7 +52,9 @@
 import {
   normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type EditorRecovery,
   type HostLeaseSnapshot,
+  type HostSignIn,
   type LiveSessionAnnouncement,
   type NoPeerPresentation,
   type SelectionAttachResult,
@@ -80,6 +82,7 @@ import { type SelectionEvidenceTarget } from "./transport-evidence";
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   /**
@@ -234,6 +237,13 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
    * attempt may publish, and none may publish after dispose.
    */
   private attachAttempt = 0;
+  private attachmentToken: symbol | null = null;
+
+  /** Buffered events can precede the attach reply and still carry a slice
+   * from the previous attachment. Only share projections after installation. */
+  get settledAttachment(): symbol | null {
+    return this.attachmentToken;
+  }
   private started = false;
   private disposed = false;
   private readonly subscriptions: SelectionSubscription[] = [];
@@ -380,14 +390,25 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     transportKind: SelectionTransportKind,
     hostInstanceId: string | null | undefined,
   ): void {
-    // A session opening is the window awake, whether or not the wake signal
-    // arrived: a missed one must not leave every later failure inert.
-    this.noteResumed();
-    const announcement = {
+    this.acceptSession({
       hostId,
+      sessionId,
       transportKind,
       ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
-    };
+    });
+  }
+
+  acceptSession(session: LiveSessionAnnouncement): void {
+    // An inventory must include the initial sign-in in the same report as
+    // the connection. Otherwise a signed-out host can serve for one turn.
+    const { sessionId, ...announcement } = session;
+    const { hostId, hostSignIn } = announcement;
+    this.noteResumed();
+    // The old connection still counts until settleHost releases its loss.
+    // Delay only positive evidence past that release, or the old negative
+    // will invalidate the new ACK. A loss must travel with the new session.
+    const afterSettle = hostSignIn?.signedIn && this.settlingHosts.has(hostId);
+    if (afterSettle) delete announcement.hostSignIn;
     this.sessions.set(sessionId, {
       announcement,
       sleepsBeforeOpen: this.sleeps,
@@ -406,7 +427,17 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       at: this.options.now(),
     });
     // After the new session, so the host never reads as without one.
+    if (this.started) delete announcement.hostSignIn;
     this.settleHost(hostId);
+    if (afterSettle) this.reportHostSignIn(hostId, sessionId, hostSignIn);
+  }
+
+  reportRelayDemand(hostId: string): void {
+    void this.options.client.reportEvidence({
+      kind: "relay-demand",
+      hostId,
+      at: this.options.now(),
+    });
   }
 
   /**
@@ -418,11 +449,24 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.endSession(hostId, sessionId, transportKind, false);
+  }
+
+  relayRetired(hostId: string, sessionId: string): void {
+    this.endSession(hostId, sessionId, "remote-relay", true);
+  }
+
+  private endSession(
+    hostId: string,
+    sessionId: string,
+    transportKind: SelectionTransportKind,
+    idle: boolean,
+  ): void {
     this.sessions.delete(sessionId);
     if (this.asleep || this.settlingHosts.has(hostId)) {
       this.settlingHosts.add(hostId);
       const report = (): void => {
-        this.reportSessionLost(hostId, sessionId, transportKind);
+        this.reportSessionLost(hostId, sessionId, transportKind, false);
       };
       this.held.push({
         hostId,
@@ -432,19 +476,21 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       });
       return;
     }
-    this.reportSessionLost(hostId, sessionId, transportKind);
+    this.reportSessionLost(hostId, sessionId, transportKind, idle);
   }
 
   private reportSessionLost(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    idle: boolean,
   ): void {
     void this.options.client.reportEvidence({
       kind: "session",
       hostId,
       sessionId,
       transition: "lost",
+      ...(idle ? { idleRetirement: true as const } : {}),
       transportKind,
       at: this.options.now(),
     });
@@ -480,8 +526,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, null);
+    this.reportRefusal(hostId, attemptId, transportKind, null, beforeRelayOpen);
   }
 
   /**
@@ -494,7 +541,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     parkId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, parkId);
+    this.reportRefusal(hostId, attemptId, transportKind, parkId, false);
   }
 
   /**
@@ -538,6 +585,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     attemptId: string,
     transportKind: SelectionTransportKind,
     absentParkId: string | null,
+    beforeRelayOpen: boolean,
   ): void {
     const report = (): void => {
       void this.options.client.reportEvidence({
@@ -545,6 +593,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
         hostId,
         attemptId,
         outcome: "confirmed-refusal",
+        ...(beforeRelayOpen ? { beforeRelayOpen } : {}),
         absentParkId,
         transportKind,
         at: this.options.now(),
@@ -693,6 +742,23 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     }
   }
 
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void {
+    const session = this.sessions.get(sessionId);
+    if (session?.announcement.hostId !== hostId) return;
+    if (!this.started) session.announcement.hostSignIn = hostSignIn;
+    void this.options.client.reportEvidence({
+      kind: "host-sign-in",
+      hostId,
+      sessionId,
+      hostSignIn,
+      at: this.options.now(),
+    });
+  }
+
   reportNobodySignedIn(hostId: string): void {
     void this.options.client.reportEvidence({
       kind: "nobody-signed-in",
@@ -724,11 +790,15 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const announcements: LiveSessionAnnouncement[] = [];
     for (const [sessionId, session] of this.sessions) {
       announcements.push({ ...session.announcement, sessionId });
+      // Only evidence that arrived before start belongs in the first attach.
+      // Later attaches can represent a different account, even A → B → A.
+      delete session.announcement.hostSignIn;
     }
     return announcements;
   }
 
   private attach(): Promise<SelectionAttachResult> {
+    this.attachmentToken = null;
     this.attachAttempt += 1;
     const attempt = this.attachAttempt;
     return this.options.client
@@ -755,6 +825,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
           this.publish(DETACHED_SNAPSHOT);
           return result;
         }
+        this.attachmentToken = Symbol();
         this.installSnapshot(result.snapshot);
         // FIRST THING after the attach lands, before any post-attach evidence
         // can race it: a tombstone describes a host that is ALREADY going
@@ -817,6 +888,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       ...(change.returnWatchHostIds === undefined
         ? {}
         : { returnWatchHostIds: change.returnWatchHostIds }),
+      ...(change.editorRecoveries === undefined
+        ? {}
+        : { editorRecoveries: change.editorRecoveries }),
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
@@ -860,6 +934,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const returnWatchHostIds = selectionIsFresher
       ? snapshot.returnWatchHostIds
       : this.current.returnWatchHostIds;
+    const editorRecoveries = selectionIsFresher
+      ? snapshot.editorRecoveries
+      : this.current.editorRecoveries;
     const fleetMembership = selectionIsFresher
       ? snapshot.fleetMembership
       : this.current.fleetMembership;
@@ -867,6 +944,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       attached: true,
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
       ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
+      ...(editorRecoveries === undefined ? {} : { editorRecoveries }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
       targetHostId: selectionIsFresher
         ? snapshot.targetHostId

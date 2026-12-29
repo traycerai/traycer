@@ -35,11 +35,6 @@ interface HostBindingMock {
     readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     readonly getLocalHostId: () => string | null;
-    // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
-    // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
-    // which reads `directory.list()` for its query and subscribes via
-    // `directory.onChange()` the moment the dialog opens. Neither answer
-    // matters to this suite; they just need to exist.
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
@@ -561,7 +556,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).not.toBe(0);
   });
 
-  it("opens on Overview, ahead of Updates, Providers, Variables, Ports, Simulators, Data and Diagnostics", () => {
+  it("opens on Overview, ahead of Running, Updates, Providers, Variables, Ports, Simulators, Data and Diagnostics", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -571,6 +566,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(HOST_OVERVIEW_TABS).toEqual([
       "overview",
+      "running",
       "updates",
       "providers",
       "variables",
@@ -613,7 +609,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBeTruthy();
   });
 
-  it("opens a sandbox host on Installation, with Secrets and Costs and no Sandbox tab", async () => {
+  it("gives a sandbox the same seven tabs as a computer", async () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -639,13 +635,11 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       await screen.findByTestId("host-overview-tab-overview"),
     ).toBeTruthy();
     expect(activeTabTestId()).toBe("host-overview-tab-overview");
-    expect(screen.queryByTestId("host-overview-tab-sandbox")).toBeNull();
-    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
-    expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
     expect(
       screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-testid")),
     ).toEqual([
       "host-overview-tab-overview",
+      "host-overview-tab-running",
       "host-overview-tab-updates",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
@@ -1150,14 +1144,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBe(true);
   });
 
-  it("renders the six local-settings tab triggers under a connecting host", async () => {
+  it("renders the seven tab triggers under a connecting host", async () => {
     scopeOverrides.current = coldConnectingScope();
     renderPanel();
 
     const tabs = HOST_OVERVIEW_TABS.filter(
       (tab) => tab !== "providers" && tab !== "variables",
     );
-    expect(tabs).toHaveLength(6);
+    expect(tabs).toHaveLength(7);
     for (const tab of tabs) {
       expect(
         await screen.findByTestId(`host-overview-tab-${tab}`),
@@ -1451,57 +1445,40 @@ function named(secret: string, variable: string): EnvironmentAnswer {
   };
 }
 
-describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () => {
-  it("distinguishes a failed read from an empty list after Retry", async () => {
-    cloudReads.environments[PERSONAL.environmentId] = {
-      hosts: [hostRow("host-a", "LOG_LEVEL")],
-      secrets: [],
-      removed: [],
-    };
-    cloudReads.namesFailures = 1;
-    mountBound("host-a", PERSONAL);
-    renderPanelPersistent();
-    const pane = within(screen.getByTestId("host-overview-tab-panel-overview"));
-    await pane.findByText("Couldn't load secrets and variables.");
-    expect(pane.queryByText("No secrets listed.")).toBeNull();
+/** The server gives computers secrets, and this one says it lacks `names`. */
+function lacks(...names: readonly string[]): void {
+  cloudReads.reachComputers = true;
+  cloudReads.computerSecrets = {
+    set: "set-1",
+    missing: names.map((name) => ({
+      secretId: `id-${name}`,
+      code: "too_large" as const,
+    })),
+  };
+}
 
-    fireEvent.click(pane.getByRole("button", { name: "Retry" }));
-
-    const names = await pane.findByRole("region", { name: "Secret names" });
-    expect(within(names).getByText("No secrets listed.")).toBeTruthy();
-    expect(pane.getByText("LOG_LEVEL")).toBeTruthy();
-  });
-
-  it("lists a Personal computer's live names on a visit, and shows none once its host row is gone", async () => {
+describe("<HostSettingsPanel /> Diagnostics — secrets a bound computer lacks", () => {
+  it("names those the environment still lists for it, and none once its host row is gone", async () => {
     const personal: EnvironmentAnswer = {
       hosts: [hostRow("host-a", "LOG_LEVEL")],
       secrets: [
+        secretRowFixture({ secretId: "id-LIVE_KEY", name: "LIVE_KEY" }),
+        secretRowFixture({ secretId: "id-HELD_KEY", name: "HELD_KEY" }),
         secretRowFixture({
-          secretId: "id-live",
-          name: "LIVE_KEY",
-          variables: ["LIVE_VAR"],
-        }),
-        secretRowFixture({
-          secretId: "id-revoked",
+          secretId: "id-REVOKED_KEY",
           name: "REVOKED_KEY",
           revoked: true,
-          variables: ["REVOKED_VAR"],
         }),
         secretRowFixture({
-          secretId: "id-provider",
+          secretId: "id-PROVIDER_KEY",
           name: "PROVIDER_KEY",
           kind: "provider",
-          variables: ["PROVIDER_VAR"],
         }),
-        secretRowFixture({
-          secretId: "id-removed",
-          name: "REMOVED_KEY",
-          variables: ["REMOVED_VAR"],
-        }),
+        secretRowFixture({ secretId: "id-REMOVED_KEY", name: "REMOVED_KEY" }),
       ],
       removed: [
         {
-          id: "id-removed",
+          id: "id-REMOVED_KEY",
           name: "REMOVED_KEY",
           removal: {
             outcome: "destroyed",
@@ -1513,34 +1490,16 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       ],
     };
     cloudReads.environments["env-personal"] = personal;
+    lacks("LIVE_KEY", "REVOKED_KEY", "PROVIDER_KEY", "REMOVED_KEY");
     mountBound("host-a", PERSONAL);
     const view = renderPanelPersistent();
-    const pane = screen.getByTestId("host-overview-tab-panel-overview");
-    await within(pane).findByText("LIVE_KEY");
-    // The settings row's Move and Details controls sit on this pane. The
-    // names list itself still has no button: reading a name grants nothing.
-    const names = within(pane).getByRole("region", { name: "Secret names" });
-    expect(within(names).queryByRole("button")).toBeNull();
-    for (const shown of [
-      "Secret names",
-      "Viewing these names doesn’t grant this host access.",
-      "Applied variables",
-      "LOG_LEVEL",
-      "LIVE_VAR",
-    ]) {
-      expect(pane.textContent).toContain(shown);
-    }
-    for (const hidden of [
-      "REVOKED_KEY",
-      "REVOKED_VAR",
-      "PROVIDER_KEY",
-      "PROVIDER_VAR",
-      "REMOVED_KEY",
-      "REMOVED_VAR",
-      "PENDING_VAR",
-    ]) {
-      expect(pane.textContent).not.toContain(hidden);
-    }
+    await selectHostOverviewTab("diagnostics");
+    const group = await screen.findByTestId("host-overview-missing-secrets");
+    expect(group.textContent).toContain("1 secret from");
+    expect(group.textContent).toContain("LIVE_KEY (too long)");
+    expect(group.textContent).not.toMatch(
+      /HELD_KEY|REVOKED_KEY|PROVIDER_KEY|REMOVED_KEY/,
+    );
     expect(cloudReads.requests).toEqual(["env-personal"]);
     expect(cloudReads.listRequests).toEqual(["env-personal"]);
 
@@ -1553,103 +1512,31 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       const before = cloudReads.requests.length;
       cloudReads.environments["env-personal"] = { ...personal, hosts };
       await refetchCloud(view.queryClient, "env-personal");
-      await within(body).findByText(
-        "Secrets and variables are unavailable for this computer.",
-      );
-      for (const gone of ["LIVE_KEY", "LIVE_VAR", "LOG_LEVEL"]) {
-        expect(body.textContent).not.toContain(gone);
-      }
+      await waitFor(() => expect(body.textContent).not.toContain("LIVE_KEY"));
       expect(cloudReads.requests.slice(before)).toEqual([]);
 
       cloudReads.environments["env-personal"] = personal;
       await refetchCloud(view.queryClient, "env-personal");
-      await within(body).findByText("LIVE_KEY");
+      await within(body).findByText(/LIVE_KEY/);
     }
     cloudReads.authorized = false;
     view.rerender();
     expect(body.textContent).not.toContain("LIVE_KEY");
-    expect(body.textContent).not.toContain("LOG_LEVEL");
   });
 
-  describe("which secrets the computer has", () => {
-    const NAMES_ONLY = "Viewing these names doesn’t grant this host access.";
-    const REPORT = {
-      set: "set-1",
-      missing: [
-        { secretId: "id-long", code: "too_large" as const },
-        { secretId: "id-binary", code: "not_text" as const },
-        { secretId: "id-broken", code: "unreadable" as const },
-        { secretId: "id-other", code: null },
-      ],
-    };
-
-    async function visit(): Promise<HTMLElement> {
-      const secret = (
-        name: string,
-        computerRelease: SandboxSecretComputers["computerRelease"],
-      ) => ({
-        ...secretRowFixture({ secretId: `id-${name}`, name }),
-        computerRelease,
-      });
-      cloudReads.environments["env-personal"] = {
-        hosts: [hostRow("host-a", "LOG_LEVEL")],
-        secrets: [
-          secret("held", "released"),
-          secret("long", "released"),
-          secret("binary", "released"),
-          secret("broken", "released"),
-          secret("other", "released"),
-          secret("reserved", "reserved_name"),
-        ],
-        removed: [],
-      };
-      mountBound("host-a", PERSONAL);
-      renderPanelPersistent();
-      const pane = screen.getByTestId("host-overview-tab-panel-overview");
-      return within(pane).findByRole("region", { name: "Secret names" });
-    }
-
-    it.each([
-      { server: "gives computers none", reach: false, report: REPORT },
-      { server: "gives an older host none", reach: true, report: null },
-      {
-        server: "has given this computer none yet",
-        reach: true,
-        report: { set: null, missing: [] },
-      },
-    ])(
-      "says what it said before while the server $server",
-      async ({ reach, report }) => {
-        cloudReads.reachComputers = reach;
-        cloudReads.computerSecrets = report;
-        const names = await visit();
-        await within(names).findByText("held");
-        expect(within(names).getByText(NAMES_ONLY)).toBeTruthy();
-        expect(
-          within(names).queryByTestId("secret-not-on-computer"),
-        ).toBeNull();
-      },
-    );
-
-    it("says why the computer lacks a secret, and stops saying names alone are here", async () => {
-      cloudReads.reachComputers = true;
-      cloudReads.computerSecrets = REPORT;
-      const names = await visit();
-      await within(names).findByText("held");
-      expect(within(names).queryByText(NAMES_ONLY)).toBeNull();
-      expect(
-        within(names)
-          .getAllByRole("listitem")
-          .map((row) => row.textContent),
-      ).toEqual([
-        "held",
-        "longNot on this computer: too long.",
-        "binaryNot on this computer: not plain text.",
-        "brokenNot on this computer: couldn't be read.",
-        "otherNot on this computer.",
-        "reservedSandboxes only: this name changes how programs run or where they send requests.",
-      ]);
-    });
+  it.each([
+    { said: "the server gives computers none", reach: false, held: false },
+    { said: "the computer has them all", reach: true, held: true },
+  ])("has no Secrets group while $said", async ({ reach, held }) => {
+    cloudReads.environments["env-personal"] = named("LIVE_KEY", "LIVE_VAR");
+    lacks(...(held ? [] : ["LIVE_KEY"]));
+    cloudReads.reachComputers = reach;
+    mountBound("host-a", PERSONAL);
+    const view = renderPanelPersistent();
+    await selectHostOverviewTab("diagnostics");
+    await waitFor(() => expect(cloudReads.listRequests).not.toEqual([]));
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("host-overview-missing-secrets")).toBeNull();
   });
 
   it("rechecks cached ownership when the same Local computer moves to Personal", async () => {
@@ -1661,6 +1548,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       "LIVE_KEY",
       "LIVE_VAR",
     );
+    lacks("LIVE_KEY");
     const picks = useSettingsEnvironmentPickStore.getState();
     picks.setPick({ kind: "local", hostId: "host-a", hostName: "Computer" });
     const view = renderPanelPersistent();
@@ -1669,8 +1557,8 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       exact: true,
     });
     await expect(ownership?.promise).resolves.toEqual(cloudReads.ownership);
-    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
 
+    await selectHostOverviewTab("diagnostics");
     const read = bound.change(moved, Promise.resolve());
     cloudReads.ownership = ownershipOf(moved);
     act(() => {
@@ -1678,18 +1566,18 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       picks.setPickUnprompted(PERSONAL_PICK);
     });
     await read;
-    await screen.findByText("LIVE_KEY");
+    await screen.findByText(/LIVE_KEY/);
     expect(cloudReads.ownershipReads).toBe(2);
     expect(cloudReads.requests).toEqual([PERSONAL.environmentId]);
   });
 
-  it("reads a team computer's own environment, and drops Secrets when the page moves to an unbound host", async () => {
+  it("reads a team computer's own environment, and drops its secrets when the page moves to an unbound host", async () => {
     cloudReads.environments["env-team"] = named("TEAM_KEY", "TEAM_VAR");
+    lacks("TEAM_KEY");
     mountBound("host-a", TEAM);
     const view = renderPanelPersistent();
-    const pane = screen.getByTestId("host-overview-tab-panel-overview");
-    await within(pane).findByText("TEAM_KEY");
-    expect(pane.textContent).toContain("TEAM_VAR");
+    await selectHostOverviewTab("diagnostics");
+    await screen.findByText(/TEAM_KEY/);
 
     mountBound("host-b", {
       ...PERSONAL,
@@ -1697,9 +1585,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       principal: null,
     });
     view.rerender();
-    await screen.findByTestId("host-settings-source");
-    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
-    expect(activeTabTestId()).toBe("host-overview-tab-overview");
+    await waitFor(() => expect(screen.queryByText(/TEAM_KEY/)).toBeNull());
   });
 
   describe("after the same computer's environment changes", () => {
@@ -1708,18 +1594,18 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         "env-team": named("TEAM_KEY", "TEAM_VAR"),
         "env-team-b": named("BETA_KEY", "BETA_VAR"),
       };
+      lacks("TEAM_KEY", "BETA_KEY", "CURRENT_KEY");
       const bound = mountBound("host-a", TEAM);
       viewOwnedBy(teamOwner(TEAM));
       const view = renderPanelPersistent();
+      await selectHostOverviewTab("diagnostics");
       const body = screen.getByTestId("host-overview-tab-body");
-      await within(body).findByText("TEAM_KEY");
+      await within(body).findByText(/TEAM_KEY/);
       return { bound, view, body, seen: cloudReads.requests.length };
     }
 
     function expectOldNamesWithheld(body: HTMLElement, seen: number): void {
-      for (const old of ["TEAM_KEY", "TEAM_VAR"]) {
-        expect(body.textContent).not.toContain(old);
-      }
+      expect(body.textContent).not.toContain("TEAM_KEY");
       expect(cloudReads.requests.slice(seen)).not.toContain("env-team");
     }
 
@@ -1734,8 +1620,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expectOldNamesWithheld(body, seen);
 
       arrival.resolve();
-      await within(body).findByText("BETA_KEY");
-      expect(body.textContent).toContain("BETA_VAR");
+      await within(body).findByText(/BETA_KEY/);
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
 
@@ -1756,7 +1641,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(body.textContent).not.toContain("TEAM_KEY");
 
       arrival.resolve();
-      await within(body).findByText("TEAM_KEY");
+      await within(body).findByText(/TEAM_KEY/);
     });
 
     it("rejects a fresh binding that still names the previous owner", async () => {
@@ -1794,14 +1679,14 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         "CURRENT_VAR",
       );
       arrival.resolve();
-      await within(body).findByText("CURRENT_KEY");
-      expect(body.textContent).toContain("CURRENT_VAR");
+      await within(body).findByText(/CURRENT_KEY/);
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
 
     it("retries a failed ownership check and recovers without a remount", async () => {
       cloudReads.environments = { "env-team": named("TEAM_KEY", "TEAM_VAR") };
       cloudReads.ownershipFailures = 1;
+      lacks("TEAM_KEY");
       mountBound("host-a", TEAM);
       viewOwnedBy(teamOwner(TEAM));
       renderPanelPersistent();
@@ -1812,13 +1697,11 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(
         screen.getByText("Couldn’t confirm the settings for this computer."),
       ).toBeTruthy();
-      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expect(cloudReads.requests).toEqual([]);
 
       fireEvent.click(retry);
-      await within(screen.getByTestId("host-overview-tab-body")).findByText(
-        "TEAM_KEY",
-      );
+      await selectHostOverviewTab("diagnostics");
+      await screen.findByText(/TEAM_KEY/);
       expect(cloudReads.ownershipReads).toBe(2);
     });
 
@@ -1854,7 +1737,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
 
       cloudReads.ownership = ownershipOf(current);
       fireEvent.click(retry);
-      await within(body).findByText("TEAM_KEY");
+      await within(body).findByText(/TEAM_KEY/);
       expect(cloudReads.ownershipReads).toBe(before + 2);
       expect(cloudReads.requests.slice(seen)).toEqual([TEAM.environmentId]);
     });
@@ -1878,7 +1761,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         name: "Retry loading settings",
       });
       expectOldNamesWithheld(body, seen);
-      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
 
       const reread = bound.change(
         { ...TEAM, generation: 2 },
@@ -1886,7 +1768,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       );
       fireEvent.click(retry);
       await reread;
-      await within(body).findByText("TEAM_KEY");
+      await within(body).findByText(/TEAM_KEY/);
     });
 
     it("waits for the computer, and offers no Retry, after a placement read its restart lost", async () => {
@@ -1937,7 +1819,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         unsubscribe();
         vi.useRealTimers();
       }
-      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expectOldNamesWithheld(body, seen);
       expect(
         screen.queryByRole("button", { name: "Retry loading settings" }),
@@ -1965,7 +1846,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(body.textContent).not.toContain("TEAM_KEY");
 
       gate.resolve();
-      await within(body).findByText("TEAM_KEY");
+      await within(body).findByText(/TEAM_KEY/);
       expect(cloudReads.requests.slice(namesMark)).toEqual([
         TEAM.environmentId,
       ]);
@@ -2069,7 +1950,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
             );
             fireEvent.click(retry);
             await read;
-            await within(body).findByText("TEAM_KEY");
+            await within(body).findByText(/TEAM_KEY/);
             expect(cloudReads.ownershipReads).toBe(ownershipReads + 1);
           }
           return;
@@ -2077,7 +1958,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         await listStarted.promise;
         expectOldNamesWithheld(body, seen);
         membership.resolve();
-        await within(body).findByText("TEAM_KEY");
+        await within(body).findByText(/TEAM_KEY/);
       },
     );
 
@@ -2108,6 +1989,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     const answer = named("LIVE_KEY", "LIVE_VAR");
     cloudReads.environments[environmentId] = answer;
     cloudReads.namesFailures = 1;
+    lacks("LIVE_KEY");
     mountBound("host-a", PERSONAL);
     const namesKey = environmentCloudQuery(
       "environment.secrets.list",
@@ -2136,16 +2018,15 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       </QueryClientProvider>,
     );
     try {
-      // Overview mounts the inventory on open, so the names read starts
-      // without a Secrets tab click.
+      fireEvent.mouseDown(screen.getByTestId("host-overview-tab-diagnostics"), {
+        button: 0,
+      });
       await advance(10);
       expect(queryClient.getQueryState(namesKey)).toMatchObject({
         fetchFailureCount: 1,
         fetchStatus: "fetching",
       });
       expect(cloudReads.requests).toEqual([environmentId]);
-
-      expect(screen.getByText("Loading secrets and variables…")).toBeTruthy();
 
       // The retry is pending. Hold the membership refresh across it.
       const gate = Promise.withResolvers<void>();
@@ -2168,9 +2049,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await act(() => refresh);
       await advance(3 * retryDelayMs);
       const body = screen.getByTestId("host-overview-tab-body");
-      expect(body.textContent).toContain(
-        "Secrets and variables are unavailable for this computer.",
-      );
+      expect(body.textContent).not.toContain("LIVE_KEY");
       expect(cloudReads.requests).toEqual([environmentId]);
 
       // Reconfirmed as a computer: the read goes out again, once.
@@ -2187,6 +2066,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
   it("starts no inventory reads while the kind resolves or a sandbox wakes with an old report", async () => {
     const hostId = "host-a";
     const environmentId = PERSONAL.environmentId;
+    lacks("LIVE_KEY");
     mountBound(hostId, PERSONAL);
     scopeOverrides.current = {
       ...scopeOverrides.current,
@@ -2215,7 +2095,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     report("OLD_VAR", 1);
     await waitForBinding(view, 0);
     view.rerender();
-    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
 
     const showSandbox = (
       state: "suspended" | "awake",
@@ -2252,16 +2131,13 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       view.rerender();
     };
     showSandbox("suspended", false);
-    await selectHostOverviewTab("secrets");
-    const pane = screen.getByTestId("host-overview-tab-panel-overview");
-    expect(pane.textContent).not.toContain("OLD_VAR");
+    await selectHostOverviewTab("diagnostics");
+    const pane = screen.getByTestId("host-overview-tab-panel-diagnostics");
     showSandbox("suspended", true);
     showSandbox("awake", true);
     expect(within(pane).getByTestId("sandbox-card-secrets")).toBeTruthy();
-    expect(pane.textContent).not.toContain("OLD_VAR");
     report("NEW_VAR", 3);
     view.rerender();
-    expect(pane.textContent).not.toContain("NEW_VAR");
     expect(pane.textContent).not.toContain("LIVE_KEY");
     expect(cloudReads.listRequests).toEqual([]);
     expect(cloudReads.requests).toEqual([]);
@@ -2273,14 +2149,20 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     ["a team binding that is not explicit", { ...TEAM, explicit: false }],
     ["a reconnecting binding", { ...PERSONAL, reachability: "reconnecting" }],
   ] satisfies ReadonlyArray<readonly [string, Binding]>)(
-    "keeps Secrets and Costs off for %s",
+    "says nothing of secrets for %s",
     async (_name, binding) => {
+      cloudReads.environments[binding.environmentId] = named(
+        "LIVE_KEY",
+        "LIVE_VAR",
+      );
+      lacks("LIVE_KEY");
       mountBound("host-a", binding);
       const view = renderPanelPersistent();
+      await selectHostOverviewTab("diagnostics");
       await waitForBinding(view, 0);
       view.rerender();
-      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
-      expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+      expect(screen.queryByTestId("host-overview-missing-secrets")).toBeNull();
     },
   );
 });

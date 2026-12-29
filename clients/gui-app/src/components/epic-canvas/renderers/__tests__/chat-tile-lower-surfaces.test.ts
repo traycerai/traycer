@@ -126,7 +126,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
     // Production wiring snapshot (chat-tile.tsx, the useMeasuredElement call
     // site, the part that measures, and the composerOverlayHeight prop pass).
     expect(source).toMatch(
-      /import\s*\{\s*useMeasuredElement\s*\}\s*from\s*"@\/hooks\/ui\/use-measured-element-height"/,
+      /import\s*\{\s*useMeasuredElement\s*,\s*type MeasuredElement,?\s*\}\s*from\s*"@\/hooks\/ui\/use-measured-element-height"/,
     );
     expect(source).toMatch(
       /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*dock;/,
@@ -140,7 +140,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
   it("keeps the full-width positioning layer paint-transparent", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(
-      join(here, "../../../chat/composer/restored-chat-composer.tsx"),
+      join(here, "../../../chat/composer/opening-chat-composer.tsx"),
       "utf8",
     );
 

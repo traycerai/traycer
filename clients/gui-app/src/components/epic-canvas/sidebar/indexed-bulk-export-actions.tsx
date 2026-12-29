@@ -1,3 +1,5 @@
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { useState } from "react";
 import { Download } from "lucide-react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -18,6 +20,28 @@ import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useEpicSnapshotMeta } from "@/lib/epic-selectors";
 import type { SidebarIndexTree } from "./artifact-index-selection-context";
 
+interface ExportMenuOpening {
+  readonly passId: string;
+  readonly selection: ArtifactIndexSelectionState["selection"];
+  readonly held: boolean;
+}
+
+function currentOpening(
+  opening: ExportMenuOpening | null,
+  selection: ExportMenuOpening["selection"],
+  active: boolean,
+  eligiblePass: string | null,
+): ExportMenuOpening | null {
+  if (opening === null || opening.selection !== selection) return null;
+  if (!active) return opening.held ? opening : { ...opening, held: true };
+  if (opening.held) {
+    return eligiblePass === null
+      ? opening
+      : { ...opening, passId: eligiblePass, held: false };
+  }
+  return opening.passId === eligiblePass ? opening : null;
+}
+
 export function IndexedBulkExportActions({
   index,
 }: {
@@ -25,50 +49,61 @@ export function IndexedBulkExportActions({
 }) {
   const { session, sort, tree, state } = index;
   const meta = useEpicSnapshotMeta();
-  const enabled = useIndexArtifactExportAvailable(session);
+  const shown = useArtifactIndexDisplaySession() === session;
+  const supported = useIndexArtifactExportAvailable(session);
   const exporter = useIndexArtifactExport(session);
   const eligibility = useIndexExportEligibility({
     session,
     selection: state,
     sort,
     layout: tree.servedLayout,
-    enabled,
+    enabled: shown && supported,
   });
   const placement = useColumnOverlayPlacement("row");
-  const [openPass, setOpenPass] = useState<string | null>(null);
+  const [opening, setOpening] = useState<ExportMenuOpening | null>(null);
   const canExport = eligibility.eligible && !exporter.isPending;
-  const menuIsCurrent = openPass === eligibility.passId && canExport;
-  if (openPass !== null && !menuIsCurrent) {
-    setOpenPass(null);
-  }
+  const menu = currentOpening(
+    shown ? opening : null,
+    state.selection,
+    !eligibility.reconnecting,
+    canExport ? eligibility.passId : null,
+  );
+  if (menu !== opening) setOpening(menu);
+  const menuCanExport = menu !== null && canExport;
 
   const select = (format: ArtifactExportFormat): void => {
-    if (!menuIsCurrent) return;
-    exporter.start(
-      {
-        request: {
-          epicId: session.epicId,
-          selection: {
-            kind: "selection",
-            selection: state.selection,
-            includeNested: false,
-          },
+    if (!menuCanExport || !eligibility.isCurrent()) return;
+    exporter.start({
+      request: {
+        epicId: session.epicId,
+        selection: {
+          kind: "selection",
+          selection: state.selection,
+          includeNested: false,
         },
-        format,
-        archive: true,
-        archiveTitle: meta?.epicLight?.title ?? "Traycer",
-        minimumPlanned: 2,
       },
-      eligibility.confirm,
-    );
+      format,
+      archive: true,
+      archiveTitle: meta?.epicLight?.title ?? "Traycer",
+      minimumPlanned: 2,
+      rowId: null,
+    });
   };
 
   return (
     <DropdownMenu
-      open={menuIsCurrent}
+      open={menu !== null}
       onOpenChange={(next) => {
         if (next && !canExport) eligibility.renew();
-        setOpenPass(next && canExport ? eligibility.passId : null);
+        setOpening(
+          next && canExport
+            ? {
+                passId: eligibility.passId,
+                selection: state.selection,
+                held: eligibility.reconnecting,
+              }
+            : null,
+        );
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -98,14 +133,14 @@ export function IndexedBulkExportActions({
       >
         <DropdownMenuItem
           data-testid="epic-sidebar-export-selected-markdown"
-          disabled={!menuIsCurrent}
+          disabled={!menuCanExport}
           onSelect={() => select("markdown")}
         >
           Export as Markdown ZIP
         </DropdownMenuItem>
         <DropdownMenuItem
           data-testid="epic-sidebar-export-selected-pdf"
-          disabled={!menuIsCurrent}
+          disabled={!menuCanExport}
           onSelect={() => select("pdf")}
         >
           Export as PDF ZIP

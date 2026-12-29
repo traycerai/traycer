@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
 import {
+  idleIsSaid,
   needsYouAsk,
   type BotActivityParts,
 } from "@/components/task-bots/task-panel/task-thread-state";
@@ -25,9 +26,13 @@ function activityOf(marks: StripAgentMarks): BotActivityParts {
 }
 
 /** The row's marks in words, its accessible name after the title. */
-function marksLabel(marks: StripAgentMarks): string {
+function marksLabel(
+  marks: StripAgentMarks,
+  activity: BotActivityParts,
+): string {
+  const otherMark = marks.needsYou !== null || marks.failed;
   return [
-    ACTIVITY_WORD[marks.activity].toLowerCase(),
+    ...(idleIsSaid(activity, otherMark) ? [] : [activity.word.toLowerCase()]),
     ...(marks.needsYou === null
       ? []
       : [`needs you: ${needsYouAsk(marks.needsYou)}`]),
@@ -45,6 +50,11 @@ function marksLabel(marks: StripAgentMarks): string {
  */
 export function StripAgentRow(props: {
   readonly agent: StripAgent;
+  readonly move?: {
+    readonly state: StripAgentMarks;
+    readonly activity: BotActivityParts;
+  } | null;
+  readonly pausedService?: string | null;
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
@@ -53,7 +63,11 @@ export function StripAgentRow(props: {
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
-  const said = marksLabel(agent.marks);
+  const paused = props.pausedService;
+  const marks = props.move?.state ?? agent.marks;
+  const activity = props.move?.activity ?? activityOf(marks);
+  const said =
+    marksLabel(marks, activity) + (paused ? `, ${paused} paused` : "");
   const label = agent.unread ? `${name}, unread, ${said}` : `${name}, ${said}`;
   return (
     <button
@@ -86,8 +100,9 @@ export function StripAgentRow(props: {
       </span>
       {/* The row is the button: the marks let a press through to it. */}
       <BotStateMarks
-        state={agent.marks}
-        activity={activityOf(agent.marks)}
+        state={marks}
+        pausedService={paused ?? null}
+        activity={activity}
         className="pointer-events-none"
       />
     </button>

@@ -29,7 +29,7 @@ import type {
   BrowserViewPasskeyPickerChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
-  BrowserViewGuestViewportRequested,
+  BrowserViewGuestViewportEvent,
   BrowserViewGuestViewportResult,
   BrowserViewReservedChord,
   BrowserViewSnapshotInvalidatedChange,
@@ -100,7 +100,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     (request: BrowserViewGuestReleaseRequested) => void
   >();
   private readonly guestViewportHandlers = new Set<
-    (request: BrowserViewGuestViewportRequested) => void
+    (request: BrowserViewGuestViewportEvent) => void
   >();
   private readonly snapshotInvalidationHandlers = new Set<
     (change: BrowserViewSnapshotInvalidatedChange) => void
@@ -189,6 +189,14 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
    * requested. Called at that moment, not now. */
   setNextSetSaveLoginsResult(result: () => Promise<boolean>): void {
     this.nextSetSaveLoginsResult = result;
+  }
+
+  registerDirectLoginRemoval(
+    _userId: string,
+    _hostId: string,
+    _send: () => boolean,
+  ) {
+    return { dispose: () => undefined };
   }
 
   forgetLogins(): Promise<boolean> {
@@ -417,7 +425,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   }
 
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportRequested) => void,
+    handler: (request: BrowserViewGuestViewportEvent) => void,
   ): { dispose: () => void } {
     this.guestViewportHandlers.add(handler);
     return {
@@ -583,7 +591,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     for (const handler of this.guestReleaseHandlers) handler(request);
   }
 
-  emitGuestViewportRequested(request: BrowserViewGuestViewportRequested): void {
+  emitGuestViewportRequested(request: BrowserViewGuestViewportEvent): void {
     for (const handler of this.guestViewportHandlers) handler(request);
   }
 }

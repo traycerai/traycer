@@ -1,4 +1,4 @@
-import "./environment-mcp-servers-test-support";
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
 import { createElement } from "react";
 import {
   act,
@@ -18,17 +18,14 @@ import {
   rowSnapshot,
 } from "./connector-switch-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
-import { choose, connectorNamed } from "./connector-list-test-support";
+import { choose, connectorNamed, menuOf } from "./connector-list-test-support";
 import {
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
   githubAccount,
   githubRow,
 } from "./environment-connectors-support";
-import {
-  accountItem,
-  json,
-} from "./environment-connectors-github-test-support";
+import { json } from "./environment-connectors-github-test-support";
 import {
   CUSTOM_NAME,
   answerWith,
@@ -158,7 +155,7 @@ describe("connector switch immediate display and redraw isolation", () => {
     markDraws.clear();
   });
 
-  it("shows Off at once on Turn off, holds until the list reread lands, and draws a sibling row once for each press", async () => {
+  it("keeps On until the computer and the list answer, and draws a sibling row once for each press", async () => {
     const harness = mountHandAddedWorld(true);
     await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
 
@@ -175,15 +172,20 @@ describe("connector switch immediate display and redraw isolation", () => {
     choose(connectorNamed(CUSTOM_NAME), "Turn off");
     await write.asked();
 
-    // Immediately shows Off with disabled Turn on and spinning menu; sibling untouched.
-    expect(rowSnapshot(CUSTOM_NAME)).toBe(
-      "Off · tools.example.com|btn-disabled|held/spin",
-    );
+    // The menu spins on the current standing.
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore);
 
     // The rereads the write starts draw no other row until the list answers.
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
     const reread = holdNext(harness, SERVERS_READ);
     write.release(null);
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
+    applied.resolve();
     await reread.asked();
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore);
@@ -199,7 +201,7 @@ describe("connector switch immediate display and redraw isolation", () => {
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore + 1);
     expect(drawn).toEqual([
       "tools.example.com|no-btn|free/idle",
-      "Off · tools.example.com|btn-disabled|held/spin",
+      "tools.example.com|no-btn|held/spin",
       "Off · tools.example.com|btn-enabled|free/idle",
     ]);
 
@@ -472,42 +474,34 @@ describe("connector switch immediate display and redraw isolation", () => {
     );
   });
 
-  it("hides Turn on at once on a legacy GitHub line, moves focus to the menu, and never flashes Off", async () => {
+  it("holds GitHub's menu through Turn on and the reread, retaining focus and the account summary", async () => {
     const harness = mountLegacyGithubWorld();
-    const line = await openConnectors(harness, () =>
-      accountItem(connectorNamed("GitHub"), LEGACY_GITHUB_NAME),
-    );
-
-    const drawn = drawnFromNow(() => lineSnapshot(line, LEGACY_GITHUB_NAME));
+    const line = await openConnectors(harness, () => connectorNamed("GitHub"));
+    const drawn = drawnFromNow(() => lineSnapshot(line, "GitHub"));
     const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
-    const turnOn = within(line).getByRole("button", {
-      name: `Turn on ${LEGACY_GITHUB_NAME}`,
-    });
-
-    fireEvent.click(turnOn);
+    choose(line, "Turn on");
     await write.asked();
 
     const more = within(line).getByRole("button", {
-      name: `More for ${LEGACY_GITHUB_NAME}`,
+      name: "More for GitHub",
     });
-    expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe("on|no-btn|held/spin");
+    expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|held/spin");
     expect(document.activeElement).toBe(more);
 
     const reread = holdNext(harness, SERVERS_READ);
     write.release(null);
     await reread.asked();
-    expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe("on|no-btn|held/spin");
+    expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|held/spin");
 
     reread.release(null);
     await waitFor(() =>
-      expect(lineSnapshot(line, LEGACY_GITHUB_NAME)).toBe(
-        "on|no-btn|free/idle",
-      ),
+      expect(lineSnapshot(line, "GitHub")).toBe("on|no-btn|free/idle"),
     );
     await settled(harness);
     expect(document.activeElement).toBe(more);
+    expect(menuOf(line)).not.toContain("Turn on");
     expect(drawn).toEqual([
-      "off|btn-enabled|free/idle",
+      "on|no-btn|free/idle",
       "on|no-btn|held/spin",
       "on|no-btn|free/idle",
     ]);

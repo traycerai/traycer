@@ -1,5 +1,3 @@
-import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect, onTestFinished } from "vitest";
@@ -24,6 +22,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -115,19 +114,6 @@ export const CHAT_ARTIFACT = {
   hostId: HOST_ID,
 };
 const VIEW_TAB_ID = "tab-evicted-send";
-const RESTORED_DRAFT: BoundRestoredChatDraft = {
-  tile: {
-    epicId: EPIC_ID,
-    chatId: CHAT_ARTIFACT.id,
-    viewTabId: VIEW_TAB_ID,
-    tileInstanceId: CHAT_ARTIFACT.instanceId,
-  },
-  hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
-  mayKeep: () => true,
-};
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
@@ -278,7 +264,9 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
-  readonly sent: ChatSubscribeClientFrame[];
+  readonly sent: readonly ChatSubscribeClientFrame[];
+  sendCheckProtocolSupported?: boolean;
+  readonly ranges?: ChatLoadRangeRequest[];
 }
 
 export const streams: ChatStream[] = [];
@@ -297,16 +285,26 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    streams.push({ callbacks, sent });
+    const ranges: ChatLoadRangeRequest[] = [];
+    const stream = {
+      callbacks,
+      sent,
+      ranges,
+      sendCheckProtocolSupported: false,
+    };
+    streams.push(stream);
     return {
       sendAction: (frame) => {
         sent.push(frame);
       },
+      sendCheckProtocolSupported: () => stream.sendCheckProtocolSupported,
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: () => undefined,
+      requestTranscriptRange: (request) => {
+        ranges.push(request);
+      },
       requestResnapshot: () => undefined,
       heldRecordsLine: () => null,
       close: () => undefined,
@@ -712,38 +710,19 @@ function unframed(tile: ReactNode): ReactNode {
   return tile;
 }
 
-/**
- * `mountTaggedOnThePool` in a window started again, whose message box holds
- * the draft of this chat on this computer until the chat takes it. jsdom
- * measures that window's dock as tall as the pane, so the transcript draws no
- * rows. Answers the message box; the chat's copy has not come yet.
- */
 export async function mountRestoredOnThePool(
   source: ChatSourceFixture,
-): Promise<HTMLElement> {
+): Promise<void> {
   mountListedTile({
     source,
     tabHostId: HOST_ID,
     evicted: true,
     tagged: true,
-    frameTile: (tile) => (
-      <RestoredChatComposerOwner
-        binding={RESTORED_DRAFT}
-        showPending
-        liveRouteMatches
-        livePresented
-        maySettle
-        liveReadOnly={false}
-        composing={false}
-      >
-        {tile}
-      </RestoredChatComposerOwner>
-    ),
+    frameTile: unframed,
     ownComputer: null,
   });
-  const box = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(streams).toHaveLength(1));
-  return box;
+  expect(screen.queryByTestId("composer-editor")).toBeNull();
 }
 
 export function mountOnThePool(
@@ -1029,7 +1008,11 @@ export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
 
 export function closeStreamForGood(
   stream: ChatStream,
-  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+  code:
+    | "CHAT_OPEN_FAILED"
+    | "FORBIDDEN"
+    | "EPIC_ACCESS_DENIED"
+    | "TEAM_MEMBER_REMOVED",
 ): void {
   act(() => {
     stream.callbacks.onConnectionStatus(
@@ -1139,7 +1122,7 @@ export function resetEvictedSendFixture(): void {
   // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
   // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
-  publishEnvironmentArmScope(null, false);
+  publishEnvironmentArmScope(null, "ready", false);
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
@@ -1186,7 +1169,7 @@ export function resetEvictedSendFixture(): void {
 export function teardownEvictedSendFixture(): void {
   for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
   cleanup();
-  publishEnvironmentArmScope(null, false);
+  publishEnvironmentArmScope(null, "ready", false);
   toast.dismiss();
   __setChatStreamClientFactoryForTests(null);
   __getChatSessionRegistryForTests().disposeAll();

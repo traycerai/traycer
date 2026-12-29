@@ -1,7 +1,22 @@
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as hostRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  ESTABLISHING_DEADLINE_MS,
+  HOST_STARTING_BUDGET_MS,
+} from "@/lib/host/bounded-load-budgets";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
@@ -25,7 +40,6 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -152,7 +166,7 @@ vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
 }));
 
 // The live canvas is a stub that still publishes each seeded tile's real
-// slot; `RestoredCanvasGeometry` (the pre-handle canvas) stays real.
+// slot. The loading canvas stays real.
 vi.mock(
   "@/components/epic-canvas/canvas/tile-canvas",
   async (importOriginal) => ({
@@ -282,7 +296,11 @@ function revokeAccess(controlled: LaneSessionDriver): void {
 }
 
 function renderShell(queryClient: QueryClient) {
-  return render(
+  return render(shell(queryClient));
+}
+
+function shell(queryClient: QueryClient) {
+  return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
@@ -291,7 +309,7 @@ function renderShell(queryClient: QueryClient) {
           </EpicSurfaceActiveContext>
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 
@@ -428,6 +446,84 @@ describe("<EpicShell />", () => {
 
     expect(screen.getByTestId("drafted-requests")).toBeDefined();
     queryClient.clear();
+  });
+
+  describe("restoring a task before a server is selected", () => {
+    beforeEach(() => {
+      vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+        hostRouting.createHostRpcTierPlan(poolEntry),
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    function restoreTask() {
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        discovery: "pending",
+        pool: "offline",
+      });
+      const lanes = installControlledFactory();
+      renderShell(
+        new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } }),
+      );
+      return { authority, lanes };
+    }
+
+    it("shows a quiet loading line through discovery and opens on Traycer cloud without Retry", async () => {
+      const { authority, lanes } = restoreTask();
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      act(() => {
+        authority.publishFleet([], null);
+      });
+      expect(authority.snapshot().noPeerPresentation).toBe("connecting");
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      expect(screen.queryByTestId("brand-entrance-mark-shimmer")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+      act(() => {
+        authority.openPool();
+      });
+      await serveEpic(lanes, "Restored task");
+      await waitForSessionReady();
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)?.hostId).toBe(
+        POOL_HOST_ID,
+      );
+      expect(screen.queryByText("Loading task…")).toBeNull();
+      expect(screen.getByTestId("tile-canvas-stub")).toBeTruthy();
+    });
+
+    it("offers Retry when the authority reports offline", () => {
+      const { authority } = restoreTask();
+      act(() => {
+        authority.publishFleet([], null);
+      });
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      act(() => {
+        authority.advance(HOST_STARTING_BUDGET_MS);
+      });
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByText("Loading task…")).toBeNull();
+    });
+
+    it("keeps one deadline across discovery and connecting, then accepts Retry", () => {
+      vi.useFakeTimers();
+      const { authority } = restoreTask();
+      act(() => {
+        vi.advanceTimersByTime(ESTABLISHING_DEADLINE_MS - 1);
+        authority.publishFleet([], null);
+      });
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+    });
   });
 
   it("renders the stable shell frame while the session is not ready", () => {
@@ -927,18 +1023,16 @@ describe("<EpicShell />", () => {
             <EpicSessionPresentationContext.Provider
               value={{ ...presentation, desktopOwnershipClaimed: true }}
             >
-              <SelectedRestoredChatDraftContext value={RESTORED}>
-                <StableTileSurfaceHost
-                  renderRecordBody={() => <div data-testid="live-body" />}
-                />
-                {withSession ? (
-                  <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-                    {shell}
-                  </TestEpicSessionTab>
-                ) : (
-                  shell
-                )}
-              </SelectedRestoredChatDraftContext>
+              <StableTileSurfaceHost
+                renderRecordBody={() => <div data-testid="live-body" />}
+              />
+              {withSession ? (
+                <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+                  {shell}
+                </TestEpicSessionTab>
+              ) : (
+                shell
+              )}
             </EpicSessionPresentationContext.Provider>
           </TooltipProvider>
         </QueryClientProvider>
@@ -950,7 +1044,7 @@ describe("<EpicShell />", () => {
       { kind: "failed" as const, targetHostId: null, card: true },
       { kind: "failed" as const, targetHostId: "host-b", card: true },
     ])(
-      "keeps one dock and editor from the saved geometry through the live handle ($kind, target $targetHostId)",
+      "waits for the session before placing the restored chat ($kind, target $targetHostId)",
       async ({ kind, targetHostId, card }) => {
         const queryClient = new QueryClient();
         const presentation = buildPresentation({
@@ -960,27 +1054,20 @@ describe("<EpicShell />", () => {
         });
         const view = render(renderRestored(presentation, queryClient, false));
 
-        const editor = await screen.findByLabelText("Restored draft");
-        const dock = editor.closest("[data-restored-chat-composer]");
-        expect(
-          screen
-            .getByTestId("stable-tile-surface-record-restored-tile")
-            .contains(dock),
-        ).toBe(true);
-        expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
+        expect(screen.queryByLabelText("Restored draft")).toBeNull();
+        expect(screen.queryByText("Loading task…")).toBeNull();
+        if (kind === "establishing") {
+          expect(screen.getByText("Loading conversation…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        }
         expect(screen.queryByTestId("live-body")).toBeNull();
         expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
           card,
         );
-        const parent = editor.parentElement;
 
         view.rerender(renderRestored(presentation, queryClient, true));
 
         expect(await screen.findByTestId("live-body")).toBeTruthy();
-        expect(screen.getByLabelText("Restored draft")).toBe(editor);
-        expect(editor.parentElement).toBe(parent);
-        expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
-        expect(editor.isConnected).toBe(true);
 
         queryClient.clear();
       },

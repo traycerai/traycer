@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
 import {
@@ -46,12 +47,19 @@ import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useDrawnIndexAnswer } from "@/hooks/epic/use-drawn-index-answer";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
 import type { HostQueryResult } from "@/hooks/host/use-host-query";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
@@ -106,10 +114,16 @@ import {
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
+  appendTracyBotEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  isPersonalTaskCollaborators,
+  useTracyMentionEntry,
+} from "./use-tracy-mention-entry";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import {
@@ -183,6 +197,7 @@ function useBotPageEntries(
   active: boolean,
   epicId: string | null,
   bots: ReadonlyArray<EpicChatMentionEntry>,
+  tracy: EpicChatMentionEntry | null,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
   // A closed picker reads no order, so an order moving redraws no composer.
   const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
@@ -190,8 +205,11 @@ function useBotPageEntries(
     () =>
       order === null
         ? null
-        : ownBotsInOrder(bots, (entry) => entry.chatId, order),
-    [bots, order],
+        : appendTracyBotEntry(
+            ownBotsInOrder(bots, (entry) => entry.chatId, order),
+            tracy,
+          ),
+    [bots, order, tracy],
   );
 }
 
@@ -248,33 +266,29 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     if (rows.length === 0) return EMPTY_ATTACHED_ROOTS;
     return new Set(rows.flatMap((row) => [row.runningDir, row.workspacePath]));
   }, [bindingsQuery.data?.rows]);
-  // The menu is the ONLY consumer of the open-epic chat records, and only while
-  // the picker is open. Source them HERE, gated on `active`, rather than
-  // threading them as an eager prop from the chat tile: a record's `updatedAt`
-  // bumps on every streaming-throttle tick (~80ms), which re-identified the
-  // records array and re-rendered the whole composer + its Radix chrome.
-  // Snapshot them when the picker opens (`active` flips): the query filters
-  // the lists downstream, and a chat added or removed while the picker is open
-  // shows on the next open. `handle === null` is the landing composer (no open
-  // epic).
+  // Sample the task on the picker's subscription. Reopening with the same
+  // query must read fresh rows, but chat streaming ticks must never drive
+  // composer renders.
   const handle = useMaybeOpenEpicHandle();
+  const task = useStore(pickerStore, (picker) =>
+    picker.open &&
+    picker.kind === "mention" &&
+    currentEpicId !== null &&
+    handle !== null
+      ? handle.store.getState()
+      : null,
+  );
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
-    if (!active || handle === null || currentEpicId === null) {
+    if (task === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
     }
-    const state = handle.store.getState();
     return taskBotMentionEntries({
-      state,
+      state: task,
       epicId: currentEpicId,
-      epicTitle: taskMentionTitle(state.epic.title),
+      epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
     });
-  }, [active, handle, currentEpicId, currentChatId]);
-  const botPageEntries = useBotPageEntries(
-    active,
-    currentEpicId,
-    taskBotEntries.bots,
-  );
+  }, [task, currentEpicId, currentChatId]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -406,36 +420,23 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // A task read through the index lane holds no artifact list: its own
   // artifacts come from the serving computer's title search instead
   // (`indexedArtifactEntries` below).
-  const indexSession = useArtifactIndexSession();
+  const readsIndex = useArtifactIndexDisplaySession() !== null;
   const localArtifactEntries = useMemo<
     ReadonlyArray<EpicMentionArtifactSuggestion>
   >(() => {
-    if (
-      !active ||
-      handle === null ||
-      currentEpicId === null ||
-      indexSession !== null
-    ) {
+    if (task === null || currentEpicId === null || readsIndex) {
       return EMPTY_ARTIFACT_ENTRIES;
     }
-    const state = handle.store.getState();
     const entries = buildCurrentEpicArtifactMentionEntries(
-      state.artifacts,
+      task.artifacts,
       currentEpicId,
-      state.epic.title,
+      task.epic.title,
       debouncedQuery,
     );
     return supportsArtifactIndex
       ? entries
       : entries.filter((entry) => isMarkdownArtifactKind(entry.artifactType));
-  }, [
-    active,
-    handle,
-    currentEpicId,
-    debouncedQuery,
-    supportsArtifactIndex,
-    indexSession,
-  ]);
+  }, [task, currentEpicId, debouncedQuery, supportsArtifactIndex, readsIndex]);
 
   // Gated on `active`: while the picker is closed this composer holds no
   // tasks-cache subscription at all, so background cache ticks can't recompute
@@ -562,6 +563,29 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     authorizesCloudCapability(state.status),
   );
   const collaborators = useMentionTeam(params, slice, cloudAuthorized);
+  const tracyMention = useTracyMentionEntry({
+    pickerStore,
+    active,
+    step,
+    currentEpicId,
+    handle,
+    personalTask: isPersonalTaskCollaborators(collaborators),
+    tracyEnabled: collaborators.tracyEnabled,
+    refetchCollaborators: collaborators.refetch,
+    hostClient,
+    hostId: readiness.hostId,
+    cloudAuthorized,
+  });
+  const botEntries = useMemo(
+    () => appendTracyBotEntry(taskBotEntries.bots, tracyMention.entry),
+    [taskBotEntries.bots, tracyMention.entry],
+  );
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.bots,
+    tracyMention.entry,
+  );
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
       active && cloudAuthorized
@@ -586,7 +610,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 
   // Asked only where the epic lane is asked at all: its rows merge into it.
   const indexedArtifacts = useIndexedCurrentEpicArtifactEntries({
-    handle,
     currentEpicId,
     query: debouncedQuery,
     supportsArtifactIndex,
@@ -690,7 +713,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       teamMembers: collaborators.data?.ownerTeam?.members ?? [],
-      botEntries: taskBotEntries.bots,
+      botEntries,
       botPageEntries,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
@@ -711,6 +734,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       collaborators.data,
       taskBotEntries,
+      botEntries,
       botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -779,6 +803,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
         items.length,
       ),
       membersPending: collaborators.isLoading,
+      tracyPending: tracyMention.loading,
       githubPending: github.loading,
     });
 
@@ -797,6 +822,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
       membersPending: collaborators.isFetching,
+      tracyPending: tracyMention.fetching,
       githubPending: github.checking,
     });
 
@@ -939,19 +965,24 @@ function useMentionTeam(
   { active, step }: MentionPickerSlice,
   cloudAuthorized: boolean,
 ) {
+  const tracyEnabled = useSettingsStore((state) => state.tracyEnabled);
   const enabled =
     active &&
     cloudAuthorized &&
     currentEpicId !== null &&
-    (step.kind === "root" || step.providerId === "members");
+    (step.kind === "root" ||
+      step.providerId === "members" ||
+      step.providerId === "bots");
   const collaborators = useEpicCollaboratorsQuery(currentEpicId ?? "", {
     client: hostClient,
     enabled,
     poll: true,
-    staleTime: undefined,
+    staleTime: tracyEnabled ? 0 : undefined,
   });
   return {
     ...collaborators,
+    tracyEnabled,
+    refetch: tracyEnabled ? collaborators.query.refetch : null,
     errored:
       enabled &&
       collaborators.isError &&
@@ -968,6 +999,7 @@ interface SourcePendingInput {
   /** The current task's title search, which rides the epic lane's request. */
   readonly indexPending: boolean;
   readonly membersPending: boolean;
+  readonly tracyPending: boolean;
   readonly githubPending: boolean;
 }
 
@@ -977,6 +1009,7 @@ function anySourcePending(input: SourcePendingInput): boolean {
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.membersPending ||
+    input.tracyPending ||
     input.githubPending
   );
 }
@@ -985,13 +1018,13 @@ interface IndexedCurrentEpicArtifacts {
   readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
   /** Each entry's place in the answer, by row id. */
   readonly ranks: ReadonlyMap<string, number>;
-  /** The search is asked: the task is read through the index lane and the step asks for its artifacts. */
+  /** The search can be asked now: the step asks for this task's artifacts and its index stands. */
   readonly asked: boolean;
   /**
-   * True while the search is asked and has no answer for this query: the
-   * serving computer has not answered, cannot yet (its index is not
-   * confirmed, or is loading), or failed. Which of this task's artifacts
-   * match is then unknown.
+   * True while the step asks for this task's artifacts and there is no answer
+   * to show for this query: the serving computer has not answered, cannot yet
+   * (its index is not confirmed, or is loading), or failed. Which of this
+   * task's artifacts match is then unknown.
    */
   readonly unanswered: boolean;
   /** Unanswered, and not because the search failed. */
@@ -1005,45 +1038,54 @@ interface IndexedCurrentEpicArtifacts {
  * The current task's artifacts as mention suggestions, for a task read
  * through the index lane, which holds no artifact list: the serving
  * computer's title-search hits for the query, in its order. It matches and
- * ranks by the contract's rule, which the picker shows as given. `entries` is
- * `null` until there is an answer (or where the task holds its own artifacts),
- * and the picker then shows the cloud's list alone.
+ * ranks by the contract's rule, which the picker shows as given. The last
+ * answer to the same query stays while the index is held and until it answers
+ * again. `entries` is `null` with no answer to show (or where the task holds
+ * its own artifacts), and the picker then shows the cloud's list alone.
  */
 function useIndexedCurrentEpicArtifactEntries(args: {
-  readonly handle: OpenEpicStoreHandle | null;
   readonly currentEpicId: string | null;
   readonly query: string;
   readonly supportsArtifactIndex: boolean;
   readonly requested: boolean;
 }): IndexedCurrentEpicArtifacts {
-  const { handle, currentEpicId, supportsArtifactIndex } = args;
+  const { currentEpicId, supportsArtifactIndex } = args;
   const indexSession = useArtifactIndexSession();
+  const displaySession = useArtifactIndexDisplaySession();
   const sessionHostClient = useEpicSessionHostClient();
+  const sessionHostId = useEpicSessionHostId();
+  const query = args.query.trim();
+  const kinds = supportsArtifactIndex
+    ? EVERY_ARTIFACT_KIND
+    : MARKDOWN_ARTIFACT_KINDS;
+  const wanted = currentEpicId !== null && args.requested;
   const titleSearch = useEpicIndexSearchTitles({
     session: indexSession,
     client: sessionHostClient,
     epicId: currentEpicId ?? "",
-    query: args.query.trim(),
-    kinds: supportsArtifactIndex
-      ? EVERY_ARTIFACT_KIND
-      : MARKDOWN_ARTIFACT_KINDS,
+    query,
+    kinds,
     limit: MENTION_RESULT_LIMIT,
-    enabled: currentEpicId !== null && args.requested,
+    enabled: wanted,
     keepPreviousAnswer: false,
   });
-  const answer = titleSearch.data;
+  const answer = titleSearch.data?.kind === "answer" ? titleSearch.data : null;
+  const settled = titleSearch.data !== undefined || titleSearch.error !== null;
+  const drawn = useDrawnIndexAnswer({
+    displaySession,
+    client: sessionHostClient,
+    hostId: sessionHostId,
+    question: [currentEpicId, query, kinds, MENTION_RESULT_LIMIT],
+    activeAnswer: settled ? answer : undefined,
+  });
+  const title = useMaybeEpicStore(
+    (state) => (wanted && drawn !== null ? state.epic.title : ""),
+    "",
+  );
   const entries = useMemo(() => {
-    if (
-      indexSession === null ||
-      currentEpicId === null ||
-      answer?.kind !== "answer"
-    ) {
-      return null;
-    }
-    const epicTitle = taskMentionTitle(
-      handle?.store.getState().epic.title ?? "",
-    );
-    return answer.hits.map(({ artifact }) =>
+    if (currentEpicId === null || drawn === null) return null;
+    const epicTitle = taskMentionTitle(title);
+    return drawn.hits.map(({ artifact }) =>
       localArtifactSuggestion(
         indexArtifactMentionFields(artifact),
         currentEpicId,
@@ -1051,7 +1093,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         displayTitle(artifact.title, artifact.kind),
       ),
     );
-  }, [answer, currentEpicId, handle, indexSession]);
+  }, [currentEpicId, drawn, title]);
   const ranks = useMemo<ReadonlyMap<string, number>>(
     () =>
       entries === null
@@ -1059,15 +1101,14 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         : new Map(entries.map((entry, index) => [entry.id, index])),
     [entries],
   );
-  const asked =
-    indexSession !== null && currentEpicId !== null && args.requested;
-  const unanswered = asked && answer?.kind !== "answer";
+  const awaitsIndex = useMaybeEpicStore(artifactsAwaitIndex, false);
+  const unanswered = wanted && awaitsIndex && drawn === null;
   // A sleeping sandbox answers no search, so nothing waits for it.
-  const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
+  const asleep = useHostAsleep(useRequesterHostId(sessionHostClient));
   return {
     entries,
     ranks,
-    asked,
+    asked: wanted && indexSession !== null,
     unanswered,
     waiting: unanswered && !asleep && titleSearch.error === null,
     failed: unanswered && titleSearch.error !== null,
@@ -1076,11 +1117,11 @@ function useIndexedCurrentEpicArtifactEntries(args: {
 }
 
 /**
- * Whether this task's title search holds the menu as loading: while its
- * first answer is in flight, and while it waits for an answer on the
- * Artifacts step, whose list is its answer, or on a root list with no other
- * row, which would otherwise say nothing matched. A root list with rows shows
- * them, with no spinner held for a computer that may take a while.
+ * Whether this task's title search holds the menu as loading: while an answer
+ * is in flight with none to show, and while it waits for one on the Artifacts
+ * step, whose list is its answer, or on a root list with no other row, which
+ * would otherwise say nothing matched. A root list with rows shows them, with
+ * no spinner held for a computer that may take a while.
  */
 function titleSearchHoldsLoading(
   indexed: IndexedCurrentEpicArtifacts,
@@ -1088,7 +1129,7 @@ function titleSearchHoldsLoading(
   rowCount: number,
 ): boolean {
   return (
-    indexed.titleSearch.isLoading ||
+    (indexed.unanswered && indexed.titleSearch.isLoading) ||
     (indexed.waiting && (artifactsStep || rowCount === 0))
   );
 }

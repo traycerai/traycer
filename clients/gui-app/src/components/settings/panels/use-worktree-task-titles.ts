@@ -26,8 +26,21 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 
 const EMPTY_TASK_TITLES: ReadonlyMap<string, string> = new Map();
 
+/** The Task title of every owner `epicId` on the listing: {@link useTaskTitles}. */
+export function useWorktreeTaskTitles(
+  client: HostClient<HostRpcRegistry> | null,
+  worktrees: readonly WorktreeHostEntryV14[],
+  cloudAuthorized: boolean,
+): ReadonlyMap<string, string> {
+  const epicIds = useMemo(
+    () => worktrees.flatMap(({ owners }) => owners.map(({ epicId }) => epicId)),
+    [worktrees],
+  );
+  return useTaskTitles(client, epicIds, cloudAuthorized);
+}
+
 /**
- * Resolves each owner `epicId` on the listing to its Task title in two tiers:
+ * Resolves each of `taskIds` to its Task title in two tiers:
  *
  * 1. **Tier 1 (free):** scan cloud epic-tasks caches the app already maintains
  *    for the signed-in user (`readEpicTitlesFromCloudTaskCaches`). Scope is
@@ -41,9 +54,9 @@ const EMPTY_TASK_TITLES: ReadonlyMap<string, string> = new Map();
  *    tier 1 only (today's behavior). Generic/network errors leave rows
  *    unresolved without a new failure surface.
  */
-export function useWorktreeTaskTitles(
+export function useTaskTitles(
   client: HostClient<HostRpcRegistry> | null,
-  worktrees: readonly WorktreeHostEntryV14[],
+  taskIds: readonly string[],
   /**
    * The live cloud verdict (`authorizesCloudCapability`). Tier 2 is a
    * CAPABILITY SPEND: `epic.getTaskContexts` consults the cloud for ids the
@@ -56,14 +69,8 @@ export function useWorktreeTaskTitles(
   const queryClient = useQueryClient();
   const epicIds = useMemo(
     () =>
-      [
-        ...new Set(
-          worktrees.flatMap((entry) =>
-            entry.owners.map((owner) => owner.epicId),
-          ),
-        ),
-      ].sort((left, right) => left.localeCompare(right)),
-    [worktrees],
+      [...new Set(taskIds)].sort((left, right) => left.localeCompare(right)),
+    [taskIds],
   );
   // Only warm the shared cloud-tasks cache when something actually needs a title.
   const cloud = useCloudEpicTasksQuery(undefined, {

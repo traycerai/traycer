@@ -236,20 +236,105 @@ function callLandingRetirement(
   }
 }
 
+/** A missing reply cannot authorize dropping a live editor. */
+export function desktopLandingSibling(draftId: string) {
+  const reply = callLandingRetirement({ kind: "landing-sibling", draftId });
+  return reply.kind === "landing-sibling" ? reply.recovery : undefined;
+}
+
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
-export function authorDesktopDraft(
-  edit: AuthoredDraftEdit,
+export function pendingDesktopComposerSaves(
   accountId: string,
-): string | null {
+  key: string,
+  draftId: string,
+) {
+  const answer = callLandingRetirement({
+    kind: "pending-composer-saves",
+    accountId,
+    address: { kind: "chat-composer", key },
+    draftId,
+  });
+  return answer.kind === "pending-composer-saves" ? answer : null;
+}
+
+export function claimDesktopComposerSave(
+  accountId: string,
+  key: string,
+  { draftId, editId }: { draftId: string; editId: string | null },
+  line: { hostId: string; revision: number; cloud: boolean },
+): "stale" | "busy" | ((acceptedRevision: number | null) => void) {
+  const request = {
+    kind: "claim-composer-save" as const,
+    ...line,
+    accountId,
+    address: { kind: "chat-composer" as const, key },
+    draftId,
+    editId,
+    attempt: uuidv4(),
+  };
+  const answer = callLandingRetirement({
+    ...request,
+    release: false,
+    acceptedRevision: null,
+  });
+  if (answer.kind !== "composer-save")
+    throw new Error("Desktop did not answer the composer save request");
+  if (answer.result !== "claimed") return answer.result;
+  return (acceptedRevision) => {
+    callLandingRetirement({ ...request, release: true, acceptedRevision });
+  };
+}
+
+export function authorDesktopDraft(edit: AuthoredDraftEdit, accountId: string) {
   const result = callLandingRetirement({
     kind: "author-draft",
     edit,
     accountId,
   });
-  return result.kind === "draft-authored" ? result.draftId : null;
+  return result.kind === "draft-authored" ? result : null;
+}
+
+// Keep the exact receipt with this window's claim until its waiting row
+// is gone. A late projection can settle it even when IPC cannot be read.
+const restoreStamps = new WeakMap<
+  ChatDraftRestoreClaim,
+  { readonly draftId: string; readonly editId: string }
+>();
+
+export function claimedDesktopDraftSettled(
+  claim: ChatDraftRestoreClaim,
+  current: {
+    readonly draftId: string | null;
+    readonly draftEditId?: string | undefined;
+  },
+): boolean {
+  const stamp = restoreStamps.get(claim);
+  if (!stamp) return false;
+  return (
+    (stamp.draftId === current.draftId &&
+      stamp.editId === current.draftEditId) ||
+    desktopLandingDraftAdmission(stamp.draftId) === "retired"
+  );
+}
+
+export function readClaimedDesktopDraft(claim: ChatDraftRestoreClaim) {
+  const answer = callLandingRetirement({ kind: "read-claimed-draft", claim });
+  if (answer.kind === "claimed-draft") {
+    restoreStamps.set(claim, {
+      draftId: answer.draftId,
+      editId: answer.restoredEditId,
+    });
+    return answer;
+  }
+  if (
+    answer.kind === "claimed-draft-taken" ||
+    answer.kind === "draft-take-waiting"
+  )
+    return answer;
+  return null;
 }
 
 export type DesktopDraftRestore =
@@ -297,9 +382,9 @@ export function restoreDesktopDraft(
       editId: answer.editId,
       row: answer.row,
     };
-  return answer.kind === "draft-restore-claimed"
-    ? { kind: "claimed", acknowledged: answer.acknowledged }
-    : { kind: "refused" };
+  if (answer.kind !== "draft-restore-claimed") return { kind: "refused" };
+  if (claim && answer.restored) restoreStamps.set(claim, answer.restored);
+  return { kind: "claimed", acknowledged: answer.acknowledged };
 }
 
 /**
@@ -315,19 +400,18 @@ export function acknowledgeDesktopDraftRestore(
 
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
-  address: DraftTakeAddress,
-  draftId: string,
-  clearRevision: number,
-  accountId: string,
-): void {
-  if (bridge !== null)
+  request: Omit<
+    Extract<LandingSendsRequest, { kind: "release-draft-slot" }>,
+    "kind"
+  >,
+): boolean {
+  return (
+    bridge !== null &&
     callLandingRetirement({
       kind: "release-draft-slot",
-      address,
-      draftId,
-      clearRevision,
-      accountId,
-    });
+      ...request,
+    }).kind === "chat-draft-send-settled"
+  );
 }
 
 export function hasSavedLandingRecovery(
@@ -419,18 +503,23 @@ export function retireDesktopLandingDraft(
   return answer.kind === "draft-retired";
 }
 
+function importedProof(receipt: LegacyLandingDraftRetirement) {
+  return receipt.sentLanding ? { landing: receipt.sentLanding.landing } : {};
+}
+
 export function importDesktopLandingDraftRetirement(
   draftId: string,
   receipt: LegacyLandingDraftRetirement,
   accountId: string | null,
 ): boolean {
   const hostDeleted = receipt.ownerResolved && !receipt.pendingDelete;
+  const landing = importedProof(receipt);
   const deleteTarget =
     !hostDeleted &&
     !receipt.retract &&
     receipt.hostId !== null &&
     accountId !== null
-      ? { hostId: receipt.hostId, accountId }
+      ? { hostId: receipt.hostId, accountId, ...landing }
       : null;
   const answer = callLandingRetirement({
     kind: "retire-draft",
@@ -472,6 +561,13 @@ export function importDesktopLandingDraftRetirement(
 }
 
 export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
+
+/** Renderer-only identity for retrying a draft take before any frame exists. */
+export interface DesktopDraftAttempt {
+  readonly messageId: string;
+  readonly clientActionId: string;
+  readonly onRefused: () => void;
+}
 
 export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
@@ -926,7 +1022,12 @@ export function recordConfirmedLandingDraftDelivery(
   accountId: string,
   source: ConfirmedLandingDraftSource,
 ): boolean {
-  return recordConfirmedDraftDelivery(draftId, target, accountId, source);
+  return recordConfirmedDraftDelivery(
+    draftId,
+    source.sentLanding ?? target,
+    accountId,
+    source,
+  );
 }
 
 export function recordDesktopDraftDeliveries(
@@ -952,6 +1053,36 @@ export function acknowledgeLandingDeliveries(
   takenDraftIds: string[] | undefined,
 ): void {
   heard(requireBridge().call({ kind: "ack", revision, takenDraftIds }));
+}
+
+/** A stale window must not use the old host path after another has upgraded. */
+export function currentDesktopLandingDelivery(draftId: string) {
+  const reply = callLandingRetirement({ kind: "list" });
+  return reply.kind === "listed" && reply.view.coverage === "complete"
+    ? reply.view.deliveries.find((row) => row.draftId === draftId)
+    : null;
+}
+
+export function currentDesktopLandingDelete(draftId: string) {
+  return currentDesktopLandingDelivery(draftId)?.deleteTarget?.landing;
+}
+
+export function bindDesktopLandingDelete(
+  draftId: string,
+  target: LandingDraftDeleteTarget,
+  revision: number,
+): boolean {
+  const { hostId, accountId, landing } = target;
+  if (!landing) return false;
+  const reply = requireBridge().call({
+    kind: "resolve-delete-target",
+    draftId,
+    hostId,
+    accountId,
+    bind: { operationId: landing.operationId, revision },
+  });
+  heard(reply);
+  return reply.kind === "delete-target-resolved";
 }
 
 /** Record the owning host's delete answer against the exact intent. */

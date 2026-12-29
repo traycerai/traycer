@@ -61,6 +61,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifact: () =>
       artifactKind.value === null ? null : { kind: artifactKind.value },
     useEpicCommentRoomAvailability: () => ({ kind: commentRoomKind.value }),
+    useEpicPermissionRole: () => "owner",
     // The comment writes' dispatch-time gate reads the local-home predicate
     // from this module; a factory that omits it makes every write throw
     // inside `onMutate` for a reason this suite is not about.

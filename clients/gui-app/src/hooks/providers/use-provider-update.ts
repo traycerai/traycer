@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCallback } from "react";
 import {
   CancelledError,
@@ -131,7 +132,7 @@ export function useProviderUpdateForClient(
       }),
   });
   // A press belongs to the host it was made on.
-  const ours = press.variables?.hostId === (client?.getActiveHostId() ?? null);
+  const ours = press.variables?.hostId === useRequesterHostId(client);
   const following = (ours ? press.data?.providerId : undefined) ?? null;
   const listed = useProvidersListForClient(client, {
     enabled: following !== null,

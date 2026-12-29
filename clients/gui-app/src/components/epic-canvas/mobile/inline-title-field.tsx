@@ -6,6 +6,10 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import {
+  useRenameEditor,
+  type RenameEditorControl,
+} from "@/hooks/epic/use-rename-editor";
 import { useLongPress } from "@/hooks/ui/use-long-press";
 import { blurUnmarked } from "@/lib/dom/blur-unmarked";
 import { cn } from "@/lib/utils";
@@ -19,6 +23,8 @@ interface InlineTitleFieldProps {
   /** Fires only with a non-empty title that differs from `value`. */
   readonly onCommit: (next: string) => void;
   readonly isBlocked?: () => boolean;
+  /** Passed by a caller whose refused rename opens the edit again. */
+  readonly editor?: RenameEditorControl;
   readonly inputLabel: string;
   readonly testId: string;
   /** Typography/truncation of the surrounding title, shared by both states. */
@@ -56,9 +62,10 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
     testId,
     className,
   } = props;
-  const [editing, setEditing] = useState(false);
+  const ownEditor = useRenameEditor();
+  const { isOpen: editing, refusedDraft, setOpen } = props.editor ?? ownEditor;
   const startEdit = (): void => {
-    if (isBlocked?.() !== true) setEditing(true);
+    if (isBlocked?.() !== true) setOpen(true);
   };
   const longPress = useLongPress({
     onLongPress: startEdit,
@@ -71,9 +78,10 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
     return (
       <InlineTitleInput
         value={value}
+        draft={refusedDraft}
         onCommit={onCommit}
         isBlocked={isBlocked}
-        onEnd={() => setEditing(false)}
+        onEnd={() => setOpen(false)}
         inputLabel={inputLabel}
         testId={testId}
         className={className}
@@ -121,6 +129,11 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
 export function InlineTitleInput(props: {
   /** The title as it reads; the edit starts from it. */
   readonly value: string;
+  /**
+   * A refused title to start from instead. It opens without the focus, which
+   * may be anywhere by then.
+   */
+  readonly draft: string | null;
   /** Fires only with a non-empty title that differs from `value`. */
   readonly onCommit: (next: string) => void;
   /** While it answers true, a commit is held: the edit stays open. */
@@ -132,19 +145,23 @@ export function InlineTitleInput(props: {
 }): ReactNode {
   const { value, onCommit, isBlocked, onEnd, inputLabel, testId, className } =
     props;
+  const isRefused = props.draft !== null;
   // The in-flight draft owns the displayed text until the edit ends, so a
   // projection update mid-edit cannot yank the characters out from under the
   // caret.
-  const [draft, setDraft] = useState(value);
+  const [draft, setDraft] = useState(props.draft ?? value);
   // Return and Escape both settle the edit and then drop focus; without this the
   // blur they cause would run the commit path a second time.
   const settledRef = useRef(false);
 
-  const focusOnMount = useCallback((node: HTMLInputElement | null) => {
-    if (node === null) return;
-    node.focus();
-    node.select();
-  }, []);
+  const focusOnMount = useCallback(
+    (node: HTMLInputElement | null) => {
+      if (node === null || isRefused) return;
+      node.focus();
+      node.select();
+    },
+    [isRefused],
+  );
 
   const commit = (raw: string): void => {
     if (isBlocked?.() === true) return;

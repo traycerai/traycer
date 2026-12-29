@@ -8,12 +8,13 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  */
 export function useChatOwnerAdmits(
   ownerUserId: string | undefined,
-  enabled: boolean,
+  enabled: boolean | "retained",
 ): boolean {
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
   // The message box waits for this answer, so a reopened chat reads at once.
-  const teams = useEnvironmentListQuery(enabled ? "at-once" : false).data
-    ?.environments;
+  const teams = useEnvironmentListQuery(
+    enabled === "retained" ? true : enabled && "at-once",
+  ).data?.environments;
   if (viewer === null || ownerUserId === undefined) return false;
   return (
     ownerUserId === viewer ||

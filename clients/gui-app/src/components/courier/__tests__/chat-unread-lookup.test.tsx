@@ -110,7 +110,7 @@ describe("the first unread reply", () => {
 
   it("counts a wholly unloaded interval and selects the actual part after hydration", () => {
     const answer = { ...reply, ordinal: 90 };
-    expect(unreadMarks(answer, [])).toEqual({
+    expect(unreadMarks(answer, [], undefined)).toEqual({
       unreadFrom: reply.firstRowId,
       unreadCount: 450,
       unreadMore: false,
@@ -136,6 +136,6 @@ describe("the first unread reply", () => {
       ],
     });
     expect(rows).toHaveLength(2);
-    expect(unreadMarks(answer, rows).unreadFrom).toBe(rows[1].key);
+    expect(unreadMarks(answer, rows, undefined).unreadFrom).toBe(rows[1].key);
   });
 });

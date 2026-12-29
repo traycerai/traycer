@@ -16,7 +16,10 @@ import {
 } from "@/lib/comments/comment-editor-registry";
 
 const mocks = vi.hoisted(() => ({
-  artifact: null as { readonly kind: EpicArtifactKind } | null,
+  artifact: null as {
+    readonly kind: EpicArtifactKind;
+    readonly folderName: string;
+  } | null,
   commentSidebarMounts: 0,
   onActivateThread: null as ((threadId: string) => void) | null,
   setFlashThread: vi.fn<(epicId: string, threadId: string) => void>(),
@@ -38,6 +41,7 @@ vi.mock("@/lib/comments/comment-editor-registry", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: () => mocks.artifact,
+  useEpicPermissionRole: () => "owner",
   useEpicCommentRoomAvailability: () => ({ kind: "available" as const }),
 }));
 
@@ -83,7 +87,7 @@ describe("<CommentSidebarPanel />", () => {
   it.each(["spec", "ticket", "story", "review", "html", "canvas"] as const)(
     "renders CommentSidebar for a %s artifact",
     (kind) => {
-      mocks.artifact = { kind };
+      mocks.artifact = { kind, folderName: "artifact" };
 
       render(
         <CommentSidebarPanel
@@ -101,7 +105,7 @@ describe("<CommentSidebarPanel />", () => {
   it.each(["file"] as const)(
     "renders nothing and never mounts CommentSidebar for a %s artifact",
     (kind) => {
-      mocks.artifact = { kind };
+      mocks.artifact = { kind, folderName: "artifact" };
 
       const { container } = render(
         <CommentSidebarPanel
@@ -133,7 +137,7 @@ describe("<CommentSidebarPanel />", () => {
   });
 
   it("flashes the thread and reveals it through the frame's pending-reveal path for a canvas artifact", () => {
-    mocks.artifact = { kind: "canvas" };
+    mocks.artifact = { kind: "canvas", folderName: "artifact" };
     render(
       <CommentSidebarPanel
         epicId="epic-1"
@@ -154,7 +158,7 @@ describe("<CommentSidebarPanel />", () => {
   });
 
   it("flashes the thread and reveals it through the Markdown editor registry for a spec artifact", () => {
-    mocks.artifact = { kind: "spec" };
+    mocks.artifact = { kind: "spec", folderName: "artifact" };
     render(
       <CommentSidebarPanel
         epicId="epic-1"

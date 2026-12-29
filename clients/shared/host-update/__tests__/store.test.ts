@@ -730,6 +730,7 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
     advance: "advance",
     recover: "recover",
     "park-staged-apply": "park-staged-apply",
+    "replace-automatic-park": "replace-automatic-park",
     "retire-park": "retire-park",
   };
 
@@ -745,6 +746,91 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
           await commitAttemptMutation({
             handle,
             intent: { kind, request: baseCreateRequest({}) },
+          }),
+        );
+        return;
+      }
+
+      if (kind === "replace-automatic-park") {
+        const claim: HostUpdateAttemptClaimBaseline = {
+          installedVersion: "1.0.0",
+          installGeneration: "install-1.0.0",
+          stageFingerprint: "stage-1.2.3",
+          allowDowngrade: false,
+          acceptStoreFormatLoss: false,
+        };
+        const created = await commitAttemptMutation({
+          handle,
+          intent: {
+            kind: "create",
+            request: baseCreateRequest({
+              targetVersion: "1.2.3",
+              trigger: "automatic",
+              initialPhase: "downloading",
+              claim,
+            }),
+          },
+        });
+        if (created.kind !== "committed") throw new Error("park create failed");
+        const parked = await commitAttemptMutation({
+          handle,
+          intent: {
+            kind: "advance",
+            held: created.identity,
+            advance: {
+              phase: "waiting-for-work",
+              continuation: "resume-apply",
+              progress: null,
+              error: null,
+              claimRefresh: null,
+              verification: null,
+              nowIso: "2026-01-01T00:01:00.000Z",
+            },
+          },
+        });
+        if (parked.kind !== "committed") throw new Error("park write failed");
+        const replacementClaim = { ...claim, stageFingerprint: "stage-1.3.0" };
+        const replace = (overrides: Partial<AttemptClaimRequest>) => ({
+          kind,
+          request: baseCreateRequest({
+            targetVersion: "1.3.0",
+            trigger: "automatic",
+            action: "start",
+            expected: parked.identity,
+            newAttemptId: "attempt-1.3.0",
+            initialPhase: "preparing",
+            claim: replacementClaim,
+            nowIso: "2026-01-01T00:02:00.000Z",
+            ...overrides,
+          }),
+        });
+        const before = await readFile(updateAttemptRecordPath(dir), "utf8");
+        const stale = await commitExecutorOnlyAttemptMutation({
+          handle,
+          intent: replace({
+            expected: {
+              ...parked.identity,
+              sequence: parked.identity.sequence + 1,
+            },
+          }),
+        });
+        expect(stale.kind).toBe("rejected");
+        expect(await readFile(updateAttemptRecordPath(dir), "utf8")).toBe(
+          before,
+        );
+        const wrongTrigger = await commitExecutorOnlyAttemptMutation({
+          handle,
+          intent: replace({ trigger: "support-floor" }),
+        });
+        expect(wrongTrigger.kind).toBe("rejected");
+        expect(await readFile(updateAttemptRecordPath(dir), "utf8")).toBe(
+          before,
+        );
+        await expectExactRoundTrip(
+          dir,
+          await commitExecutorOnlyAttemptMutation({
+            handle,
+            intent: replace({}),
           }),
         );
         return;
@@ -3525,6 +3611,8 @@ function mutationIntentDescription(
       return "recover";
     case "park-staged-apply":
       return "park-staged-apply";
+    case "replace-automatic-park":
+      return "replace-automatic-park";
     case "retire-park":
       return "retire-park";
     default:
@@ -3546,6 +3634,7 @@ describe("AttemptMutationIntent - exhaustive shape", () => {
       advance: "advance",
       recover: "recover",
       "park-staged-apply": "park-staged-apply",
+      "replace-automatic-park": "replace-automatic-park",
       "retire-park": "retire-park",
     };
     expect(Object.values(kinds).map(mutationIntentDescription).sort()).toEqual([
@@ -3553,6 +3642,7 @@ describe("AttemptMutationIntent - exhaustive shape", () => {
       "create",
       "park-staged-apply",
       "recover",
+      "replace-automatic-park",
       "resume",
       "retire-park",
       "supersede",

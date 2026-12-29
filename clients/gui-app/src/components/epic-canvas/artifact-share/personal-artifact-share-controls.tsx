@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import type { ArtifactShareChange } from "@/hooks/epic/use-epic-update-artifact-share-mutation";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { inviteKey, type QueuedInvite } from "@/lib/epic-invites";
@@ -25,6 +26,7 @@ const emailInviteKey = (email: string): string =>
 /** The task owner's controls: a public link, and people invited by email. */
 export function PersonalArtifactShareControls(props: {
   readonly epicId: string;
+  readonly artifactId: string;
   readonly share: PersonalArtifactShare;
   /** Whether `share` may no longer be how the artifact is shared. */
   readonly locked: boolean;
@@ -35,7 +37,8 @@ export function PersonalArtifactShareControls(props: {
     change: ArtifactShareChange,
   ) => Promise<UpdateArtifactShareResponse | null>;
 }) {
-  const { epicId, share, pending, onChange } = props;
+  const { epicId, artifactId, share, pending, onChange } = props;
+  const target = useArtifactCommentTarget(artifactId, "file");
   // A moving task's sharing is read-only until the move ends.
   const moving = useTaskMoveFreeze(epicId) !== null;
   const locked = moving || props.locked;
@@ -67,9 +70,9 @@ export function PersonalArtifactShareControls(props: {
   return (
     <>
       <p className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-xs text-warning-foreground">
-        Anyone you share with can read all available versions and comments,
-        including older text you&apos;ve since removed. Future changes appear
-        automatically.
+        {target?.kind === "canvas"
+          ? "People you share with can see every page and comment."
+          : "People you share with can see every version and comment, including text you've removed."}
       </p>
       {share.publicLinkAvailable ? (
         <PublicLinkControls
@@ -85,7 +88,7 @@ export function PersonalArtifactShareControls(props: {
             Invite by email
           </h3>
           <p className="text-ui-xs text-muted-foreground">
-            People sign in with the invited address to read it.
+            People sign in with the invited address.
           </p>
         </div>
         <InviteCard {...inviteCardProps} />
@@ -109,18 +112,29 @@ export function PersonalArtifactShareControls(props: {
               <div className="flex flex-col items-start gap-2">
                 <CopyShareLinkButton
                   url={share.url}
-                  label="Copy link for invited people"
+                  label="Copy invite link"
                   disabled={locked}
                 />
                 <p className="text-ui-xs text-muted-foreground">
-                  Only the people invited here can open this link. They sign in
-                  with the invited address.
+                  Only invited people can open this link.
                 </p>
               </div>
             )}
           </>
         )}
       </section>
+      {/* Nobody can comment on a file such as a spreadsheet, whatever is set. */}
+      {target?.takesReaderComments === true ? (
+        <ShareSwitch
+          label="Comments"
+          hint="Anyone signed in can comment. Your agents see the comments."
+          checked={share.commentingEnabled}
+          locked={locked}
+          pending={typeof pending?.commentingEnabled === "boolean"}
+          pendingTestId="artifact-share-comments-pending"
+          onChange={(commentingEnabled) => void onChange({ commentingEnabled })}
+        />
+      ) : null}
     </>
   );
 }
@@ -129,10 +143,10 @@ function invitedMessage(invited: number, notEmailed: number): string {
   const people = invited === 1 ? "1 person" : `${invited} people`;
   if (notEmailed === 0) return `Invited ${people}`;
   if (invited === 1)
-    return "Invited 1 person. They weren't emailed because of today's email limit.";
+    return "Invited 1 person. They weren't emailed: daily limit reached.";
   return notEmailed === 1
-    ? `Invited ${people}. 1 of them wasn't emailed because of today's email limit.`
-    : `Invited ${people}. ${notEmailed} of them weren't emailed because of today's email limit.`;
+    ? `Invited ${people}. 1 wasn't emailed: daily limit reached.`
+    : `Invited ${people}. ${notEmailed} weren't emailed: daily limit reached.`;
 }
 
 function PublicLinkControls(props: {
@@ -142,40 +156,24 @@ function PublicLinkControls(props: {
   readonly onChange: (change: "on" | "off" | "rotate") => void;
 }) {
   const { url, locked, pending, onChange } = props;
-  const switchId = useId();
-  const hintId = useId();
   const [confirmReplace, setConfirmReplace] = useState(false);
   // What the person was asked about is no longer known to be the live link.
   if (confirmReplace && locked) setConfirmReplace(false);
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <Label htmlFor={switchId}>Public link</Label>
-          <p id={hintId} className="text-ui-xs text-muted-foreground">
-            {url === null
-              ? "Anyone with the link can read it without signing in."
-              : "Anyone with the link can read it without signing in. Turning this off stops the link for good."}
-          </p>
-        </div>
-        <span className="flex shrink-0 items-center gap-2">
-          {pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId="artifact-share-link-pending"
-              variant={undefined}
-              tone="muted"
-            />
-          ) : null}
-          <Switch
-            id={switchId}
-            aria-describedby={hintId}
-            checked={url !== null}
-            disabled={locked}
-            onCheckedChange={(on) => onChange(on ? "on" : "off")}
-          />
-        </span>
-      </div>
+      <ShareSwitch
+        label="Public link"
+        hint={
+          url === null
+            ? "Anyone with the link can view it."
+            : "Anyone with the link can view it. Turning this off ends the link for good."
+        }
+        checked={url !== null}
+        locked={locked}
+        pending={pending}
+        pendingTestId="artifact-share-link-pending"
+        onChange={(on) => onChange(on ? "on" : "off")}
+      />
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <CopyShareLinkButton
@@ -200,7 +198,7 @@ function PublicLinkControls(props: {
         open={confirmReplace}
         onOpenChange={setConfirmReplace}
         title="Replace link?"
-        description="The current link stops working for everyone who has it."
+        description="The current link stops working."
         cascadeSummary={null}
         actionLabel="Replace"
         isPending={false}
@@ -210,6 +208,46 @@ function PublicLinkControls(props: {
         }}
       />
     </section>
+  );
+}
+
+function ShareSwitch(props: {
+  readonly label: string;
+  readonly hint: string;
+  readonly checked: boolean;
+  readonly locked: boolean;
+  readonly pending: boolean;
+  readonly pendingTestId: string;
+  readonly onChange: (on: boolean) => void;
+}) {
+  const switchId = useId();
+  const hintId = useId();
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <Label htmlFor={switchId}>{props.label}</Label>
+        <p id={hintId} className="text-ui-xs text-muted-foreground">
+          {props.hint}
+        </p>
+      </div>
+      <span className="flex shrink-0 items-center gap-2">
+        {props.pending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={props.pendingTestId}
+            variant={undefined}
+            tone="muted"
+          />
+        ) : null}
+        <Switch
+          id={switchId}
+          aria-describedby={hintId}
+          checked={props.checked}
+          disabled={props.locked}
+          onCheckedChange={props.onChange}
+        />
+      </span>
+    </div>
   );
 }
 

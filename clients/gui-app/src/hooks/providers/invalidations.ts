@@ -49,15 +49,22 @@ export const PROVIDER_INVALIDATIONS: ReadonlyArray<
 ];
 
 /**
- * The per-harness catalogs a provider's selection decides: the models and the
- * commands its CLI offers. A cold `agent.gui.listModels` can spawn that
- * harness's server, so a change to ONE provider refreshes one harness's pair
+ * The per-harness catalogs a provider's selection decides: the models, the
+ * commands its CLI offers, and the skills a chat's own agent adds to those. A
+ * cold `agent.gui.listModels` can spawn that harness's server, so a change to
+ * ONE provider refreshes one harness's lists
  * (`providers-changed-stream-mount.tsx` scopes by the event's provider id);
  * only a mutation or a catch-up with no provider named refreshes them all.
  */
 export const PROVIDER_CATALOG_INVALIDATIONS: ReadonlyArray<
-  "agent.gui.listModels" | "agent.gui.listCommands"
-> = ["agent.gui.listModels", "agent.gui.listCommands"];
+  | "agent.gui.listModels"
+  | "agent.gui.listCommands"
+  | "agent.gui.listAgentSkills"
+> = [
+  "agent.gui.listModels",
+  "agent.gui.listCommands",
+  "agent.gui.listAgentSkills",
+];
 
 /**
  * Selecting, adding or removing a CLI can change the default model and command

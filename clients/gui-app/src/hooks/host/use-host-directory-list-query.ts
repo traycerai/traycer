@@ -12,6 +12,7 @@ import {
   registerHostPickerDirectory,
   useHostPickerListQuery,
 } from "@/hooks/host/use-host-picker-list";
+import { subscribeToHostDirectory } from "@/lib/host/host-directory-subscription";
 import { uiQueryKeys } from "@/lib/query-keys";
 
 interface SharedDirectoryRefetch {
@@ -40,7 +41,7 @@ function retainDirectoryRefetch(
   sharedRefetches.set(queryClient, refetches);
   const refetch = refetches.get(directoryId) ?? {
     consumers: 0,
-    subscription: directory.onChange(() => {
+    subscription: subscribeToHostDirectory(directory, () => {
       void queryClient.invalidateQueries({
         queryKey: uiQueryKeys.hostPicker(directoryId),
       });

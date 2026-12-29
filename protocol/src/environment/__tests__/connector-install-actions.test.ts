@@ -127,6 +127,16 @@ describe("connector install action contracts", () => {
     ).toBe(true);
   });
 
+  it("rejects malformed URLs before a provider checks the origin", () => {
+    const linearStart = connectorInstallStartResponseSchema.refine(
+      ({ url }) => new URL(url).origin === "https://linear.app",
+    );
+    expect(linearStart.safeParse({ url: "not a URL" }).success).toBe(false);
+    expect(linearStart.safeParse({ url: HTTPS_URL }).success).toBe(false);
+    const url = "https://linear.app/oauth/authorize";
+    expect(linearStart.parse({ url })).toEqual({ url });
+  });
+
   it("strips additive start response fields while the serializer stays strict", () => {
     expect(
       connectorInstallStartResponseReaderSchema.parse({

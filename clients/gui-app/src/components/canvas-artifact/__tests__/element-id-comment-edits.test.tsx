@@ -136,6 +136,7 @@ describe("an id the file never got", () => {
       order: [BOARD],
       drawn: { pages: [""], boards: [BOARD] },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
     typeIntoEditor(composerEditorAt(0), text);
     fireEvent.click(
@@ -303,6 +304,7 @@ describe("a comment on an element whose id was just adopted", () => {
       }
     };
 
+    await boards.until(() => expect(held).toHaveLength(1));
     held[0]();
     await pass(500);
     session.list = () => ({ threads: [thread] });

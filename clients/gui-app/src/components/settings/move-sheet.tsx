@@ -318,6 +318,7 @@ function MoveSheetBody(props: {
       <DialogHeader>
         <DialogTitle>Move {target.hostName} to Personal?</DialogTitle>
         <DialogDescription data-testid="move-sheet-description">
+          <span className="block empty:hidden">{target.purpose}</span>
           {MOVE_SHEET_DESCRIPTION}
         </DialogDescription>
       </DialogHeader>

@@ -1,8 +1,12 @@
+import { opencodeProviderRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
   RequestOfMethod,
@@ -16,6 +20,7 @@ import {
 import { ConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { CATALOG_PROBE_TIMEOUT_MAX_SECONDS } from "@traycer/protocol/config/schema";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
+import { COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/communication-graph-page-response-timeout";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-transport-budget";
 import {
   CHAT_PUBLICATION_WAIT_POLL_LANE,
@@ -301,6 +306,28 @@ describe("host method poll policy table", () => {
     ).toBe("fifo");
   });
 
+  it("schedules chat choice reads as latest and writes as fifo", () => {
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "read",
+        epicId: "epic-1",
+      }),
+    ).toBe("latest");
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "save",
+        epicId: "epic-1",
+        mark: "mark-1",
+        choices: [
+          {
+            chatId: "chat-1",
+            place: { kind: "bot" },
+          },
+        ],
+      }),
+    ).toBe("fifo");
+  });
+
   // fifo here is not the usual "it is a write, so serialize it". The
   // coordinator keys queues by [hostId, userId, method, params], so two
   // Delivers naming different subsets are already distinct jobs and `latest`
@@ -518,6 +545,34 @@ describe("host method poll policy table", () => {
     expect(policy.classify(data)).toBe(PROVIDERS_PENDING_POLL_LANE);
   });
 
+  it("polls a second managed line through download and scheduled retry", () => {
+    const policy = HOST_METHOD_POLL_TABLE["providers.list"].poll;
+    expect(
+      policy.classify({
+        providers: [
+          opencodeProviderRow(
+            { status: "downloading", percent: null },
+            { enabled: false },
+          ),
+        ],
+      }),
+    ).toBe(PROVIDERS_INSTALLING_POLL_LANE);
+    expect(
+      policy.classify({
+        providers: [
+          opencodeProviderRow(
+            {
+              status: "error",
+              reason: "network",
+              message: "offline",
+              retryAtMs: Date.now() + 1000,
+            },
+            {},
+          ),
+        ],
+      }),
+    ).toBe(PROVIDERS_RETRY_SCHEDULED_POLL_LANE);
+  });
   it("orders providers lanes installing, pending, retry, limited, then steady", () => {
     const policy = HOST_METHOD_POLL_TABLE["providers.list"].poll;
 
@@ -1066,16 +1121,14 @@ const PUT_BLOB_PARAMS: RequestOfMethod<HostRpcRegistry, "drafts.putBlob"> = {
   bytesBase64: "AQID",
 };
 
-function buildPutBlobHostClient(): {
+function buildHostClient(handlers: MockHandlerMap<HostRpcRegistry>): {
   readonly requester: HostClient<HostRpcRegistry>;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
 } {
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
-    requestId: () => "put-blob-req",
-    handlers: {
-      "drafts.putBlob": () => ({ ok: true as const }),
-    },
+    requestId: () => "budget-req",
+    handlers,
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -1088,7 +1141,7 @@ function buildPutBlobHostClient(): {
   spine.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
-      bearerToken: "tok-put-blob",
+      bearerToken: "tok-budget",
     }),
   );
   return {
@@ -1096,6 +1149,169 @@ function buildPutBlobHostClient(): {
     messenger,
   };
 }
+
+it("starts the replacement index read after cancelling an unfinished remote read", async () => {
+  type Reply = ResponseOfMethod<HostRpcRegistry, "epic.index.read">;
+  const oldResponse = Promise.withResolvers<Reply>();
+  const started = Promise.withResolvers<void>();
+  const fresh: Reply = {
+    authorityEpoch: "epoch-1",
+    revision: { published: 1, edits: 0 },
+    windows: [],
+    ids: [],
+    ancestors: [],
+    reveal: null,
+  };
+  const read = vi
+    .fn<() => Promise<Reply>>()
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return oldResponse.promise;
+    })
+    .mockResolvedValueOnce(fresh);
+  const { requester } = buildHostClient({ "epic.index.read": read });
+  const params: RequestOfMethod<HostRpcRegistry, "epic.index.read"> = {
+    epicId: "epic-1",
+    authorityEpoch: "epoch-1",
+    windows: [],
+    ids: ["artifact-1"],
+  };
+  const abort = new AbortController();
+  const options = {
+    idempotencyKey: null,
+    responseTimeoutMs: null,
+    requiredHostMethodVersion: null,
+  };
+  const abandoned = requester.requestWithOptions("epic.index.read", params, {
+    ...options,
+    signal: abort.signal,
+  });
+  const aborted = expect(abandoned).rejects.toBeDefined();
+  try {
+    await started.promise;
+    abort.abort();
+    await expect(
+      requester.requestWithOptions("epic.index.read", params, {
+        ...options,
+        signal: undefined,
+      }),
+    ).resolves.toEqual(fresh);
+    await aborted;
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    oldResponse.resolve(fresh);
+  }
+});
+
+function buildPutBlobHostClient() {
+  return buildHostClient({
+    "drafts.putBlob": () => ({ ok: true as const }),
+  });
+}
+
+const FEED_PAGE_PARAMS: RequestOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readPage"
+> = {
+  epicId: "epic-1",
+  direction: "before",
+  cursor: null,
+  includeCursor: false,
+  maxRows: 100,
+  maxBytes: 4096,
+};
+
+const FEED_PAGE_ANSWER: ResponseOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readPage"
+> = {
+  taskId: "epic-1",
+  events: [],
+  next: null,
+  resumeCursor: {
+    ingestVersion: 0,
+    eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+  },
+  chats: [],
+};
+
+const EVENT_DETAILS_PARAMS: RequestOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readDetails"
+> = {
+  epicId: "epic-1",
+  eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+  maxBytes: 4096,
+};
+
+const EVENT_DETAILS_ANSWER: ResponseOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readDetails"
+> = { entries: [], settledCount: 1 };
+
+describe.each([
+  {
+    method: "host.communicationGraph.readPage",
+    params: FEED_PAGE_PARAMS,
+    answer: FEED_PAGE_ANSWER,
+  },
+  {
+    method: "environment.communicationGraph.readPage",
+    params: { ...FEED_PAGE_PARAMS, environmentId: "environment-1" },
+    answer: FEED_PAGE_ANSWER,
+  },
+  {
+    method: "host.communicationGraph.readDetails",
+    params: EVENT_DETAILS_PARAMS,
+    answer: EVENT_DETAILS_ANSWER,
+  },
+  {
+    method: "environment.communicationGraph.readDetails",
+    params: { ...EVENT_DETAILS_PARAMS, environmentId: "environment-1" },
+    answer: EVENT_DETAILS_ANSWER,
+  },
+] as const)("$method declared budget", ({ method, params, answer }) => {
+  it("reaches the messenger with its response timeout", async () => {
+    const { requester, messenger } = buildHostClient({
+      "host.communicationGraph.readPage": () => FEED_PAGE_ANSWER,
+      "environment.communicationGraph.readPage": () => FEED_PAGE_ANSWER,
+      "host.communicationGraph.readDetails": () => EVENT_DETAILS_ANSWER,
+      "environment.communicationGraph.readDetails": () => EVENT_DETAILS_ANSWER,
+    });
+    const timeoutSpy = vi.spyOn(messenger, "requestWithResponseTimeout");
+
+    await expect(
+      requester.requestWithOptions(method, params, {
+        idempotencyKey: null,
+        responseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion: null,
+        signal: undefined,
+      }),
+    ).resolves.toEqual(answer);
+
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(timeoutSpy).toHaveBeenCalledWith(
+      method,
+      params,
+      COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+      expect.anything(),
+    );
+    expect(messenger.calls).toHaveLength(1);
+  });
+});
+
+describe.each([
+  "host.communicationGraph.readPairPage",
+  "environment.communicationGraph.readPairPage",
+] as const)("%s poll policy", (method) => {
+  it("reads the latest, and is never polled", () => {
+    expect(HOST_METHOD_POLL_TABLE[method]).toEqual({
+      mode: "latest",
+      joinResponseTimeoutMs: null,
+      poll: null,
+    });
+  });
+});
 
 describe("drafts.putBlob declared budget", () => {
   it("declares fifo, a four-minute join timeout, and no poll", () => {

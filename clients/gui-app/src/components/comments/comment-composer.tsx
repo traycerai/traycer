@@ -68,6 +68,8 @@ function readMentionAttrs(attrs: unknown): MentionAttrs {
 export interface CommentComposerProps {
   readonly interactionBlocked?: boolean;
   readonly canInteract?: () => boolean;
+  /** Nothing can be sent for now. The text can still be written. */
+  readonly submitBlocked?: boolean;
   /** Epic the composer is mounted under - drives the mention picker source. */
   readonly epicId: string;
   /** The host serving the surface this composer was mounted from - the tab's
@@ -79,6 +81,11 @@ export interface CommentComposerProps {
   /** Initial JSONContent. Pass `null` for a blank composer (most flows). */
   readonly initialContent: JsonContent | null;
   readonly sharedDraft?: SharedCommentComposerDraft;
+  /** Unsent text to take back once the box is empty; newer text stays. */
+  readonly returned?: {
+    readonly content: JsonContent;
+    readonly onTaken: () => void;
+  } | null;
   readonly onContentChange?: () => void;
   readonly placeholder: string;
   /** Whether to grab focus on mount. Used by the floating draft popover and
@@ -126,6 +133,10 @@ interface SuggestionRenderState {
   }>;
   readonly command: (attrs: { id: string; label: string }) => void;
   readonly clientRect: (() => DOMRect | null) | null;
+}
+
+function takesNoSubmit(props: CommentComposerProps): boolean {
+  return props.sharedDraft?.pending === true || props.submitBlocked === true;
 }
 
 function SubmitButton(props: {
@@ -229,6 +240,7 @@ export function CommentComposer(props: CommentComposerProps) {
   // keyboard shortcuts. Keep the latch until the caller finishes saving.
   const submittingRef = useRef(false);
   const isPendingRef = useRef(isPending);
+  const submitBlockedRef = useRef(props.submitBlocked);
   const onCancelRef = useRef(onCancel);
   // Editor's `handleKeyDown` is captured under `useEditor`'s `[]` deps so it
   // would see a stale `suggestionState`. Mirror it in a ref so Escape can
@@ -244,7 +256,8 @@ export function CommentComposer(props: CommentComposerProps) {
 
   useEffect(() => {
     isPendingRef.current = isPending;
-  }, [isPending]);
+    submitBlockedRef.current = props.submitBlocked;
+  }, [isPending, props.submitBlocked]);
 
   useEffect(() => {
     onCancelRef.current = onCancel;
@@ -431,6 +444,17 @@ export function CommentComposer(props: CommentComposerProps) {
     editor.setEditable(!draft.pending, false);
   }, [editor, props.sharedDraft]);
 
+  const takeReturned = useEffectEvent(() => {
+    const returned = props.returned;
+    if (editor === null || returned === null || returned === undefined) return;
+    if (!editor.isEmpty || submittingRef.current) return;
+    // As typed, so it is guarded and shared like any draft. No focus: the
+    // person may be anywhere by now.
+    editor.commands.setContent(returned.content, { emitUpdate: true });
+    returned.onTaken();
+  });
+  useEffect(() => takeReturned(), [editor, props.returned?.content, isEmpty]);
+
   const submitFromEditor = useCallback(async () => {
     const e = editor;
     if (
@@ -438,6 +462,7 @@ export function CommentComposer(props: CommentComposerProps) {
       e.isEmpty ||
       submittingRef.current ||
       isPendingRef.current ||
+      submitBlockedRef.current === true ||
       sharedDraftRef.current?.pending === true
     )
       return;
@@ -547,7 +572,7 @@ export function CommentComposer(props: CommentComposerProps) {
         <SubmitButton
           label={submitLabel}
           isPending={isPending}
-          disabled={isEmpty || props.sharedDraft?.pending === true}
+          disabled={isEmpty || takesNoSubmit(props)}
           onSubmit={() => void submitFromEditor()}
         />
       </div>

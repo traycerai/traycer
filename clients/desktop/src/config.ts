@@ -76,11 +76,8 @@ const bakedConfig = {
   // GCP Cloud DNS (CNAME into the helper zone) and a per-hostname Worker
   // route delivers the traffic to the relay worker.
   relayBaseUrl: "wss://relay.traycer.ai/attach",
-  // The server pool's session socket, dialed directly. Empty means this build
-  // has no pool, and no pool entry is ever synthesized (production, until the
-  // pool's production address is published). Release builds stamp the
-  // target's `cloud.poolUrl`; overridable in dev via
-  // `TRAYCER_DEV_POOL_BASE_URL`.
+  // Release builds stamp the target's optional cloud.poolUrl. Empty means
+  // no pool entry. Dev builds can use TRAYCER_DEV_POOL_BASE_URL.
   poolBaseUrl: "",
   // Sentry crash-reporting DSN for the main process. Empty for local
   // (reporting disabled); the deploy script bakes the staging/production DSN.
@@ -153,20 +150,10 @@ export const isDevBuild = config.environment === "dev";
 // DevTools are available in dev + staging and disabled only for production.
 export const canOpenDevTools = config.environment !== "production";
 
-/**
- * Whether a build of `environment` may record the music to disk: only a dev or
- * a staging build, which is where the team listens. Any other value, production
- * or one this file does not know, records nothing.
- */
-export function soundtrackRecordingAllowed(environment: Environment): boolean {
-  return environment === "dev" || environment === "staging";
+/** The private catalog and recording channels belong to the staging desktop. */
+export function soundtrackAllowed(environment: Environment): boolean {
+  return environment === "staging";
 }
-
-// Read by main at startup: a build this answers false for registers no
-// recording channel at all.
-export const canRecordSoundtrack = soundtrackRecordingAllowed(
-  config.environment,
-);
 
 // The sign-in flow opens the Cloud UI's sign-in route.
 export const DESKTOP_SIGN_IN_BASE_URL = config.cloudUiBaseUrl;

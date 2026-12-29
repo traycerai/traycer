@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { ModelCatalogViewer } from "@/lib/query/model-catalog-evidence";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { classifyRecoverableForkFailure } from "@/lib/chats/recoverable-fork-refusal";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -275,6 +276,16 @@ export function cloneChatOnHostSwitch(
           request,
           {
             onSuccess: (response) => {
+              if (
+                !cancelled &&
+                args.signInUnchanged() &&
+                !("refusal" in response)
+              ) {
+                carryComposerDraft(
+                  { epicId: args.epicId, chatId: args.sourceChatId },
+                  { epicId: args.epicId, chatId: response.chatId },
+                );
+              }
               callbacks.onSuccess(response);
               if (cancelled) return;
               args.onCloneCreated();

@@ -476,7 +476,7 @@ describe("what a skills line says", () => {
   });
 
   it.each([
-    ["Accept", "accepted", "Updated waits", "Updated 2 skills"],
+    ["Approve", "accepted", "Updated waits", "Updated 2 skills"],
     [
       "Decline",
       "declined",

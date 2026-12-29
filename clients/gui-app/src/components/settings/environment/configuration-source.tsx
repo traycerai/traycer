@@ -70,11 +70,28 @@ export function mayChangeConfiguration(
   return role === "owner" || role === "admin" || role === "editor";
 }
 
-export function useCanEditConfiguration(): boolean {
-  const source = useConfigurationSource();
+export function canEditSource(source: ConfigurationSource): boolean {
   return (
     source.kind === "host" ||
     (!source.transportReadOnly && mayChangeConfiguration(source.effectiveRole))
+  );
+}
+
+export function useCanEditConfiguration(): boolean {
+  return canEditSource(useConfigurationSource());
+}
+
+/**
+ * Whether the person is known to be the team's Viewer, so somebody else can
+ * change it. A read-only page alone doesn't say so: Personal is one person's,
+ * and a role that couldn't be read may be an Editor's.
+ */
+export function useIsTeamViewer(): boolean {
+  const source = useConfigurationSource();
+  return (
+    source.kind === "pool" &&
+    source.configuration === "team" &&
+    source.effectiveRole === "viewer"
   );
 }
 
@@ -126,4 +143,40 @@ export function configurationRoleOf(
     default:
       return null;
   }
+}
+
+/** The configuration that `descriptor` names, as the pages on it read it. */
+export function configurationSourceOf(
+  descriptor: Pick<
+    EnvironmentDescriptorV11,
+    | "environmentId"
+    | "roomId"
+    | "providerHandle"
+    | "ownerKind"
+    | "effectiveRole"
+  >,
+  read: {
+    /** The environments couldn't be read again. */
+    readonly listFailed: boolean;
+    /** The window's host is, or may be, a team's computer. */
+    readonly onTeamComputer: boolean;
+  },
+): Extract<ConfigurationSource, { readonly kind: "pool" }> {
+  const configuration = descriptor.ownerKind === "user" ? "personal" : "team";
+  return {
+    kind: "pool",
+    configuration,
+    environmentId: descriptor.environmentId,
+    roomId: descriptor.roomId,
+    providerHandle: descriptor.providerHandle,
+    // A failed re-read makes a team role unknown, whatever an earlier answer said.
+    effectiveRole:
+      read.listFailed && configuration === "team"
+        ? null
+        : configurationRoleOf(descriptor),
+    transportReadOnly: personalReadOnlyOnTeamComputer(
+      configuration,
+      read.onTeamComputer,
+    ),
+  };
 }

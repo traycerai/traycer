@@ -212,11 +212,9 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 // The running sessions the Stop confirmation names come from the app's whole
 // focus model, which this card does not feed.
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));

@@ -14,7 +14,6 @@ const CONTEXT: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: false,
 };
@@ -65,12 +64,12 @@ describe("Layout region entries", () => {
 });
 
 describe("searching for a region by its keywords", () => {
-  it("wears the Customization breadcrumb and the surface the region lives on", () => {
+  it("wears the Appearance breadcrumb and the surface the region lives on", () => {
     const [result] = searchSettings("microphone", CONTEXT).filter(
       (candidate) => candidate.entry.region === "mic",
     );
 
-    expect(result.sectionLabel).toBe("Customization");
+    expect(result.sectionLabel).toBe("Appearance");
     expect(result.entry.group).toBe("Composer");
   });
 });

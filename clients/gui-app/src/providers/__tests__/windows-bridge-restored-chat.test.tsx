@@ -45,7 +45,7 @@ function press(key: string): boolean {
 }
 
 function lettersFor(): string | null {
-  return keys.takeStartupKeys(restored.savedTile, RESTORED_ACCOUNT);
+  return keys.takeStartupKeys(restored.savedTile, RESTORED_ACCOUNT, undefined);
 }
 
 async function boxMayOpen(): Promise<void> {
@@ -215,3 +215,31 @@ describe("letters typed while no chat is there to take them", () => {
     expect(restored.boxDraft()).toBeNull();
   });
 });
+
+it.each(["absent", "failed"])(
+  "does not hold the editor after a local host answer is %s",
+  async (answer) => {
+    const localHostId = Promise.withResolvers<string | null>();
+    restored.start(
+      { ...support.PROMPT_ANSWERS, localHostId: localHostId.promise },
+      APP,
+    );
+    await restored.firstLoadDone();
+    support.signIn();
+    await waitFor(() =>
+      expect(support.openTasks()).toContain(restored.savedTile.viewTabId),
+    );
+    expect(press("x")).toBe(true);
+    expect(
+      keys.startupEditorBlocked(restored.savedTile, support.RESTORED_HOST),
+    ).toBe(true);
+    if (answer === "absent") localHostId.resolve(null);
+    else localHostId.reject(new Error("unavailable"));
+    await waitFor(() =>
+      expect(
+        keys.startupEditorBlocked(restored.savedTile, support.RESTORED_HOST),
+      ).toBe(false),
+    );
+    expect(lettersFor()).toBeNull();
+  },
+);

@@ -83,6 +83,7 @@ const SHOWN_TEXTS = BURST.filter(
 interface Frame {
   readonly t: number;
   readonly watchedTop: number | null;
+  readonly personTop: number | null;
   readonly watchedText: string | null;
   readonly watchedVisible: boolean;
   readonly invalidated: boolean;
@@ -151,15 +152,26 @@ async function startSampling(
             : node.querySelector<HTMLElement>(
                 `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
               );
-        if (watched === null)
-          return { watchedVisible: false, watchedTop: null, watchedText: null };
+        if (watched === null || !node)
+          return {
+            watchedVisible: false,
+            watchedTop: null,
+            watchedText: null,
+            personTop: null,
+          };
         const box = watched.getBoundingClientRect();
+        const person = Array.from(
+          node.querySelectorAll<HTMLElement>("[data-row-key]"),
+        ).find((row) => row.textContent.includes(personText));
         return {
           watchedVisible:
             box.bottom > view.top &&
             box.top < view.bottom &&
             watched.checkVisibility({ visibilityProperty: true }),
           watchedTop: box.top - view.top,
+          personTop: person
+            ? person.getBoundingClientRect().top - view.top
+            : null,
           watchedText: watched.textContent,
         };
       };
@@ -595,6 +607,107 @@ for (const view of ["bots", "detailed"] as const) {
         .map((frame) => Math.round(frame.t));
       expect(gone, `frames after ${name} appeared without it`).toEqual([]);
     }
+  });
+}
+
+for (const withNewReply of [false, true]) {
+  const title = withNewReply
+    ? "the steered row stays on screen when the replacement index adds replies before and after it"
+    : "the steered row stays on screen when the replacement index fills in earlier replies";
+  test(title, async ({ page }) => {
+    await openBots(page, "bots", QUERY);
+    // Keep the earlier replies out of the loaded ranges until the replacement
+    // arrives. Their combined height puts the steer beyond the old viewport.
+    await page.evaluate((holdSnapshot) => {
+      window.__chatScrollProbe.holdRanges();
+      if (holdSnapshot) window.__chatScrollProbe.holdResnapshots();
+    }, withNewReply);
+    await startSampling(page, "steered-person-message", false);
+    await runBurst(page, [
+      { atMs: 150, op: "bot-send", text: "Earlier reply 1" },
+      { atMs: 250, op: "bot-send", text: "Earlier reply 2" },
+      { atMs: 350, op: "bot-send", text: "Earlier reply 3" },
+      // A reconnect sends its own snapshot. Omit it when holding the
+      // replacement until the final bot reply is already in the index.
+      ...(withNewReply ? BURST.filter((step) => step.op !== "drop") : BURST),
+    ]);
+    await page.evaluate((heldSnapshot) => {
+      if (heldSnapshot) window.__chatScrollProbe.releaseResnapshots();
+      window.__chatScrollProbe.releaseRanges();
+    }, withNewReply);
+    await expectSuffixDrawn(page, SHOWN_TEXTS);
+    const frames = await stopSampling(page);
+    const first = frames.findIndex(
+      (frame) => frame.watchedVisible && frame.steerSeen,
+    );
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(
+      frames
+        .slice(first)
+        .filter((frame) => !frame.watchedVisible || !frame.steerSeen)
+        .map((frame) => Math.round(frame.t)),
+      "frames missing the steered row",
+    ).toEqual([]);
+  });
+}
+
+// At the longer delay the send can be acknowledged before the previous
+// ranges arrive. Both the live projection and the rebuilt list must keep
+// the steer ahead of the send.
+for (const delay of [RANGE_LATENCY_MS, 750]) {
+  test(`in Detailed a steer before acknowledgement stays above the send through the index rebuild (${String(delay)} ms)`, async ({
+    page,
+  }) => {
+    await openBots(page, "detailed", QUERY);
+    await page.evaluate(
+      (ms) => window.__chatScrollProbe.setHydrationLatency(ms),
+      delay,
+    );
+    await startSampling(page, "steered-person-message", false);
+    // The steer at 3000 ms lands before the send's acknowledgement at 3030.
+    // Keep the same burst through the reindex, before later sends scroll it away.
+    await runBurst(
+      page,
+      BURST.filter((step) => step.atMs <= 3450).map((step) =>
+        step.op === "person" ? { ...step, atMs: 2950 } : step,
+      ),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const frames = window.__tailFrames?.frames ?? [];
+          const last = frames.at(-1);
+          return (
+            frames.some((f) => f.invalidated) &&
+            !!last &&
+            !last.invalidated &&
+            last.steerSpanned
+          );
+        }),
+      )
+      .toBe(true);
+    await nextFrames(page, 4);
+    const frames = await stopSampling(page);
+    expect(pageErrors).toEqual([]);
+    const first = frames.findIndex(
+      (f) => f.watchedVisible && f.watchedText?.includes(STEER_TEXT),
+    );
+    expect(first, "the steer was drawn").toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(frames.findIndex((f) => f.invalidated));
+    const lost = frames
+      .slice(first)
+      .filter(
+        (f) =>
+          !f.watchedVisible ||
+          !f.watchedText?.includes(STEER_TEXT) ||
+          f.watchedTop === null ||
+          f.personTop === null ||
+          f.watchedTop >= f.personTop,
+      );
+    expect(
+      lost.map((f) => Math.round(f.t)),
+      "frames missing the steer above the send",
+    ).toEqual([]);
   });
 }
 

@@ -1,5 +1,6 @@
+import type { TranscriptJumpPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import { v4 as uuidv4 } from "uuid";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { appendBlocksToChatDraft } from "@/components/chat/quote/append-quote-to-draft";
 import {
   sameChatIdentity,
   taskChatIdentity,
@@ -11,10 +12,8 @@ import {
 } from "@/components/task-bots/chat-rows";
 import { openInSidePane, type TaskChatRole } from "@/lib/bots-in-tasks";
 import {
-  openInBotsPane,
-  openInMobileTile,
+  openTaskChatInPane,
   taskChatDropTileRef,
-  taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -31,10 +30,6 @@ import {
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
@@ -79,18 +74,20 @@ export function openBotTab(
   bot: TaskChatRow,
   sessionHostId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
-  if (bot.pendingMove) return;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: bot.id,
-    name: displayTitle(bot.title, "bot"),
-    ownerHostId: bot.hostId,
-    ownerUserId: bot.userId,
-    sessionHostId,
-  });
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInBotsPane(taskId, node);
+): TranscriptJumpPlacement | null {
+  if (bot.pendingMove) return null;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId: bot.id,
+      name: displayTitle(bot.title, "bot"),
+      ownerHostId: bot.hostId,
+      ownerUserId: bot.userId,
+      sessionHostId,
+    },
+    mobileTarget,
+    "bots",
+  );
 }
 
 /** A chat's drag (`chatRow`), as its payload names the chat. */
@@ -215,18 +212,9 @@ export function openBotWithDraft(
   sessionHostId: string,
   text: string,
 ): void {
-  const address = { epicId: taskId, chatId: bot.id };
-  const current = readComposerDraftSnapshot(address);
-  // A null selection puts the caret at the end of the new content.
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(
-      address,
-      appendBlocks(current.content, [
-        { type: "paragraph", content: [{ type: "text", text }] },
-      ]),
-      null,
-    );
+  appendBlocksToChatDraft({ epicId: taskId, chatId: bot.id }, [
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ]);
   openBotTab(taskId, bot, sessionHostId, null);
 }
 
@@ -328,18 +316,18 @@ export function openAgentChat(
   sessionHostId: string,
   chat: TaskChatRow,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
-  openChatTile(
-    taskId,
-    taskChatTileRef({
+): TranscriptJumpPlacement | null {
+  return openTaskChatInPane(
+    {
       taskId,
       chatId: chat.id,
       name: displayTitle(chat.title, "agent"),
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
       sessionHostId,
-    }),
+    },
     mobileTarget,
+    "threads",
   );
 }
 
@@ -357,29 +345,30 @@ export function openTaskChat(
   taskId: string,
   chatId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): boolean {
+): TranscriptJumpPlacement | null {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return false;
+  if (handle === null) return null;
   const state = handle.store.getState();
   const chat = chatRow(state.chats.byId, chatId);
-  if (chat === null) return false;
+  if (chat === null) return null;
   const role = taskChatRole(state, chatId);
-  if (role === null) return false;
+  if (role === null) return null;
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
-    openBotTab(taskId, bot, handle.hostId, null);
-    return true;
+    return openBotTab(taskId, bot, handle.hostId, null);
   }
-  const node = taskChatTileRef({
-    taskId,
-    chatId,
-    name: chatTitleIn(role, chat.title),
-    ownerHostId: chat.hostId,
-    ownerUserId: chat.userId,
-    sessionHostId: handle.hostId,
-  });
-  openChatTile(taskId, node, mobileTarget);
-  return true;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId,
+      name: chatTitleIn(role, chat.title),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
 }
 
 /**
@@ -400,23 +389,17 @@ export function openListedTaskChat(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return false;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: chat.chatId,
-    name: displayTitle(chat.name, "chat"),
-    ownerHostId: chat.ownerHostId,
-    ownerUserId: chat.ownerUserId,
-    sessionHostId: handle.hostId,
-  });
-  openChatTile(taskId, node, mobileTarget);
+  openTaskChatInPane(
+    {
+      taskId,
+      chatId: chat.chatId,
+      name: displayTitle(chat.name, "chat"),
+      ownerHostId: chat.ownerHostId,
+      ownerUserId: chat.ownerUserId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
   return true;
-}
-
-function openChatTile(
-  taskId: string,
-  node: EpicCanvasTileRef,
-  mobileTarget: MobileTileOpenTarget | null,
-): void {
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInSidePane(taskId, node);
 }

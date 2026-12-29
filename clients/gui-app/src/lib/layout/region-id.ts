@@ -69,7 +69,6 @@ export type AutoRailRegionId =
   | "railComments";
 
 export type RegionId =
-  | "homeTab"
   | "tracyTab"
   | "usageLimits"
   | "resourceMonitor"

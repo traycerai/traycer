@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, use } from "react";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
@@ -11,10 +11,20 @@ import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 export interface OpenChatRows {
   /** `state`, with the chat's row added while it lacks it. Stable per `state`. */
   readonly read: (state: OpenEpicState) => OpenEpicState;
+  /**
+   * Whether these are the task's chats before its own list is in: they are
+   * drawn as that list will have them, and nothing changes one of them yet.
+   */
+  readonly aheadOfList: boolean;
 }
 
 /** `null` outside an open chat's tile, and once that chat's session closed. */
 export const OpenChatRowsContext = createContext<OpenChatRows | null>(null);
+
+/** Whether the task's chats are drawn here before its own list of them is in. */
+export function useChatsDrawnAhead(): boolean {
+  return use(OpenChatRowsContext)?.aheadOfList === true;
+}
 
 /**
  * `chats` with `chatId`'s row from `listed`, and its bot's where it is a thread
@@ -69,6 +79,7 @@ export function createOpenChatRows(chatId: string): OpenChatRows {
   }
 
   return {
+    aheadOfList: false,
     read(state) {
       if (last === null || last.from !== state) {
         last = { from: state, to: resolve(state) };

@@ -17,6 +17,7 @@ import {
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
 import {
+  COMPOSER_DRAFTS_KEY,
   DRAFT_RECORD_KEYS,
   stripDraftKeyOwner,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -24,7 +25,7 @@ import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
-import { scopeBucket } from "@/lib/persist/keys";
+import { rememberedHostsKey, scopeBucket } from "@/lib/persist/keys";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -502,6 +503,7 @@ export interface DesktopPreferenceBridge {
 }
 
 export interface PreferenceSeenMark {
+  readonly onOutcome?: OutcomeListener;
   readonly key: string;
   /** The store's persist version, used only when no record exists yet. */
   readonly version: number;
@@ -684,7 +686,10 @@ const localStorageBackend: PreferenceBackend = {
     window.localStorage.removeItem(key);
   },
   markSeen: (mark) => {
-    editLocalStorageRecord(mark.key, (record) => withSeenMark(record, mark));
+    const applied = editLocalStorageRecord(mark.key, (record) =>
+      withSeenMark(record, mark),
+    );
+    mark.onOutcome?.({ outcome: applied ? "applied" : "unchanged" });
   },
   setClearTime: (time) => {
     editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
@@ -839,6 +844,11 @@ function observeDesktopAdmission(admission: PreferenceAdmission): void {
 
 export function desktopWriteAdmission(): PreferenceAdmission | null {
   return observedDesktopAdmission;
+}
+
+/** Ask again without dropping the edits waiting for this account. */
+export function retryDesktopAccountLoad(): void {
+  desktopPreferences?.retryAccountLoad();
 }
 
 export function readDesktopWriteAdmission(): Promise<PreferenceAdmission | null> {
@@ -1335,6 +1345,7 @@ export function forgetAccountPreferenceBuckets(
   for (const key of ACCOUNT_PREFERENCE_KEYS) {
     removeFromLocalStorage(accountNameOf(key, target.accountId).name);
   }
+  removeFromLocalStorage(rememberedHostsKey(target.accountId));
   removeLegacyAccountBuckets(target);
 }
 
@@ -2022,7 +2033,13 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.sendWrite(
-      { key: mark.key, copy, edit: undefined, local, listener: null },
+      {
+        key: mark.key,
+        copy,
+        edit: undefined,
+        local,
+        listener: mark.onOutcome ?? null,
+      },
       (requestId) =>
         this.bridge.markSeen({
           requestId,
@@ -2506,6 +2523,25 @@ class DesktopPreferences implements PreferenceBackend {
     });
   }
 
+  retryAccountLoad(): void {
+    if (this.accountRetryTimer !== null) {
+      window.clearTimeout(this.accountRetryTimer);
+      this.accountRetryTimer = null;
+    }
+    if (this.loading !== null) {
+      // Retain changes heard during the first read. Its late reply will
+      // fail the same identity check as a reply for a departed account.
+      this.requestAccount({ ...this.loading });
+    } else if (this.owner.admissionId === null) {
+      void this.bridge.admission().then(
+        (admission) => {
+          if (this === desktopPreferences) this.hearAdmission(admission);
+        },
+        () => this.admissionReadFailed(),
+      );
+    } else this.loadIfDue();
+  }
+
   private loadIfDue(): void {
     if (!this.attached) return;
     const target = this.target;
@@ -2521,7 +2557,11 @@ class DesktopPreferences implements PreferenceBackend {
     // they are until the main process's decision is on disk, so a window that
     // stops first leaves a later one the same report.
     const scan = scanAccount(accountId, target.legacyEmail);
-    const load: AccountLoad = { admissionId, accountId, scan, early: [] };
+    this.requestAccount({ admissionId, accountId, scan, early: [] });
+  }
+
+  private requestAccount(load: AccountLoad): void {
+    const { admissionId, accountId, scan } = load;
     this.loading = load;
     this.bridge
       .loadAccount({
@@ -3025,7 +3065,21 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     const floor = Math.max(copy.revision, this.snapshotRevision);
-    if (record.revision < floor) return;
+    if (record.revision < floor) {
+      // A write reply can overtake the projection of the edit it saved.
+      // As in hold(), keep the request to project, never the older value.
+      if (
+        key === COMPOSER_DRAFTS_KEY &&
+        record.draftProjection === true &&
+        copy.revision > this.snapshotRevision &&
+        copy.heldEdits.size === 0 &&
+        this.copies.get(key) === copy &&
+        sameRecord(copy.value, copy.served)
+      ) {
+        projectDraftRecord(key, () => routedBaselines.get(key)?.rehydrate());
+      }
+      return;
+    }
     if (
       record.revision === floor &&
       !(
@@ -3416,11 +3470,13 @@ function scanLocalStorage(): PreferenceImportReport {
 function editLocalStorageRecord(
   key: string,
   edit: (record: PreferenceJson | null) => PreferenceJson | null,
-): void {
+): boolean {
   const raw = window.localStorage.getItem(key);
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
-  if (next !== null) window.localStorage.setItem(key, JSON.stringify(next));
+  if (next === null) return false;
+  window.localStorage.setItem(key, JSON.stringify(next));
+  return true;
 }
 
 /**

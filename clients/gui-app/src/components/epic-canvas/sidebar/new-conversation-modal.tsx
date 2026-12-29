@@ -1,3 +1,9 @@
+import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
+import { NewBotNotice } from "./new-bot-pack-failure";
+import {
+  useComposerPackGate,
+  type ComposerPackGate,
+} from "@/components/home/hooks/use-composer-pack-gate";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
@@ -193,6 +199,7 @@ import {
 } from "@/hooks/host/use-composer-placement";
 import { useStagingResetOnMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useNewBotHandoffPending } from "@/hooks/sandboxes/use-new-bot-handoff-pending";
 import { useAskedModelPicker } from "@/hooks/epic/use-asked-model-picker";
@@ -221,10 +228,7 @@ import {
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
-import {
-  ComposerHostNotice,
-  type ComposerHostNoticeState,
-} from "@/components/home/composer/composer-host-notice";
+import { type ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { composerTopNotice } from "@/components/home/composer/composer-mirror-line-model";
 import { useComposerMirrorLine } from "@/hooks/composer/use-composer-mirror-line";
@@ -302,11 +306,12 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   ACCOUNTS_LOADING_HINT,
+  accountPrestartHostId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import {
   useStagedSendSignInCheck,
@@ -317,6 +322,7 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
@@ -560,8 +566,9 @@ function acceptedHostDraftProjection(
 function captureReadyForPress<T>(
   capture: T | null,
   press: WritePress,
+  ready: boolean,
 ): capture is T {
-  return capture !== null && !writePressEnded(press);
+  return capture !== null && !writePressEnded(press) && ready;
 }
 
 /**
@@ -655,7 +662,7 @@ function refuseModalCreate(
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
-      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId);
+      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId, null);
 }
 
 /** What the preparation of a document settled for the create it goes out in. */
@@ -1412,16 +1419,16 @@ function newBotEditorClass(inTile: boolean): string {
   return inTile ? CHAT_EDITOR_CLASS : COMPOSER_EDITOR_CLASSNAME;
 }
 
-/** The composer, whose Send waits while a pressed Send's files upload. */
+/** Show Send as pending while attaching a computer or uploading files. */
 function SupplyingComposerBody({
-  supplyingFiles,
+  preparingSend,
   ...props
-}: ComposerBodyProps & { readonly supplyingFiles: boolean }): ReactNode {
+}: ComposerBodyProps & { readonly preparingSend: boolean }): ReactNode {
   return (
     <ComposerBody
       {...props}
-      canSubmit={supplyingFiles ? false : props.canSubmit}
-      attachmentPending={props.attachmentPending || supplyingFiles}
+      canSubmit={preparingSend ? false : props.canSubmit}
+      attachmentPending={props.attachmentPending || preparingSend}
     />
   );
 }
@@ -1476,9 +1483,9 @@ function ComputerNewConversationModalBody(
   // A ref, not state: it has to stop a second Enter at once from starting a
   // second create for the same draft.
   const draftImagePrepFlight = useRef(false);
-  // A press whose files are on their way to the computer. Only the Send button
-  // shows it: `canSubmit` stays as it is, as the press itself asks it again.
-  const [supplyingFiles, setSupplyingFiles] = useState(false);
+  // Only the button shows preparation. The press rechecks `canSubmit` before
+  // creating the chat, so that check must stay independent.
+  const [preparingSend, setPreparingSend] = useState(false);
   // Closing the dialog ends the upload of a Send that has not gone out.
   const supplyEndRef = useRef<AbortController | null>(null);
   useEffect(() => () => supplyEndRef.current?.abort(), []);
@@ -1677,7 +1684,7 @@ function ComputerNewConversationModalBody(
     toolbarStore,
     surfaceActive,
     hostClient,
-    resolvedHostId,
+    { hostId: resolvedHostId, waitFrom: "first-list" },
   );
   const harnessId = useStore(
     toolbarStore,
@@ -1711,6 +1718,17 @@ function ComputerNewConversationModalBody(
     false,
     resolvedHostId,
   );
+  // A child belongs to the bot of the chat it is started under.
+  const agentSkills = useMemo<AgentSkillsScope>(
+    () => ({
+      epicId,
+      chat:
+        parentId === null
+          ? { kind: "new", botChatId: null }
+          : { kind: "existing", chatId: parentId },
+    }),
+    [epicId, parentId],
+  );
   useComposerPickerItems({
     pickerStore,
     stagedSurfaceKey: newConversationSurfaceKey(epicId),
@@ -1722,6 +1740,7 @@ function ComputerNewConversationModalBody(
     currentEpicId: epicId,
     // The conversation is not created yet: it has no bot to leave out.
     currentChatId: null,
+    agentSkills,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -1751,6 +1770,11 @@ function ComputerNewConversationModalBody(
   // closure the marker holds outlives this modal, which closes synchronously on
   // submit while the create is still in flight.
   const queryClient = useQueryClient();
+  const attachTarget = useChatTargetAttachment(epicId, resolvedHostId, "modal");
+  const attachmentNeeded = useRef(attachTarget !== null);
+  useLayoutEffect(() => {
+    attachmentNeeded.current = attachTarget !== null;
+  }, [attachTarget]);
   const { isSubmitting, handStagedSandbox } = useStagedTaskAttachment({
     epicId,
     sessionHostId,
@@ -1840,7 +1864,10 @@ function ComputerNewConversationModalBody(
   });
   const prestart = useNewConversationPrestart({
     epicId,
-    hostId: props.sendHeld ? null : submitTarget.resolvedHostId,
+    hostId: accountPrestartHostId(
+      props.sendHeld ? null : submitTarget.resolvedHostId,
+      defaultAccountReady,
+    ),
     hasSubmittableContent,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     toolbarStore,
@@ -2015,6 +2042,12 @@ function ComputerNewConversationModalBody(
     (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: resolvedHostId, client: hostClient },
+    harnessId,
+    true,
+  );
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
   const {
     hint: agentHint,
@@ -2023,7 +2056,7 @@ function ComputerNewConversationModalBody(
     stagedSignInCheck,
     checking: stagedCatalogueNotice,
   } = usePlacementAgentGates({
-    client: hostClient,
+    packGate,
     harnessId,
     modelSlug,
     chipModel,
@@ -2177,7 +2210,6 @@ function ComputerNewConversationModalBody(
       layout="inline"
       workspaceSeed={draftWorkspace}
       seedIntent={latestWorkspaceSeed?.intent ?? null}
-      seedIntentOverride={null}
       hostScope={workspaceHostScope}
     />
   );
@@ -2337,7 +2369,14 @@ function ComputerNewConversationModalBody(
       // taking custody of the draft.
       const capture = preparePlacedCapture(submittedEditor, lifetime, press);
       const prepared = capture instanceof Promise ? await capture : capture;
-      if (!captureReadyForPress(prepared, press)) return;
+      if (
+        !captureReadyForPress(
+          prepared,
+          press,
+          stillReadyAfterCapture(toolbar, toolbarStore.getState()),
+        )
+      )
+        return;
       const {
         hostId: activeHostId,
         records: browserAnnotations,
@@ -2796,7 +2835,7 @@ function ComputerNewConversationModalBody(
    * it changes about ordering is confined to the branch that has one.
    */
   const handleSubmit = useCallback(
-    (press: WritePress): void => {
+    async (press: WritePress): Promise<void> => {
       const lifetime = captureAccountWriteLifetime();
       if (draftImagePrepFlight.current) return;
       // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
@@ -2870,10 +2909,22 @@ function ComputerNewConversationModalBody(
       // message waits in this task, behind the setup line, until the agent the
       // person picked is ready on the sandbox, and the modal closes at once. It
       // runs on that agent and model, never one this host would swap in.
-      const stagedKey = stagingSurfaceKey(sandboxStaging);
-      const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
-      if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
-        void submitStagedSandbox(stagedKey, staged, editorContent, press);
+      const pendingSandbox = () => {
+        const key = stagingSurfaceKey(sandboxStaging);
+        if (key === null) return null;
+        const staged = readStagedSandbox(key);
+        return staged !== null && staged.phase !== "handoff"
+          ? { key, staged }
+          : null;
+      };
+      const pendingStage = pendingSandbox();
+      if (pendingStage !== null) {
+        void submitStagedSandbox(
+          pendingStage.key,
+          pendingStage.staged,
+          editorContent,
+          press,
+        );
         return;
       }
 
@@ -2883,6 +2934,36 @@ function ComputerNewConversationModalBody(
           useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
             ?.revision ?? 0,
       );
+      const prepareTarget = async (
+        attach: NonNullable<typeof attachTarget>,
+      ) => {
+        if (placedHostOrTold() !== resolvedHostId) return false;
+        draftImagePrepFlight.current = true;
+        setPreparingSend(true);
+        const current = () =>
+          !writePressEnded(press) && accountWriteLifetimeCurrent(lifetime);
+        const attached = await attach(current).finally(() => {
+          draftImagePrepFlight.current = false;
+          setPreparingSend(false);
+        });
+        if (!attached || !current()) return false;
+        if (
+          placedHostOrTold() !== resolvedHostId ||
+          readDraftId() !== pressedDraftId ||
+          editorRef.current !== editor ||
+          !generation.stillCurrent() ||
+          pendingSandbox() !== null ||
+          submitAccountChangedOnHost(submittedAccount, {
+            ...toolbarStore.getState().selection,
+            hostId: resolvedHostId,
+          })
+        ) {
+          refuseImagePrep(draftChangedNotice);
+          return false;
+        }
+        return true;
+      };
+      if (attachTarget !== null && !(await prepareTarget(attachTarget))) return;
       // Nothing this surface INHERITS from the host, so the host-held set starts
       // empty: a new chat has no sent message and no queued prompt to re-open.
       // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
@@ -2912,7 +2993,7 @@ function ComputerNewConversationModalBody(
         return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
       };
       if (pending.length === 0 && messageFiles(captured).length === 0) {
-        void submitPreparedDraft(
+        void submitPreparedDraftRef.current(
           editorContent,
           { attachmentsByHash: false, files: NO_FILES },
           lifetime,
@@ -2921,7 +3002,7 @@ function ComputerNewConversationModalBody(
         return;
       }
       draftImagePrepFlight.current = true;
-      setSupplyingFiles(messageFiles(captured).length > 0);
+      setPreparingSend(messageFiles(captured).length > 0);
       const supplyEnd = new AbortController();
       supplyEndRef.current = supplyEnd;
       const incarnation = editor.getEditorIncarnation();
@@ -3047,7 +3128,8 @@ function ComputerNewConversationModalBody(
               if (
                 live.getEditorIncarnation() !== incarnation ||
                 !generation.stillCurrent() ||
-                (messageFiles(captured).length > 0 &&
+                ((messageFiles(captured).length > 0 ||
+                  attachmentNeeded.current) &&
                   submitTargetRef.current.resolvedHostId !== flightHostId)
               ) {
                 if (submitReentryAttempt.current === 0) {
@@ -3107,7 +3189,7 @@ function ComputerNewConversationModalBody(
           // is still inside the preparation, and the helper's own release would
           // land after a nested flight had claimed the latch.
           draftImagePrepFlight.current = false;
-          setSupplyingFiles(false);
+          setPreparingSend(false);
           if (!submitReentryRequested.current) {
             // Only when nothing is QUEUED. The tick below is delivered on a
             // macrotask, so between it and the layout effect a second chain can
@@ -3170,9 +3252,9 @@ function ComputerNewConversationModalBody(
       // received.
       submitTarget,
       setSubmitReentryTick,
-      setSupplyingFiles,
+      setPreparingSend,
       submitStagedSandbox,
-      submitPreparedDraft,
+      attachTarget,
       placedHostOrTold,
       supplyMessageFiles,
       toolbarStore,
@@ -3193,7 +3275,7 @@ function ComputerNewConversationModalBody(
   // macrotask window queued. Unlike the composer's copy there is no
   // intermediate visible frame to suppress here: this surface's flight flag is
   // a ref (`draftImagePrepFlight`), so clearing it commits nothing,
-  // `supplyingFiles` changes only the Send button, and `isSubmitting` tracks
+  // `preparingSend` changes only the Send button, and `isSubmitting` tracks
   // the create mutation rather than the preparation.
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
@@ -3203,11 +3285,11 @@ function ComputerNewConversationModalBody(
     if (reentry === null) return;
     if (writePressEnded(reentry.press)) return;
     startingReentry.current = reentry;
-    handleSubmit(reentry.press);
+    void handleSubmit(reentry.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     queuedSubmitReentry.current = null;
-    handleSubmit(takeWritePress());
+    void handleSubmit(takeWritePress());
   }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
   const notePrestartEdit = prestart.noteEdit;
@@ -3245,7 +3327,7 @@ function ComputerNewConversationModalBody(
     >
       {prestart.connection}
       <SupplyingComposerBody
-        supplyingFiles={supplyingFiles}
+        preparingSend={preparingSend}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
@@ -3265,7 +3347,11 @@ function ComputerNewConversationModalBody(
         topBanner={
           <>
             {stagedSend.line}
-            <ComposerHostNotice
+            <NewBotNotice
+              client={hostClient}
+              hostId={resolvedHostId}
+              harnessId={harnessId}
+              pack={packGate.pack}
               notice={topNotice.notice}
               pendingNotice={stagedCatalogueNotice}
               onDismiss={topNotice.dismiss}
@@ -3535,7 +3621,7 @@ function useNewConversationDraftFields(
  * what Send would be refused for now by that check.
  */
 function usePlacementAgentGates(input: {
-  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly packGate: ComposerPackGate;
   readonly harnessId: GuiHarnessId | null;
   readonly modelSlug: string;
   readonly chipModel: string;
@@ -3554,8 +3640,7 @@ function usePlacementAgentGates(input: {
   readonly checking: ComposerHostNoticeState | null;
   readonly stagedSignInCheck: StagedSendSignInCheck;
 } {
-  const { client, harnessId, active, stagedAhead } = input;
-  const packGate = useProviderPackGateForClient(client, harnessId, active);
+  const { active, stagedAhead, packGate: gate } = input;
   const stagedSignInCheck = useStagedSendSignInCheck({
     harnessId: input.harnessId,
     modelSlug: input.modelSlug,
@@ -3585,10 +3670,10 @@ function usePlacementAgentGates(input: {
       checking,
     };
   }
+
   return {
-    hint: packGate.hint ?? accountHint,
-    blocked:
-      packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
+    hint: gate.hint ?? accountHint,
+    blocked: gate.blocked || !input.defaultAccountReady || input.profileRemoved,
     sendRefusal: null,
     stagedSignInCheck,
     checking,

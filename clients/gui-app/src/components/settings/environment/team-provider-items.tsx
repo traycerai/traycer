@@ -1,7 +1,6 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
-import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import {
@@ -133,43 +132,6 @@ function environmentVersionMenuData(args: {
   };
 }
 
-/**
- * Environment CLI is one selected row: Managed, plus the pack version.
- * A path belongs to one computer, so this table has no path field and no
- * PATH or custom-binary candidates. The version cell is the Managed version
- * menu. Automatic updates stay the Updates group under the table.
- */
-function ManagedCliRow(props: {
-  readonly providerName: string;
-  readonly version: ReactNode;
-  readonly radioDisabled: boolean;
-}): ReactNode {
-  return (
-    <div
-      className="overflow-clip rounded-lg border border-border/60 bg-card/40"
-      data-testid="environment-cli-managed"
-    >
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
-        <span />
-        <span>Path</span>
-        <span className="text-right">Version</span>
-      </div>
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-ui-sm">
-        <input
-          type="radio"
-          name="environment-cli-managed"
-          checked
-          disabled={props.radioDisabled}
-          aria-label={`Managed ${props.providerName} CLI`}
-          onChange={() => undefined}
-        />
-        <span className="font-medium text-foreground">Managed</span>
-        <div className="flex items-center justify-end">{props.version}</div>
-      </div>
-    </div>
-  );
-}
-
 function readPackPolicy(item: ConfigurationItem | null): PackPolicyValue {
   if (item === null) return DEFAULT_PACK_POLICY;
   return configurationPackValueSchema.parse(item.value);
@@ -260,12 +222,14 @@ function VersionMenuTrigger(props: {
   );
 }
 
-function ManagedVersionMenu(props: {
-  readonly providerName: string;
-  readonly packId: string;
+/**
+ * The version every host of the environment runs, as a menu when a viewed
+ * computer supplies the list to choose from. A path belongs to one host, so
+ * this row has none.
+ */
+function ManagedVersionRow(props: {
   readonly pinnedVersion: string | null;
   readonly host: EnvironmentPackHostMenu | null;
-  readonly radioDisabled: boolean;
   readonly environmentPin: EnvironmentPackPinSelection;
 }): ReactNode {
   const hostId = props.host?.hostId ?? null;
@@ -280,12 +244,12 @@ function ManagedVersionMenu(props: {
   });
   const versionLabel = props.pinnedVersion ?? "Latest";
   return (
-    <ManagedCliRow
-      providerName={props.providerName}
-      radioDisabled={props.radioDisabled}
-      version={
+    <SettingsRow
+      row={PROVIDERS.definitions.installationVersion}
+      dataTestId="environment-cli-version-row"
+      control={
         data === null || hostId === null ? (
-          <span className="text-right font-mono text-ui-xs text-muted-foreground">
+          <span className="font-mono text-ui-xs text-muted-foreground">
             {versionLabel}
           </span>
         ) : (
@@ -302,37 +266,29 @@ function ManagedVersionMenu(props: {
   );
 }
 
-function PackUpdatesGroup(props: {
+function PackUpdatesRow(props: {
   readonly checked: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onCheckedChange: (checked: boolean) => void;
 }): ReactNode {
   return (
-    <SettingsGroup
-      group={PROVIDERS.definitions.packUpdates}
-      showTitle
-      tone="default"
-      dataTestId="environment-pack-updates-group"
-      fill={false}
-    >
-      <SettingsRow
-        row={PROVIDERS.definitions.packUpdatesAutoDownload}
-        status={null}
-        control={
-          <div className="flex items-center gap-2">
-            {props.pending ? <MutedAgentSpinner /> : null}
-            <Switch
-              checked={props.checked}
-              disabled={props.disabled}
-              aria-label="Download updates automatically"
-              data-testid="environment-pack-updates-switch"
-              onCheckedChange={props.onCheckedChange}
-            />
-          </div>
-        }
-      />
-    </SettingsGroup>
+    <SettingsRow
+      row={PROVIDERS.definitions.installationAutoDownload}
+      dataTestId="environment-pack-updates-row"
+      control={
+        <div className="flex items-center gap-2">
+          {props.pending ? <MutedAgentSpinner /> : null}
+          <Switch
+            checked={props.checked}
+            disabled={props.disabled}
+            aria-label="Download updates automatically"
+            data-testid="environment-pack-updates-switch"
+            onCheckedChange={props.onCheckedChange}
+          />
+        </div>
+      }
+    />
   );
 }
 
@@ -366,8 +322,8 @@ function usePackPolicyReadback(environmentId: string, packId: string) {
   return { queryKey, absence };
 }
 
-export function TeamPackItem(props: {
-  readonly providerName: string;
+/** The version and update rows of the environment's Installation card. */
+export function TeamPackRows(props: {
   readonly packId: string;
   readonly item: ConfigurationItem | null;
   readonly host: EnvironmentPackHostMenu | null;
@@ -486,19 +442,16 @@ export function TeamPackItem(props: {
 
   return (
     <>
-      <ManagedVersionMenu
-        providerName={props.providerName}
-        packId={props.packId}
+      <ManagedVersionRow
         pinnedVersion={stored.pinnedVersion}
         host={props.host}
-        radioDisabled={!canEdit || pending}
         environmentPin={{
           pinnedVersion: stored.pinnedVersion,
           onSelectVersion: writePin,
           pending: slot.holder,
         }}
       />
-      <PackUpdatesGroup
+      <PackUpdatesRow
         checked={stored.autoDownload}
         disabled={!canEdit || pending}
         pending={slot.holder === "updates"}

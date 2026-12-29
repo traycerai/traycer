@@ -58,7 +58,7 @@ export function DraftBotRow(props: {
                 "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
               )}
               onClick={() => {
-                if (!openInMobileTile(props.epicId, tile, mobileTarget))
+                if (openInMobileTile(props.epicId, tile, mobileTarget) === null)
                   openInBotsPaneOnLeft(props.epicId, tile);
               }}
             >
@@ -68,6 +68,7 @@ export function DraftBotRow(props: {
           <BotStateMarks
             state={sent ? WORKING : RESTING}
             activity={{ word: sent ? "Working" : "Draft", detail: null }}
+            pausedService={null}
             className="pointer-events-none"
           />
         </div>

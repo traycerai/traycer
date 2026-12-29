@@ -15,7 +15,7 @@ import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** The phone menu's fixed Tracy row, under Home, as the strips draw it. */
+/** The phone menu's fixed Tracy row, as the strips draw it. */
 export function MobileNavTracyRow(props: {
   readonly className: string;
   readonly onSettled: () => void;

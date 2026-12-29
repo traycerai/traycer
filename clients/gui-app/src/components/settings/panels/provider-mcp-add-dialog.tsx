@@ -242,7 +242,7 @@ export function ProviderMcpAddDialog(props: {
     readonly account?: ProviderNativeAccountSelector | null;
   };
   readonly onAdded:
-    | ((args: { name: string; requiresAuth: boolean }) => void)
+    | ((args: { name: string; oauthUrl: string | null }) => void)
     | null;
 }): ReactNode {
   const {
@@ -459,10 +459,12 @@ export function ProviderMcpAddDialog(props: {
     const submission = submissionFromValues(values);
     if (submission.error !== undefined) return;
     setFormError(null);
-    const requiresAuth =
+    const oauthUrl =
       submission.transport.type !== "stdio" &&
       submission.transport.auth !== null &&
-      submission.transport.auth.type === "oauth";
+      submission.transport.auth.type === "oauth"
+        ? submission.transport.url
+        : null;
     const name = submission.name;
     submittedTransport.set(submission.transport);
     mutate.mutate(
@@ -483,7 +485,7 @@ export function ProviderMcpAddDialog(props: {
       {
         onSuccess: () => {
           if (mode === "add" && onAdded !== null) {
-            onAdded({ name, requiresAuth });
+            onAdded({ name, oauthUrl });
           }
           handleOpenChange(false);
         },

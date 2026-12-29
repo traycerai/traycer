@@ -104,10 +104,16 @@ export function poolDraftListOptions(
 }
 
 function usePoolDraftList(
-  client: HostClient<HostRpcRegistry> | null,
+  {
+    client,
+    viewer: account,
+  }: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly viewer: string | null;
+  },
   source: "ingest" | "dialog" | "picker",
 ) {
-  const viewer = client?.getRequestContextUserId() ?? null;
+  const viewer = client === null ? null : account;
   const query = useQuery(
     {
       ...poolDraftListOptions(viewer, client),
@@ -130,12 +136,13 @@ export function PoolDraftsIngestMount() {
 }
 
 function PoolDraftsIngest(): null {
-  const { client } = usePoolDraftClient();
+  const pool = usePoolDraftClient();
+  const { client } = pool;
   useEffect(() => {
     if (client !== null)
       rebindCloudDraftImageClientForHost(POOL_HOST_ID, client);
   }, [client]);
-  usePoolDraftList(client, "ingest");
+  usePoolDraftList(pool, "ingest");
   useCloudDraftsIngest(client, client === null ? null : POOL_HOST_ID);
   return null;
 }
@@ -143,7 +150,7 @@ function PoolDraftsIngest(): null {
 /** The picker only observes the account snapshot. Opening the dialog refreshes it. */
 export function usePoolDrafts(refreshOnOpen: boolean) {
   return usePoolDraftList(
-    usePoolDraftClient().client,
+    usePoolDraftClient(),
     refreshOnOpen ? "dialog" : "picker",
   );
 }

@@ -68,6 +68,7 @@ export function BrowserViewportFrame({
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
   const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
+  const clipped = viewport.guestViewport?.clipped === true;
   const previousOrigin = useRef<BrowserViewportOrigin | null>(null);
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{
@@ -207,7 +208,13 @@ export function BrowserViewportFrame({
         expanded && "bg-foreground/8",
       )}
     >
-      <div ref={scrollRef} className="relative h-full w-full overflow-auto">
+      <div
+        ref={scrollRef}
+        className={cn(
+          "relative h-full w-full",
+          clipped ? "overflow-clip" : "overflow-auto",
+        )}
+      >
         <span
           aria-hidden
           className="pointer-events-none absolute inset-0"
@@ -216,7 +223,7 @@ export function BrowserViewportFrame({
         <div
           className={cn(
             "flex",
-            origin === null ? "justify-center" : "justify-start",
+            origin === null && !clipped ? "justify-center" : "justify-start",
             expanded && "min-h-full w-max min-w-full items-start p-6",
             !expanded && viewport.nativeShape && "h-full w-max min-w-full",
             !expanded && !viewport.nativeShape && "h-full w-full",

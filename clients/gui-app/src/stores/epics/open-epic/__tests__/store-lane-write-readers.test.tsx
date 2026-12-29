@@ -1,3 +1,4 @@
+import type { EpicIndexReadResponse } from "@traycer/protocol/host/epic/index-read";
 /**
  * A rename, status change or move made through the store, drawn by the
  * readers of a state@2 index session: each reader family reads the store's
@@ -8,6 +9,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
+  ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -29,7 +31,10 @@ import {
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { createOpenEpicStore } from "@/stores/epics/open-epic/store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicStoreOptions,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
@@ -52,7 +57,9 @@ afterEach(() => {
   }
 });
 
-function openRig(): Rig {
+function openRig(
+  readArtifactPage: OpenEpicStoreOptions["readArtifactPage"],
+): Rig {
   const folder = entryOf("q", {});
   const records = openLaneRecords([
     entryOf("t1", { kind: "ticket", title: "base" }),
@@ -66,6 +73,7 @@ function openRig(): Rig {
     return Promise.resolve({ outcome: "enqueued", commandId: `c${issued}` });
   });
   const handle = createOpenEpicStore({
+    ...(readArtifactPage === undefined ? {} : { readArtifactPage }),
     epicId: EPIC_ID,
     userId: null,
     hostId: "test-host",
@@ -88,7 +96,7 @@ function openRig(): Rig {
   handle.projection.apply(
     {
       artifactRecordMode: {
-        pair: "state2Index1",
+        pair: readArtifactPage === undefined ? "state2Index1" : "state2Read1",
         authorityEpoch: records.authority(),
         replicaGeneration: 0,
         cycle: 1,
@@ -143,8 +151,111 @@ function ids(layout: ArtifactIndexTreeLayout): string[] {
 }
 
 describe("the readers of a lane write made through the store", () => {
+  it("holds the drawn page while the task selection is withdrawn and fences its pending read", async () => {
+    const sent = Array.from({ length: 3 }, () =>
+      Promise.withResolvers<{
+        readonly signal: AbortSignal;
+        readonly current: () => boolean;
+        readonly reply: (
+          value: EpicIndexReadResponse,
+        ) => Promise<EpicIndexReadResponse>;
+      }>(),
+    );
+    let count = 0;
+    const rig = openRig((request, signal, current) => {
+      const pending = Promise.withResolvers<EpicIndexReadResponse>();
+      sent[count].resolve({
+        signal,
+        current,
+        reply(value) {
+          pending.resolve(value);
+          return pending.promise;
+        },
+      });
+      count += 1;
+      expect(request.authorityEpoch).toBe(rig.records.authority());
+      return pending.promise;
+    });
+    const pages = rig.handle.artifactPages;
+    if (pages === undefined)
+      throw new Error("Expected the artifact page source");
+    const expected = (
+      published: number,
+      title: string,
+    ): EpicIndexReadResponse => ({
+      authorityEpoch: rig.records.authority(),
+      revision: { published, edits: 0 },
+      windows: [
+        {
+          total: 1,
+          folderCount: 0,
+          points: [],
+          rows: [
+            {
+              row: "artifact",
+              artifact: entryOf("first", { title }).artifact,
+              childCount: 0,
+            },
+          ],
+        },
+      ],
+      ids: [],
+      ancestors: [],
+      reveal: null,
+    });
+    const committed = (published: number): Promise<void> =>
+      new Promise((resolve) => {
+        const stop = pages.store.subscribe(({ cache }) => {
+          if (cache.revision?.published !== published) return;
+          stop();
+          resolve();
+        });
+      });
+    pages.setDemand({
+      windows: [{ ...ROOT_LEVEL, offset: 0, limit: 1 }],
+      ids: [],
+    });
+    const first = await sent[0].promise;
+    const firstPaint = committed(5);
+    await first.reply(expected(5, "Before hold"));
+    await firstPaint;
+    const scope = pages.store.getState().scope;
+    const deletionCue = pages.store.getState().deletions;
+
+    pages.refresh();
+    const read = await sent[1].promise;
+    expect(read.current()).toBe(true);
+    rig.handle.projection.apply({ artifactRecordMode: null }, 2);
+    expect(read.signal.aborted).toBe(true);
+    expect(read.current()).toBe(false);
+    await act(async () => {
+      await read.reply(expected(99, "Expired answer"));
+    });
+    expect(pages.store.getState().scope).toBe(scope);
+    expect(pages.store.getState().cache.revision?.published).toBe(5);
+
+    rig.handle.projection.apply(
+      {
+        artifactRecordMode: {
+          pair: "state2Read1",
+          authorityEpoch: rig.records.authority(),
+          replicaGeneration: 0,
+          cycle: 2,
+        },
+      },
+      3,
+    );
+    const replacement = await sent[2].promise;
+    expect(pages.store.getState().scope).not.toBe(scope);
+    expect(pages.store.getState().deletions).toBe(deletionCue + 1);
+    const newPaint = committed(1);
+    await replacement.reply(expected(1, "After reconnect"));
+    await newPaint;
+    expect(pages.store.getState().cache.revision?.published).toBe(1);
+  });
+
   it("draws a status change in the live status", async () => {
-    const rig = openRig();
+    const rig = openRig(undefined);
     const status = renderHook(() => useLiveArtifactStatus("t1"), {
       wrapper: rig.wrapper,
     });
@@ -157,7 +268,7 @@ describe("the readers of a lane write made through the store", () => {
   });
 
   it("draws a rename in a tab's title", async () => {
-    const rig = openRig();
+    const rig = openRig(undefined);
     const client = new QueryClient();
     const title = renderHook(
       () =>
@@ -191,7 +302,7 @@ describe("the readers of a lane write made through the store", () => {
   });
 
   it("draws a rename in the chat card's shown artifact, and leaves its live one", async () => {
-    const rig = openRig();
+    const rig = openRig(undefined);
     const facts = renderHook(() => useArtifactCardFacts("t1"), {
       wrapper: rig.wrapper,
     });
@@ -204,7 +315,7 @@ describe("the readers of a lane write made through the store", () => {
   });
 
   it("keeps the served tree, which a selection, an export and a delete read, as the lane has it", async () => {
-    const rig = openRig();
+    const rig = openRig(undefined);
     const tree = renderHook(
       () =>
         useArtifactIndexTree(
@@ -232,7 +343,7 @@ describe("the readers of a lane write made through the store", () => {
   });
 
   it("reads the drawn parent in the drop check", async () => {
-    const rig = openRig();
+    const rig = openRig(undefined);
     const expanded = new Set(["q"]);
     const tree = renderHook(
       () =>

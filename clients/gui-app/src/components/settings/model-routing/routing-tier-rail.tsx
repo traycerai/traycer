@@ -140,6 +140,7 @@ export function RoutingTierRail(props: {
               ref={searchBox}
               type="text"
               aria-label="Search tiers"
+              inputMode="search"
               placeholder="Search"
               autoComplete="off"
               spellCheck={false}

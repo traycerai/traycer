@@ -1,10 +1,14 @@
 import { useShallow } from "zustand/react/shallow";
 import {
-  findPaneTabForRef,
+  tileMatchesRef,
   type TileIdentity,
 } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findPaneById,
+  resolveActivePaneTab,
+} from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import {
   selectHostActiveSurfaceRefs,
@@ -34,28 +38,38 @@ function taskPresence(state: TabsStoreState, tabId: string): TaskPresence {
 
 /**
  * The tile `node` shows in, when it is the visible tab of a pane of a task
- * that is in front. A chat in a background tab, in a task that is not showing,
- * or not open at all is not on screen. A canvas holds a chat in at most one
- * pane (global dedupe), so there is at most one such tile.
+ * that is in front. A chat can have more than one open view, so check the
+ * focused pane first and only consider the tab each pane is showing.
  */
 function onScreenTileOf(
-  canvas: EpicCanvasState | undefined,
+  canvas: EpicCanvasState,
   node: TileIdentity,
-  presence: TaskPresence,
+  presence: Exclude<TaskPresence, "hidden">,
 ): AgentOnScreen | null {
-  if (canvas === undefined || presence === "hidden") return null;
-  const found = findPaneTabForRef(canvas, node);
-  if (
-    found === null ||
-    resolveActivePaneTab(found.pane.activeTabId, found.pane.tabInstanceIds) !==
-      found.instanceId
-  ) {
-    return null;
+  const focused =
+    canvas.activePaneId === null
+      ? null
+      : findPaneById(canvas.root, canvas.activePaneId);
+  const panes = collectPanes(canvas.root);
+  const ordered =
+    focused === null
+      ? panes
+      : [focused, ...panes.filter((pane) => pane !== focused)];
+  for (const pane of ordered) {
+    const instanceId = resolveActivePaneTab(
+      pane.activeTabId,
+      pane.tabInstanceIds,
+    );
+    if (instanceId === null) continue;
+    const ref = canvas.tilesByInstanceId[instanceId];
+    if (ref !== undefined && tileMatchesRef(ref, node)) {
+      return {
+        instanceId,
+        focused: presence === "focused" && pane === focused,
+      };
+    }
   }
-  return {
-    instanceId: found.instanceId,
-    focused: presence === "focused" && canvas.activePaneId === found.pane.id,
-  };
+  return null;
 }
 
 /** Where the chat `node` is showing on `tabId`'s task, or `null` off screen. */
@@ -65,8 +79,10 @@ export function useAgentOnScreen(
 ): AgentOnScreen | null {
   const presence = useTabsStore((state) => taskPresence(state, tabId));
   return useEpicCanvasStore(
-    useShallow((state) =>
-      onScreenTileOf(state.canvasByTabId[tabId], node, presence),
-    ),
+    useShallow((state) => {
+      const canvas = state.canvasByTabId[tabId];
+      if (presence === "hidden" || canvas === undefined) return null;
+      return onScreenTileOf(canvas, node, presence);
+    }),
   );
 }

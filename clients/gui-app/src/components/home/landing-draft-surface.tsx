@@ -5,12 +5,12 @@ import {
   allocateLandingDraftId,
   useLandingDraftRetirements,
 } from "@/lib/persist/landing-sends-port";
-import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
+import { WhatsNewNotice } from "@/components/whats-new/whats-new-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
@@ -22,7 +22,10 @@ import {
   useDraftSurfaceId,
   useDraftSurfaceIncarnation,
 } from "@/providers/draft-surface-hooks";
-import { useLandingDraftShell } from "@/stores/home/landing-draft-store";
+import {
+  useLandingDraftShell,
+  landingEditorAvailable,
+} from "@/stores/home/landing-draft-store";
 import { LandingTerminalPaneAnchor } from "@/components/home/terminal-panel/landing-terminal-host";
 import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -71,8 +74,7 @@ export function LandingDraftSurface() {
   const boundDraftId = useDraftSurfaceId();
   const incarnation = useDraftSurfaceIncarnation();
   const draftId = useLandingDraftRetirements(() =>
-    boundDraftId !== null &&
-    landingDraftPresentation(boundDraftId, undefined) === "allowed"
+    boundDraftId !== null && landingEditorAvailable(boundDraftId)
       ? boundDraftId
       : null,
   );
@@ -239,6 +241,7 @@ export function LandingDraftSurface() {
         >
           <HostUpdateBanner className={undefined} />
           <AccessCheckNotice />
+          <WhatsNewNotice shown={!showsChat} />
         </div>
 
         <section

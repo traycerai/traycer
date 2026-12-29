@@ -1,3 +1,5 @@
+import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
+import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HostRpcError,
   isTransientHostRpcFailure,
@@ -53,13 +55,14 @@ export interface DraftPlace {
   ) => Promise<DraftsListResponseV22>;
   /**
    * For `upsertMirroredDraft` alone: it first checks that the desktop did not
-   * send the draft meanwhile. The cloud can answer {@link cloudSaveRefusal}.
+   * send the draft meanwhile. A checked save can answer {@link draftSaveRefusal}.
    */
   readonly save: (
     draft: DraftWrite,
     lifetime: {
       readonly signal: AbortSignal;
       readonly dispatchSignal: AbortSignal;
+      readonly checkedStoreId?: string | null;
     },
     /** The cloud's revision of `draft.supersedes` that was copied, if known. */
     supersedesRevision: number | null,
@@ -105,6 +108,16 @@ function isPoolDraftClient(client: DraftPlaceClient): boolean {
   );
 }
 
+const checkedUpsert = { major: 2, minor: 1 } as const;
+
+export function supportsCheckedDraftSave(hostId: string): boolean {
+  const version = getNegotiatedHostMethodVersion(hostId, "drafts.upsert");
+  return (
+    version?.major === checkedUpsert.major &&
+    version.minor >= checkedUpsert.minor
+  );
+}
+
 function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {
   return {
     kind: "host",
@@ -117,12 +130,44 @@ function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {
         draftIds === null ? {} : { draftIds: [...draftIds] },
         DRAFT_LIST_OPTIONS,
       ),
-    save: (draft, lifetime) =>
-      client.requestAsVersion(
-        "drafts.upsert",
-        { draft },
-        { ...RELEASED_DRAFT_UPSERT_OPTIONS, ...lifetime },
-      ),
+    save: async (draft, { checkedStoreId, ...lifetime }) => {
+      if (!checkedStoreId)
+        return client.requestAsVersion(
+          "drafts.upsert",
+          { draft },
+          { ...RELEASED_DRAFT_UPSERT_OPTIONS, ...lifetime },
+        );
+      if (!supportsCheckedDraftSave(hostId)) throw new DraftStoreUnavailable();
+      // Never allow a bridge to drop the condition on a reconnect.
+      const result = await refusalIsNoAnswer(() =>
+        client.requestAsVersion(
+          "drafts.upsert",
+          { draft, storeId: checkedStoreId, expectedRevision: draft.revision },
+          {
+            ...RELEASED_DRAFT_UPSERT_OPTIONS,
+            ...lifetime,
+            callerVersion: checkedUpsert,
+            fallbackWireVersions: [],
+            requiredHostMethodVersion: {
+              method: "drafts.upsert",
+              version: checkedUpsert,
+            },
+          },
+        ),
+      );
+      if (!("outcome" in result)) return result;
+      if (
+        result.outcome === "conflict" &&
+        result.draft.draftId === draft.draftId
+      )
+        throw new DraftSaveConflict(result.draft);
+      if (
+        result.outcome === "deleted" &&
+        (!result.tombstone || result.tombstone.draftId === draft.draftId)
+      )
+        throw new DraftSaveDeleted(result.tombstone?.revision ?? 0);
+      throw new DraftStoreUnavailable();
+    },
     delete: (draftId, signal) =>
       client.requestAsVersion(
         "drafts.delete",
@@ -194,10 +239,9 @@ function unconfirmedDraftPlace(place: DraftPlace): DraftPlace {
   };
 }
 
-/** Names the cloud where a listing of a computer names its draft store. */
-export const CLOUD_DRAFT_STORE_ID = "5c0d1f5e-6d0b-4f0e-9a53-6b1d2f7c8e41";
+export { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 
-function cloudDraftPlace(hostId: string): DraftPlace | null {
+export function cloudDraftPlace(hostId: string): DraftPlace | null {
   const client = cloudDraftClient();
   if (client === null) return null;
   return {
@@ -232,7 +276,7 @@ function cloudDraftPlace(hostId: string): DraftPlace | null {
         ({ outcome, change }) => (outcome === "saved" ? change : null),
       );
       const stored = numberedByCloud(answer.draft);
-      if (answer.outcome === "conflict") throw new CloudDraftConflict(stored);
+      if (answer.outcome === "conflict") throw new DraftSaveConflict(stored);
       return { draft: stored };
     },
     delete: async (draftId, signal) => ({
@@ -344,25 +388,46 @@ function numberedByCloud(
 }
 
 /** A save made on an older revision than the stored one. Nothing was written. */
-class CloudDraftConflict extends Error {
+class DraftSaveConflict extends Error {
   constructor(readonly stored: DraftDocument) {
     super("The draft was saved elsewhere since");
   }
 }
 
-/** Why the cloud did not take a save, or `null` when sending it again may do. */
-export type CloudSaveRefusal =
-  | { readonly kind: "conflict"; readonly storedRevision: number }
+class DraftSaveDeleted extends Error {
+  constructor(readonly revision: number) {
+    super();
+  }
+}
+class DraftStoreUnavailable extends Error {}
+
+/** A refused save. Cloud RPC error codes only have this meaning in the cloud. */
+export type DraftSaveRefusal =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "conflict"; readonly stored: DraftDocument }
   /** The id can take no save any more: the draft was deleted, above all. */
-  | { readonly kind: "spent" }
+  | { readonly kind: "spent"; readonly revision?: number }
+  | { readonly kind: "missing" }
   /** The same content is refused again. */
   | { readonly kind: "invalid" }
   | { readonly kind: "image-missing" };
 
-export function cloudSaveRefusal(error: unknown): CloudSaveRefusal | null {
-  if (error instanceof CloudDraftConflict)
-    return { kind: "conflict", storedRevision: error.stored.revision };
-  if (!(error instanceof HostRpcError) || isTransientHostRpcFailure(error))
+export function draftSaveRefusal(
+  error: unknown,
+  cloud: boolean,
+): DraftSaveRefusal | null {
+  if (error instanceof DraftSaveConflict)
+    return { kind: "conflict", stored: error.stored };
+  if (error instanceof DraftSaveDeleted)
+    return error.revision > 0
+      ? { kind: "spent", revision: error.revision }
+      : { kind: "missing" };
+  if (error instanceof DraftStoreUnavailable) return { kind: "unavailable" };
+  if (
+    !cloud ||
+    !(error instanceof HostRpcError) ||
+    isTransientHostRpcFailure(error)
+  )
     return null;
   switch (error.code) {
     case "DRAFT_ID_SPENT":

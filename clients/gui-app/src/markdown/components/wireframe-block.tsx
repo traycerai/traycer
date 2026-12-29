@@ -68,6 +68,7 @@ export function WireframeBlock(props: WireframeBlockProps) {
       <FindMirror text={code} />
       <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
         <WireframeBlockToolbar
+          onEditSource={null}
           onOpenFullscreen={() => setFullscreenOpen(true)}
           onCopyHtml={handleCopy}
         />

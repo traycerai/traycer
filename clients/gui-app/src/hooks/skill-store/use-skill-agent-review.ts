@@ -7,6 +7,7 @@ import {
   useStartHostLandingDraft,
 } from "@/hooks/host/use-start-host-landing-draft";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
+import { skillReviewNode, type SkillReview } from "@/lib/composer/skill-review";
 import { isMobileApp } from "@/lib/mobile-app";
 
 export interface SkillAgentReviewLauncher {
@@ -14,8 +15,8 @@ export interface SkillAgentReviewLauncher {
   readonly hidden: boolean;
   /** True when at least one of the person's own hosts is online and reachable. */
   readonly available: boolean;
-  /** Opens a new folderless unsent chat on one of the person's own online hosts with `request` prefilled. */
-  readonly launch: (request: string) => boolean;
+  /** Opens a new folderless unsent chat on one of the person's own online hosts with `request` prefilled and `review` attached. */
+  readonly launch: (request: string, review: SkillReview | null) => boolean;
 }
 
 /**
@@ -68,7 +69,7 @@ export function useSkillAgentReview(): SkillAgentReviewLauncher {
     restoreWorkspace: false,
   });
   const available = host !== undefined;
-  const launch = (request: string): boolean => {
+  const launch = (request: string, review: SkillReview | null): boolean => {
     if (!available) return false;
     return startDraft({
       type: "doc",
@@ -77,6 +78,7 @@ export function useSkillAgentReview(): SkillAgentReviewLauncher {
           type: "paragraph",
           content: [{ type: "text", text: request }],
         },
+        ...(review === null ? [] : [skillReviewNode(review)]),
       ],
     });
   };

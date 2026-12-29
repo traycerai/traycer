@@ -561,6 +561,53 @@ describe("<PptxPreview />", () => {
     },
   );
 
+  it.each([
+    { what: "an open thread with no place on the deck", sha: "b", opens: true },
+    { what: "only threads placed on it", sha: "a", opens: false },
+  ])(
+    "opens the Comments panel when Comments is pressed with $what: $opens",
+    async ({ sha, opens }) => {
+      stubFetchWith(buildPptx(DECK));
+      const threads = comments.threads;
+      const previousPanels = useLeftPanelStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        comments.threads = threads;
+        useLeftPanelStore.setState(previousPanels);
+      });
+      comments.threads = threads.map((thread) => ({
+        ...thread,
+        data: { ...thread.data, elementId: sha.repeat(64) + ":2" },
+      }));
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={comments.scope}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Comments, 1 open" }),
+      );
+
+      expect(
+        useLeftPanelStore.getState().commentsActiveByTabId[
+          comments.scope.viewTabId
+        ] ?? false,
+      ).toBe(opens);
+    },
+  );
+
   it.each(["tile", "tile-second"])(
     "scrolls only the pane a pin was pressed in, of two that show the deck: %s",
     async (pressed) => {

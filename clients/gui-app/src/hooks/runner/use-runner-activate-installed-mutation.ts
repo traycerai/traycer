@@ -8,6 +8,7 @@ import type {
   HostActivationDeferTarget,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
+import { useLocalUpdateRecovery } from "@/stores/host/host-start-failure";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
 
@@ -37,6 +38,7 @@ export function useRunnerActivateInstalled(): UseMutationResult<
   ActivateInstalledVariables
 > {
   const runnerHost = useRunnerHost();
+  const recover = useLocalUpdateRecovery();
   const queryClient = useQueryClient();
   const management = runnerHost.hostManagement;
   return useMutation<
@@ -50,12 +52,16 @@ export function useRunnerActivateInstalled(): UseMutationResult<
         return Promise.reject(new Error("Host management unavailable"));
       }
       if (handoff !== undefined) {
-        return (
-          management.activateIdleHandoff?.(handoff, force, retryWhenIdle) ??
-          Promise.resolve({ kind: "ok", value: { activated: false } })
+        return recover(
+          management,
+          () =>
+            management.activateIdleHandoff?.(handoff, force, retryWhenIdle) ??
+            Promise.resolve({ kind: "ok", value: { activated: false } }),
         );
       }
-      return management.activateInstalled(force, retryWhenIdle);
+      return recover(management, () =>
+        management.activateInstalled(force, retryWhenIdle),
+      );
     },
     onSuccess: (outcome) => {
       if (outcome.kind !== "ok" || management === null) return;

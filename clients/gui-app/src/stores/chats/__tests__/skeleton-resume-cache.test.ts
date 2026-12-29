@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type {
+  OutsideRow,
+  RowSkeletonEntry,
+} from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   SKELETON_RESUME_BLOCK_SIZE,
   buildSkeletonResumeOffer,
@@ -74,6 +77,34 @@ describe("the closed-chat skeleton cache", () => {
     // The claim digests the flag: entries that lost it would rebuild another
     // claim, and the cache would be dropped as stale.
     expect(buildSkeletonResumeOffer(read ?? [], BLOCK)?.claim).toEqual(
+      cached?.claim,
+    );
+  });
+
+  it("keeps outside activity facts through the cache, so a resumed index retains its counts", () => {
+    const outside: OutsideRow = {
+      kind: "arrival",
+      provider: "slack",
+      placeId: "channel-1",
+      name: "#eng",
+      conversation: "thread-1",
+      messageId: "outside-1",
+      category: "message",
+      count: 1,
+      replyable: true,
+      activity: "ended",
+      at: 17,
+    };
+    const skeleton = entries(BLOCK, "outside").map((value, ordinal) =>
+      ordinal === 5 ? { ...value, outside } : value,
+    );
+
+    rememberSkeletonForResume(key("outside"), completeWindow(skeleton));
+    const cached = readSkeletonForResume(key("outside"), "detailed");
+    const resumed = cached?.readEntries();
+
+    expect(resumed).toEqual(skeleton);
+    expect(buildSkeletonResumeOffer(resumed ?? [], BLOCK)?.claim).toEqual(
       cached?.claim,
     );
   });

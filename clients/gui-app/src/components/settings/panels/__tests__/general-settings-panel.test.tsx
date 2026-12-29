@@ -16,6 +16,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -54,6 +55,11 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  botConfirmSkipped,
+  setBotConfirmSkipped,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import { useLocalSnapshotClearStore } from "@/stores/settings/local-snapshot-clear-store";
 import type {
   HostLifecycleSetResult,
@@ -303,7 +309,6 @@ describe("GeneralSettingsPanel", () => {
     useLocalSnapshotClearStore.setState({ clearedAtByScope: {} });
     useSettingsStore.setState({
       quoteReplyEnabled: true,
-      mobileSwipeHistory: false,
       linkOpen: {
         default: "in-app",
         markdown: "in-app",
@@ -483,26 +488,7 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.queryByRole("group", { name: "Resource chips on sidebar rows" }),
     ).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Home tab" })).toBeNull();
     expect(screen.queryByText("Layout")).toBeNull();
-  });
-
-  it("saves the mobile swipe preference from General settings", async () => {
-    setMobileApp(true);
-    renderPanel();
-    fireEvent.click(
-      screen.getByRole("switch", { name: "Swipe for back and forward" }),
-    );
-    expect(useSettingsStore.getState().mobileSwipeHistory).toBe(true);
-    const key = useSettingsStore.persist.getOptions().name;
-    if (key === undefined) throw new Error("settings key is missing");
-    const saved = localStorage.getItem(key);
-    expect(saved).not.toBeNull();
-    useSettingsStore.setState({ mobileSwipeHistory: false });
-    if (saved === null) throw new Error("settings were not persisted");
-    localStorage.setItem(key, saved);
-    await useSettingsStore.persist.rehydrate();
-    expect(useSettingsStore.getState().mobileSwipeHistory).toBe(true);
   });
 
   it("renders the quote reply row and toggles the setting", () => {
@@ -517,6 +503,36 @@ describe("GeneralSettingsPanel", () => {
 
     expect(useSettingsStore.getState().quoteReplyEnabled).toBe(false);
   });
+
+  it.each([
+    { window: "archive" as const, name: "Ask before archiving a bot" },
+    { window: "delete" as const, name: "Ask before deleting a bot" },
+  ])(
+    "brings the $window window back for this person only, and stores it",
+    async ({ window: asks, name }) => {
+      const other = asks === "archive" ? "delete" : "archive";
+      setBotConfirmSkipped("owner-test", asks, true);
+      setBotConfirmSkipped("owner-test", other, true);
+      setBotConfirmSkipped("someone-else", asks, true);
+      onTestFinished(() => {
+        useBotRulesListStore.setState({ skipped: {} });
+      });
+      renderPanel();
+      const toggle = screen.getByRole("switch", { name });
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+      fireEvent.click(toggle);
+
+      await useBotRulesListStore.persist.rehydrate();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(botConfirmSkipped("owner-test", asks)).toBe(false);
+      expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      expect(botConfirmSkipped("someone-else", asks)).toBe(true);
+
+      fireEvent.click(toggle);
+      expect(botConfirmSkipped("owner-test", asks)).toBe(true);
+    },
+  );
 
   it("labels the steering chord with the platform modifier", () => {
     renderPanel();
@@ -887,7 +903,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -914,7 +929,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -933,7 +947,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -961,7 +974,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };

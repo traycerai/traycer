@@ -166,4 +166,34 @@ describe("record table retained-row accounting", () => {
     table.forgetRetractions();
     expect(table.retainedRowSize()).toEqual(baseline);
   });
+
+  it("releases exactly what a revocation delivered many times was charged", () => {
+    const newTable = () =>
+      createChatRecordTable({
+        getCurrentUserId: () => null,
+        servingHostId: () => "host-serving",
+        onBeforePublish: () => undefined,
+        now: () => 0,
+      });
+    const row = chatRecord({});
+    const untouched = newTable();
+    untouched.applyRecords([row], untouched.ingestSeq());
+
+    const table = newTable();
+    // Often enough that the sequence each delivery is stamped with gains a digit.
+    for (let delivery = 0; delivery < 12; delivery += 1) {
+      table.applyDelta({
+        kind: "remove",
+        epicId: EPIC_ID,
+        chatId: row.chatId,
+        ownerUserId: row.ownerUserId,
+        originHostId: row.originHostId,
+        ownerEpoch: 0,
+        reason: "revoked",
+      });
+    }
+    table.applyRecords([row], table.ingestSeq());
+
+    expect(table.retainedRowSize()).toEqual(untouched.retainedRowSize());
+  });
 });

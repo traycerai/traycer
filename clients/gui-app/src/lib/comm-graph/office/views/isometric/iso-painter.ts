@@ -301,10 +301,9 @@ function pushRoomWalls(scan: FloorScan, out: IsoSpriteDrawable[]): void {
  * A civic room's walls: THE SAME TWO EDGES, drawn only where the plan actually
  * blocked a tile.
  *
- * TWO QUESTIONS, not one, and the first wording of this collapsed them. Whether
- * a civic room HAS walls is `room.enclosure`, which only the plan knows - four
- * of the twenty rooms the views plan are buildings and sixteen are furniture in
- * a larger space. Where the GAP in a wall is, is walkability: the sick bay
+ * TWO QUESTIONS, not one. Whether a civic room HAS walls is `room.enclosure`,
+ * which only the plan knows - some are buildings and the rest are furniture in a
+ * larger space. Where the GAP in a wall is, is walkability: the sick bay
  * leaves its aisle column open top to bottom because the door is in it, and the
  * records hut leaves its own door open on its last row, so bounds alone would
  * brick both shut.
@@ -742,13 +741,11 @@ function campusSeatProps(
         sprite: { name: state.sheeted ? "dust-sheet" : "desk-iso" },
         x: corner.x - DESK_ISO_WIDTH / 2,
         y: corner.y + ISO_HALF_HEIGHT - DESK_ISO_HEIGHT,
-        // DIMMED WHERE NOBODY HAS IT, like every other view that plans a spare
-        // seat. Campus drew an unclaimed slab at full strength, so a desk
-        // waiting for an arrival was the same object as one whose owner had
-        // simply walked off - and the two oblique views and Mission control had
-        // all been saying the difference with alpha since they were written.
-        // The Floor is not in this comparison and its own `seatPropsOf` says
-        // why: it plans no reserves, so it has no unclaimed desk to draw.
+        // DIMMED WHERE NOBODY HAS IT, like every other view. Campus drew an
+        // unclaimed slab at full strength, so a desk waiting for an arrival was
+        // the same object as one whose owner had simply walked off - and the
+        // two oblique views and Mission control had all been saying the
+        // difference with alpha since they were written.
         //
         // A SHEETED desk keeps full strength on purpose: the dust sheet IS the
         // statement, and dimming it would say "unclaimed" over the top of

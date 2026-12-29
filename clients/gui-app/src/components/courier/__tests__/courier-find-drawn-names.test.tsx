@@ -43,7 +43,10 @@ import {
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import { ThreadStartAnswerContext } from "@/components/courier/thread-start-tile-context";
 import {
   useCourierNames,
@@ -67,6 +70,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type {
   ChatMessage as ChatMessageModel,
@@ -74,6 +78,7 @@ import type {
 } from "@/stores/composer/chat-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { courierDocumentChange } from "./courier-document-test-support";
 import {
@@ -91,6 +96,7 @@ const HOST = "host-a";
 const BOT = "bot-chat";
 const THREAD = "thread-chat";
 const TILE = "find-drawn-names-tile";
+const READER = "reader-1";
 const AT = new Date(2026, 11, 17, 10, 30).getTime();
 
 const BOT_SCOPE: CourierChatScope = {
@@ -122,11 +128,20 @@ function FindProbe(): null {
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useAuthStore.setState({
+    profile: {
+      userId: READER,
+      userName: "Robin Reader",
+      email: "robin@example.test",
+      avatarUrl: null,
+    },
+  });
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useAuthStore.setState({ profile: null });
 });
 
 const PEERS = ["Atlas", "Boreas", "Cetus", "Draco"];
@@ -137,6 +152,7 @@ function openTask(
   warmEpic(TASK, [
     chatProjection(BOT, {
       title: "Deploy bot",
+      userId: READER,
       hostId: HOST,
       chatKind: "bot",
     }),
@@ -146,6 +162,7 @@ function openTask(
     chatProjection("helper", { title: "release_helper", hostId: HOST }),
     chatProjection(THREAD, {
       title: "Caching plan",
+      userId: READER,
       hostId: HOST,
       chatKind: "thread",
       threadOf: BOT,
@@ -157,6 +174,9 @@ function openTask(
   if (handle === null) throw new Error("task is not warm");
   handleHostIds.set(handle, HOST);
   handle.store.setState({
+    chatRecordStarters: Object.fromEntries(
+      [THREAD, "quiet"].map((id) => [chatRecordKey(READER, HOST, id), READER]),
+    ),
     artifacts: {
       allIds: artifacts.map((artifact) => artifact.id),
       byId: Object.fromEntries(
@@ -442,6 +462,7 @@ describe("a thread's chip", () => {
       const chips = [
         chatProjection("asked", {
           title: "Rollback",
+          userId: READER,
           hostId: HOST,
           chatKind: "thread",
           threadOf: BOT,
@@ -449,6 +470,7 @@ describe("a thread's chip", () => {
         }),
         chatProjection("quiet", {
           title: "Dashboards",
+          userId: READER,
           hostId: HOST,
           chatKind: "thread",
           threadOf: BOT,
@@ -484,6 +506,7 @@ describe("a thread's chip", () => {
     );
     const transcript = [person, bubble];
     drawTranscript(session, transcript);
+    expect(screen.getByText("Started by you. No replies yet.")).toBeTruthy();
 
     expectUnits(
       quietUnits(transcript),
@@ -494,7 +517,7 @@ describe("a thread's chip", () => {
       },
       [
         "3 Messages",
-        courierClockLabel(AT),
+        courierBubbleTimeLabel(AT, Date.now()),
         "Deploy bot",
         "Started by you",
         "No replies yet",
@@ -531,7 +554,11 @@ describe("the top of a thread", () => {
         chatId={THREAD}
         sessionHostId={HOST}
         hasMessages
+        opener={null}
       />,
+    );
+    expect(screen.getByText(/^Started by/).textContent).toBe(
+      `Started by you from a message at ${courierClockLabel(AT)}`,
     );
     if (threadOpening === null) throw new Error("no thread opening");
     const row = threadOpeningFindRow(threadOpening, "first-row", {

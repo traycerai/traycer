@@ -8,6 +8,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { chatChipLabel } from "@/markdown/components/agent-chip-label";
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { resolveAgentReference } from "./agent-reference-resolution";
 import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
 import { listedChatRowsOf } from "./use-listed-chat-rows";
@@ -49,9 +50,11 @@ export function useReferenceChipLabels(): () => ReferenceChipLabels {
         }
       },
       ofChat: (taskId, chatId) => {
-        const task = getOpenEpicRegistry().peek(taskId)?.store.getState();
+        const task = getOpenEpicRegistry().peek(taskId);
         const live =
-          task === undefined ? null : chatRow(task.chats.byId, chatId);
+          task === null
+            ? null
+            : chatRow(taskAsDrawn(task.store.getState()).chats.byId, chatId);
         const lookedUp =
           queryClient === undefined || windowClient === null
             ? null

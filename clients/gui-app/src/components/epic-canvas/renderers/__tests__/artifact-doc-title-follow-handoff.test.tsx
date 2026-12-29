@@ -52,6 +52,7 @@ const mocks = await vi.hoisted(async () => {
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => mocks.handle,
+  useMaybeOpenEpicHandle: () => null,
 }));
 
 vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({

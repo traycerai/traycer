@@ -2,7 +2,7 @@ import type { SyntheticEvent } from "react";
 import { SIDE_FIXED_ROW_ICON_CLASS } from "./side-strip-tokens";
 
 /**
- * What an expanded fixed row (Home, Tracy) lines its icon and label up with:
+ * What the expanded Tracy row lines its icon and label up with:
  * the nav rows above the phone's open tabs, or the task rows of the list below
  * it.
  */

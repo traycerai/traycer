@@ -198,6 +198,11 @@ const minuteClock = createSharedClock(MINUTE_MS);
 const { subscribe } = minuteClock;
 const sampledNowOf = minuteClock.sampledNow;
 
+/** Subscribe to the shared 60s clock for leaf timestamp hooks. */
+export const subscribeMinuteClock = subscribe;
+/** Current sample of the shared 60s clock, for `useSyncExternalStore`. */
+export const sampledMinuteNow = sampledNowOf;
+
 /**
  * The SECOND clock, for the provider-fallback grace countdown alone.
  *
@@ -521,6 +526,23 @@ export function formatMessageTimeWithSeconds(
   now: number,
 ): string {
   return formatDayScopedTime(timestamp, now, "second");
+}
+
+/**
+ * When something came, for a narrow column of a list: the time alone today,
+ * then "Yesterday", then the date.
+ */
+export function formatTimeOrDay(timestamp: number, now: number): string {
+  if (isSameLocalDay(timestamp, now)) return formatMessageTime(timestamp, now);
+  const today = new Date(now);
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+  );
+  return isSameLocalDay(timestamp, yesterday.getTime())
+    ? "Yesterday"
+    : formatShortDate(timestamp, now);
 }
 
 /**

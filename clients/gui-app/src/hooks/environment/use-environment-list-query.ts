@@ -1,3 +1,4 @@
+import { createContext, use, useMemo } from "react";
 import {
   queryOptions,
   useQuery,
@@ -26,10 +27,15 @@ import {
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { compareAscending } from "@/lib/home-focus/focus-identity";
+import { useAttendedPaneWhile } from "@/hooks/ui/use-window-attended";
+import { compareAscending } from "@/lib/compare-ascending";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
+import {
+  HOST_METHOD_POLL_TABLE,
+  stampHostRpcMethod,
+} from "@/lib/host-rpc-policy/host-method-policy-table";
 import { describeLogErrorSummary, appLogger } from "@/lib/logger";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -51,7 +57,8 @@ const EMPTY_PARAMS = {};
  * on a refused or unavailable endpoint. Sign-in moves, manual retry, and window
  * focus still re-read at once.
  */
-const ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS = 30_000;
+const ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS =
+  HOST_METHOD_POLL_TABLE[METHOD].poll.intervalMs;
 
 function shouldRetryEnvironmentListOnMount(query: {
   readonly state: {
@@ -117,7 +124,59 @@ export function settingsEnvironmentListKey(
 }
 
 /** On, and read again on every mount, also within the pause after a failure. */
-type AtOnce = "at-once";
+type AtOnce = "at-once" | "on-mount";
+type PersonalAtOnce = "personal-at-once" | "personal-on-mount";
+
+type EnvironmentListRead =
+  | boolean
+  | "personal"
+  | "history"
+  | "while-open"
+  | AtOnce
+  | PersonalAtOnce;
+
+/** A dialog can retain the readers of an inactive tab. */
+export const EnvironmentListRecoveryContext = createContext(true);
+
+function useListRecovery(enabled: EnvironmentListRead, active: boolean) {
+  const waiting = enabled === "at-once" || enabled === "personal-at-once";
+  const immediate =
+    waiting || enabled === "on-mount" || enabled === "personal-on-mount";
+  const attended = useAttendedPaneWhile(
+    active &&
+      (waiting || enabled === "while-open") &&
+      use(EnvironmentListRecoveryContext),
+  );
+  const onlyDirectory =
+    enabled === "personal" ||
+    enabled === "personal-at-once" ||
+    enabled === "personal-on-mount";
+  return {
+    onlyDirectory,
+    recoverDirectory: attended && onlyDirectory,
+    recoverList: attended && !onlyDirectory,
+    mountPause: immediate
+      ? {}
+      : {
+          retryOnMount: shouldRetryEnvironmentListOnMount,
+          refetchOnMount: shouldRetryEnvironmentListOnMount,
+        },
+  };
+}
+
+function useErrorInterval(attended: boolean, inputHash: string | null) {
+  const client = useQueryClient();
+  return useMemo(
+    () =>
+      attended
+        ? getConditionPollEpisodeCoordinator(client).afterErrorOptionsFor(
+            METHOD,
+            inputHash,
+          )
+        : { refetchInterval: false as const },
+    [attended, client, inputHash],
+  );
+}
 
 /**
  * Keep the authority-bearing team list separate from the directory. A Personal
@@ -125,14 +184,12 @@ type AtOnce = "at-once";
  * fetch a roster for each team. Both keys participate in list invalidations.
  */
 export function useEnvironmentListQuery(
-  enabled: boolean | "history" | AtOnce,
+  enabled: boolean | "history" | "while-open" | AtOnce,
 ): UseQueryResult<SettingsList, HostRpcError>;
 export function useEnvironmentListQuery(
-  enabled: boolean | "personal",
+  enabled: boolean | "personal" | AtOnce | PersonalAtOnce,
 ): UseQueryResult<PlacementList, HostRpcError>;
-export function useEnvironmentListQuery(
-  enabled: boolean | "personal" | "history" | AtOnce,
-) {
+export function useEnvironmentListQuery(enabled: EnvironmentListRead) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
   const cloud = useEnvironmentCloud();
@@ -147,13 +204,8 @@ export function useEnvironmentListQuery(
     cloud !== null &&
     viewerId.length > 0 &&
     authorized;
-  const mountPause =
-    enabled === "at-once"
-      ? {}
-      : {
-          retryOnMount: shouldRetryEnvironmentListOnMount,
-          refetchOnMount: shouldRetryEnvironmentListOnMount,
-        };
+  const { onlyDirectory, recoverDirectory, recoverList, mountPause } =
+    useListRecovery(enabled, active);
   // The viewer and team identities partition both reads. Auth service objects
   // may be recreated without a change to the signed-in account.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -180,18 +232,25 @@ export function useEnvironmentListQuery(
         requireCurrentViewer(operation);
         return environments;
       }),
-    ...(enabled === "history" ? { retry: false } : {}),
+    ...(enabled === "history" || recoverList ? { retry: false } : {}),
     ...mountPause,
     refetchOnWindowFocus: false,
   });
-  // Disabled queries can still rerender their observers. Subscribe only to
-  // the requested view, keeping false as a passive reader of the full list.
   const personal = useQuery({
     ...directoryOptions,
-    enabled: active && enabled === "personal",
-    subscribed: enabled === "personal",
+    enabled: active && onlyDirectory,
+    subscribed: onlyDirectory,
+    ...useErrorInterval(recoverDirectory, null),
     select: onlyPersonal,
   });
+  // A Personal reader can change the directory retry deadline while this list waits.
+  const listInterval = useErrorInterval(
+    recoverList,
+    recoverList
+      ? client.defaultQueryOptions({ queryKey: directoryOptions.queryKey })
+          .queryHash
+      : null,
+  );
   const list = useQuery(
     // The directory uses the same viewer and team identities as the full list.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -215,14 +274,15 @@ export function useEnvironmentListQuery(
           requireCurrentViewer(operation);
           return { environments };
         }),
-      enabled: active && enabled !== "personal",
+      enabled: active && !onlyDirectory,
       ...mountPause,
+      ...listInterval,
       ...(enabled === "history"
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
         : {}),
-      subscribed: enabled !== "personal",
+      subscribed: !onlyDirectory,
       refetchOnWindowFocus: false,
     }),
   );
-  return enabled === "personal" ? personal : list;
+  return onlyDirectory ? personal : list;
 }

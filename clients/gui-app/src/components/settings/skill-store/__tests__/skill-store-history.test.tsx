@@ -1,17 +1,17 @@
 import "../../../../../__tests__/test-browser-apis";
-import { renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mountTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  NO_MARK,
-  OWN_LOOK,
-  markCounts,
-  mascotMarkup,
-} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   entriesOf,
@@ -30,15 +30,16 @@ import {
   byBot,
   byBotChat,
   byWorkerOf,
+  botPictureIn,
   byPerson,
   diffLines,
   findNotice,
   historyVersion,
+  listedSkill,
   minutesAgo,
   mountSkillsPage,
-  noticeIsShown,
   signInAsPerson,
-  spriteIn,
+  tooltipOf,
   unmountSkillsPage,
   type Place,
   type SkillDerivation,
@@ -165,7 +166,7 @@ function entryNamed(dialog: HTMLElement, reason: string): HTMLElement {
 describe("who made each entry", () => {
   function shellWithEntriesBy(): SkillStoreShell {
     const shell = new SkillStoreShell();
-    shell.skills = [skillInUse("v7", { shared: "v7" })];
+    shell.skills = [skillInUse("v6", { shared: "v6" })];
     shell.histories.set("notes", [
       historyVersion({
         version: "v1",
@@ -182,7 +183,7 @@ describe("who made each entry", () => {
       historyVersion({
         version: "v3",
         reason: "A worker's save",
-        by: byWorkerOf(byBotChat("chat-release", "Release bot", OWN_LOOK), {}),
+        by: byWorkerOf(byBotChat("chat-release", "Release bot", null), {}),
         at: minutesAgo(5),
       }),
       historyVersion({
@@ -197,15 +198,9 @@ describe("who made each entry", () => {
         by: byBot("Scribe"),
         at: minutesAgo(60),
       }),
-      historyVersion({
-        version: "v6",
-        reason: "A styled bot's save",
-        by: byBotChat("chat-styled", "Styled bot", OWN_LOOK),
-        at: minutesAgo(30),
-      }),
       // As is an older save whose bot was never recorded.
       historyVersion({
-        version: "v7",
+        version: "v6",
         reason: "A save by a worker with no known bot",
         by: byAgent({
           botChatId: null,
@@ -215,49 +210,40 @@ describe("who made each entry", () => {
         at: minutesAgo(20),
       }),
     ]);
-    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6", "v7"])
+    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6"])
       shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     return shell;
   }
 
-  it("starts each entry with the picture and name of who made it: a bot's mascot for its own and its worker's, the task's sign where no bot is known, a person's initials, the Git mark for a repository, and the bot mark for a bot with no chat to draw", async () => {
+  it("starts each entry with the picture and name of who made it: a worker's own name in its bot's picture, the plain bot mark where the bot is hidden or was not recorded, the task's sign where no bot is known, a person's initials, and the Git mark for a repository", async () => {
     mountSkillsPage(shellWithEntriesBy(), "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openHistory(user);
 
-    const styled = entryNamed(dialog, "A styled bot's save");
-    expect(spriteIn(styled, "chat-styled")).toBe(
-      mascotMarkup("chat-styled", OWN_LOOK, "xs"),
-    );
     const worker = entryNamed(dialog, "A worker's save");
-    expect(within(worker).getByText("Release bot")).toBeTruthy();
+    expect(within(worker).getByText("Reword steps")).toBeTruthy();
     expect(worker.textContent).toContain("5m");
-    expect(spriteIn(worker, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, "xs"),
-    );
+    expect(botPictureIn(worker, "chat-release")).not.toBeNull();
     const loose = entryNamed(dialog, "A save by a worker with no known bot");
-    expect(within(loose).getByText("Release 2.1")).toBeTruthy();
+    expect(within(loose).getByText("Reword steps")).toBeTruthy();
     expect(loose.querySelector("svg.lucide-layers")).not.toBeNull();
-    expect(markCounts(loose)).toEqual(NO_MARK);
+    expect(loose.querySelector("svg.lucide-bot")).toBeNull();
     const unopenable = entryNamed(dialog, "A save the viewer cannot trace");
     expect(within(unopenable).getByText("A bot")).toBeTruthy();
     expect(unopenable.querySelector("svg.lucide-bot")).not.toBeNull();
-    expect(markCounts(unopenable)).toEqual(NO_MARK);
+    expect(botPictureIn(unopenable, "chat-scribe")).toBeNull();
     const older = entryNamed(dialog, "A save before agents were recorded");
     expect(within(older).getByText("Scribe")).toBeTruthy();
     expect(older.querySelector("svg.lucide-bot")).not.toBeNull();
     const person = entryNamed(dialog, "A person's draft");
     expect(within(person).getByText("Dana")).toBeTruthy();
-    expect(within(person).getByTestId("person-avatar").textContent).toBe("D");
+    expect(person.querySelector("svg.lucide-user")).not.toBeNull();
     const repository = entryNamed(dialog, "The repository's text");
     expect(within(repository).getByText("acme/skills")).toBeTruthy();
     expect(repository.querySelector("svg.lucide-git-branch")).not.toBeNull();
-    expect(within(repository).queryByTestId("person-avatar")).toBeNull();
-    for (const notAnAgent of [person, repository]) {
-      expect(markCounts(notAnAgent)).toEqual(NO_MARK);
+    for (const notAnAgent of [person, repository])
       expect(notAnAgent.querySelector("svg.lucide-bot")).toBeNull();
-    }
   });
 
   it("offers Open in chat on an entry saved by an agent the viewer can open, and on no other", async () => {
@@ -280,7 +266,7 @@ describe("who made each entry", () => {
       ).toBeTruthy();
   });
 
-  it("says Approved by the admin on a worker's change they accepted, beside its bot's name and mascot", async () => {
+  it("says Approved by the admin on a worker's change they accepted, beside the worker's name and its bot's picture", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { shared: "v2" })];
     shell.histories.set("notes", [
@@ -304,10 +290,8 @@ describe("who made each entry", () => {
     const dialog = await openHistory(user);
 
     const accepted = entryNamed(dialog, "Tightened the steps.");
-    expect(within(accepted).getByText("Scribe")).toBeTruthy();
-    expect(spriteIn(accepted, "chat-scribe")).toBe(
-      mascotMarkup("chat-scribe", null, "xs"),
-    );
+    expect(within(accepted).getByText("Reword steps")).toBeTruthy();
+    expect(botPictureIn(accepted, "chat-scribe")).not.toBeNull();
     expect(accepted.textContent).toContain("Approved by Dana");
     expect(
       within(accepted).getByRole("button", { name: "Open in chat" }),
@@ -426,7 +410,7 @@ describe("what a chosen version shows", () => {
     const dialog = await openHistory(user);
 
     const moved = await within(dialog).findByText(
-      "Moves it from All of Acme to Everywhere.",
+      "Moves it from All of Acme to Acme and everyone's Personal.",
     );
     expect(isAbove(moved, within(dialog).getByText("SKILL.md"))).toBe(true);
     await waitFor(() => {
@@ -743,10 +727,55 @@ describe("Restore this version", () => {
     });
     expect(entriesOf(dialog)).toHaveLength(3);
   });
+
+  it("is greyed while another skill has the name that version had, saying so, and not once that one is gone", async () => {
+    const shell = new SkillStoreShell();
+    const renamed = skillInUse("v2", {});
+    const taker = listedSkill({ skillId: "taker" });
+    if (taker.inUse === null) throw new Error("taker has a copy");
+    shell.skills = [
+      renamed,
+      { ...taker, inUse: { ...taker.inUse, name: "first-name" } },
+    ];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Renamed" }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "a line\n" }, { name: "first-name" });
+    shell.addVersion("v2", { "SKILL.md": "a line\n" }, { name: "notes" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+    await user.click(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    );
+    const restore = () =>
+      within(dialog).getByRole("button", { name: "Restore this version" });
+    await waitFor(() =>
+      expect(restore().getAttribute("aria-description")).toBe(
+        "This name is in use.",
+      ),
+    );
+    await user.click(restore());
+    expect(shell.writes()).toEqual([]);
+
+    shell.skills = [renamed];
+    fireEvent(window, new Event("focus"));
+
+    await waitFor(() =>
+      expect(restore().getAttribute("aria-description")).toBeNull(),
+    );
+    await user.click(restore());
+    await waitFor(() =>
+      expect(shell.writes()).toMatchObject([
+        { kind: "restore", version: "v1" },
+      ]),
+    );
+  });
 });
 
-describe("Restore this version for a member on a supervised skill", () => {
-  it("sends the restore, says Sent for approval and not Restored, and leaves the current version as it was", async () => {
+describe("Restore this version for a member", () => {
+  it("is greyed with its reason, and a press sends nothing", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { reviewer: false, mode: "supervised" })];
     shell.histories.set("notes", [
@@ -755,8 +784,6 @@ describe("Restore this version for a member on a supervised skill", () => {
     ]);
     shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
     shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
-    shell.onWrite = () =>
-      answered({ outcome: "waiting", skillId: "notes", version: "w1" });
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await openHistory(user);
@@ -764,24 +791,14 @@ describe("Restore this version for a member on a supervised skill", () => {
     await user.click(
       await within(dialog).findByRole("button", { name: /First draft/ }),
     );
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: "Restore this version",
-      }),
-    );
+    const restore = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
 
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Restored")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "v2",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(entryNamed(dialog, "Second draft").textContent).toContain("Current");
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(restore)).toBe("Only admins change this.");
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
   });
 });
 

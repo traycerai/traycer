@@ -13,6 +13,7 @@ import type {
   SkillPlace,
   SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
+import { SkillNotHereError } from "@/lib/skill-store/skill-store-call";
 import { reachWords } from "@/lib/skill-store/skill-store-words";
 import { REMOVES_SKILL, movesBetween, renamesTo } from "./skill-dialog-words";
 import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
@@ -46,7 +47,12 @@ export interface VersionChange {
 /** Two versions being read for a comparison, or what the later one changes once both are read. */
 export type ComparedChange =
   | { readonly kind: "reading" }
-  | { readonly kind: "failed"; readonly retry: () => void }
+  | {
+      readonly kind: "failed";
+      /** The store says that this environment does not have the later version. */
+      readonly notHere: boolean;
+      readonly retry: () => void;
+    }
   | { readonly kind: "read"; readonly change: VersionChange };
 
 /**
@@ -71,9 +77,14 @@ export function useComparedChange(input: {
     input.skillId,
     input.afterVersion,
   );
-  if (before.isError || after.isError)
+  // The version before one that brought the skill here is not told here, once
+  // the skill has left again. For who reads it, that one is the first.
+  const beganHere =
+    before.error instanceof SkillNotHereError && after.data !== undefined;
+  if ((before.isError && !beganHere) || after.isError)
     return {
       kind: "failed",
+      notHere: after.error instanceof SkillNotHereError,
       retry: () => {
         if (before.isError) void before.refetch();
         if (after.isError) void after.refetch();
@@ -81,35 +92,41 @@ export function useComparedChange(input: {
     };
   if (
     after.data === undefined ||
-    (input.beforeVersion !== null && before.data === undefined)
+    (input.beforeVersion !== null && before.data === undefined && !beganHere)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
+    change: changeBetween(
+      beganHere ? null : (before.data ?? null),
+      after.data,
+      input.keepPlaces,
+    ),
   };
 }
 
-/** A version and the shared one before it, null for the first. */
-interface ComparedVersions {
+/** A version of a skill and the shared one before it, null for the first. */
+export interface ComparedVersions {
+  readonly skillId: string;
   readonly beforeVersion: string | null;
   readonly version: string;
 }
 
 /**
- * Reads what History shows of each of `entries` before one is chosen, so that
+ * Reads what is shown of each of `entries` before one is chosen, so that
  * choosing it draws it at once: both versions, then the text of the file its
- * comparison opens on. It waits for nothing and tells of no failure: a read
- * that failed is asked again when its entry is chosen.
+ * comparison opens on, which of a first version is its `SKILL.md`. It waits for
+ * nothing and tells of no failure: a read that failed is asked again when its
+ * entry is chosen.
  */
 export function useComparedChangesReadAhead(
   environmentId: string,
-  skillId: string,
   entries: readonly ComparedVersions[],
 ): void {
   const viewer = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const readAhead = async (entry: ComparedVersions): Promise<void> => {
+    const { skillId } = entry;
     const readVersion = (version: string): Promise<SkillVersion> =>
       queryClient.ensureQueryData(
         skillVersionQueryOptions(viewer, environmentId, skillId, version),
@@ -119,7 +136,10 @@ export function useComparedChangesReadAhead(
       readVersion(entry.version),
     ]);
     const change = changeBetween(before, after, false);
-    const opensOn = change.files.at(0) ?? change.entryFile;
+    const opensOn =
+      before === null
+        ? change.entryFile
+        : (change.files.at(0) ?? change.entryFile);
     await Promise.all(
       [opensOn?.before, opensOn?.after].flatMap((file) =>
         file === null || file === undefined
@@ -133,7 +153,11 @@ export function useComparedChangesReadAhead(
     );
   };
   const versions = JSON.stringify(
-    entries.map(({ beforeVersion, version }) => [beforeVersion, version]),
+    entries.map(({ skillId, beforeVersion, version }) => [
+      skillId,
+      beforeVersion,
+      version,
+    ]),
   );
   const readEach = useEffectEvent(() => {
     if (viewer.auth === null) return;
@@ -141,7 +165,7 @@ export function useComparedChangesReadAhead(
   });
   useEffect(() => {
     readEach();
-  }, [environmentId, skillId, versions]);
+  }, [environmentId, versions]);
 }
 
 function changeBetween(
@@ -192,7 +216,7 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
     : { version: version.version, sha256: file.sha256 };
 }
 
-/** The version changes where the skill applies and no file, as "Applies to" does. */
+/** The version changes where the skill applies and no file, as "Who gets it" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
 }

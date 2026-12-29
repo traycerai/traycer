@@ -919,13 +919,15 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
   const patch =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
   if (patch === undefined) return;
-  const draftEditId = authoredDesktopDraft(
-    { kind: "new-chat", key: epicId },
-    patch.draftId,
-    {
-      ...persistedPatch(patch),
-    },
-  );
+  const draftEditId =
+    authoredDesktopDraft(
+      { kind: "new-chat", key: epicId },
+      patch.draftId,
+      {
+        ...persistedPatch(patch),
+      },
+      undefined,
+    )?.draftEditId ?? null;
   if (draftEditId !== null)
     useNewConversationModalStore.setState((state) => ({
       draftPatchesByEpicId: {

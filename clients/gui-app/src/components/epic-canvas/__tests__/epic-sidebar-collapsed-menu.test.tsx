@@ -349,13 +349,11 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     await user.click(screen.getByTestId("task-panel-more"));
     await user.click(
       screen.getByRole("button", {
-        name: "Show Worker office next to the title",
+        name: "Show Office next to the title",
       }),
     );
     await user.keyboard("{Escape}");
-    expect(
-      within(foot).getByRole("button", { name: "Worker office" }),
-    ).toBeTruthy();
+    expect(within(foot).getByRole("button", { name: "Office" })).toBeTruthy();
     handle.dispose();
   });
 

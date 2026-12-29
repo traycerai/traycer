@@ -1,7 +1,9 @@
 import { create, useStore } from "zustand";
 import type { LastFailedAttempt } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { fallbackComposerCardVisible } from "./fallback-state";
 
 type LastFailedAttemptSlice = Pick<
@@ -93,4 +95,33 @@ export function useChatFallbackTraversalIsLive(input: {
   return useStore(store, (state) =>
     fallbackComposerCardVisible(state.pendingFallback),
   );
+}
+
+/**
+ * What the chat's session says of the failed turn `turnId`, read by a row that
+ * may stand in no chat at all:
+ *
+ * - `offered`: the host names it as the attempt to recover, and the row has
+ *   the say (no routing card in the composer), so its actions belong on
+ *   screen;
+ * - `routing`: the composer's routing card has the say about the chat;
+ * - `null`: neither.
+ */
+export function useFailedTurnStanding(
+  turnId: string | null,
+): "offered" | "routing" | null {
+  const transcript = useMaybeChatTranscript();
+  const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
+  const handle = useExistingChatSessionHandle(
+    epicId ?? "",
+    transcript?.chatId ?? "",
+    epicId === null ? null : (transcript?.hostId ?? null),
+  );
+  const store = handle === null ? emptySlice : handle.store;
+  return useStore(store, ({ lastFailedAttempt, pendingFallback }) => {
+    if (fallbackComposerCardVisible(pendingFallback)) return "routing";
+    return turnId !== null && lastFailedAttempt?.turnId === turnId
+      ? "offered"
+      : null;
+  });
 }

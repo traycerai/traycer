@@ -5,11 +5,17 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierThreadFindUnitId } from "@/components/courier/courier-find-units";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { useCourierBubbleTimeLabel } from "@/components/courier/courier-time-label";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
+import { useThreadStarter } from "@/components/courier/thread-starter";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
@@ -132,6 +138,7 @@ function ThreadChip(props: {
           </span>
           {summary === null ? null : (
             <ThreadChipNewest
+              threadId={thread.id}
               scope={scope}
               summary={summary}
               words={words.newest}
@@ -148,6 +155,7 @@ function ThreadChip(props: {
  * has yet, said only when the whole thread is loaded and holds nothing.
  */
 function ThreadChipNewest(props: {
+  readonly threadId: string;
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
   readonly words: string;
@@ -159,7 +167,8 @@ function ThreadChipNewest(props: {
         data-find-skip=""
         className="truncate text-ui-xs text-muted-foreground"
       >
-        Started by you. No replies yet.
+        <ThreadChipStarter threadId={props.threadId} />
+        No replies yet.
       </span>
     ) : null;
   }
@@ -167,13 +176,35 @@ function ThreadChipNewest(props: {
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">{props.words}</span>
-      {newest.at === null ? null : (
-        <span data-find-skip="" className="shrink-0 tabular-nums">
-          {courierClockLabel(newest.at)}
-        </span>
-      )}
+      {newest.at === null ? null : <ThreadChipTime at={newest.at} />}
     </span>
   );
+}
+
+/** The newest message's Slack-style timestamp on a thread chip. */
+function ThreadChipTime(props: { readonly at: number }): ReactNode {
+  const valid = hasRenderableMessageTime(props.at);
+  const label = useCourierBubbleTimeLabel(valid ? props.at : null);
+  if (label === null) return null;
+  return (
+    <span data-find-skip="" className="shrink-0 tabular-nums">
+      <TooltipWrapper
+        label={formatFullTimestamp(props.at)}
+        side="top"
+        sideOffset={6}
+        align="end"
+      >
+        <time dateTime={new Date(props.at).toISOString()}>{label}</time>
+      </TooltipWrapper>
+    </span>
+  );
+}
+
+/** Who started a thread nobody has written in yet, where that is known. */
+function ThreadChipStarter(props: { readonly threadId: string }): ReactNode {
+  const starter = useThreadStarter(props.threadId, null);
+  if (starter === null) return null;
+  return `Started by ${starter.kind === "you" ? "you" : starter.name}. `;
 }
 
 /** The newest message's writer: the bot's mascot, or a person's picture, and the name. */

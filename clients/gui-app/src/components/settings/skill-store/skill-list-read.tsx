@@ -31,6 +31,7 @@ export function SkillListRead(props: {
     failure ?? (
       <p role="status" className="flex items-center">
         <MutedAgentSpinner />
+        <span className="sr-only">Reading skills</span>
       </p>
     )
   );

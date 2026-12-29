@@ -1433,11 +1433,11 @@ describe("ChatTimeline row shares", () => {
     expect(user.onEdit).not.toBeNull();
     user.onEdit?.();
     user.onDeleteConfirm();
-    assistant.fork?.onFork("plain", null);
+    assistant.fork?.onFork();
 
     expect(latest.onEdit).toHaveBeenCalledTimes(1);
     expect(latest.onDeleteConfirm).toHaveBeenCalledTimes(1);
-    expect(latest.onFork).toHaveBeenCalledWith("plain", null);
+    expect(latest.onFork).toHaveBeenCalledTimes(1);
     expect(first.onEdit).not.toHaveBeenCalled();
     expect(first.onDeleteConfirm).not.toHaveBeenCalled();
     expect(first.onFork).not.toHaveBeenCalled();

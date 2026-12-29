@@ -1,6 +1,6 @@
+import { REQUEST_TARGET } from "../request-look";
 import { Check } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import { AnimatePresence, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
 import type {
@@ -15,14 +15,15 @@ import {
   PENDING_CARD_HIGHLIGHT_CLASSNAME,
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
-import { InterviewForkActions } from "@/components/chat/segments/interview-fork-actions";
 import {
+  InterviewProgress,
   InterviewQuestionHeader,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
 import { interviewChoiceModeHint } from "./interview-choice-mode";
 import { QuestionPage } from "./question-page";
 import { QUESTION_TRANSITION, useInterviewCard } from "./use-interview-card";
+import { useMobileQuestionCardCleanup } from "@/hooks/ui/use-mobile-question-editing";
 import { cn } from "@/lib/utils";
 
 interface PendingInterviewCardProps {
@@ -54,17 +55,6 @@ interface PendingInterviewCardProps {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  /**
-   * Opens the fork dialog to branch the chat at this question:
-   * `"cross-question"` forks on this chat's own workspace with the question
-   * carried as reference (interrogate the assistant), `"ab-worktree"` forks
-   * into new worktrees carrying the working tree with the question re-opened
-   * (proceed with different answers in parallel). `null` hides both
-   * affordances (the chat cannot act, or the owning message is not a stable
-   * fork boundary). The original chat stays paused with this question still
-   * pending either way.
-   */
-  onFork: ((mode: ChatForkMode) => void) | null;
   readonly epicId: string;
   readonly hostId?: string | null;
   /** External jump (interview notification) landed on this pending card. */
@@ -113,6 +103,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     props.highlightGeneration ?? 0,
     containerRef,
   );
+  useMobileQuestionCardCleanup(containerRef, !props.isBusy);
   // The scroll container below outlives the question inside it, so an offset
   // left by a long question would open the next one below its header.
   const questionScrollRef = useRef<HTMLDivElement | null>(null);
@@ -138,7 +129,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
       }
       tabIndex={-1}
       className={cn(
-        "flex flex-col gap-3 rounded-md border border-border/70 bg-card/70 p-3 text-ui-sm shadow-sm outline-none transition-[background-color,box-shadow] duration-300",
+        "@container flex min-w-0 flex-col gap-3 rounded-md border border-border/70 bg-card/70 p-3 text-ui-sm shadow-sm outline-none transition-[background-color,box-shadow] duration-300",
         props.navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
@@ -158,6 +149,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         // and scrolls while the pager and Skip/Submit row below stay put.
         <div
           ref={questionScrollRef}
+          data-interview-scroll=""
           data-native-scrollbar="true"
           className="min-h-0 max-h-[min(55dvh,36rem)] overflow-y-auto overscroll-contain"
         >
@@ -204,13 +196,8 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           </AnimatePresence>
         </div>
       )}
-      {/* The left cluster keeps its NATURAL width: `min-w-0 flex-1` here let
-          the cluster's box shrink while its shrink-0 children could not, so a
-          narrow card overflowed the fork actions under Skip/Submit instead of
-          ever triggering the row's wrap. Natural width makes the wrap real -
-          too narrow, and Skip/Submit drop to their own right-aligned line. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2 @max-md:w-full">
           <InterviewQuestionPager
             current={safeIndex + 1}
             total={total}
@@ -219,18 +206,12 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             onNext={goNext}
           />
           <InterviewProgress answeredCount={answeredCount} total={total} />
-          {props.onFork !== null ? (
-            <InterviewForkActions
-              onFork={props.onFork}
-              disabled={props.isBusy}
-              display="labels"
-            />
-          ) : null}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2 @max-md:w-full @max-xs:[&_kbd]:hidden">
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="outline"
             disabled={!canSkip}
             onClick={skip}
@@ -244,6 +225,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             <Button
               type="button"
               size="sm"
+              className={REQUEST_TARGET}
               variant="default"
               disabled={!canSubmit}
               onClick={submit}
@@ -256,6 +238,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             <Button
               type="button"
               size="sm"
+              className={REQUEST_TARGET}
               variant="default"
               disabled={!canAdvance}
               onClick={goNext}
@@ -267,19 +250,5 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         </div>
       </div>
     </section>
-  );
-}
-
-interface InterviewProgressProps {
-  readonly answeredCount: number;
-  readonly total: number;
-}
-
-function InterviewProgress(props: InterviewProgressProps) {
-  if (props.total === 0) return null;
-  return (
-    <div className="text-ui-xs text-muted-foreground">
-      Answered {props.answeredCount}/{props.total}
-    </div>
   );
 }

@@ -21,7 +21,7 @@ const tab: Extract<HeaderTab, { kind: "sample-workspace" }> = {
   // rendered as "Sample"). One word, always whole, and it answers the question
   // the amber is there to answer.
   name: "Customizing",
-  // The same sliders the "Customize layout..." menu item wears.
+  // The same sliders the "Customize Layout" menu item wears.
   icon: SlidersHorizontal,
   canDuplicate: false,
   canOpenInNewWindow: false,

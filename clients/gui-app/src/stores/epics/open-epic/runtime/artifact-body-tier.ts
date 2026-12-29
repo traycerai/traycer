@@ -17,6 +17,7 @@ import {
   snapshotContainsSnapshot,
   sharesHistory,
 } from "./body-update-coverage";
+import { joinedRequirements, type CheckedPlacing } from "./held-deletion";
 import { completeSnapshot } from "./worker/owed-body-work";
 import { bodyOwesWork } from "./body-work-custody";
 import type {
@@ -316,7 +317,7 @@ function holdPartOf(edits: readonly Uint8Array[], update: Uint8Array): boolean {
 
 /** Edits placed again, and what is stated of them with the batch they go in. */
 interface BodyPlacing {
-  readonly placed: ArtifactPlacing;
+  readonly placed: CheckedPlacing;
   readonly update: Uint8Array;
   /**
    * What is stated while part of `update` still waits: each `placed` once
@@ -375,6 +376,7 @@ function joinPlacings(
   later: BodyPlacing | null,
 ): BodyPlacing | null {
   if (earlier === null || later === null) return later ?? earlier;
+  const required = joinedRequirements(earlier.placed, later.placed);
   const restated = new Set(later.placed.sessions.map(({ docGuid }) => docGuid));
   const sessions = [
     ...earlier.placed.sessions.filter(({ docGuid }) => !restated.has(docGuid)),
@@ -386,6 +388,7 @@ function joinPlacings(
   return {
     ...(steps === undefined ? {} : { steps }),
     placed: {
+      ...(required ? { required } : {}),
       placedId: later.placed.placedId,
       onPublishedSeq: Math.min(
         earlier.placed.onPublishedSeq,
@@ -1988,7 +1991,13 @@ export function createArtifactBodyTier(
       update,
       placed: placing?.placed ?? null,
     });
-    if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
+    // A stale placing has a local refusal queued for this receipt. Keep
+    // ownership just as for a refusal returned by the server.
+    if (
+      outcome.kind !== "sent" &&
+      outcome.reason !== "stale-placing" &&
+      entry.inFlightUpdate === receipt
+    ) {
       entry.inFlightUpdate = null;
       entry.placing = joinPlacings(placing, entry.placing);
     }
@@ -3676,7 +3685,17 @@ export function createArtifactBodyTier(
     const stated = entry.placing;
     const waits = stated !== null && holdPartOf(rest, stated.update);
     const step = waits ? stepGoneBefore(stated, rest) : null;
-    if (waits) entry.placing = step;
+    // A partial write cannot carry the statement for the full deletion.
+    // Refuse it locally before any part leaves this computer.
+    if (waits && stated.placed.required) {
+      entry.placing = {
+        ...stated,
+        placed: {
+          ...stated.placed,
+          required: { ...stated.placed.required, stamp: "" },
+        },
+      };
+    } else if (waits) entry.placing = step;
     // Retain ownership across an offered send: the transport can transfer
     // its copy even when the body attachment has stopped being writable.
     const outcome = sendRoomUpdate(entry, artifactRoomId, batch.slice());

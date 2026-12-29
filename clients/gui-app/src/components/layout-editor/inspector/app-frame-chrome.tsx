@@ -11,7 +11,6 @@ import {
   Bell,
   ChevronsUpDown,
   History,
-  House,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -42,8 +41,8 @@ import {
   SideTabMeter,
   type SideTabLiveAgents,
 } from "@/components/layout/tabs/side-strip/agent-meter";
-import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
+import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { STRIP_AGENT_GROUP_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { SampleLiveAgentItems } from "@/components/sample-workspace/sample-strip-live-agents";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
@@ -130,7 +129,7 @@ const APP_FRAME_TABS: ReadonlyArray<AppFrameTask> = [
 ];
 
 /**
- * The top bar's row, minus the row itself: the home tab, the tab strip, the
+ * The top bar's row, minus the row itself: the tab strip, the
  * readings placed in it and the header's own glyphs.
  *
  * The tab strip has no side, so a reading placed there draws just before
@@ -153,18 +152,13 @@ export function AppFrameTopBar({ values, arrangement }: AppFrame): ReactNode {
 }
 
 /**
- * The fake tabs as the top bar draws them, after Home and Tracy: the top bar's
+ * The fake tabs as the top bar draws them, after Tracy: the top bar's
  * original markup, untouched. The side strip draws the same tasks through
  * `AppFrameSideStrip`, as rows or rail tiles.
  */
 function AppFrameTabEntries({ values, arrangement }: AppFrame): ReactNode {
   return (
     <>
-      <AppFrameRegion
-        regionId="homeTab"
-        values={values}
-        arrangement={arrangement}
-      />
       <AppFrameRegion
         regionId="tracyTab"
         values={values}
@@ -203,10 +197,10 @@ function AppFrameTaskChip(props: { readonly task: AppFrameTask }): ReactNode {
 /**
  * The vertical strip as the shell draws it on the ground: the
  * top row (history arrows, the collapse toggle), the Notifications and All tasks
- * rows, Home, Tracy, the primary New Task row, "Tasks" and its count, the task rows,
+ * rows, Tracy, the primary New Task row, "Tasks" and its count, the task rows,
  * and the foot with the header-hosted readings over the account row.
  * Collapsed, the 60px rail as one centred column: the expand, Notifications, All
- * tasks and New Task tiles, a divider, Home, Tracy and a 40x44 tile per task (its
+ * tasks and New Task tiles, a divider, Tracy and a 40x44 tile per task (its
  * monogram chip over its meter), then the avatar.
  *
  * The active task always joins its task's sheet, as the live strip's does,
@@ -226,7 +220,6 @@ export function AppFrameSideStrip({
   readonly collapsed: boolean;
 }): ReactNode {
   const CollapseIcon = COLLAPSE_ICON[edge][collapsed ? "expand" : "collapse"];
-  const home = values.homeTab.shown === "shown";
   const tracyOn = isTracyTabRowAvailable(useSettingsAvailabilityContext());
   const tracy = tracyOn && values.tracyTab.shown === "shown";
   const join: SheetJoin = {
@@ -251,10 +244,9 @@ export function AppFrameSideStrip({
             className={cn(
               SIDE_STRIP_RAIL_DIVIDER_CLASS,
               "shrink-0",
-              !home && !tracy && "mb-0",
+              !tracy && "mb-0",
             )}
           />
-          {home ? <AppFrameFixedTile icon={House} /> : null}
           {tracy ? <AppFrameFixedTile icon={TracyIcon} /> : null}
         </div>
       ) : (
@@ -267,7 +259,6 @@ export function AppFrameSideStrip({
           </div>
           <AppFrameNavRow icon={Bell} label="Notifications" />
           <AppFrameNavRow icon={History} label="All tasks" />
-          {home ? <AppFrameNavRow icon={House} label="Home" /> : null}
           {tracy ? <AppFrameNavRow icon={TracyIcon} label="Tracy" /> : null}
           <span
             className={cn(
@@ -348,7 +339,7 @@ const COLLAPSE_ICON: Readonly<
   right: { collapse: PanelRightClose, expand: PanelRightOpen },
 };
 
-/** An expanded nav row (Notifications, All tasks, Home, Tracy): the row's own box and type. */
+/** An expanded nav row (Notifications, All tasks, Tracy): the row's own box and type. */
 function AppFrameNavRow(props: {
   readonly icon: LucideIcon;
   readonly label: string;
@@ -390,7 +381,7 @@ function AppFrameNavTile(props: {
   );
 }
 
-/** Home or Tracy on the rail: a 40x44 tile with its icon where a task's chip sits. */
+/** Tracy on the rail: a 40x44 tile with its icon where a task's chip sits. */
 function AppFrameFixedTile(props: { readonly icon: LucideIcon }): ReactNode {
   const Icon = props.icon;
   return (

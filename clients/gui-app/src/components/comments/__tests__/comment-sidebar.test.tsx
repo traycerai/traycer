@@ -53,7 +53,15 @@ import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-tran
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  silentLaneFactories,
+  type LanePermissionRole,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
@@ -2097,4 +2105,77 @@ describe("<CommentSidebar /> state-lane threads", () => {
     expect(unavailablePanel()).toBeNull();
     expect(loadingPanel()).toBeNull();
   });
+});
+
+describe("<CommentSidebarPanel /> managing a thread somebody else started", () => {
+  function openTaskAs(permissionRole: LanePermissionRole): void {
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "user-1",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    liveLaneHandle = handle;
+    lanes.serve(
+      laneTask({
+        permissionRole,
+        artifactRecords: [
+          laneArtifactRecord({
+            kind: "spec",
+            id: ARTIFACT_ID,
+            title: "Artifact",
+            parentId: null,
+            revision: 1,
+          }),
+        ],
+      }),
+    );
+    const thread = threadFixture();
+    respondToListThreads = () => ({
+      threads: [
+        {
+          ...thread,
+          data: { ...thread.data, createdByUserId: "reader-1" },
+        },
+      ],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicSessionHostClientContext.Provider value={hostClientRef.current}>
+            <CommentSidebarPanel
+              epicId={EPIC_ID}
+              activeArtifactId={ARTIFACT_ID}
+              activeArtifactType="spec"
+            />
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    { role: "owner" as const, manages: true },
+    { role: "editor" as const, manages: true },
+    { role: null, manages: false },
+  ])(
+    "offers Resolve and Delete to the role $role: $manages",
+    async ({ role, manages }) => {
+      openTaskAs(role);
+
+      fireEvent.click(await screen.findByText(QUOTED_TEXT));
+
+      expect(screen.getByRole("button", { name: /^Reply/ })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Resolve" }) !== null).toBe(
+        manages,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Delete thread" }) !== null,
+      ).toBe(manages);
+    },
+  );
 });

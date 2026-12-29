@@ -161,6 +161,163 @@ describe("per-account draft keys (desktop main process)", () => {
     }
   });
 
+  async function pendingComposer() {
+    const directory = await makeDirectory();
+    const options = {
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock: new FakeClock(10_000),
+      logger: quiet,
+    };
+    const service = new DesktopStateService(options);
+    await service.load();
+    const store = new LandingSendStore({
+      ...options,
+      fs: nodeUndeliveredSendsFs,
+      ledger: service,
+    });
+    store.load();
+    store.attachWindows(() => ["w1", "w2"]);
+    const stop = service.trackMirroredDraftRetirements(store);
+    cleanupCallbacks.push(async () => {
+      stop();
+      store.dispose();
+      await service.flush();
+    });
+    const rawKey = chatDraftKey({ epicId: "epic-1", chatId: "chat-1" });
+    const key = stampedKey(ACCT_A, rawKey);
+    const id = { key: COMPOSER_KEY, accountId: null };
+    const row = {
+      draftId: "d",
+      draftEditId: "w2:1",
+      generation: 2,
+      syncedGeneration: 0,
+      hostRevision: 1,
+      content: typed("hello world local"),
+      desktopEditBase: typed("hello"),
+      desktopEditStart: typed("hello world"),
+      lastTouchedAt: 1_700_000_000_000,
+      ownerHostId: "host-1",
+      origin: "own",
+      revision: 1,
+      resetEpoch: 0,
+      browserAnnotations: [],
+      selection: null,
+    };
+    await service.setItem({
+      requestId: "init",
+      id,
+      value: {
+        version: 1,
+        state: {
+          ownerlessClaim: ACCT_A,
+          drafts: { [key]: JSON.stringify(row) },
+        },
+      },
+    });
+    await service.flush();
+    return { service, store, options, key, rawKey, id, row };
+  }
+
+  it.each([false, true])(
+    "retains a newer edit's starting text and accepted revision after restart (delayed preference write %s)",
+    async (lateCopy) => {
+      const { service, options, key, id, row } = await pendingComposer();
+      const content = typed("hello new");
+      service.acceptComposerSave(
+        { kind: "chat-composer", key },
+        row.draftId,
+        "w1:1",
+        { hostId: "host-1", cloud: false, revision: 1, content },
+        2,
+      );
+      await service.flush();
+      if (lateCopy) {
+        await service.setItem({
+          requestId: "late",
+          id,
+          edit: {
+            version: 1,
+            fields: [
+              {
+                kind: "set",
+                path: ["drafts", key],
+                value: JSON.stringify({ ...row, desktopEditBase: content }),
+              },
+            ],
+          },
+        });
+        await service.flush();
+      }
+      const restarted = new DesktopStateService(options);
+      await restarted.load();
+      const entry = (await draftsMapFromSnapshot(restarted, "read"))[key];
+      if (typeof entry !== "string")
+        throw new Error("Missing persisted composer");
+      const data: unknown = JSON.parse(entry);
+      expect(data).toMatchObject({
+        hostRevision: 2,
+        content: row.content,
+        desktopEditStart: row.desktopEditStart,
+        desktopEditBase: content,
+        syncedGeneration: 0,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "carries a pending save only along its numbering line (cloud save %s)",
+    async (cloud) => {
+      const { store, rawKey, row } = await pendingComposer();
+      const address = { kind: "chat-composer" as const, key: rawKey };
+      const claim = store.call(
+        {
+          kind: "claim-composer-save",
+          hostId: "host-1",
+          cloud,
+          revision: 1,
+          attempt: "a",
+          release: false,
+          acceptedRevision: null,
+          accountId: ACCT_A,
+          address,
+          draftId: row.draftId,
+          editId: row.draftEditId,
+        },
+        "w1",
+        NO_COPIES,
+      );
+      expect(claim.response).toEqual({
+        kind: "composer-save",
+        result: "claimed",
+      });
+      const { response } = store.call(
+        {
+          kind: "author-draft",
+          accountId: ACCT_A,
+          edit: {
+            address,
+            draftId: row.draftId,
+            editorId: "w2",
+            sequence: 2,
+            clearRevision: 0,
+            row: JSON.stringify({
+              ...row,
+              generation: 3,
+              content: typed("hello world local!"),
+            }),
+          },
+        },
+        "w2",
+        NO_COPIES,
+      );
+      if (response.kind !== "draft-authored")
+        throw new Error("Missing authored draft");
+      expect(response.saving).toEqual(cloud ? undefined : row.content);
+    },
+  );
+
   it("keeps a neverTyped stamped composer row when its stamped pendingSubmittedDraftDeletes fence exists and drops unfenced ones", async () => {
     const directory = await makeDirectory();
     const service = new DesktopStateService({

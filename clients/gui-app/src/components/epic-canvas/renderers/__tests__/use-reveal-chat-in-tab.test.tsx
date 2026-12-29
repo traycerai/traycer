@@ -4,7 +4,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -12,7 +22,7 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-const openTile = vi.fn<(intent: TileOpenIntent, provenance: string) => null>();
+const openTile = vi.fn<(intent: TileOpenIntent, provenance: string) => void>();
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile }),
@@ -76,6 +86,8 @@ afterEach(() => {
   openTile.mockReset();
   for (const handle of handles) handle.dispose();
   handles.length = 0;
+  __getOpenEpicRegistryForTests().disposeAll();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("useRevealChatInTab", () => {
@@ -106,5 +118,52 @@ describe("useRevealChatInTab", () => {
   it("opens nothing for a chat the task does not hold", () => {
     revealerFor([])("gone");
     expect(openTile).not.toHaveBeenCalled();
+  });
+
+  it("focuses the existing public-ID tab through navigation", () => {
+    const chatId = "bot-chat";
+    const ownerUserId = "owner-a";
+    const reveal = revealerFor([chat(chatId, { userId: ownerUserId })]);
+    const ask = () => reveal(chatId);
+    const [handle] = handles;
+    __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTabWithId("view-tab", "epic-1", "Task");
+    const original = {
+      type: "chat",
+      instanceId: "original-chat",
+      id: chatId,
+      name: "Bot",
+      hostId: "chat-host",
+      ownerUserId,
+      publicId: "claimed-bot-chat",
+    } as const;
+    store.openTileInTab(tabId, original);
+    store.openTileInTab(tabId, {
+      type: "chat",
+      instanceId: "other-tile",
+      id: "other",
+      name: "Other",
+      hostId: original.hostId,
+    });
+    openTile.mockImplementation((intent) => {
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
+    });
+
+    ask();
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
+    expect(
+      Object.values(canvas.tilesByInstanceId)
+        .filter((tile) => tile?.type === "chat" && tile.id === chatId)
+        .map((tile) => tile?.instanceId),
+    ).toEqual([original.instanceId]);
+    expect(findPaneTabForRef(canvas, original)?.pane.activeTabId).toBe(
+      original.instanceId,
+    );
   });
 });

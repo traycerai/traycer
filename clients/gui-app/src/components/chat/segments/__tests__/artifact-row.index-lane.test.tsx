@@ -6,7 +6,14 @@
  * which one a page was read through. The sandbox frame is a shim that keeps
  * the `source` it was handed.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,8 +113,14 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   useEpicStore: <T,>(
     selector: (state: {
       artifacts: { byId: Record<string, never>; allIds: string[] };
+      // Read by the projected row, drawn while the index is withheld.
+      deletedArtifacts: { byId: Record<string, never> };
     }) => T,
-  ): T => selector({ artifacts: { byId: {}, allIds: [] } }),
+  ): T =>
+    selector({
+      artifacts: { byId: {}, allIds: [] },
+      deletedArtifacts: { byId: {} },
+    }),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
@@ -131,7 +144,7 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   useHostQuery: (args: { readonly method: string }) => ({
     data:
       args.method === "epic.listHtmlArtifactVersions"
-        ? mocks.history
+        ? (mocks.history ?? undefined)
         : undefined,
     isPending: false,
     isError: false,
@@ -491,6 +504,33 @@ async function pickFromVersionMenu(row: RegExp): Promise<void> {
   await user.click(screen.getByRole("menuitemradio", { name: row }));
 }
 
+function versionButtonLabel(): string | null {
+  return screen
+    .getByRole("button", { name: /HTML version history/ })
+    .getAttribute("aria-label");
+}
+
+/** A card in a task view takes comments only while raised. */
+async function raiseCard(): Promise<HTMLElement> {
+  await userEvent.setup().click(screen.getByRole("button", { name: "Expand" }));
+  return screen.getByRole("dialog", { name: "Report" });
+}
+
+function commentsDisabled(raised: HTMLElement): boolean {
+  return within(raised)
+    .getByRole("button", { name: "Comments" })
+    .hasAttribute("disabled");
+}
+
+async function openedTileNode(): Promise<object> {
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Open in panel" }));
+  const intent = mocks.openTile.mock.calls.at(-1)?.[0];
+  if (intent === undefined) throw new Error("No tile was opened.");
+  return intent.node;
+}
+
 describe("<ArtifactRow /> on a task read through the index lane", () => {
   beforeEach(() => {
     mocks.frameMounts = 0;
@@ -814,15 +854,22 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       const delivered = deliversBytes(readOf(latest, HEAD_SHA));
       await held.received;
 
-      act(() => {
+      // The reopened records lane is served a microtask later.
+      await act(async () => {
         rig.lane.changeAuthorityEpoch("authority-2");
+        rig.serveCurrentEpoch();
+        await Promise.resolve();
       });
       held.open();
 
       expect(await delivered).toBe(false);
+      // A new epoch remounts the row, which opens on its capture again.
+      await loseCapture(latestSource(), STAMP_SHA);
+      await screen.findByText("Showing latest");
       await waitFor(() => {
-        expect(latestSource().readSpan).not.toBe(latest.readSpan);
+        expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
       });
+      expect(latestSource().readSpan).not.toBe(latest.readSpan);
       expect(deliveredBytes(await readOf(latestSource(), HEAD_SHA))).toEqual(
         FIRST_PAGE_BYTES,
       );
@@ -1373,6 +1420,320 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
         rig.lane.upsert([pageEntry(HEAD, {})]);
       });
       expect(await screen.findByText("Showing latest")).toBeTruthy();
+    });
+  });
+
+  describe("a capture against the version the artifact serves now", () => {
+    /** The history of a page saved once, under the stamp's own instant. */
+    const ONLY_V1: EpicListHtmlArtifactVersionsResponse = {
+      versions: [V1],
+      nextCursor: null,
+      currentVersionNumber: 1,
+    };
+
+    beforeEach(() => {
+      // A head's object is as long as its payload; the stamp says 100 bytes.
+      payloads.set(STAMP_SHA, new Uint8Array(100).fill(65));
+    });
+
+    it.each([
+      {
+        head: "timed differently",
+        serve: () => {
+          rig.lane.upsert([
+            pageEntry(confirmedHead({ "index.html": STAMP_SHA }, 2_000), {}),
+          ]);
+        },
+      },
+      {
+        head: "local with no capture time",
+        serve: () => {
+          rig.lane.upsert([pageEntry(null, {})]);
+          rig.lane.setLocalContent(
+            "page",
+            localHead({ "index.html": STAMP_SHA }),
+          );
+        },
+      },
+    ])(
+      "is Latest when the head has its files and entry, $head",
+      async ({ serve }) => {
+        mocks.history = ONLY_V1;
+        serve();
+        await mountToFrame(PAGE_STAMP, true);
+
+        await waitFor(() => {
+          expect(versionButtonLabel()).toBe("HTML version history: Latest");
+        });
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: /HTML version history/ }),
+        );
+        const rows = screen.getAllByRole("menuitemradio");
+        expect(rows).toHaveLength(1);
+        expect(rows[0].getAttribute("aria-checked")).toBe("true");
+        expect(rows[0].textContent).toContain("Version 1 · Latest");
+        await user.keyboard("{Escape}");
+
+        expect(await openedTileNode()).not.toHaveProperty("htmlVersion");
+        const raised = await raiseCard();
+        expect(commentsDisabled(raised)).toBe(false);
+      },
+    );
+
+    it("is historical, taking no comments, when the head has other files", async () => {
+      mocks.history = historyWithHead();
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+
+      expect(versionButtonLabel()).toBe("HTML version history: v1 of 3");
+      const raised = await raiseCard();
+      expect(commentsDisabled(raised)).toBe(true);
+    });
+
+    it("keeps a picked older version historical though a later save brought its files back", async () => {
+      mocks.history = {
+        versions: [
+          { ...savedVersion(3, STAMP_SHA, 100, 2_000), id: "3".repeat(64) },
+          V2,
+          V1,
+        ],
+        nextCursor: null,
+        currentVersionNumber: 3,
+      };
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": STAMP_SHA }, 2_000), {}),
+      ]);
+      await mountToFrame(PAGE_STAMP, true);
+      await waitFor(() => {
+        expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      });
+
+      await pickFromVersionMenu(/Version 1/);
+
+      expect(versionButtonLabel()).toBe("HTML version history: v1 of 3");
+      expect(await openedTileNode()).toMatchObject({
+        htmlVersion: { manifest: { capturedAt: 1_000 } },
+      });
+      const raised = await raiseCard();
+      expect(commentsDisabled(raised)).toBe(true);
+    });
+
+    it("shows the current page for a version picked before the pin answered, once the head has its files", async () => {
+      mocks.history = ONLY_V1;
+      rig.lane.upsert([pageEntry(null, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+      await pickFromVersionMenu(/Version 1/);
+      const picked = latestSource();
+
+      act(() => {
+        rig.lane.upsert([
+          pageEntry(confirmedHead({ "index.html": STAMP_SHA }, 2_000), {}),
+        ]);
+      });
+
+      await waitFor(() => {
+        expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      });
+      const current = latestSource();
+      expect(current.readSpan).not.toBe(picked.readSpan);
+      await readOf(current, STAMP_SHA);
+      expect(sessionReads.map((read) => read.sha256)).toEqual([STAMP_SHA]);
+      expect(chat.reads).toEqual([]);
+      expect(await openedTileNode()).not.toHaveProperty("htmlVersion");
+      expect(commentsDisabled(await raiseCard())).toBe(false);
+    });
+
+    it("still offers the history while the pin has no content to compare", async () => {
+      mocks.history = historyWithHead();
+      rig.lane.upsert([pageEntry(null, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+
+      await pickFromVersionMenu(/Version 2/);
+
+      expect(shaOf(latestSource(), "index.html")).toBe(OTHER_SHA);
+      expect(versionButtonLabel()).toBe("HTML version history: v2");
+    });
+
+    it("claims no version and takes no comments until the pin answers, then is Latest", async () => {
+      mocks.history = ONLY_V1;
+      rig.lane.upsert([pageEntry(null, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+      const undecided = screen.getByRole("button", {
+        name: "HTML version history: Saved version",
+      });
+      expect(undecided.getAttribute("data-variant")).toBe("ghost");
+      const raised = await raiseCard();
+      expect(commentsDisabled(raised)).toBe(true);
+
+      act(() => {
+        rig.lane.upsert([
+          pageEntry(confirmedHead({ "index.html": STAMP_SHA }, 2_000), {}),
+        ]);
+      });
+
+      await waitFor(() => {
+        expect(commentsDisabled(raised)).toBe(false);
+      });
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+    });
+  });
+
+  describe("a comment on the current version", () => {
+    const PAGE = "<html><body><p>Ferry times</p></body></html>";
+    const MARKED = PAGE.replace(
+      "<p>",
+      '<p data-tid="0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac">',
+    );
+    const MARKED_SHA = "f".repeat(64);
+    const CAPTURED = savedVersion(1, STAMP_SHA, PAGE.length, 1_000);
+    const COMMENTED_STAMP = stampWith(CAPTURED.manifest.files);
+
+    function serve(sha256: string): void {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": sha256 }, 2_000), {}),
+      ]);
+    }
+
+    /** The page as `text` replaces it, once the history lists that save too. */
+    function saveLive(text: string): void {
+      payloads.set(MARKED_SHA, new TextEncoder().encode(text));
+      mocks.history = {
+        versions: [savedVersion(2, MARKED_SHA, text.length, 2_000), CAPTURED],
+        nextCursor: null,
+        currentVersionNumber: 2,
+      };
+      act(() => serve(MARKED_SHA));
+    }
+
+    beforeEach(() => {
+      payloads.set(STAMP_SHA, new TextEncoder().encode(PAGE));
+      mocks.history = {
+        versions: [CAPTURED],
+        nextCursor: null,
+        currentVersionNumber: 1,
+      };
+    });
+
+    async function mountLatest(): Promise<HTMLElement> {
+      serve(STAMP_SHA);
+      await mountToFrame(COMMENTED_STAMP, true);
+      await waitFor(() => {
+        expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      });
+      return raiseCard();
+    }
+
+    it("keeps the card Latest while its page is compared and after, and shows the page with the marker", async () => {
+      const raised = await mountLatest();
+      const mounts = mocks.frameMounts;
+      const live = holdChatReads(MARKED_SHA);
+
+      saveLive(MARKED);
+      await live.received;
+
+      expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(commentsDisabled(raised)).toBe(false);
+      live.open();
+      await waitFor(() => {
+        expect(shaOf(latestSource(), "index.html")).toBe(MARKED_SHA);
+      });
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(commentsDisabled(raised)).toBe(false);
+      expect(mocks.frameMounts).toBe(mounts);
+      expect(await openedTileNode()).not.toHaveProperty("htmlVersion");
+    });
+
+    it("opens a card on Latest when comments marked its page before it was shown", async () => {
+      serve(STAMP_SHA);
+      saveLive(MARKED);
+      await mountToFrame(COMMENTED_STAMP, true);
+
+      await waitFor(() => {
+        expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      });
+      expect(shaOf(latestSource(), "index.html")).toBe(MARKED_SHA);
+      expect(commentsDisabled(await raiseCard())).toBe(false);
+    });
+
+    it("decides nothing while the live page cannot be read, and asks again", async () => {
+      const raised = await mountLatest();
+      chat.refused.set(MARKED_SHA, "missing");
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      });
+      try {
+        saveLive(MARKED);
+        await act(() => vi.advanceTimersByTimeAsync(4_000));
+
+        expect(chat.reads).toContain(MARKED_SHA);
+        expect(versionButtonLabel()).toBe("HTML version history: Latest");
+        expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+        expect(commentsDisabled(raised)).toBe(false);
+        chat.refused.clear();
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(shaOf(latestSource(), "index.html")).toBe(MARKED_SHA);
+    });
+
+    it.each([
+      {
+        change: "its words changed too",
+        page: MARKED.replace("Ferry", "Train"),
+      },
+      {
+        change: "the words added read like a marker",
+        page: PAGE.replace(
+          "Ferry",
+          'Ferry data-tid="0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac"',
+        ),
+      },
+    ])("makes the card old when $change", async ({ page }) => {
+      const raised = await mountLatest();
+      const live = holdChatReads(MARKED_SHA);
+
+      saveLive(page);
+      await live.received;
+
+      expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      live.open();
+      await waitFor(() => {
+        expect(versionButtonLabel()).toBe("HTML version history: v1 of 2");
+      });
+      expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      expect(commentsDisabled(raised)).toBe(true);
+    });
+
+    it("keeps an older version picked from the menu historical, though only markers were added since", async () => {
+      const raised = await mountLatest();
+      saveLive(MARKED);
+      await waitFor(() => {
+        expect(shaOf(latestSource(), "index.html")).toBe(MARKED_SHA);
+      });
+
+      await pickFromVersionMenu(/Version 1/);
+
+      expect(versionButtonLabel()).toBe("HTML version history: v1 of 2");
+      expect(shaOf(latestSource(), "index.html")).toBe(STAMP_SHA);
+      expect(commentsDisabled(raised)).toBe(true);
+    });
+
+    it("stays Latest on a card nobody touched while the pin waits for its next answer", async () => {
+      const raised = await mountLatest();
+      const source = latestSource();
+
+      holdPinPending();
+
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(commentsDisabled(raised)).toBe(false);
+      flushPin();
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(latestSource()).toBe(source);
     });
   });
 

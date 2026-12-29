@@ -254,6 +254,8 @@ export function mentionAttrsFromAttachment(
       relPath: mention.relPath,
       absolutePath: mention.absolutePath,
       workspacePath: mention.workspacePath,
+      hostId: mention.hostId,
+      hostName: mention.hostName,
       label: mention.label,
       description: mention.description,
     };

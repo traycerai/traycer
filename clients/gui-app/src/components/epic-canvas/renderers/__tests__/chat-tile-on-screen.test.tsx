@@ -1,3 +1,4 @@
+import { FirstChatInstance, useFirstChatCover } from "../../first-chat-pending";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -75,6 +76,10 @@ const COMMANDS = {
   harnessId: "claude" as const,
   profileId: null,
   workingDirectories: ["/repo"],
+  agentSkills: {
+    epicId: "task-1",
+    chat: { kind: "existing" as const, chatId: "chat-1" },
+  },
 };
 
 const BINDING = { entries: [liveChatFolder("/repo").entry] };
@@ -138,6 +143,7 @@ function tile(shown: Shown, chat: Tile): ReactElement {
               isActive
               isCopy={chat.isCopy}
               readOnlyNotice={null}
+              asksAccess={false}
               worktreeBinding={BINDING}
               refreshMissingWorktreePaths={refreshMissingWorktreePaths}
               courierChat={chat.courierChat}
@@ -240,6 +246,24 @@ describe("what a chat's tile does while it is on screen", () => {
     expect(session.clearSurfaceVisibility).toHaveBeenCalledWith(TAB);
   });
 
+  it("keeps a covered surface measuring without reporting attention to the host", () => {
+    function Surface({ covered }: { readonly covered: boolean }) {
+      useFirstChatCover(covered ? "test-instance" : null);
+      return (
+        <FirstChatInstance value="test-instance">
+          {tile(FOCUSED, CHAT)}
+        </FirstChatInstance>
+      );
+    }
+    const view = render(<Surface covered />);
+    expect(session.setSurfaceVisibility).toHaveBeenLastCalledWith(TAB, true);
+    expect(session.setSurfaceAttending).not.toHaveBeenCalledWith(TAB, true);
+    expect(attention.getAttending()).toBe(false);
+    view.rerender(<Surface covered={false} />);
+    expect(session.setSurfaceAttending).toHaveBeenLastCalledWith(TAB, true);
+    expect(attention.getAttending()).toBe(true);
+  });
+
   it("is attended while it has the focus and the window has it", () => {
     const view = renderTile(FOCUSED, CHAT);
     expect(session.setSurfaceAttending).toHaveBeenLastCalledWith(TAB, true);
@@ -280,7 +304,19 @@ describe("what a chat's tile does while it is on screen", () => {
     expect(refreshMissingWorktreePaths).toHaveBeenLastCalledWith(["/repo"]);
   });
 
+  it("asks for its chat's own skills beside the commands, for what its replies name", async () => {
+    keptChatsHost.offerAgentSkills();
+    renderTile(FOCUSED, CHAT);
+    expect(await asked()).toEqual([
+      "agent.gui.listAgentSkills",
+      COMMANDS_READ,
+      ACCOUNTS_READ,
+      FOLDERS_READ,
+    ]);
+  });
+
   it("asks for no commands as the unfocused half of a split", async () => {
+    keptChatsHost.offerAgentSkills();
     renderTile(BESIDE, CHAT);
     expect(await asked()).toEqual([ACCOUNTS_READ, FOLDERS_READ]);
   });

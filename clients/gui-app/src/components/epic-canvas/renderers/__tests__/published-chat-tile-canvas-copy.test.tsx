@@ -124,6 +124,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     installRealPoolChatTransport,
     installRealPoolTransportForFirstStream,
     markCanvasOwnerDead,
+    bindCanvasTaskToOwner,
     markCanvasChatSetAside,
     mountPoolSession,
     openCanvasChat,
@@ -253,6 +254,22 @@ describe("TabGroupView with the live and published chat renderers", () => {
     };
     act(() => setChatProjectionsForTest([thread, parent]));
   }
+
+  it("keeps Clone on a standalone published copy served by its own computer", async () => {
+    createCanvasAuthority("ready");
+    openCanvasChat(publishedCanvasChat(OWNER_NODE.hostId));
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(
+      await screen.findByText(/Showing the last published copy of this/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        /Reconnecting to your computer|no longer on this host/,
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+  });
 
   it("keeps a published copy from borrowing same-id thread facts from another host or owner", async () => {
     const publishedNode = {
@@ -967,7 +984,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
   });
 
   it("retries a stalled copy without abandoning a sibling waiting for the same head", async () => {
-    const pending = await startDeferredPoolCopyRead("shared-copy");
+    const pending = await startDeferredPoolCopyRead("shared-copy", "pool");
     const sibling = within(renderCanvas().container);
     await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
     const buttons = screen.getAllByRole("button", { name: "Try again" });
@@ -989,6 +1006,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
   it("retries a stalled copy on the serving pool and renders the fresh reply in place", async () => {
     const pending = await startDeferredPoolCopyRead(
       "retry-stalled-published-copy",
+      "pool",
     );
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     onTestFinished(() => redial.mockRestore());
@@ -1005,7 +1023,10 @@ describe("TabGroupView with the live and published chat renderers", () => {
   });
 
   it("reports the refused pool close before applying status, then keeps the readable copy without a duplicate row", async () => {
-    const pending = await startDeferredPoolCopyRead("deferred-readable-copy");
+    const pending = await startDeferredPoolCopyRead(
+      "deferred-readable-copy",
+      "pool",
+    );
     const fatalReason = pending.poolHandle.store.getState().fatalClose?.reason;
     if (fatalReason === undefined) {
       throw new Error("expected the pool incompatibility reason");
@@ -1121,7 +1142,10 @@ describe("TabGroupView with the live and published chat renderers", () => {
   });
 
   it("asks for no part of a held head once the chat is set aside", async () => {
-    const pending = await startDeferredPoolCopyRead("held-head-set-aside");
+    const pending = await startDeferredPoolCopyRead(
+      "held-head-set-aside",
+      "owner",
+    );
     const fixture = fixtureState.cloudResolverFixture;
     if (fixture === null)
       throw new Error("expected the published chat fixture");
@@ -1142,6 +1166,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
     installRealPoolTransportForFirstStream();
     const authority = createCanvasAuthority("dead");
+    bindCanvasTaskToOwner();
     await clearChatPartCache(undefined);
     const node = { ...OWNER_NODE, instanceId: "owner-return-set-aside" };
     openCanvasChat(node);
@@ -1167,6 +1192,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
   it("reopens no refused pool reader of a chat set aside when the pool answers a new handshake", async () => {
     createCanvasAuthority("dead");
+    bindCanvasTaskToOwner();
     await clearChatPartCache(undefined);
     const node = { ...OWNER_NODE, instanceId: "pool-handshake-set-aside" };
     openCanvasChat(node);

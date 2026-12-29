@@ -3,6 +3,7 @@ import {
   DRAFT_ID,
   MESSAGE,
   mountStartPage,
+  type StartPageHarness,
   resetStartPageStores,
   SANDBOX_HOST_ID,
   SURFACE,
@@ -289,20 +290,42 @@ describe("dictation around a Start page send", () => {
   });
 });
 
+/**
+ * A start whose sandbox finishes with the picked sign-in switched off, the send
+ * handed back to its composer.
+ */
+async function startOnDisabledSignIn(): Promise<{
+  readonly page: StartPageHarness;
+  readonly enableSignIn: () => Promise<void>;
+}> {
+  let profiles: ProviderCliState["profiles"] = [];
+  const page = await mountStartPage({
+    ...ACCEPTING_HOST,
+    traycerProfiles: () => profiles,
+  });
+  await pressSend();
+  typeInto(editableIn(chat()), TYPED);
+  profiles = [disabledSignIn()];
+  await act(() => page.sandboxReady());
+  await waitFor(
+    () =>
+      expect(useStagedSandboxStore.getState().bySurface[SURFACE]?.phase).toBe(
+        "handoff",
+      ),
+    WAIT,
+  );
+  return {
+    page,
+    enableSignIn: async () => {
+      profiles = [{ ...disabledSignIn(), enabled: true }];
+      await act(() => page.sandboxReady());
+    },
+  };
+}
+
 describe("a disabled sign-in while the chat is shown", () => {
   it("ends the start on Choose profile, brings both texts back and opens the model picker", async () => {
-    let profiles: ProviderCliState["profiles"] = [];
-    const page = await mountStartPage({
-      ...ACCEPTING_HOST,
-      traycerProfiles: () => profiles,
-      // The send waits for the sandbox's models, so it stays unsent while its
-      // sign-ins are already listed.
-      listsModels: () => false,
-    });
-    await pressSend();
-    typeInto(editableIn(chat()), TYPED);
-    profiles = [disabledSignIn()];
-    await act(() => page.sandboxReady());
+    const { page } = await startOnDisabledSignIn();
 
     fireEvent.click(
       await within(chat()).findByRole(
@@ -320,6 +343,17 @@ describe("a disabled sign-in while the chat is shown", () => {
     );
     await modelPickerOpen();
     expect(page.epicCreates()).toHaveLength(0);
+  });
+
+  it("holds the send on a ready sandbox until the sign-in is on again", async () => {
+    const { page, enableSignIn } = await startOnDisabledSignIn();
+    // Another round of answers, so a send that was not held is out by now.
+    await act(() => page.sandboxReady());
+    expect(page.epicCreates()).toHaveLength(0);
+
+    await enableSignIn();
+
+    await waitFor(() => expect(page.epicCreates()).toHaveLength(1), WAIT);
   });
 
   it("offers only Enable profile once the create is out", async () => {

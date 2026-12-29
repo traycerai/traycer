@@ -123,6 +123,76 @@ test("at phone width the queue's header wraps inside its card with a mixed batch
   ).toBeInViewport({ ratio: 1 });
 });
 
+test("only rows in a narrow list stack their approval fields", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bot-chat-approval-card")}?scene=nested`);
+  const card = page.getByTestId("approval-prompt");
+  await expect(card).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [400, 420, 640]) {
+    await page.setViewportSize({ width, height: 860 });
+    await nextFrames(page, 2);
+    for (const [field, value] of [
+      ["Title", "Comment on EXAMPLE-123"],
+      ["Service", "Sentry"],
+      ["Project", "example-web-dashboard"],
+    ] as const) {
+      const [key, answer] = await Promise.all(
+        [field, value].map((text) =>
+          card.getByText(text, { exact: true }).boundingBox(),
+        ),
+      );
+      if (!key || !answer) throw new Error(`Missing approval field ${field}`);
+      if (field !== "Title" && width <= 420) {
+        expect(answer.y).toBeGreaterThanOrEqual(key.y + key.height - 1);
+        expect(answer.x).toBeCloseTo(key.x, 0);
+      } else {
+        expect(answer.x).toBeGreaterThanOrEqual(key.x + key.width - 1);
+        expect(answer.y).toBeCloseTo(key.y, 0);
+      }
+    }
+    expect(
+      await card.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBe(0);
+  }
+});
+
+test("a browser host question leads its real pending approval row, with bot text below", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bot-chat-approval-card")}?scene=browser`);
+  const queue = page.getByTestId("approval-prompt");
+  const row = queue.locator('[data-testid="approval-row"]');
+  await expect(row).toHaveCount(1);
+
+  await expect(row).toContainText("Allow this action in the browser?");
+  await expect(row).toContainText("Open example.com");
+  await expect(row).toContainText(
+    "Use the signed-in session in the current browser.",
+  );
+  await expect(row).not.toContainText(
+    "The judge blocked this action and gave no reason.",
+  );
+  const question = await row
+    .getByText("Allow this action in the browser?", { exact: true })
+    .boundingBox();
+  const title = await row
+    .getByText("Open example.com", { exact: true })
+    .boundingBox();
+  const message = await row
+    .getByText("Use the signed-in session in the current browser.", {
+      exact: true,
+    })
+    .boundingBox();
+  if (question === null || title === null || message === null)
+    throw new Error("The browser approval row has no layout for its prompt");
+  expect(title.y).toBeGreaterThan(question.y);
+  expect(message.y).toBeGreaterThan(title.y);
+});
+
 test("Approve all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
   page,
 }, testInfo) => {

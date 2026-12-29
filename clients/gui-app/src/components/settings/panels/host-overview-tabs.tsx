@@ -197,6 +197,25 @@ export function HostOverviewTabs(props: {
   );
 }
 
+/** How many a tab holds, after its label on the trigger. */
+export function HostOverviewTabCount(props: {
+  readonly count: number;
+  /** What is counted, for a screen reader: `running`. */
+  readonly counted: string;
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <span
+      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none text-foreground tabular-nums"
+      data-testid={props.testId}
+      data-count={props.count}
+    >
+      <span aria-hidden>{props.count}</span>
+      <span className="sr-only">{`, ${props.count} ${props.counted}`}</span>
+    </span>
+  );
+}
+
 /**
  * The column most tab bodies share: their groups, stacked, inset from the
  * card's edges at the page's density.

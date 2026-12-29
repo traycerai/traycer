@@ -1,13 +1,16 @@
+import { ALL_OPEN, type Folding } from "./table-values";
+import type { TableSort } from "./table-sort";
+
 /**
- * The columns with values to tick and to group by. The table's second column
- * is "who" gets a skill in the whole list, and where it is inherited "from" in
- * one bot's table.
+ * What the table can be filtered and grouped by. Its second column is "who"
+ * gets a skill in the whole list, and where it is inherited "from" in one
+ * bot's table. "status" is on or off, which the last column switches.
  */
-export type ValueColumn = "who" | "from" | "source";
+export type ValueColumn = "who" | "from" | "source" | "mode" | "status";
 
 /**
  * What is ticked in each of the table's filters, by the keys its model gives a
- * row (`placeKey`, `sourceKey`). Nothing ticked in one lets every row through
+ * row (`keysIn`). Nothing ticked in one lets every row through
  * it.
  */
 export type SkillTicks = Readonly<Record<ValueColumn, ReadonlySet<string>>>;
@@ -16,30 +19,17 @@ export const NO_TICKS: SkillTicks = {
   who: new Set(),
   from: new Set(),
   source: new Set(),
+  mode: new Set(),
+  status: new Set(),
 };
 
-/** Each column's own order (`SORT_WORDS`), or that order turned round. */
-export interface SkillSort {
-  readonly column: "name" | "changed" | ValueColumn;
-  readonly reversed: boolean;
-}
+/** "changed", the newest change first, is how the list opens. It has no column of its own, so only "Sort by" names it. */
+export type SkillSort = TableSort<
+  "name" | "changed" | Exclude<ValueColumn, "status">
+>;
 
 export const NEWEST_FIRST: SkillSort = { column: "changed", reversed: false };
 export const NEAREST_FIRST: SkillSort = { column: "from", reversed: false };
-
-/**
- * Which headings are folded: `pressed` holds the ones the person set since
- * `every`, which is what Fold all or Open all set, null where each heading
- * stands as its column starts it.
- */
-export interface Folding {
-  readonly every: "folded" | "open" | null;
-  readonly pressed: ReadonlyMap<string, "folded" | "open">;
-}
-
-export const AS_GROUPED: Folding = { every: null, pressed: new Map() };
-export const ALL_FOLDED: Folding = { every: "folded", pressed: new Map() };
-export const ALL_OPEN: Folding = { every: "open", pressed: new Map() };
 
 /** What the person set on the list. The page holds it, so a visit to another tab keeps it. */
 export interface SkillListView {
@@ -60,10 +50,18 @@ export const OPENING_VIEW: SkillListView = {
   ticks: NO_TICKS,
   sort: NEWEST_FIRST,
   groupBy: null,
-  folding: AS_GROUPED,
+  folding: ALL_OPEN,
 };
 
 export const OPENING_BOT_VIEW: SkillListView = {
   ...OPENING_VIEW,
   sort: NEAREST_FIRST,
 };
+
+/** `view` with these ticks, nothing searched and no heading folded. */
+export function showingAll(
+  view: SkillListView,
+  ticks: SkillTicks,
+): SkillListView {
+  return { ...view, search: "", ticks, folding: ALL_OPEN };
+}

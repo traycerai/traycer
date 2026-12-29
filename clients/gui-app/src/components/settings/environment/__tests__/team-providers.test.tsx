@@ -755,8 +755,8 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const managed = await screen.findByTestId("environment-cli-managed");
-    expect(within(managed).getByText("Managed")).toBeTruthy();
+    const managed = await screen.findByTestId("environment-cli-version-row");
+    expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
     expect(within(managed).getByText("1.2.0")).toBeTruthy();
     const updates = screen.getByRole("switch", {
       name: "Download updates automatically",

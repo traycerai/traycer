@@ -10,9 +10,10 @@ import { chatSyncReaderFloorForTranscriptMessages } from "@traycer/protocol/pers
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import { toolCallBlockSchemaPreConnectorProposal } from "@traycer/protocol/persistence/epic/content-blocks";
-import type {
-  ConnectorProposalStamp,
-  TriggerProposalStamp,
+import {
+  connectorProposalStampSchema,
+  type ConnectorProposalStamp,
+  type TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 
 const PROPOSAL: ConnectorProposalStamp = {
@@ -119,11 +120,11 @@ function rawToolCallFrom(messages: unknown): Record<string, unknown> {
 }
 
 describe("chat-sync connector proposal compatibility", () => {
-  it("registers the current chat-shard writer at 1.27", () => {
+  it("registers the current chat-shard writer at 1.28", () => {
     const line = persistenceRecordRegistry["chat-shard"][1];
-    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 27 });
-    expect(line.latestMinor).toBe(27);
-    expect(line.versions[27].contract.schemaVersion).toBe(
+    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 28 });
+    expect(line.latestMinor).toBe(28);
+    expect(line.versions[28].contract.schemaVersion).toBe(
       CHAT_SYNC_SCHEMA_VERSION,
     );
   });
@@ -180,6 +181,15 @@ describe("chat-sync connector proposal compatibility", () => {
       asRecord(readerV122.encode(oldView), "republished old tool call")
         .connectorProposal,
     ).toEqual(PROPOSAL);
+  });
+
+  it("keeps the rest of the card when it cannot read the repository", () => {
+    const stamp = connectorProposalStampSchema.parse({
+      ...PROPOSAL,
+      repository: { state: "removed", owner: "acme", name: "billing" },
+    });
+
+    expect(stamp).toEqual({ ...PROPOSAL, repository: undefined });
   });
 
   it("does not raise the transcript reader floor for an additive tool-call stamp", () => {

@@ -14,7 +14,7 @@ declare global {
 
 // The installed app at a tablet width: phone layout, so the section select
 // is the control and the section list is not drawn. A remembered Layout
-// section opens Customization on Layout presets.
+// section opens Appearance on Layout presets.
 
 test.use({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1 });
 
@@ -49,21 +49,22 @@ test("a saved Layout section opens on Layout presets", async ({ page }) => {
     0,
   );
 
-  // Rows for a tab strip and a reading width no phone layout has. Each section
-  // is shown by a row it does draw there.
-  for (const { section, drawn, withheld } of [
-    { section: "Task tabs", drawn: "Home tab", withheld: "Tab overflow" },
-    {
-      section: "Conversation",
-      drawn: "Context usage",
-      withheld: "Reading width",
-    },
-  ]) {
-    await select.click();
-    await page.getByRole("option", { name: section }).click();
-    await expect(page.getByText(drawn, { exact: true })).toBeVisible();
-    await expect(page.getByText(withheld, { exact: true })).toHaveCount(0);
-  }
+  await select.click();
+  await page.getByRole("option", { name: "Task tabs" }).click();
+  await expect(
+    page.getByRole("radio", { name: "Tabs, bots and threads" }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("radiogroup", { name: "Tab placement" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("radiogroup", { name: "Tab overflow" }),
+  ).toHaveCount(0);
+
+  await select.click();
+  await page.getByRole("option", { name: "Conversation" }).click();
+  await expect(page.getByText("Context usage", { exact: true })).toBeVisible();
+  await expect(page.getByText("Reading width", { exact: true })).toHaveCount(0);
 });
 
 test("a theme's picture has that theme's colours in the phone's stylesheet", async ({

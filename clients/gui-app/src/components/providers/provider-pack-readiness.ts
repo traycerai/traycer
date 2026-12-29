@@ -45,6 +45,7 @@ export interface ProviderPackPreparing {
    * bytes.
    */
   readonly fallbackRunnable: boolean;
+  readonly retryUnavailable?: boolean;
 }
 
 function selectedExternalCandidate(
@@ -311,6 +312,13 @@ export function providerPackPreparingForProvider(
             provider.candidates.some(
               (candidate) => candidate.kind === "path" && candidate.available,
             )));
+  return packProgress(state, fallbackRunnable);
+}
+
+function packProgress(
+  state: ProviderManagedInstallState,
+  fallbackRunnable: boolean,
+): ProviderPackPreparing | null {
   if (state.status === "downloading") {
     return {
       kind: "downloading",
@@ -447,7 +455,12 @@ export function providerPackPreparingShortLabel(
 export function providerPackRetryable(
   preparing: ProviderPackPreparing,
 ): boolean {
-  if (preparing.kind !== "error" || preparing.reason === null) return false;
+  if (
+    preparing.retryUnavailable ||
+    preparing.kind !== "error" ||
+    preparing.reason === null
+  )
+    return false;
   return providerPackReasonRetryable(preparing.reason);
 }
 
@@ -525,4 +538,158 @@ export function providerPackErrorDetail(
     default:
       return "retry to try again.";
   }
+}
+
+/** New bot follows the product the person picked, including its engine when
+ * that product shares OpenCode. A sibling's top-level slot describes line 1. */
+export interface NewBotPack {
+  readonly installedVersion?: string;
+  readonly pack: string | null;
+  readonly line: OpencodeLine | null;
+  readonly preparing: ProviderPackPreparing | null;
+  readonly pending: boolean;
+}
+
+const DISCOVERING: NewBotPack = {
+  pack: null,
+  line: null,
+  preparing: null,
+  pending: true,
+};
+
+// The host can resolve a custom binary during a catalog read even when
+// providers.list has no display version (notably with OpenCode disabled).
+// Require fresh harness and model answers without naming a line or Retry.
+function needsHostCatalog(engine: ProviderCliState) {
+  if (engine.availabilityPending || engine.selected.kind === "bundled")
+    return false;
+  const candidate = selectedExternalCandidate(engine);
+  if (candidate?.versionPending && engine.enabled) return false;
+  if (!candidate?.available) return engine.selected.kind === "custom";
+  return candidateOpencodeLine(candidate) === null;
+}
+
+/** Until the engine is known, avoid warming the implicit default slot. */
+export function discoveringPackLine(
+  pack: NewBotPack | null,
+  harnessId: GuiHarnessId,
+) {
+  return (
+    pack?.line === null && pack.pending && isOpencodeFamilyHarness(harnessId)
+  );
+}
+
+export function newBotPack(
+  harness: GuiHarnessId,
+  providers: readonly ProviderCliState[] | undefined,
+  chatLine: OpencodeLine | null,
+): NewBotPack | null {
+  const family = isOpencodeFamilyHarness(harness);
+  if (!family && harness !== "pi" && harness !== "copilot") return null;
+  if (!providers) return DISCOVERING;
+  const product = providers.find((row) => row.providerId === harness);
+  if (!product?.enabled) return null;
+  if (!family) return selectedPack(product, undefined);
+  const engine = providers.find((row) => row.providerId === "opencode");
+  // Older peers have no line-specific proof. Keep the existing gate there.
+  if (!engine?.managedLines) return null;
+  if (chatLine === null && needsHostCatalog(engine))
+    return { ...DISCOVERING, pending: false };
+  const line = chatLine ?? newChatOpencodeLineFromProviders(providers);
+  if (line === null) return DISCOVERING;
+  const managed = engine.managedLines.find((entry) => entry.line === line);
+  if (!managed) return DISCOVERING;
+  return selectedPack(product, managed);
+}
+function hasNewBotFallback(
+  product: ProviderCliState,
+  managed: ProviderManagedLine | undefined,
+) {
+  if (!managed) return product.candidates.some((c) => c.available);
+  const line = managed.line;
+  const external = selectedExternalCandidate(product);
+  return (
+    managed.candidate.available ||
+    ((line === 1 || product.providerId === "opencode") &&
+      external !== undefined &&
+      candidateOpencodeLine(external) === line) ||
+    (line === 1 &&
+      product.candidates.some(
+        (c) => c.kind === "path" && candidateOpencodeLine(c) === line,
+      ))
+  );
+}
+function managedVersion(
+  product: ProviderCliState,
+  state: ProviderManagedInstallState,
+) {
+  return state.status === "installed" &&
+    state.version &&
+    product.selected.kind === "bundled"
+    ? { installedVersion: state.version }
+    : {};
+}
+function selectedPack(
+  product: ProviderCliState,
+  managed: ProviderManagedLine | undefined,
+): NewBotPack | null {
+  const state = managed
+    ? managed.managedInstallState
+    : product.managedInstallState;
+  const line = managed?.line ?? null;
+  const pack = managed
+    ? (managed.packId ?? (line === 2 ? "opencode2" : "opencode"))
+    : (product.packId ?? product.providerId);
+  const fallback = hasNewBotFallback(product, managed);
+  if (
+    !fallback &&
+    product.availabilityPending &&
+    (!state || state.status === "absent")
+  )
+    return DISCOVERING;
+  if (!state || state.status === "absent") return null;
+  const preparing = packProgress(state, fallback);
+  return {
+    pack,
+    line,
+    ...managedVersion(product, state),
+    preparing,
+    pending: preparing !== null && providerPackBlocksExecution(preparing),
+  };
+}
+
+// A click on a failed rail entry retries it without first selecting it.
+// Derive both the label and the retry filter from the clicked product.
+export function newBotRail(
+  providers: readonly ProviderCliState[],
+  filteredRetry: boolean,
+  chatLine: OpencodeLine | null,
+) {
+  const rows = new Map(providerPackPreparingByHarnessId(providers, chatLine));
+  const targets = new Map<GuiHarnessId, string | null>();
+  for (const product of providers) {
+    const id = providerIdToGuiHarnessId(product.providerId);
+    const choice = newBotPack(id, providers, chatLine);
+    if (!choice) {
+      // A line-specific host may explicitly have no managed line installed.
+      // Its top-level state still describes line 1 and cannot offer Retry.
+      if (
+        isOpencodeFamilyHarness(id) &&
+        providers.some(
+          (row) =>
+            row.providerId === "opencode" && row.managedLines !== undefined,
+        )
+      ) {
+        rows.delete(id);
+        targets.set(id, null);
+      }
+      continue;
+    }
+    const status = choice.preparing;
+    const target = filteredRetry ? choice.pack : null;
+    targets.set(id, target);
+    if (!status) rows.delete(id);
+    else rows.set(id, target ? status : { ...status, retryUnavailable: true });
+  }
+  return { rows, targets };
 }

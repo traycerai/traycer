@@ -80,6 +80,50 @@ const PENDING: ReadonlyArray<ChatApprovalState> = [
   approval("deploy", "./scripts/deploy.sh", { reviewing: "reviewing" }),
 ];
 
+const NESTED_APPROVAL = approval(
+  "nested-permission",
+  "Use custom server traycer-browser: request action confirmation?",
+  {
+    toolName: "mcp__traycer-browser__request_action_confirmation",
+    input: {
+      title: "Comment on EXAMPLE-123",
+      message:
+        "Add the requested comment to the Sentry issue in example-web-dashboard. The comment will be visible to the team.",
+      artifact: {
+        type: "draft",
+        data: {
+          service: "Sentry",
+          project: "example-web-dashboard",
+        },
+      },
+    },
+  },
+);
+
+const BROWSER_ACTION_APPROVAL = approval(
+  "browser-action",
+  "Browser agent requests confirmation for this operation.",
+  {
+    toolName: "request_action_confirmation",
+    input: {
+      title: "Open example.com",
+      message: "Use the signed-in session in the current browser.",
+      artifact: null,
+    },
+    displayFacts: [
+      {
+        label: "Browser action (default rule)",
+        value: "Allow this action in the browser?",
+      },
+    ],
+    reason: {
+      rule: "Blocked",
+      text: "The judge blocked this action and gave no reason.",
+      tier: null,
+    },
+  },
+);
+
 function settled(
   id: string,
   command: string,
@@ -190,7 +234,13 @@ function SettledApprovalRow(props: {
 }
 
 export function BotChatApprovals(): ReactNode {
-  const [pending, setPending] = useState(PENDING);
+  const scene = new URLSearchParams(window.location.search).get("scene");
+  const [pending, setPending] = useState<ReadonlyArray<ChatApprovalState>>(
+    () => {
+      if (scene === "browser") return [BROWSER_ACTION_APPROVAL];
+      return scene === "nested" ? [NESTED_APPROVAL] : PENDING;
+    },
+  );
   return (
     <CourierSkinContext value>
       <div className="mx-auto flex max-w-2xl flex-col gap-3 bg-canvas p-4 text-canvas-foreground">

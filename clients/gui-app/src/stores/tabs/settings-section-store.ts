@@ -11,7 +11,7 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
  * This used to live in the `__root` route's search params (`overlaySection`),
  * but the modal is a root-level sibling of the page content, so every section
  * change re-rendered `RootComponent` and cascaded the whole shell - including
- * the occluded home surface behind the dialog. Owning it here keeps section
+ * the page behind the dialog. Owning it here keeps section
  * navigation scoped to the modal, while `persist` preserves "restore where I
  * left off" across a refresh. The `settingsOverlay` open flag stays in the URL
  * (deep-linkable "settings is open"); the strip-tab Settings view is unaffected

@@ -26,7 +26,7 @@ export function dialog() {
   return within(screen.getByRole("dialog"));
 }
 
-export const WAITING = "Finish signing in to Acme in your browser";
+export const WAITING = "Finish connecting in your browser";
 export const WAITS_FOR_SIGN_IN = { authType: "OAUTH", status: "DISCONNECTED" };
 /** authn's row once the browser sign-in finished. It never tells of the headers. */
 export const SIGNED_IN = {

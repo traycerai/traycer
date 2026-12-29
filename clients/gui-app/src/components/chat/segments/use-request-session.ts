@@ -2,13 +2,32 @@ import { useEffect } from "react";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import type {
+  ExternalMessageNote,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import { answeredCallSubject } from "@/components/chat/segments/request-card-text";
+import {
+  dropRequestDraft,
+  updateRequestDraft,
+  useRequestDraftStore,
+  type RequestDraft,
+} from "@/stores/composer/request-drafts";
+export {
+  readRequestDraft,
+  updateRequestDraft,
+  type FieldDraft,
+} from "@/stores/composer/request-drafts";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  answeredCallSubject,
+  listeningAsk,
+} from "@/components/chat/segments/request-card-text";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -18,6 +37,7 @@ import {
   isChatRunInProgress,
   pendingRequestInterruptId,
   type ChatSessionState,
+  type RequestDecision,
 } from "@/stores/chats/chat-session-store";
 
 /**
@@ -52,21 +72,32 @@ export type RecordedRequest = {
   | { readonly kind: "secret"; readonly name: string }
 );
 
-/**
- * The settled request `requestId` from the block that raised it, in the
- * transcript this client holds; `null` while it is open or not loaded.
- */
-export function useRecordedRequest(requestId: string): RecordedRequest | null {
+/** The live session of the chat a card is drawn in, or one that holds nothing. */
+function useCardSession() {
   const scope = useChatAttachmentScope();
   const handle = useExistingChatSessionHandle(
     scope?.epicId ?? "",
     scope?.chatId ?? "",
     scope?.hostId ?? null,
   );
-  const transcript = useTranscriptAround(
-    scope,
-    handle === null ? noSessionSlice : handle.store,
-  );
+  return handle === null ? noSessionSlice : handle.store;
+}
+
+/**
+ * The card's session, or the transcript on screen where the card is drawn in
+ * it (Focused view's own index).
+ */
+function useCardTranscript() {
+  const scope = useChatAttachmentScope();
+  return useTranscriptAround(scope, useCardSession());
+}
+
+/**
+ * The settled request `requestId` from the block that raised it, in the
+ * transcript this client holds; `null` while it is open or not loaded.
+ */
+export function useRecordedRequest(requestId: string): RecordedRequest | null {
+  const transcript = useCardTranscript();
   return useStore(
     transcript,
     useShallow((state) => {
@@ -114,63 +145,157 @@ function recordedRequestOf(
   if (stamp.input !== null) {
     return { ...asked, kind: "question", input: stamp.input };
   }
-  return { ...asked, kind: "permission", subject: answeredCallSubject(block) };
+  return {
+    ...asked,
+    kind: "permission",
+    subject:
+      stamp.listening === undefined
+        ? answeredCallSubject({
+            ...block,
+            description: block.type === "approval" ? block.description : null,
+          })
+        : listeningAsk(stamp.listening),
+  };
 }
 
-/** What the person has chosen for one field, before it is sent. */
-export interface FieldDraft {
-  readonly optionIds: ReadonlyArray<string>;
-  /** The typed answer as it is sent: the plain text of `content` once edited. */
-  readonly text: string;
-  /**
-   * The typed answer as the editor holds it, mention chips included; `null`
-   * until the person edits it.
-   */
-  readonly content: JsonContent | null;
-  readonly otherSelected: boolean;
-}
+type ExternalMessage = Extract<
+  Extract<OpenMessage, { readonly role: "user" }>["message"],
+  { readonly kind: "external" }
+>;
 
-/** A request's choices in this window, by field id, and whether they went out. */
-interface RequestDraft {
-  readonly fields: Readonly<Record<string, FieldDraft>>;
-  readonly sent: boolean;
+/** The notes about a place that ask the bot for nothing, as the host reads them. */
+const ASKS_NOTHING: ReadonlySet<ExternalMessageNote["kind"]> = new Set([
+  "deleted",
+  "reaction",
+  "level",
+  "paused",
+  "events_ended",
+  "account_changed",
+  "missed",
+]);
+
+/** Not a reaction, nor a note that only tells of something. */
+function asksForSomething(
+  message: Extract<OpenMessage, { role: "user" }>["message"],
+): boolean {
+  if (personReactionOfContent(message.content) !== null) return false;
+  if (message.kind !== "external" || message.note === undefined) return true;
+  // A `told` line names a sender only where somebody acted: a vote, a payment.
+  if (message.note.kind === "told") return message.sender.displayName !== null;
+  return !ASKS_NOTHING.has(message.note.kind);
 }
 
 /**
- * Choices by request id. Outside the card because the windowed transcript
- * unmounts a row scrolled far away; a draft is the person's work. A request
- * with no entry here has not been touched. A card that unmounts once its
- * request is no longer open drops the entry.
+ * The message a waiting approval answers, for the card that holds the turn: it
+ * has no stamp of its own. The one message that asks for something among those
+ * the running turn had when the approval went up, its first and any steered in
+ * before, as the host reads it for a request's card.
+ *
+ * `null` where there are more. Also `null` unless the host recorded the
+ * approval under the running turn (a helper's goes under the turn that launched
+ * it), and while a sub-agent of an earlier turn still runs, which can ask inside
+ * this one. A judged call has no record until the judge hands it to the person.
  */
-const useRequestDraftStore = create<{
-  readonly drafts: Readonly<Record<string, RequestDraft>>;
-}>()(() => ({ drafts: {} }));
-
-function dropRequestDraft(requestId: string): void {
-  useRequestDraftStore.setState((state) => {
-    if (!Object.hasOwn(state.drafts, requestId)) return state;
-    return {
-      drafts: Object.fromEntries(
-        Object.entries(state.drafts).filter(([id]) => id !== requestId),
-      ),
-    };
-  });
+export function useRunningTurnMessage(approvalId: string): string | null {
+  const store = useCardSession();
+  return useStore(store, (state) => runningTurnMessageOf(state, approvalId));
 }
 
-/** An `update` that returns the draft it was given writes nothing. */
-export function updateRequestDraft(
-  requestId: string,
-  update: (current: RequestDraft) => RequestDraft,
-): void {
-  useRequestDraftStore.setState((state) => {
-    const current = Object.hasOwn(state.drafts, requestId)
-      ? state.drafts[requestId]
-      : { fields: {}, sent: false };
-    const next = update(current);
-    return next === current
-      ? state
-      : { drafts: { ...state.drafts, [requestId]: next } };
-  });
+function runningTurnMessageOf(
+  state: CardSessionSlice,
+  approvalId: string,
+): string | null {
+  const turn = state.activeTurn;
+  if (turn === null || turn.userMessageId === null) return null;
+  const asked = state.events.find(
+    (event) =>
+      event.type === "approval.requested" &&
+      event.approvalId === approvalId &&
+      event.turnId === turn.turnId,
+  );
+  if (asked === undefined) return null;
+  const at = state.messages.findLastIndex(
+    (message) =>
+      message.role === "user" && message.messageId === turn.userMessageId,
+  );
+  if (at === -1) return null;
+  // A steered message's row is stamped when it reaches the turn.
+  const asking = state.messages
+    .slice(at)
+    .flatMap((message) =>
+      message.role === "user" &&
+      message.timestamp <= asked.timestamp &&
+      asksForSomething(message.message)
+        ? [message.messageId]
+        : [],
+    );
+  if (asking.length !== 1 || earlierHelperRuns(state, at)) return null;
+  return asking[0];
+}
+
+/** Whether a sub-agent or workflow from before row `at` is still running. */
+function earlierHelperRuns(state: CardSessionSlice, at: number): boolean {
+  const cardStillOpen = state.messages
+    .slice(0, at)
+    .some(
+      (message) =>
+        message.role === "assistant" &&
+        message.blocks.some(
+          (block) => block.type === "subagent" && block.status === "streaming",
+        ),
+    );
+  if (cardStillOpen) return true;
+  const ofThisTurn = new Set(
+    [
+      ...state.messages
+        .slice(at + 1)
+        .flatMap((message) =>
+          message.role === "assistant" ? message.blocks : [],
+        ),
+      ...(state.liveAssistantMessage?.blocks ?? []),
+    ].map(({ blockId }) => blockId),
+  );
+  return (state.backgroundItems ?? []).some(
+    (item) =>
+      (item.kind === "subagent" || item.kind === "workflow") &&
+      !ofThisTurn.has(item.blockId),
+  );
+}
+
+/** What somebody wrote to the bot in a place outside. */
+export interface OutsideAsk {
+  readonly sender: ExternalMessage["sender"];
+  readonly place: ExternalMessagePlace;
+}
+
+/**
+ * The outside message `messageId` as the transcript this client holds has it.
+ * `null` for a note about the place, and for an event nobody wrote.
+ */
+export function useOutsideAsk(messageId: string | null): OutsideAsk | null {
+  const transcript = useCardTranscript();
+  return useStore(
+    transcript,
+    useShallow((state) =>
+      messageId === null ? null : outsideAskIn(state.messages, messageId),
+    ),
+  );
+}
+
+function outsideAskIn(
+  messages: ReadonlyArray<OpenMessage>,
+  messageId: string,
+): OutsideAsk | null {
+  const record = messages.find(
+    (message) => message.role === "user" && message.messageId === messageId,
+  );
+  if (record?.role !== "user" || record.message.kind !== "external")
+    return null;
+  const { note, place, sender } = record.message;
+  if (place === undefined || place.message === null) return null;
+  return note === undefined || note.kind === "edited"
+    ? { sender, place }
+    : null;
 }
 
 type CardSessionSlice = Pick<
@@ -179,6 +304,7 @@ type CardSessionSlice = Pick<
   | "settledRequests"
   | "pendingActions"
   | "acceptedActions"
+  | "errorNotices"
   | "access"
   | "runStatus"
   | "requestsProtocolSupported"
@@ -189,12 +315,17 @@ type CardSessionSlice = Pick<
   | "refusedInterruptRequestIds"
   | "messages"
   | "worktreeBinding"
+  | "activeTurn"
+  | "liveAssistantMessage"
+  | "backgroundItems"
+  | "events"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
   settledRequests: new Map(),
   pendingActions: {},
   acceptedActions: {},
+  errorNotices: [],
   access: null,
   runStatus: "idle",
   requestsProtocolSupported: false,
@@ -205,7 +336,107 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   refusedInterruptRequestIds: [],
   messages: [],
   worktreeBinding: null,
+  activeTurn: null,
+  liveAssistantMessage: null,
+  backgroundItems: undefined,
+  events: [],
 }));
+
+/**
+ * What became of a `requestDecide` sent by this window:
+ * - `"accepted"`: the host accepted this window's decision.
+ * - `"rejected"`: the host refused it, or the request was already closed or
+ *   settled before it could be sent; `settled` is how it settled when known.
+ * - `"unknown"`: the chat disconnected or closed before an answer arrived, so
+ *   the host may have taken the decision.
+ */
+export type RequestDecisionOutcome =
+  | { readonly kind: "accepted" }
+  | {
+      readonly kind: "rejected";
+      readonly settled: ChatRequestSettlement | null;
+    }
+  | { readonly kind: "unknown" };
+
+interface LiveRequestState {
+  readonly open: boolean;
+  readonly settled: ChatRequestSettlement | null;
+}
+
+function liveRequestState(
+  state: Pick<ChatSessionState, "pendingRequests" | "settledRequests">,
+  requestId: string,
+): LiveRequestState {
+  const settled = state.settledRequests.get(requestId) ?? null;
+  const live =
+    state.pendingRequests.find((request) => request.id === requestId) ?? null;
+  const current = settled ?? live?.settlement ?? null;
+  return { open: live !== null && current === null, settled: current };
+}
+
+function readDecisionOutcome(
+  state: Pick<
+    ChatSessionState,
+    | "pendingRequests"
+    | "settledRequests"
+    | "pendingActions"
+    | "acceptedActions"
+    | "errorNotices"
+  >,
+  requestId: string,
+  actionId: string,
+): RequestDecisionOutcome | null {
+  if (Object.hasOwn(state.acceptedActions, actionId)) {
+    return { kind: "accepted" };
+  }
+  if (Object.hasOwn(state.pendingActions, actionId)) {
+    return null;
+  }
+  const { settled } = liveRequestState(state, requestId);
+  // A reconnect drops a sent decision without a refusal, and the request may
+  // read settled by that very decision: only a refusal or a No says it lost.
+  if (
+    settled?.outcome === "denied" ||
+    state.errorNotices.some((notice) => notice.clientActionId === actionId)
+  ) {
+    return { kind: "rejected", settled };
+  }
+  return { kind: "unknown" };
+}
+
+function confirmDecisionInStore(
+  store: {
+    getState(): CardSessionSlice;
+    subscribe(listener: (state: CardSessionSlice) => void): () => void;
+  },
+  requestId: string,
+  decision: RequestDecision,
+): Promise<RequestDecisionOutcome> {
+  const state = store.getState();
+  const before = liveRequestState(state, requestId);
+  // decideRequest reuses an in-flight id. Its ack could be for a different
+  // button, so only a fresh decision can confirm this press.
+  if (!before.open || existingRequestActionId(state, requestId) !== null) {
+    return Promise.resolve({ kind: "rejected", settled: before.settled });
+  }
+  const actionId = store.getState().decideRequest(requestId, decision, null);
+  if (actionId === null) {
+    return Promise.resolve({
+      kind: "rejected",
+      settled: liveRequestState(store.getState(), requestId).settled,
+    });
+  }
+  const immediate = readDecisionOutcome(store.getState(), requestId, actionId);
+  if (immediate !== null) return Promise.resolve(immediate);
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe((next) => {
+      const outcome = readDecisionOutcome(next, requestId, actionId);
+      if (outcome === null) return;
+      unsubscribe();
+      resolve(outcome);
+    });
+  });
+}
 
 /** What the chat's live session says about one request, for its card. */
 export interface RequestSession<K extends ChatRequest["kind"]> {
@@ -223,7 +454,17 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly running: boolean;
   readonly supported: boolean;
   readonly requestAnswer: ChatSessionState["requestAnswer"];
+  /** Delayed answers must re-check a request even when its row no longer exists. */
+  readonly canStillAnswer: () => boolean;
   readonly decideRequest: ChatSessionState["decideRequest"];
+  /**
+   * Sends a permission decision only while the request is still open in the
+   * live store, and resolves once the host accepts or refuses it.
+   */
+  readonly confirmDecision: (
+    requestId: string,
+    decision: RequestDecision,
+  ) => Promise<RequestDecisionOutcome>;
   readonly provideRequestSecret: ChatSessionState["provideRequestSecret"];
   readonly interruptRequestNow: ChatSessionState["interruptRequestNow"];
   readonly worktreeBinding: ChatSessionState["worktreeBinding"];
@@ -242,6 +483,7 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
  * longer open drops the draft.
  */
 function useRequestDraftUpkeep(input: {
+  readonly settled: boolean;
   readonly store: { getState(): Pick<ChatSessionState, "pendingRequests"> };
   readonly requestId: string;
   readonly draft: RequestDraft | null;
@@ -249,11 +491,21 @@ function useRequestDraftUpkeep(input: {
   readonly live: ChatRequest | null;
 }): void {
   const { store, requestId, draft, busy, live } = input;
+  // A settled card can still show that somebody else answered first. Retain
+  // the choices for that rendering, but they are no longer editable.
+  const settled = input.settled || (live !== null && live.settlement !== null);
+  useEffect(() => {
+    if (settled && draft?.address)
+      updateRequestDraft(requestId, (current) => ({
+        ...current,
+        address: null,
+      }));
+  }, [settled, draft, requestId]);
   const refused =
-    draft !== null && draft.sent && !busy && live?.settlement === null;
+    draft !== null && draft.sent !== null && !busy && live?.settlement === null;
   useEffect(() => {
     if (refused) {
-      updateRequestDraft(requestId, (current) => ({ ...current, sent: false }));
+      updateRequestDraft(requestId, (current) => ({ ...current, sent: null }));
     }
   }, [refused, requestId]);
   useEffect(
@@ -331,7 +583,14 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   const draft = useRequestDraftStore((state) =>
     Object.hasOwn(state.drafts, requestId) ? state.drafts[requestId] : null,
   );
-  useRequestDraftUpkeep({ store, requestId, draft, busy, live });
+  useRequestDraftUpkeep({
+    store,
+    requestId,
+    draft,
+    busy,
+    live,
+    settled: settlement !== null,
+  });
   const isOwner = access?.role === "owner";
   const ownerName = useCollaboratorDisplayName(
     isOwner || scope === null ? "" : scope.epicId,
@@ -351,7 +610,25 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     running,
     supported,
     requestAnswer,
+    canStillAnswer: () => {
+      const state = store.getState();
+      const current = state.pendingRequests.find(
+        (item) => item.id === requestId,
+      );
+      return (
+        live !== null &&
+        current?.kind === "input" &&
+        current.blockId === live.blockId &&
+        current.settlement === null &&
+        !state.settledRequests.has(requestId) &&
+        state.requestsProtocolSupported &&
+        existingRequestActionId(state, requestId) === null &&
+        (state.access?.role === "owner" || current.responders === "members")
+      );
+    },
     decideRequest,
+    confirmDecision: (targetRequestId, decision) =>
+      confirmDecisionInStore(store, targetRequestId, decision),
     provideRequestSecret,
     interruptRequestNow,
     worktreeBinding,

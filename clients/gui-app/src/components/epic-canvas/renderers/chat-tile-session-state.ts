@@ -1,22 +1,34 @@
+import { providerReading } from "@/components/chat/context-usage";
+import type { ChatLiveMoveState } from "@/lib/chats/chat-live-move-state";
+import { createElement } from "react";
 import { toast } from "sonner";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatPendingInterviewState,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswerability } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import {
+  RESTORE_REASON_PATH_MOVED,
+  type RestoreResultEntry,
+} from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
+  connectionChatAccessVerdict,
+  effectiveChatAccessVerdict,
   isWindowedTranscript,
   type ChatSessionState,
+  type ChatSessionStoreHandle,
   type PendingChatAction,
 } from "@/stores/chats/chat-session-store";
+import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import { userRowPresence } from "@/stores/chats/transcript-window";
 import { hasDrainingQueueItems } from "@/stores/chats/chat-effective-queue";
 import {
@@ -31,6 +43,7 @@ import type {
   PendingInterviewView,
   UnanswerableInterviewView,
 } from "./chat-tile-types";
+import { RestoreMovedPathsDescription } from "./restore-moved-paths-description";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -519,8 +532,16 @@ export function showRestoreResultToast(
     toast.success(title);
     return;
   }
+  const movedPaths = results.flatMap((result) =>
+    result.reason === RESTORE_REASON_PATH_MOVED ? [result.filePath] : [],
+  );
   const options = {
-    description: "Some files were skipped or failed.",
+    description:
+      movedPaths.length === 0
+        ? "Some files were skipped or failed."
+        : createElement(RestoreMovedPathsDescription, {
+            filePaths: movedPaths,
+          }),
     action: {
       label: "Show details",
       onClick: () => {
@@ -535,6 +556,10 @@ export function showRestoreResultToast(
       code: null,
       source: "File restore",
     });
+    return;
+  }
+  if (movedPaths.length > 0) {
+    toast.warning(title, options);
     return;
   }
   toast.success(title, options);
@@ -566,11 +591,17 @@ function restoreResultDetails(
     result.status === "restored"
       ? []
       : [
-          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${result.reason})`}`,
+          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${restoreReasonCopy(result.reason)})`}`,
         ],
   );
   if (details.length === 0) return null;
   return details.join("\n");
+}
+
+function restoreReasonCopy(reason: string): string {
+  return reason === RESTORE_REASON_PATH_MOVED
+    ? "this path now leads to a different file than the one that was edited"
+    : reason;
 }
 
 export function userMessageSenderForProfile(
@@ -667,23 +698,6 @@ export function forkableAssistantMessageIdAfter(
   return null;
 }
 
-// Fork boundary for a message containing a pending or resolved interview.
-// Unlike `forkableAssistantMessageId` it does NOT require the turn to be
-// finished (`completedAt`/`runState`) — question-level fork actions remain
-// available while the assistant resumes after an answer. Still requires a
-// stable, non-transient persistent id, since a transient live id is not a
-// durable fork boundary.
-export function forkableInterviewAssistantMessageId(
-  message: ChatMessageModel,
-): string | null {
-  if (message.role !== "assistant") return null;
-  if (message.persistentMessageId === null) return null;
-  if (isTransientLiveAssistantMessageId(message.persistentMessageId)) {
-    return null;
-  }
-  return message.persistentMessageId;
-}
-
 export function inlineEditLocksMessageActions(
   inlineEdit: InlineEditState | null,
   persistentMessageId: string,
@@ -758,6 +772,114 @@ export function chatTileCanAct(
   return connectionStatus === "open" && canAct && profileAvailable;
 }
 
+/** Whether the chat's own computer says this person may act in it. */
+export function sessionLetsAct(
+  state: Pick<
+    ChatSessionState,
+    "accessVerdict" | "accessVerdictEpoch" | "subscriberMayAct"
+  >,
+  servingHostId: string | undefined,
+): boolean {
+  return (
+    servingHostId !== POOL_HOST_ID &&
+    ownerControlAnswer(
+      effectiveChatAccessVerdict(state),
+      state.subscriberMayAct,
+    ) === true
+  );
+}
+
+/**
+ * Before the task lists a bot, only its live host can confirm its owner.
+ * A teammate may also have permission to write, even with the owner role.
+ */
+export function liveBotProposalOwner(
+  handle: Pick<ChatSessionStoreHandle, "chatId" | "servingHostId" | "userId">,
+  state: ChatSessionState,
+): string | null {
+  const { chat, access } = state;
+  if (
+    !state.snapshotLoaded ||
+    state.connectionStatus !== "open" ||
+    state.chatRole.kind !== "bot" ||
+    connectionChatAccessVerdict(state).kind !== "allowed" ||
+    access?.role !== "owner" ||
+    !access.canAct
+  ) {
+    return null;
+  }
+
+  return chat?.archivedAt === null &&
+    chat.id === handle.chatId &&
+    chat.hostId === handle.servingHostId &&
+    chat.userId === access.ownerUserId &&
+    access.ownerUserId === handle.userId
+    ? access.ownerUserId
+    : null;
+}
+
+/** A live transfer locks both computers and any window still catching up. */
+export function chatMoveActiveHere(
+  hostId: string,
+  move: Pick<
+    ChatLiveMoveState,
+    "phase" | "sourceHostId" | "targetHostId"
+  > | null,
+  remoteLiveTransfer: boolean,
+): boolean {
+  return (
+    remoteLiveTransfer ||
+    (move?.phase === "moving" &&
+      (move.sourceHostId === hostId || move.targetHostId === hostId))
+  );
+}
+
+/**
+ * What the person may do with the cards a bot puts in a chat. `canWrite`: the
+ * chat takes messages. `canEdit`: its cards are this person's to answer.
+ * `canDismissConnect`: "Not now" on a Connect card is theirs too.
+ *
+ * The task lists no chat that the window's computer holds as another's, such
+ * as a team bot's in a window on the person's own computer. The chat's own
+ * computer has answered there whether they may act in it (`hostLetsAct`), and
+ * takes a dismissal from whoever may.
+ */
+export function chatProposalRights(input: {
+  readonly chat: Pick<
+    ChatProjection,
+    "ownedByViewer" | "pendingMove" | "archivedAt"
+  > | null;
+  readonly hostLetsAct: boolean;
+  readonly confirmedOwner: boolean;
+  readonly liveMoveActiveHere: boolean;
+  readonly canEditTask: boolean;
+  readonly readOnlyNotice: string | null;
+}): {
+  readonly canWrite: boolean;
+  readonly canEdit: boolean;
+  readonly canDismissConnect: boolean;
+} {
+  const { chat, canEditTask } = input;
+  if (chat === null) {
+    const canWrite = input.hostLetsAct && input.readOnlyNotice === null;
+    return {
+      canWrite,
+      canEdit:
+        canWrite &&
+        canEditTask &&
+        input.confirmedOwner &&
+        !input.liveMoveActiveHere,
+      canDismissConnect: canWrite && canEditTask,
+    };
+  }
+  const canWrite =
+    !chat.pendingMove &&
+    chat.archivedAt === null &&
+    input.readOnlyNotice === null;
+  const canEdit = canWrite && canEditTask && chat.ownedByViewer;
+  return { canWrite, canEdit, canDismissConnect: canEdit };
+}
+
 export function findPendingInterview(
   messages: ReadonlyArray<ChatMessageModel>,
   isHostPending: (blockId: string) => boolean,
@@ -776,7 +898,6 @@ export function findPendingInterview(
       return {
         blockId: segment.id,
         questions: segment.questions,
-        assistantMessageId: forkableInterviewAssistantMessageId(message),
       };
     }
   }
@@ -869,6 +990,18 @@ export function findUnanswerableInterviews(
   // blocking the chat, so it reads first in the notice.
   unanswerable.sort((left, right) => left.requestedAt - right.requestedAt);
   return unanswerable;
+}
+
+export function selectProviderUsage(
+  state: Pick<ChatSessionState, "liveProviderUsage" | "transcriptDerived">,
+) {
+  // A turn can clear its predecessor before the host publishes new derived
+  // state. Only an untouched live value falls back to the drawn transcript.
+  return providerReading(
+    state.liveProviderUsage === undefined
+      ? state.transcriptDerived?.latestProviderUsage
+      : state.liveProviderUsage,
+  );
 }
 
 /**

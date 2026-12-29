@@ -321,7 +321,6 @@ function forkTarget(
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: {
       ultracode: false,
@@ -337,9 +336,6 @@ function forkTarget(
       workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
       intent: null,
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId,
     onlyHostIds: null,
     stagedSandbox: null,

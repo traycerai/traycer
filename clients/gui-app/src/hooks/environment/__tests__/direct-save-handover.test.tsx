@@ -3,7 +3,13 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
-import { useConnectorAction } from "@/hooks/environment/team/use-mcp-servers";
+import { useDirectConnectorDisconnect } from "@/hooks/environment/use-direct-connector-action";
+import {
+  useConnectorAction,
+  useConfigurationMcpServerMutations,
+  useFencedMcpServerSetEnabled,
+  useFencedMcpServerRemove,
+} from "@/hooks/environment/team/use-mcp-servers";
 import {
   useCustomConnectorSave,
   type CustomConnectorSubmission,
@@ -85,6 +91,13 @@ let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
 let client: QueryClient;
 let write: () => Promise<Response>;
+const fencedId = "44444444-4444-4444-8444-444444444444";
+const actionSnapshot = {
+  tools: { serverId: fencedId, updatedAt: "2026-12-12T08:30:00.000Z" },
+  install: null,
+};
+const fence = { stamp: { catalogueId: "gitlab", actionSnapshot }, read: null };
+let fencedItem = false;
 function wrapper({ children }: { children: ReactNode }) {
   return (
     <OwnEnvironmentAuthProvider binding={runtime.binding}>
@@ -93,13 +106,32 @@ function wrapper({ children }: { children: ReactNode }) {
   );
 }
 beforeEach(async () => {
+  fencedItem = false;
   write = () => Promise.resolve(jsonResponse(200, { item }));
   transport = installOwnEnvironmentTransport((request) => {
     if (
       request.method === "GET" &&
       request.url.search.includes("kind=mcp_server")
     )
-      return jsonResponse(200, { items: [] });
+      return jsonResponse(200, {
+        items: fencedItem
+          ? [
+              {
+                ...item,
+                key: "gitlab",
+                kind: "mcp_server",
+                value: { mcpServerId: fencedId, toolToggles: {} },
+              },
+            ]
+          : [],
+      });
+    if (request.url.pathname.endsWith("/mcp-servers/" + fencedId))
+      return write();
+    if (
+      request.method === "DELETE" &&
+      request.url.pathname.endsWith("/items/mcp_server")
+    )
+      return new Response(null, { status: 204 });
     // A connect writes the server's item after the server itself.
     if (
       request.method === "PUT" &&
@@ -265,9 +297,9 @@ describe("direct saves hand over", () => {
       },
     },
   ])(
-    "a connector $name settles while the host's answer is still out",
+    "a connector $name waits for the computer only on disconnect",
     async ({ path, action }) => {
-      const { answerWrite, hostSent } = holdAnswers();
+      const { answerWrite, answerHost, hostSent } = holdAnswers();
       const { result } = renderHook(() => useConnectorAction(() => undefined), {
         wrapper,
       });
@@ -279,7 +311,113 @@ describe("direct saves hand over", () => {
       );
       answerWrite(jsonResponse(201, { server }));
       await hostSent;
+      if (action.kind === "disconnect") {
+        expect(client.isMutating()).toBe(1);
+        answerHost({ applied: true });
+      }
       expect(await mutation).toEqual({ reason: null, sent: true });
+    },
+  );
+
+  it("finishes an accepted Disconnect when the computer is offline", async () => {
+    write = () =>
+      Promise.resolve(jsonResponse(200, { status: "disconnected" }));
+    const request = vi
+      .spyOn(runtime.binding.hostClient, "request")
+      .mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(useDirectConnectorDisconnect, { wrapper });
+    await result.current.mutateAsync({
+      environmentId: "env-personal",
+      catalogueId: "gitlab",
+      actionSnapshot,
+      read: null,
+      viewCurrent: () => true,
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-personal",
+    });
+    expect(client.isMutating()).toBe(0);
+  });
+
+  it("keeps a saved Turn off when the computer cannot answer readNow", async () => {
+    fencedItem = true;
+    write = () => Promise.resolve(jsonResponse(200, { server }));
+    const request = vi
+      .spyOn(runtime.binding.hostClient, "request")
+      .mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(useConfigurationMcpServerMutations, {
+      wrapper,
+    });
+    await expect(
+      result.current.setEnabled.mutateAsync({
+        environmentId: "env-personal",
+        serverId: fencedId,
+        enabled: false,
+      }),
+    ).resolves.toMatchObject({
+      outcome: "saved",
+      itemWritten: { method: "DELETE" },
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-personal",
+    });
+  });
+
+  it.each(["switch", "remove", "disconnect"] as const)(
+    "hands a catalogue %s to the computer only after authn accepts it",
+    async (kind) => {
+      fencedItem = true;
+      const { result } = renderHook(
+        () => ({
+          toggle: useFencedMcpServerSetEnabled(),
+          remove: useFencedMcpServerRemove(),
+          disconnect: useDirectConnectorDisconnect(),
+        }),
+        { wrapper },
+      );
+      const environmentId = "env-personal";
+      const row = { environmentId, serverId: fencedId, fence };
+      const press = () => {
+        if (kind === "switch")
+          return result.current.toggle.mutateAsync({ ...row, enabled: false });
+        if (kind === "remove") return result.current.remove.mutateAsync(row);
+        return result.current.disconnect.mutateAsync({
+          environmentId,
+          catalogueId: "gitlab",
+          actionSnapshot,
+          read: null,
+          viewCurrent: () => true,
+        });
+      };
+      const { request, answerWrite, answerHost } = holdAnswers();
+      answerWrite(jsonResponse(409, { code: "revision_conflict" }));
+      if (kind === "disconnect") await expect(press()).rejects.toBeDefined();
+      else await expect(press()).resolves.toMatchObject({ outcome: "refused" });
+      expect(request).not.toHaveBeenCalled();
+
+      const saved = Promise.withResolvers<Response>();
+      write = () => saved.promise;
+      const count = transport.requests.length;
+      const saving = press();
+      await waitFor(() =>
+        expect(
+          transport.requests.slice(count).some((r) => r.method !== "GET"),
+        ).toBe(true),
+      );
+      expect(request).not.toHaveBeenCalled();
+      saved.resolve(
+        jsonResponse(
+          200,
+          kind === "disconnect"
+            ? { status: "disconnected" }
+            : { deleted: true },
+        ),
+      );
+      answerHost({ applied: true });
+      await saving;
+      expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+        environmentId,
+      });
     },
   );
 

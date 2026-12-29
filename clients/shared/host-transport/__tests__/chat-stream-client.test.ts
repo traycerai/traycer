@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   guardHostDispatch,
+  withHostWithdrawal,
+  hostWithdrawal,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -1365,11 +1367,16 @@ it("carries the live dispatch guard through projection to the queued transport f
     callbacks: makeNoopCallbacks(() => undefined),
   });
   let current = true;
-  const action = guardHostDispatch(interviewAnswerAction(), () => current);
+  const controller = new AbortController();
+  const action = withHostWithdrawal(
+    guardHostDispatch(interviewAnswerAction(), () => current),
+    controller.signal,
+  );
   client.sendAction(action);
   const queued = session.sentFrames.at(0);
   if (queued === undefined) throw new Error("expected a projected frame");
   expect(queued).not.toBe(action);
+  expect(hostWithdrawal(queued)).toBe(controller.signal);
   expect(hostDispatchIsCurrent(queued)).toBe(true);
   current = false;
   expect(hostDispatchIsCurrent(queued)).toBe(false);
@@ -2375,6 +2382,35 @@ describe("ChatStreamClient open expectation", () => {
       callbacks: makeNoopCallbacks(() => undefined),
     });
   }
+
+  it.each([true, false])(
+    "signals each subscribe attempt independently of resume support, pinned %s",
+    (pinned) => {
+      const { wsStreamClient, opens } = recordingClient();
+      const onSubscribeAttempt = vi.fn();
+      const client = new ChatStreamClient({
+        wsStreamClient,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        expected: pinned ? EXPECTED : null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
+        callbacks: {
+          ...makeNoopCallbacks(() => undefined),
+          onSubscribeAttempt,
+        },
+      });
+      expect(onSubscribeAttempt).not.toHaveBeenCalled();
+      const open = opens.at(0);
+      if (!open) throw new Error("missing chat subscription");
+      const version = open.pinnedTo ?? { major: 1, minor: 17 };
+      open.provider(version);
+      expect(onSubscribeAttempt).toHaveBeenCalledTimes(1);
+      open.provider(version);
+      expect(onSubscribeAttempt).toHaveBeenCalledTimes(2);
+      client.close();
+    },
+  );
 
   const PARAMS_WITH_EXPECTATION = {
     epicId: "epic-1",

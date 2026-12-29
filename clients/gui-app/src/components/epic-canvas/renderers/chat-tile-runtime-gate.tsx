@@ -1,3 +1,5 @@
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
+import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
@@ -16,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { useConfirmedSandboxEnd } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   chatPowersNotice,
@@ -145,11 +147,6 @@ export function ChatTilePreContent(props: {
       </PreContentLayer>
     );
   const view = describeChatPreContent(input);
-  if (
-    overTranscript &&
-    (view.kind === "loading" || view.kind === "waiting-for-host")
-  )
-    return null;
   const onTryAgain = view.offersTryAgain
     ? chatPreContentRetry(frame, session)
     : null;
@@ -181,7 +178,12 @@ export function ChatTilePreContent(props: {
     />
   );
   return (
-    <PreContentLayer overTranscript={overTranscript}>
+    <ChatWaitLayer
+      overTranscript={overTranscript}
+      hostId={tabHostId}
+      view={view}
+    >
+      <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
         view={view}
@@ -189,7 +191,45 @@ export function ChatTilePreContent(props: {
         waitBeganAt={waitBeganAt}
         actions={actions}
       />
+    </ChatWaitLayer>
+  );
+}
+
+function ChatWaitLayer(props: {
+  readonly overTranscript: boolean;
+  readonly hostId: string;
+  readonly view: ChatPreContentView;
+  readonly children: ReactNode;
+}): ReactNode {
+  const kind = props.view.kind;
+  if (
+    props.overTranscript &&
+    (kind === "loading" || kind === "waiting-for-host")
+  )
+    return null;
+  // A definitive refusal owns its own actions. A wait can instead be blocked
+  // by the local host even when the current reader is the cloud.
+  return (
+    <PreContentLayer overTranscript={props.overTranscript}>
+      {kind === "failed" || kind === "failed-host-update" ? (
+        props.children
+      ) : (
+        <LocalHostUpdateRecovery hostId={props.hostId}>
+          {props.children}
+        </LocalHostUpdateRecovery>
+      )}
     </PreContentLayer>
+  );
+}
+
+function calmWait(
+  input: ChatPreContentInput,
+  view: ChatPreContentView,
+): boolean {
+  return (
+    input.reachabilityStatus !== "unreachable" &&
+    (view.kind === "loading" || view.kind === "waiting-for-host") &&
+    !view.offersTryAgain
   );
 }
 
@@ -241,7 +281,7 @@ function useChatPreContentInput(
   const fromPool = servingHostId === POOL_HOST_ID;
   const lease = useHostLease(servingHostId);
   const hostEntry = useHostDirectoryEntry(servingHostId);
-  const ended = useEndedSandboxHost(servingHostId);
+  const confirmed = useConfirmedSandboxEnd(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
   const refusalUnsettled = useChatRefusalUnsettled(session?.fatalClose ?? null);
   const retries = session?.retries ?? null;
@@ -297,7 +337,12 @@ function useChatPreContentInput(
     hasReadySession: frame.hasReadySession,
     elapsed: chatPreContentElapsed(slow, overdue),
   };
-  return { input, tabHostId, waitBeganAt, sandboxEnded: ended !== null };
+  return {
+    input,
+    tabHostId,
+    waitBeganAt,
+    sandboxEnded: confirmed,
+  };
 }
 
 /**
@@ -405,14 +450,15 @@ function ChatTilePreContentBody(props: {
   readonly actions: ReactNode;
 }): ReactNode {
   const { view, actions } = props;
-  const spinner = view.spinner ? (
-    <AgentSpinningDots
-      className="shrink-0"
-      testId={`${props.testId}-spinner`}
-      variant={undefined}
-      tone="muted"
-    />
-  ) : null;
+  const spinner =
+    view.spinner && view.layout === "card" ? (
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={`${props.testId}-spinner`}
+        variant={undefined}
+        tone="muted"
+      />
+    ) : null;
   const detail =
     view.detail === null ? null : (
       <p className="max-w-md text-ui-sm text-muted-foreground">{view.detail}</p>
@@ -448,10 +494,18 @@ function ChatTilePreContentBody(props: {
         </div>
       ) : (
         <>
-          {spinner}
-          <p className="max-w-md text-ui-sm text-muted-foreground">
-            {view.headline}
-          </p>
+          {view.spinner ? (
+            <WaitHeadline
+              spinnerId={`${props.testId}-spinner`}
+              shimmer={view.kind === "loading"}
+            >
+              {view.headline}
+            </WaitHeadline>
+          ) : (
+            <p className="max-w-md text-ui-sm text-muted-foreground">
+              {view.headline}
+            </p>
+          )}
           {detail}
           {actions}
         </>
@@ -564,6 +618,7 @@ export function ChatOriginalComputerRetryButton(props: {
       onClick={retry}
       disabled={pending}
     >
+      <ChatRecovery />
       {pending ? (
         <AgentSpinningDots
           className={undefined}

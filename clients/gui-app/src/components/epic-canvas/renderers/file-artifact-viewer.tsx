@@ -1,3 +1,5 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
@@ -88,6 +90,7 @@ function previewFallbackMessage(
 }
 
 function FileArtifactStatusFallback(props: {
+  readonly hostId: string;
   readonly name: string;
   readonly actions: ReactNode;
   readonly isError: boolean;
@@ -95,9 +98,22 @@ function FileArtifactStatusFallback(props: {
   readonly kind: ArtifactFileViewer | null;
   readonly onRetry: () => void;
 }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
+  const waiting =
+    props.kind !== null && !props.tooLargeForPreview && !props.isError;
+  const header = (
+    <FileArtifactHeader name={props.name} actions={props.actions} />
+  );
+  if (waiting && signIn)
+    return (
+      <>
+        {header}
+        <DocumentSignInRequired />
+      </>
+    );
   return (
     <>
-      <FileArtifactHeader name={props.name} actions={props.actions} />
+      {header}
       <div
         role="status"
         className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
@@ -357,6 +373,7 @@ export function FileArtifactViewer(props: {
           />
         ) : (
           <FileArtifactStatusFallback
+            hostId={props.hostId}
             name={name}
             actions={actions}
             isError={fallbackShowsError(

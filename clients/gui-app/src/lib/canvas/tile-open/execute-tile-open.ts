@@ -1,3 +1,4 @@
+import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 /**
  * Runs one {@link TileOpenPlan}. The resolver decides,
  * this dispatches - no placement logic lives here.
@@ -32,6 +33,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   TILE_AUTHORITY_REFUSED,
+  TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
@@ -132,6 +134,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
+
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -278,6 +281,25 @@ function runTileOpen(
   args: ExecuteTileOpenArgs,
   report: PlacementReport | null,
 ): NestedFocusTarget | null {
+  const { plan } = args;
+  // A blocked navigation must stop before the split fallback. Retrying as
+  // a tab would attempt the very same refused draft twice in one gesture.
+  if (
+    (plan.kind === "split" ||
+      (plan.kind === "open-in-pane" && plan.mode !== "background")) &&
+    !mayLeaveStartupTile(plan.tabId, () => true)
+  ) {
+    report?.(TILE_NOT_PLACED);
+    return null;
+  }
+
+  return applyTileOpen(args, report);
+}
+
+function applyTileOpen(
+  args: ExecuteTileOpenArgs,
+  report: PlacementReport | null,
+): NestedFocusTarget | null {
   const {
     epicId,
     navigateNested,
@@ -378,6 +400,7 @@ function runTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
+
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

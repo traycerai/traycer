@@ -43,6 +43,7 @@ import { ownsPendingSandboxSendExclusively } from "@/lib/sandboxes/pending-sandb
 import { endPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -189,6 +190,18 @@ vi.mock(
     useSandboxStaging: () => null,
   }),
 );
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-scope")
+    >();
+  return {
+    useTaskSandboxScope: (epicId: string | null) => {
+      const read = actual.useTaskSandboxScope(epicId);
+      return testState.taskScope ?? read;
+    },
+  };
+});
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({
     intercept: () => false,
@@ -238,6 +251,9 @@ function hasDefaultTier(
 }
 
 const testState = vi.hoisted(() => ({
+  taskScope: null as TaskSandboxScope | null,
+  /** Whose skills the stubbed picker was last asked to list. */
+  agentSkills: undefined as object | null | undefined,
   createChat: vi.fn<
     (request: {
       readonly hostId: string;
@@ -285,7 +301,7 @@ const testState = vi.hoisted(() => ({
   realPlacementResults: [] as Array<{
     readonly resolvedHostId: string | null;
     readonly resolvedFrom: SurfaceHostPinWithDefault["resolvedFrom"] | null;
-    readonly namedHostDead: boolean;
+    readonly namedHostDead: ComposerPlacement["target"]["namedHostDead"];
     readonly hasClient: boolean;
     readonly pinSelection: string | null;
     readonly pinResolvedHostId: string | null;
@@ -716,6 +732,7 @@ function createPoolHostBinding(): PoolTestHostBinding {
     signInCurrent: () => true,
   };
   const directory = {
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     getLocalHostId: () => null,
     refresh: () => Promise.resolve(),
@@ -938,7 +955,9 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   workspaceComposerCanStart: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
-  useComposerPickerItems: () => undefined,
+  useComposerPickerItems: (params: { readonly agentSkills: object | null }) => {
+    testState.agentSkills = params.agentSkills;
+  },
 }));
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
   useProviderPackGateForClient: () => ({
@@ -1422,6 +1441,7 @@ beforeEach(() => {
   testState.poolUser = null;
   testState.poolCatalogue = null;
   testState.poolCreateSandbox.mockReset();
+  testState.taskScope = null;
   testState.poolAttach.mockReset();
   testState.poolOpenTransport.mockReset();
   testState.placementInputs.length = 0;
@@ -1471,6 +1491,23 @@ afterEach(() => {
 });
 
 describe("new-conversation modal shares the composer's placement semantics", () => {
+  it.each([
+    {
+      box: "a new bot's",
+      parentId: null,
+      chat: { kind: "new", botChatId: null },
+    },
+    {
+      box: "a child's",
+      parentId: "parent-chat",
+      chat: { kind: "existing", chatId: "parent-chat" },
+    },
+  ])("lists the skills of its agent in $box box", ({ parentId, chat }) => {
+    renderModalHost({ hostId: null, parentId });
+
+    expect(testState.agentSkills).toEqual({ epicId: "epic-1", chat });
+  });
+
   it("keeps the picked computer when it dies, stages no sandbox, holds Send, and frees it when the computer returns", async () => {
     const old = "last-computer";
     const key = newConversationSurfaceKey("epic-1");
@@ -1880,6 +1917,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   );
 
   it("uses real Epic placement for Team Start and sends through the ready sandbox requester", async () => {
+    testState.taskScope = { kind: "known", teamId: "team-1" };
     const namedHostId = "computer-row";
     const teamHostId = "team-sandbox";
     const authority = prepareRealPoolPlacement({

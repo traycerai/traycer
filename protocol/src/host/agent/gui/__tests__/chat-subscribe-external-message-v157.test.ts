@@ -594,11 +594,20 @@ describe("chat.subscribe external user message compatibility", () => {
     }
   });
 
-  it("keeps the sender's standing and the text's author on the current carrier and shows older readers nothing of them", () => {
+  it("keeps the sender's standing, the text's author and what is known of the writer on the current carrier and shows older readers nothing of them", () => {
     const marked = {
       ...externalPayload("Priya", false, true),
       sender: { displayName: "Priya", provider: "Slack", standing: "member" },
       textAuthor: { displayName: "Mallory", standing: "outside" },
+      writer: {
+        person: "per_priya",
+        username: null,
+        service: { kind: "silent" },
+        answer: null,
+        approvedOnly: false,
+        linkedOwner: true,
+        place: { title: "#support", url: null },
+      },
     };
     const frame = messageAcceptedFrame(marked);
 
@@ -616,6 +625,37 @@ describe("chat.subscribe external user message compatibility", () => {
       );
     }
   });
+
+  it("keeps the messages written before it on the current carrier and shows older readers nothing of them", () => {
+    const marked = {
+      ...externalPayload("Priya", false, true),
+      before: "Sam\nthe build is red",
+    };
+    const frame = messageAcceptedFrame(marked);
+
+    expect(
+      messageOfFrame(chatSubscribeV157.serverFrameSchema.parse(frame)),
+    ).toEqual(marked);
+    for (const { negotiated } of DOWNGRADED_VERSIONS) {
+      const projected = projectChatServerFrameForVersion(frame, negotiated);
+      expect(messageOfFrame(projected)).toEqual(degraded("Priya"));
+    }
+  });
+
+  it.each([
+    ["a number", 7],
+    ["empty", ""],
+  ])(
+    "keeps a message whose earlier messages are %s, without them",
+    (_name, before) => {
+      const message = externalPayload("Priya", false, true);
+      const frame = messageAcceptedFrame({ ...message, before });
+
+      expect(
+        messageOfFrame(chatSubscribeV157.serverFrameSchema.parse(frame)),
+      ).toEqual(message);
+    },
+  );
 
   it("retains unavailable attachment nodes on current queue and transcript frames", () => {
     const payload = externalPayloadWithUnavailableAttachment();

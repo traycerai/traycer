@@ -118,6 +118,56 @@ async function placesInWords(): Promise<string[][]> {
 }
 
 describe("the device's notes of where a kept edit is placed", () => {
+  it("waits for the exact translation in the original document and checks the claim again", async () => {
+    const { notes } = await keepOneEdit();
+    const place = { docGuid: "first", as: new Uint8Array([3, 7]) };
+    const slow = faultyDevice().holdNextWrite();
+    notes.add(place);
+    const receipt = notes.check?.({ ...place, as: place.as.slice() });
+    try {
+      await slow.whenParked;
+      expect(receipt?.current()).toBe(false);
+    } finally {
+      slow.release();
+    }
+    await receipt?.written;
+    expect(receipt?.current()).toBe(true);
+    notes.add({ ...place, as: place.as.slice() });
+    await heldBodyJournal.flush();
+    expect(await placesInWords()).toEqual([["first: 3,7"]]);
+    heldBodyJournal.forgetHeld();
+    device.locks?.releaseAll();
+    nextFakeWebLocksClient();
+    heldBodyJournal = await startJournal();
+    const [claimed] = await heldBodyJournal.take(ACCOUNT, "epic");
+    const copy = typedIn("first", 1);
+    claimed.edits[0].bindDeviceCopy?.(copy);
+    const next = heldBodyJournal.placements(copy);
+    expect(next.check?.(place).current()).toBe(true);
+    expect(receipt?.current()).toBe(false);
+  });
+
+  it("after 250 ms sends the first bytes from memory without claiming the stalled note is durable", async () => {
+    const { notes, begin } = await keepOneEdit();
+    await begin("second");
+    const slow = faultyDevice().holdNextWrite();
+    const place = { docGuid: "second", as: new Uint8Array([3, 7]) };
+    notes.add(place);
+    const receipt = notes.check?.(place);
+    try {
+      await slow.whenParked;
+      expect(receipt?.current()).toBe(false);
+      await receipt?.written;
+      expect(receipt?.current()).toBe(true);
+      expect(notes.areLost()).toBe(true);
+      expect(begin("second")).toBeNull();
+    } finally {
+      slow.release();
+    }
+    await heldBodyJournal.flush();
+    expect(notes.areLost()).toBe(false);
+  });
+
   it("Every attempt waits for the device, until the app has waited long enough once", async () => {
     const { epicId, notes, begin } = await keepOneEdit();
     const silent = faultyDevice().holdNextWrite();

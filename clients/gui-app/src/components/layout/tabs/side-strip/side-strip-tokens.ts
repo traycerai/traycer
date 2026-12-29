@@ -47,8 +47,7 @@ export const SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX =
  * The row list: an 8px inset all round, so nothing a row draws past its box is
  * clipped by the scroller at the list's edges: the badge, the focus ring, and
  * the waiting pulse's 8px ring. Expanded rows sit 2px apart; the rail's tiles
- * 8px apart, the rhythm of the rail below its divider (Home, then the tiles,
- * each 8px on from the last).
+ * 8px apart.
  *
  * `relative`: the list is the containing block of what its rows position
  * absolutely, such as a section heading's hidden spoken label, so they scroll
@@ -125,12 +124,12 @@ export const SIDE_STRIP_SLIDE_MS = 200;
 export const SIDE_STRIP_SLIDE_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
 /**
- * The 16px icon box and its 8px gap that a nav row (Home, New Task) keeps. A task row has no leading slot: its title starts on
+ * The 16px icon box and its 8px gap that a nav row (New Task) keeps. A task row has no leading slot: its title starts on
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
 /**
- * A fixed row over the task list (Home, a Settings tab): its icon on the row's
+ * A fixed row over the task list (Settings or History): its icon on the row's
  * padding, where a task title starts, and its title after an 8px gap, in a
  * task row's title tone, so the rows read as the list's own.
  */
@@ -409,7 +408,7 @@ export const SIDE_STRIP_RAIL_NAV_CLASS = "flex flex-col items-center gap-1";
  */
 const SIDE_STRIP_RAIL_HAIRLINE_CLASS = "h-px w-6 bg-foreground/15";
 /**
- * The rail's divider between its controls and Home: the hairline, 8px from
+ * The rail's divider between its controls and tabs: the hairline, 8px from
  * each, so the rail keeps its 8px rhythm from there down.
  */
 export const SIDE_STRIP_RAIL_DIVIDER_CLASS = cn(

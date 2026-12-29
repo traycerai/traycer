@@ -67,12 +67,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function table(names: readonly string[], always: number) {
+function table(names: readonly string[], ...always: readonly string[]) {
   return (
     <div data-settings-panel-pane="">
       <div role="table">
         <RowsNearScreen
-          always={always}
+          always={new Set(always)}
           rows={names.map((name) => (
             <button key={name} type="button">
               {name}
@@ -114,7 +114,7 @@ function onPage(container: HTMLElement): readonly string[] {
 
 describe("a long table's rows", () => {
   it("are drawn near the screen, with a space as high as the others above and below", () => {
-    const { container } = render(table(SKILLS, -1));
+    const { container } = render(table(SKILLS));
     expect(names().at(0)).toBe("skill-0");
     expect(names().length).toBeLessThan(60);
 
@@ -127,12 +127,12 @@ describe("a long table's rows", () => {
   });
 
   it("stay the same elements, the keyboard's among them, as others come in above and go below", () => {
-    const { rerender } = render(table(SKILLS, -1));
+    const { rerender } = render(table(SKILLS));
     scrollTo(100);
     const before = screen.getAllByRole("button");
     act(() => before[20].focus());
 
-    rerender(table(["new-a", "new-b", "new-c", ...SKILLS.slice(0, 196)], -1));
+    rerender(table(["new-a", "new-b", "new-c", ...SKILLS.slice(0, 196)]));
 
     const after = new Set(screen.getAllByRole("button"));
     expect(before.filter((row) => !after.has(row))).toEqual([]);
@@ -140,13 +140,13 @@ describe("a long table's rows", () => {
   });
 
   it("go on as the same element, with the keyboard, when one moves to the top while the table's top is in view", () => {
-    const { rerender } = render(table(SKILLS, -1));
+    const { rerender } = render(table(SKILLS));
     letThePlaceBeHeld();
     const row = screen.getByRole("button", { name: "skill-5" });
     act(() => row.focus());
 
     rerender(
-      table(["skill-5", ...SKILLS.filter((name) => name !== "skill-5")], -1),
+      table(["skill-5", ...SKILLS.filter((name) => name !== "skill-5")]),
     );
     letThePlaceBeHeld();
 
@@ -155,17 +155,14 @@ describe("a long table's rows", () => {
   });
 
   it("leave one behind that moves to the top while the reader is further down, also the keyboard's", () => {
-    const { rerender } = render(table(SKILLS, -1));
+    const { rerender } = render(table(SKILLS));
     scrollTo(100);
     const before = screen.getAllByRole("button");
     const row = screen.getByRole("button", { name: "skill-103" });
     act(() => row.focus());
 
     rerender(
-      table(
-        ["skill-103", ...SKILLS.filter((name) => name !== "skill-103")],
-        -1,
-      ),
+      table(["skill-103", ...SKILLS.filter((name) => name !== "skill-103")]),
     );
 
     const after = new Set(screen.getAllByRole("button"));
@@ -173,7 +170,7 @@ describe("a long table's rows", () => {
   });
 
   it("do not pile up while the list is scrolled and only its size is told of", () => {
-    render(table(SKILLS, -1));
+    render(table(SKILLS));
     letThePlaceBeHeld();
 
     for (let row = 10; row <= 150; row += 10) {
@@ -186,7 +183,7 @@ describe("a long table's rows", () => {
   });
 
   it("stand between two spaces when the keyboard's is far from the screen", () => {
-    const { container } = render(table(SKILLS, -1));
+    const { container } = render(table(SKILLS));
     act(() => screen.getByRole("button", { name: "skill-3" }).focus());
 
     scrollTo(100);
@@ -202,7 +199,7 @@ describe("a long table's rows", () => {
   });
 
   it("include the one after the keyboard's before the observer answers, so that Tab passes none over", () => {
-    render(table(SKILLS, -1));
+    render(table(SKILLS));
     letThePlaceBeHeld();
     const last = names().length - 1;
 
@@ -212,14 +209,14 @@ describe("a long table's rows", () => {
   });
 
   it("include one that must be drawn, as a row just added is", () => {
-    render(table(SKILLS, 150));
+    render(table(SKILLS, "skill-150"));
 
     expect(names()).toContain("skill-150");
     expect(names()).not.toContain("skill-149");
   });
 
   it("are measured again when the page changes its width, with nothing scrolled", () => {
-    const { container } = render(table(SKILLS, -1));
+    const { container } = render(table(SKILLS));
     const drawn = names().length;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {
@@ -236,7 +233,7 @@ describe("a long table's rows", () => {
   });
 
   it("stay while their tab is not in front, when nothing is near or far", () => {
-    render(table(SKILLS, -1));
+    render(table(SKILLS));
     const before = names();
     width = 0;
 

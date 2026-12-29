@@ -552,6 +552,53 @@ describe("a comment on an item drawn on the canvas", () => {
     expect(pinsAndPlaces()).toEqual(both);
   });
 
+  it("moves a pin on a spot of a board with someone else's drag of the board", () => {
+    listed.threads = [
+      {
+        ...threadOn("box"),
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "canvas-point",
+          page: "page-1",
+          x: 0,
+          y: 0,
+          board: "boards/home.html",
+          boardX: 40,
+          boardY: 30,
+        },
+      },
+    ];
+    const layout = storeFromFixture({
+      pages: [{ id: "page-1", name: "Flow" }],
+      boards: { "boards/home.html": { x: 100, y: 50, w: 300, h: 200 } },
+      notes: {},
+      order: ["boards/home.html"],
+    });
+    projections.layout = layout;
+    render(tree("canvas-tile"));
+    const spot = () => {
+      const pin = document.querySelector<HTMLElement>("[data-comment-pin]");
+      return [
+        parseFloat(pin?.style.left ?? ""),
+        parseFloat(pin?.style.top ?? ""),
+      ];
+    };
+    const [left, top] = spot();
+
+    act(() =>
+      layout.peer.last.drag({
+        page: "page-1",
+        user: { name: "Grace", color: "#445566" },
+        items: [{ kind: "board", id: "boards/home.html", x: 500, y: 250 }],
+      }),
+    );
+
+    // 400 across and 200 down on the canvas, at whatever zoom the pane has.
+    const [movedLeft, movedTop] = spot();
+    expect(movedLeft - left).toBeGreaterThan(0);
+    expect((movedTop - top) / (movedLeft - left)).toBeCloseTo(0.5, 6);
+  });
+
   describe("opening a thread from the list", () => {
     /** Gives every canvas drawn from here on an 800x600 pane, on a fake clock. */
     function sizeCanvases(): void {

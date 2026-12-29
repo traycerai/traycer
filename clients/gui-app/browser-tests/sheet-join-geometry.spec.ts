@@ -14,7 +14,6 @@ import {
   prepareCanvas,
   probe,
   readRenderedJoin,
-  setHomeShown,
   test,
   withEnlargedTokens,
   type EdgeSide,
@@ -182,7 +181,6 @@ test.describe("corners: an arc never extends past the surface frame", () => {
       const { page, setWindow } = sidesCanvas;
       await setWindow(900, 280, 1);
       await prepareCanvas(page, edge, edge);
-      await setHomeShown(page, true);
       await activateLastTab(page);
       const scrolled = await page.evaluate(() => {
         const list = document.querySelector('[data-strip-axis="y"]');

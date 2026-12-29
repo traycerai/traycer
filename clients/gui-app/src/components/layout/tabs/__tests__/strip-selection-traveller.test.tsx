@@ -126,6 +126,7 @@ function Strip(props: {
     scrollerRef,
     drawnItemsKey,
   );
+  if (props.items.length === 0) return null;
   const ghostBefore = new Map<string | null, StripExitGhost>();
   for (const ghost of ghosts) ghostBefore.set(ghost.beforeAnchor, ghost);
   const renderGhost = (anchor: string | null): ReactNode => {
@@ -429,6 +430,19 @@ describe("the sliding selection box follows its destination's pane live", () => 
 });
 
 describe("horizontal selection reveal ordering", () => {
+  it("reveals the selected tab on resize after the strip started empty", () => {
+    const view = render(<Strip items={[]} activeItemId="" />);
+    const items = seedStrip([TASK_A, TASK_B, TASK_C]);
+    view.rerender(<Strip items={items} activeItemId={items[2].id} />);
+    const scroller = screen.getByTestId("horizontal-strip-scroller");
+    act(() => DeliverableResizeObserver.deliver());
+    expect(scroller.scrollLeft).toBe(0);
+
+    scrollerWidth = SLOT_WIDTH * 2;
+    act(() => DeliverableResizeObserver.deliver());
+    expect(scroller.scrollLeft).toBe(SLOT_WIDTH);
+  });
+
   it("reveals a clipped destination before the selection traveller plans its slide", () => {
     scrollerWidth = SLOT_WIDTH * 2.5;
     const items = seedStrip([TASK_A, TASK_B, TASK_C]);

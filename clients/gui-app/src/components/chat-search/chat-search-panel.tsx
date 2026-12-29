@@ -71,7 +71,7 @@ const ROLE_OPTIONS: ReadonlyArray<{
   { value: "any", label: "All messages" },
   {
     value: "human",
-    label: chatSearchRoleLabels({ tier: "user", interAgent: false }).full,
+    label: "People and services",
   },
   {
     value: "assistant",

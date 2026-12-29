@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,10 @@ import {
   type CliSignInHandle,
 } from "../cli-host-tokens";
 import { nextCasePerson } from "./case-person-test-support";
+import {
+  disposeAndRemoveCredentialsDirectory,
+  type CredentialsDisposable,
+} from "./credentials-reserve-test-support";
 
 // Two handles of one person ask fresh for the one host process's token with
 // their own exits, over the real token path and a real credentials file,
@@ -132,15 +136,20 @@ beforeEach(async () => {
   credentialsFile.path = join(workDir, "credentials");
 });
 
+const createdDisposables: CredentialsDisposable[] = [];
+
 afterEach(async () => {
+  const dir = workDir;
+  workDir = "";
   processReleasedHosts.forgetAll();
-  credentialsFile.path = "";
-  await rm(workDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  try {
+    await disposeAndRemoveCredentialsDirectory(
+      dir,
+      createdDisposables.splice(0),
+    );
+  } finally {
+    credentialsFile.path = "";
+  }
 });
 
 /** The host-only token an answer hands the caller, or null for a failure. */
@@ -157,8 +166,12 @@ async function twoHandles(): Promise<{
   readonly second: CliSignInHandle;
 }> {
   const store = createCliCredentialsStore();
-  await store.signIn(credentialsOf(SIGN_IN), false, null);
-  store.dispose();
+  createdDisposables.push(store);
+  try {
+    await store.signIn(credentialsOf(SIGN_IN), false, null);
+  } finally {
+    store.dispose();
+  }
   processReleasedHosts.observeInstance(hostId, "boot-1");
   const person = {
     token: SIGN_IN,
@@ -166,7 +179,9 @@ async function twoHandles(): Promise<{
     userId,
   };
   const first = await acquireCliSignIn(person, null);
+  createdDisposables.push(first);
   const second = await acquireCliSignIn(person, null);
+  createdDisposables.push(second);
   return { first, second };
 }
 
@@ -285,8 +300,12 @@ async function handlesOf(
   observed: boolean,
 ): Promise<readonly CliSignInHandle[]> {
   const store = createCliCredentialsStore();
-  await store.signIn(credentialsOf(SIGN_IN), false, null);
-  store.dispose();
+  createdDisposables.push(store);
+  try {
+    await store.signIn(credentialsOf(SIGN_IN), false, null);
+  } finally {
+    store.dispose();
+  }
   if (observed) processReleasedHosts.observeInstance(hostId, "boot-1");
   const person = {
     token: SIGN_IN,
@@ -294,16 +313,23 @@ async function handlesOf(
     userId,
   };
   const handles: CliSignInHandle[] = [];
-  for (let at = 0; at < count; at += 1)
-    handles.push(await acquireCliSignIn(person, null));
+  for (let at = 0; at < count; at += 1) {
+    const handle = await acquireCliSignIn(person, null);
+    createdDisposables.push(handle);
+    handles.push(handle);
+  }
   return handles;
 }
 
 /** Another process signs the person in again; `reader` reads it into the person's lease. */
 async function storedSignInMovesOn(reader: CliSignInHandle): Promise<void> {
   const other = createCliCredentialsStore();
-  await other.signIn(credentialsOf(SIGN_IN_NEXT), false, null);
-  other.dispose();
+  createdDisposables.push(other);
+  try {
+    await other.signIn(credentialsOf(SIGN_IN_NEXT), false, null);
+  } finally {
+    other.dispose();
+  }
   await reader.revalidator.adoptStoredSignIn();
 }
 

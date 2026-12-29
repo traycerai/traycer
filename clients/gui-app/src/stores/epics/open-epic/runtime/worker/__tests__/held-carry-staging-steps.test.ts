@@ -13,6 +13,7 @@ import {
   BodyCarryBatch,
   extendBodyCarryBatch,
   stageBodyCarries,
+  tryHeldDeletion,
 } from "../stage-body-carries";
 import { NO_SESSION_RECORDS, type SessionRecords } from "../../session-records";
 import { inspectBodyCarrySources } from "../body-carry-source-reader";
@@ -75,6 +76,7 @@ function heldCarries(n: number, script: readonly string[] | null) {
       attachment: "old",
       cutId: `binding:${sequence}`,
       sequence,
+      readHeld: () => ({ docGuid: guid, basis, update }),
       capture: () => null,
       captureWith: (reader) => reader.capture(guid, sequence, basis, update),
       state: () => "recoverable",
@@ -92,6 +94,74 @@ function heldCarries(n: number, script: readonly string[] | null) {
   });
   return { base, source, typed: leaf(source).toJSON(), carries };
 }
+
+it("skips speculative replay for typing, but checks a deletion even at the end", () => {
+  const typed = Array<string>(1100).fill("a");
+  const { carries } = heldCarries(typed.length + 1, [...typed, "<"]);
+  const records: SessionRecords = new Map([[guid, []]]);
+  let replays = 0;
+  const replay = () => ++replays;
+  tryHeldDeletion(records, carries.slice(0, -1), replay);
+  tryHeldDeletion(new Map([[guid, [Y.emptySnapshot]]]), carries, replay);
+  expect(replays).toBe(0);
+  tryHeldDeletion(records, carries, replay);
+  expect(replays).toBe(1);
+});
+
+it("skips a backlog too large for one statement unless earlier deletes could bridge it", () => {
+  const count = 1100;
+  const {
+    carries: [template],
+  } = heldCarries(1, null);
+  const source = withParagraph(doc(writerClient, null), "ab".repeat(count));
+  const text = leaf(source);
+  const updates: Uint8Array[] = [];
+  source.on("update", (update: Uint8Array) => updates.push(update));
+  for (let i = count - 1; i >= 0; i--) text.delete(2 * i, 1);
+  const carries = updates.map((update, index) => ({
+    ...template,
+    source: {
+      ...template.source,
+      includedLocalSequence: index + 1,
+      rawUpdate: update,
+    },
+    authored: {
+      ...template.authored,
+      readHeld: () => ({
+        docGuid: guid,
+        basis: { previous: null, update: template.source.baseUpdate },
+        update,
+      }),
+    },
+  }));
+  const records: SessionRecords = new Map([
+    [guid, []],
+    ["second", []],
+  ]);
+  let replays = 0;
+  const replay = () => ++replays;
+  tryHeldDeletion(records, carries, replay);
+  expect(replays).toBe(0);
+  const split = carries.map((carry, index) =>
+    index < count / 2
+      ? carry
+      : {
+          ...carry,
+          source: { ...carry.source, sourceDocGuid: "second" },
+        },
+  );
+  tryHeldDeletion(records, split, replay);
+  expect(replays).toBe(1);
+  text.delete(0, count);
+  template.work.noteTyped(
+    "binding",
+    { ...template.source, includedLocalSequence: 0 },
+    updates[count],
+  );
+  tryHeldDeletion(records, carries, replay);
+  expect(replays).toBe(2);
+  source.destroy();
+});
 
 type Seed = "native" | "rebuilt";
 
@@ -208,6 +278,45 @@ it("reports a carry the candidate cannot hold as unplaced, and an extension with
     "<paragraph>published wordsab</paragraph>",
   );
 });
+
+it.each([false, true])(
+  "keeps the authored line after a skipped deletion (split after backspace: %s)",
+  (split) => {
+    const { carries } = heldCarries(2, ["<", " held"]);
+    const seed = withParagraph(
+      doc(rebuiltSeedClient, null),
+      "peer published words",
+    );
+    const candidate = new Y.Doc({ guid: "served" });
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(seed));
+    const authority = Y.snapshot(seed);
+    const batch = new BodyCarryBatch(
+      artifactId,
+      {
+        candidate,
+        authority,
+        attempt: new BodyCarryAttempt(),
+        records: NO_SESSION_RECORDS,
+      },
+      inspectBodyCarrySources(
+        artifactId,
+        carries.map(({ source }) => source),
+      ).intervals,
+      authority,
+    );
+    if (split) {
+      batch.stage([carries[0]]);
+      expect(batch.extends([carries[1]])).toBe(true);
+      batch.stage([carries[1]]);
+    } else batch.stage(carries);
+    const result = batch.result();
+    expect(result.placedCarries).toHaveLength(2);
+    if (result.update !== null) Y.applyUpdate(seed, result.update);
+    expect(seed.getXmlFragment(bodyName).toJSON()).toBe(
+      "<paragraph>peer published words</paragraph><paragraph>published word held</paragraph>",
+    );
+  },
+);
 
 it("starts over where the next key deletes a held one no server told of", () => {
   const { carries } = heldCarries(3, ["a", "b", "<"]);

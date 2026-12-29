@@ -33,10 +33,9 @@ import {
   type DefaultHostReadinessPresentation,
   type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import { modalLayerCoversApp } from "@/components/layout/shell/shell-gestures";
 import { setMobileApp } from "@/lib/mobile-app";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -142,7 +141,7 @@ function makeRouter(history: RouterHistory): AppRouter {
 
 /** The shell's two halves: the narrator that decides, the recognizer that reads. */
 function NarratedShell() {
-  useMobileHistorySwipes();
+  useMobileEdgeSwipes();
   return <WindowHostModalHost bypassed={false} />;
 }
 
@@ -241,7 +240,6 @@ function swipeFromLeadingEdge(): void {
 
 beforeEach(() => {
   setMobileApp(true);
-  useSettingsStore.setState({ mobileSwipeHistory: true });
   useAuthStore.setState({ status: "signed-in" });
 });
 
@@ -251,15 +249,13 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out" });
   useMobileNavStore.setState({ open: false });
   setMobileApp(false);
-  useSettingsStore.setState({ mobileSwipeHistory: false });
   document.body.style.pointerEvents = "";
 });
 
 describe("edge swipes under the window narrator", () => {
-  it("keeps back navigation alive while a post-latch ∅ is narrating", async () => {
+  it("keeps the menu swipe alive while a post-latch ∅ is narrating", async () => {
     applyEmptyFleet();
     const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
     renderShell(history);
 
     // The narrator IS speaking - without this the case would pass on a window
@@ -275,7 +271,7 @@ describe("edge swipes under the window narrator", () => {
     expect(reservesLeadingEdgeDrag()).toBe(true);
 
     swipeFromLeadingEdge();
-    expect(backSpy).toHaveBeenCalledTimes(1);
+    expect(useMobileNavStore.getState().open).toBe(true);
   });
 
   // The positive control for the mechanism: the same tree, the same gesture,
@@ -286,7 +282,6 @@ describe("edge swipes under the window narrator", () => {
   it("stands down while the document declares itself covered", async () => {
     applyEmptyFleet();
     const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
     renderShell(history);
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
@@ -296,6 +291,6 @@ describe("edge swipes under the window narrator", () => {
 
     expect(reservesLeadingEdgeDrag()).toBe(false);
     swipeFromLeadingEdge();
-    expect(backSpy).not.toHaveBeenCalled();
+    expect(useMobileNavStore.getState().open).toBe(false);
   });
 });

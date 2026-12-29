@@ -100,20 +100,6 @@ describe("KeybindingsSettingsPanel - flag-gated actions", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   });
 
-  it("omits Go to Home while the Home tab is off", () => {
-    renderPanel();
-
-    expect(screen.queryByText("Go to Home")).toBeNull();
-  });
-
-  it("lists Go to Home once the Home tab is on", () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-
-    renderPanel();
-
-    expect(screen.getByText("Go to Home")).not.toBeNull();
-  });
-
   it("omits Collapse the task list while the tabs are at the top", () => {
     useLayoutStore.setState({
       arrangement: {

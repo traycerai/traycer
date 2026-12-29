@@ -28,7 +28,7 @@ playback clears the generative low-pass dim on replan, keeping its authored mix
 neutral. An explicit skip uses the requested crossfade at the actual decoded
 start; starts from silence use a short click-prevention envelope.
 
-For a local owned fixture, run `python3 clients/gui-app/scripts/soundtrack-composed-fixture.py /tmp/traycer-composed-fixture`, serve that directory on the development soundtrack server at port 8765, and use the default dev manifest URL. The generator creates a short synthetic WAV.
+For a local owned fixture, run `python3 clients/gui-app/scripts/soundtrack-composed-fixture.py /tmp/traycer-composed-fixture`. The generator creates a short synthetic WAV.
 
 The staging source bridge also offers a per-window Set pieces switch in Sounds.
 It starts on after each window reload. Turning it off stops composed voices and

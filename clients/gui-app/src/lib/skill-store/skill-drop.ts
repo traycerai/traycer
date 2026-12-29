@@ -2,8 +2,10 @@ import { unzipSync } from "fflate";
 import { parseDocument } from "yaml";
 import { utf8Text } from "@traycer-clients/shared/cloud-chat/bytes";
 import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
-import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-composer-model";
-import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
+import {
+  SKILL_ENTRY_FILE,
+  SKILL_NAME_PATTERN,
+} from "@/components/settings/panels/provider-skill-markdown";
 
 /** One file of a skill folder, by its path from the folder's root. */
 export interface SkillFolderFile {
@@ -36,7 +38,16 @@ export interface DroppedSkill {
 /** What Add skill read from what it was given. */
 export type SkillDrop =
   | DroppedSkill
-  | { readonly kind: "not-a-skill"; readonly label: string };
+  | { readonly kind: "not-a-skill" | "too-large"; readonly label: string }
+  /** It is one but for its name, which no skill can have. */
+  | { readonly kind: "name-refused"; readonly name: string };
+
+/**
+ * The most a skill's files hold together. The server takes a write of 16 MiB
+ * (`SKILL_WRITE_BODY_LIMIT_BYTES`), in which they are base64, four bytes for
+ * three, and their paths and the rest of the write need room too.
+ */
+export const SKILL_MAX_MEGABYTES = 12;
 
 /** An editor's temporary file, by chokidar's atomic-save filter. */
 const EDITOR_TEMPORARY = /\..*\.(sw[px])$|~$|\.subl.*\.tmp/;
@@ -65,9 +76,10 @@ export function notASkill(names: readonly string[]): SkillDrop {
 /**
  * Reads what was given as a skill: one folder, one `.zip` or one `SKILL.md`.
  * A skill has exactly one `SKILL.md`, at the root of the folder, of the zip,
- * or of the zip's one top folder, whose front matter gives a name a skill can
- * have and a description. Anything else, a zip of several skills or a path
- * the store cannot hold included, is not a skill.
+ * or of the zip's one top folder, whose front matter gives a name and a
+ * description. Anything else, a zip of several skills or a path the store
+ * cannot hold included, is not a skill. A name that no skill can have, and one
+ * larger than the store takes, are said to be so.
  */
 export function readSkillDrop(dropped: readonly DroppedEntry[]): SkillDrop {
   const names = dropped.map((entry) => entry.name);
@@ -75,7 +87,13 @@ export function readSkillDrop(dropped: readonly DroppedEntry[]): SkillDrop {
   const document =
     files === null || !storable(files) ? null : skillDocument(files);
   if (document === null) return notASkill(names);
-  return { kind: "skill", label: names.join(", "), ...document };
+  const { name } = document;
+  if (!SKILL_NAME_PATTERN.test(name)) return { kind: "name-refused", name };
+  const label = names.join(", ");
+  const held = document.files.reduce((sum, { bytes }) => sum + bytes.length, 0);
+  return held > SKILL_MAX_MEGABYTES * 1_000_000
+    ? { kind: "too-large", label }
+    : { kind: "skill", label, ...document };
 }
 
 function folderFiles(entry: DroppedEntry): readonly SkillFolderFile[] | null {
@@ -253,9 +271,7 @@ function frontMatter(
   if (data === null) return null;
   const name = stringField(data, "name");
   const description = stringField(data, "description");
-  if (name === null || description === null || !SKILL_NAME_PATTERN.test(name))
-    return null;
-  return { name, description };
+  return name === null || description === null ? null : { name, description };
 }
 
 /** Whether YAML reads `source` with no error or warning, whatever it holds. */

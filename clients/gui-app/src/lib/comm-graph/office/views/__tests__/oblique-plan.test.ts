@@ -1,3 +1,15 @@
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
+import { openOffice } from "@/lib/comm-graph/office/__tests__/office-drawn";
+import {
+  agent,
+  here,
+  HQ,
+  inputAt,
+  solos,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import { describe, expect, it } from "vitest";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { OBLIQUE_CIVIC_KINDS } from "@/lib/comm-graph/office/__tests__/civic-rooms-expected";
@@ -5,10 +17,9 @@ import { civicCapacityFor } from "@/lib/comm-graph/office/office-layout";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { type OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   OFFICE_SIGN_FONT_PX,
   OFFICE_SIGN_LETTER_SPACING_EM,
@@ -35,6 +46,7 @@ import type {
   OfficeLod,
   OfficeRect,
   OfficeSeat,
+  OfficeSign,
   OfficeSceneInput,
   OfficeSize,
   OfficeTileRect,
@@ -43,8 +55,10 @@ import {
   OFFICE_LABEL_GAP,
   OFFICE_TILE,
 } from "@/lib/comm-graph/office/office-types";
+import type { OfficeSpareDesks } from "@/lib/comm-graph/office/office-spare-desks";
 import type {
   OfficeDeskState,
+  OfficeFacts,
   OfficePainter,
   OfficePlanInput,
 } from "../office-view";
@@ -53,7 +67,6 @@ import {
   measureBuilding,
   measureTowers,
   obliqueIsPlaza,
-  obliqueReserveLabelSeatId,
   planBuilding,
   planTowers,
   TOWERS_VIEW,
@@ -103,10 +116,9 @@ const VIEWPORTS: ReadonlyArray<OfficeSize> = [
 ];
 
 function populationFor(epic: OfficeTestEpic): OfficePopulation {
-  return partitionOfficePopulation({
+  return shownOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
 }
 
@@ -114,6 +126,8 @@ interface InputOptions {
   readonly previous: OfficeLayout | null;
   readonly needsCapacity: ReadonlyArray<string>;
   readonly occupancy: ReadonlyMap<string, string>;
+  readonly placesHad: OfficePlanInput["placesHad"];
+  readonly atWork: ReadonlySet<string>;
 }
 
 function inputFor(
@@ -126,9 +140,12 @@ function inputFor(
     partition: populationFor(epic),
     occupancy: options.occupancy,
     needsCapacity: options.needsCapacity,
+    placesHad: options.placesHad,
+    atWork: options.atWork,
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
     viewport,
     previous: options.previous,
+    draft: null,
   };
 }
 
@@ -175,6 +192,8 @@ function initialInput(
   return inputFor(epic, viewport, {
     previous: null,
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     occupancy: new Map(),
   });
 }
@@ -536,6 +555,8 @@ describe("Towers packing", () => {
       inputFor(epic, VIEWPORTS[1], {
         previous: first,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: new Map(),
       }),
     );
@@ -559,6 +580,8 @@ describe("Towers packing", () => {
       inputFor(afterEpic, VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: new Map(),
       }),
     );
@@ -578,6 +601,8 @@ describe("Towers packing", () => {
       inputFor(afterEpic, VIEWPORTS[0], {
         previous: before,
         needsCapacity: ["growth-12"],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: occupiedReserves(before),
       }),
     );
@@ -631,6 +656,53 @@ describe("Building packing", () => {
     for (const cubby of cubbies) expect(cubby.idleAlpha).toBeUndefined();
   });
 
+  it("does not hand an arrival the cubby that occupancy gives to somebody planned at another", () => {
+    const source = makeTestEpic("one-team", 12, 1);
+    const cold: OfficeTestEpic = {
+      agents: source.agents,
+      statusById: new Map(source.agents.map((agent) => [agent.id, "idle"])),
+    };
+    const before = planBuilding(initialInput(cold, VIEWPORTS[0]));
+    const cubbies = [...before.desks.values()].filter(
+      (desk) => desk.kind === "cubby",
+    );
+    const holder = cubbies.at(0);
+    const gone = cubbies.at(-1);
+    if (holder === undefined || gone === undefined || holder === gone) {
+      throw new Error("expected two agents in cubbies");
+    }
+    // The cubby of somebody who has gone, which the book now gives to another.
+    const occupancy = new Map(
+      [...before.desks.values()].map((desk) => [desk.seatId, desk.agentId]),
+    );
+    occupancy.delete(holder.seatId);
+    occupancy.set(gone.seatId, holder.agentId);
+    const grown = appendIdleAgent(
+      {
+        agents: cold.agents.filter((agent) => agent.id !== gone.agentId),
+        statusById: cold.statusById,
+      },
+      null,
+    );
+    const arrival = grown.agents[grown.agents.length - 1].id;
+
+    const after = planBuilding(
+      inputForPartition(grown, populationFor(grown), VIEWPORTS[0], {
+        previous: before,
+        needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
+        occupancy,
+      }),
+    );
+
+    expect(after.desks.get(arrival)?.kind).toBe("cubby");
+    expect(after.desks.get(arrival)?.seatId).not.toBe(gone.seatId);
+    const seatIds = [...after.desks.values()].map((desk) => desk.seatId);
+    expect(seatIds).toHaveLength(grown.agents.length);
+    expect(new Set(seatIds).size).toBe(seatIds.length);
+  });
+
   it("keeps area and aggregate solo plates ownerless through name refresh", () => {
     const source = makeTestEpic("triage", 60, 1);
     const epic: OfficeTestEpic = {
@@ -671,10 +743,9 @@ describe("Building packing", () => {
         ...agent,
         name: `renamed-${agent.id}`,
       }));
-      const renamedPartition = partitionOfficePopulation({
+      const renamedPartition = shownOfficePopulation({
         agents: renamedAgents,
-        statusById: epic.statusById,
-        previous: partition,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       scene.sync(
         sceneInputFor({
@@ -696,7 +767,7 @@ describe("Building packing", () => {
     }
   });
 
-  it("keeps borrowed solo arrivals out of team room and board rosters", () => {
+  it("grows the building for solo arrivals rather than give them a desk a team room keeps free", () => {
     const source = makeTestEpic("triage", 40, 1);
     const base: OfficeTestEpic = {
       agents: source.agents,
@@ -704,7 +775,6 @@ describe("Building packing", () => {
         source.agents.map((agent) => [agent.id, "working" as const]),
       ),
     };
-    const firstPartition = populationFor(base);
     const before = planBuilding(initialInput(base, VIEWPORTS[0]));
     const occupancy = new Map(
       [...before.desks.values()].map((desk) => [desk.seatId, desk.agentId]),
@@ -744,36 +814,38 @@ describe("Building packing", () => {
         ...arrivals.map((agent) => [agent.id, "working"] as const),
       ]),
     };
-    const afterPartition = partitionOfficePopulation({
+    const afterPartition = shownOfficePopulation({
       agents: grown.agents,
-      statusById: grown.statusById,
-      previous: firstPartition,
+      namedAgentIds: busyAgentIds(grown.statusById),
     });
     const after = planBuilding(
       inputForPartition(grown, afterPartition, VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy,
       }),
     );
-    const lastArrival = arrivals.at(-1);
-    if (lastArrival === undefined) throw new Error("expected an arrival");
-    const borrowed = after.desks.get(lastArrival.id);
-    if (borrowed === undefined) throw new Error("expected a borrowed seat");
-    if (borrowed.roomId === null) throw new Error("expected a borrowed room");
+    // The bullpen is one desk short of the arrivals, and a team has desks free.
+    const teamRooms = new Set(
+      [...before.desks.values()].flatMap((desk) =>
+        desk.roomId === null ? [] : [desk.roomId],
+      ),
+    );
+    const keptFree = freeRoomSeats.filter(
+      (seat) => seat.roomId !== null && teamRooms.has(seat.roomId),
+    );
+    expect(keptFree.length).toBeGreaterThan(0);
+    const taken = new Set([...after.desks.values()].map((desk) => desk.seatId));
+    expect(keptFree.filter((seat) => taken.has(seat.seatId))).toEqual([]);
+    expect(arrivals.every((agent) => after.desks.has(agent.id))).toBe(true);
+    expect(after.floors.length).toBeGreaterThan(before.floors.length);
 
     const team = afterPartition.hosts
       .flatMap((host) => host.teams)
       .find((candidate) => candidate.teamId === "team-0-lead");
     if (team === undefined) throw new Error("expected team-0 roster");
-    const teamRoomIds = new Set(
-      Array.from(before.seats.values()).flatMap((seat) =>
-        seat.roomId !== null && seat.roomId.startsWith(`${team.teamId}/room/`)
-          ? [seat.roomId]
-          : [],
-      ),
-    );
-    expect(teamRoomIds.has(borrowed.roomId)).toBe(true);
     const teamSigns = after.signs.filter(
       (sign) =>
         sign.ownerAgentId === team.leadAgentId &&
@@ -782,7 +854,6 @@ describe("Building packing", () => {
     expect(teamSigns.length).toBeGreaterThan(0);
     for (const sign of teamSigns) {
       expect(sign.agentIds).toEqual(team.memberAgentIds);
-      expect(sign.agentIds).not.toContain(lastArrival.id);
     }
   });
 
@@ -797,7 +868,7 @@ describe("Building packing", () => {
           if (!team.live) expectedCubbies.push(...team.memberAgentIds);
         }
         for (const solo of host.solos) {
-          if (!solo.hot) expectedCubbies.push(solo.agentId);
+          if (!solo.named) expectedCubbies.push(solo.agentId);
         }
       }
       const cubbies = [...layout.desks.values()]
@@ -853,6 +924,8 @@ describe("Building packing", () => {
       inputFor(afterEpic, VIEWPORTS[0], {
         previous: before,
         needsCapacity: ["growth-12"],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: occupiedReserves,
       }),
     );
@@ -884,6 +957,8 @@ describe("Building packing", () => {
       inputFor(afterEpic, VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: new Map(),
       }),
     );
@@ -892,47 +967,57 @@ describe("Building packing", () => {
     expect(after.stable).toBe(true);
   });
 
-  it("keeps cubby geometry across status flips and seats a hot child of a cold team", () => {
-    const base = makeTestEpic("one-team", 12, 1);
+  it("keeps cubby geometry across a status flip and takes a team a message names into a room", () => {
+    const base = makeTestEpic("one-team", 6, 1);
     const coldEpic: OfficeTestEpic = {
       agents: base.agents,
       statusById: new Map(base.agents.map((agent) => [agent.id, "idle"])),
     };
     const before = planBuilding(initialInput(coldEpic, VIEWPORTS[0]));
-    const flippedStatuses = new Map(coldEpic.statusById).set(
-      coldEpic.agents[2]?.id ?? "",
-      "working",
-    );
     const flipped: OfficeTestEpic = {
       agents: coldEpic.agents,
-      statusById: flippedStatuses,
+      statusById: new Map(coldEpic.statusById).set(
+        coldEpic.agents[2]?.id ?? "",
+        "working",
+      ),
     };
     const afterFlip = planBuilding(
-      inputFor(flipped, VIEWPORTS[0], {
+      inputForPartition(flipped, populationFor(coldEpic), VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: new Map(),
       }),
     );
     expectExistingDesksStable(before, afterFlip, 0);
+    const hqId = base.agents[0]?.id;
     for (const [agentId, desk] of before.desks) {
+      expect(desk.kind).toBe(agentId === hqId ? "desk" : "cubby");
       expect(afterFlip.desks.get(agentId)?.kind).toBe(desk.kind);
     }
 
     const appended = appendIdleAgent(coldEpic, coldEpic.agents[1]?.id ?? null);
-    const hotChild: OfficeTestEpic = {
+    const named: OfficeTestEpic = {
       agents: appended.agents,
-      statusById: new Map(appended.statusById).set("growth-12", "working"),
+      statusById: new Map(appended.statusById).set("growth-6", "working"),
     };
     const afterChild = planBuilding(
-      inputFor(hotChild, VIEWPORTS[0], {
+      inputFor(named, VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         occupancy: new Map(),
       }),
     );
-    expectExistingDesksStable(before, afterChild, 0);
-    expect(afterChild.desks.get("growth-12")?.kind).toBe("desk");
+    const desks = [...afterChild.desks.values()];
+    expect(desks).toHaveLength(7);
+    expect(desks.every((desk) => desk.kind === "desk")).toBe(true);
+    const teamRooms = new Set(
+      desks.filter((desk) => desk.agentId !== hqId).map((desk) => desk.roomId),
+    );
+    expect(teamRooms.has(null)).toBe(false);
   });
 
   it("places a second host in an adjacent building and marks the skybridge", () => {
@@ -1630,114 +1715,101 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
         projector: TOWERS_VIEW.painter.projector(layout),
         lod: 1,
       })[0]?.text;
-    expect(resolvedAt(0.7)).toBe("team-26");
+    // At 0.7 the team's count needs some of the plate's pixels for the board.
+    expect(resolvedAt(0.7)).toBe("t-26");
     expect(resolvedAt(0.92)).toBe("team-26");
     expect(resolvedAt(1.6)).toBe("team-26-lead");
   });
 });
 
-/**
- * Rule 4 (finding L4): `seatProps` used to draw a `reserve` label
- * under EVERY empty desk at close-up, so a vacant fifteen-desk storey painted
- * the same word fifteen times and competed with the name tags close-up exists
- * to show. `obliqueReserveLabelSeatId` now names one seat per storey - the one
- * nearest its own centre - and only that seat's empty desk draws the label.
- */
-describe("oblique painters: fixup 6 rule 4 - one reserve label per storey, not one per empty desk", () => {
-  it("paints at most one reserve label per storey while dozens of desks sit empty, on two-hosts/400 Building", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const painter = BUILDING_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
+/** Which desks `BUILDING_VIEW` draws with nobody at them, for these facts. */
+function spareDesksOf(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+): OfficeSpareDesks {
+  if (BUILDING_VIEW.spareDesks === null) {
+    throw new Error("expected Building to draw empty desks");
+  }
+  return BUILDING_VIEW.spareDesks(layout, facts, {
+    lent: new Map(),
+    owed: new Map(),
+  });
+}
+
+/** Nine empty desks on a storey would otherwise say the same word nine times. */
+describe("oblique views: one empty desk of a storey says reserve", () => {
+  const input = initialInput(makeTestEpic("two-hosts", 400, 1), VIEWPORTS[0]);
+
+  function officeWithSpares() {
+    const layout = planBuilding(input);
+    const spare = spareDesksOf(layout, input);
+    const desks = [...layout.seats.values()].filter(
+      (seat) => seat.kind === "desk",
     );
-    let emptyDeskSeats = 0;
-    const labelCountByFloor = new Map<number, number>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk" || assignedSeatIds.has(seat.seatId)) continue;
-      emptyDeskSeats += 1;
-      const props = painter.seatProps(layout, seat, idleDeskState(null), 2);
-      const hasLabel = props.some(
+    const drawnEmpty = desks.filter((seat) => spare.seatIds.has(seat.seatId));
+    /** What the painter draws at a desk the scene shows as empty. */
+    const propsOf = (seat: OfficeSeat) =>
+      BUILDING_VIEW.painter.seatProps(
+        layout,
+        seat,
+        {
+          ...idleDeskState(null),
+          saysReserve: spare.letteredSeatIds.has(seat.seatId),
+        },
+        2,
+      );
+    return { spare, desks, drawnEmpty, propsOf };
+  }
+
+  it("letters one drawn desk of each storey that has any, on two-hosts/400 Building", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
+    const storeys = new Set(drawnEmpty.map((seat) => seat.floorIndex));
+    const lettered = drawnEmpty.filter((seat) =>
+      propsOf(seat).some(
         (item) =>
           item.drawable.kind === "label" && item.drawable.text === "reserve",
-      );
-      if (hasLabel) {
-        labelCountByFloor.set(
-          seat.floorIndex,
-          (labelCountByFloor.get(seat.floorIndex) ?? 0) + 1,
-        );
-      }
-    }
-    // DOZENS of empty desks - the noise L4 measured - not a handful, and a
-    // double-figure count of storeys that DO carry a label, so the case is
-    // not vacuously true of a population with nothing empty to label. Said as
-    // floors rather than as this packing's exact 97 and 15: the property is
-    // "one a storey however many are empty", and a packing change that moves
-    // those two numbers is not a regression of it.
-    expect(emptyDeskSeats).toBeGreaterThan(50);
-    expect(labelCountByFloor.size).toBeGreaterThan(9);
-    // EVERY labelled storey got EXACTLY one - never the fifteen identical
-    // "reserve"s a per-cubby label used to paint across one vacant storey.
-    expect([...labelCountByFloor.values()].every((count) => count === 1)).toBe(
-      true,
+      ),
+    );
+
+    expect(storeys.size).toBeGreaterThan(9);
+    expect(drawnEmpty.length).toBeGreaterThan(50);
+    expect(lettered.map((seat) => seat.seatId).sort()).toEqual(
+      [...spare.letteredSeatIds].sort(),
+    );
+    expect(lettered.map((seat) => seat.floorIndex).sort()).toEqual(
+      [...storeys].sort(),
     );
   });
 
-  it("names the empty seat nearest the storey's own centre column, not a fixed slot index", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
-    const deskSeatsByFloor = new Map<number, OfficeSeat[]>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk") continue;
-      const bucket = deskSeatsByFloor.get(seat.floorIndex);
-      if (bucket === undefined) deskSeatsByFloor.set(seat.floorIndex, [seat]);
-      else bucket.push(seat);
-    }
-    let floorsChecked = 0;
-    for (const [floorIndex, seats] of deskSeatsByFloor) {
-      const empty = seats.filter((seat) => !assignedSeatIds.has(seat.seatId));
-      if (empty.length === 0) continue;
-      const cols = seats.map((seat) => seat.deskTile.col);
+  it("letters the drawn desk nearest the storey's own centre column", () => {
+    const { spare, desks, drawnEmpty } = officeWithSpares();
+    for (const floorIndex of new Set(
+      drawnEmpty.map((seat) => seat.floorIndex),
+    )) {
+      const cols = desks
+        .filter((seat) => seat.floorIndex === floorIndex)
+        .map((seat) => seat.deskTile.col);
       const centre = (Math.min(...cols) + Math.max(...cols)) / 2;
-      // The SAME rule `reserveLabelSeats` (`oblique-plan.ts`) applies: nearest
-      // to the centre column, ties broken by the first encountered in
-      // ascending column order - which is also this storey's own slot order.
-      const nearest = [...empty]
-        .sort((a, b) => a.deskTile.col - b.deskTile.col)
-        .reduce<OfficeSeat | null>((closest, candidate) => {
-          if (closest === null) return candidate;
-          const candidateDistance = Math.abs(candidate.deskTile.col - centre);
-          const closestDistance = Math.abs(closest.deskTile.col - centre);
-          return candidateDistance < closestDistance ? candidate : closest;
-        }, null);
-      if (nearest === null) continue;
-      floorsChecked += 1;
-      expect(obliqueReserveLabelSeatId(layout, floorIndex)).toBe(
-        nearest.seatId,
-      );
+      const [nearest] = drawnEmpty
+        .filter((seat) => seat.floorIndex === floorIndex)
+        .sort(
+          (one, other) =>
+            Math.abs(one.deskTile.col - centre) -
+              Math.abs(other.deskTile.col - centre) ||
+            one.deskTile.col - other.deskTile.col,
+        );
+
+      expect(spare.letteredSeatIds).toContain(nearest.seatId);
     }
-    // Not vacuous: at least one storey with an empty desk was actually
-    // checked.
-    expect(floorsChecked).toBeGreaterThan(0);
   });
 
-  it("letters the reserve label clear of the desk-front sprite's own bottom edge, not across its face (feedback round 1: labels were cut in half)", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const painter = BUILDING_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
+  it("letters below the desk front's own bottom edge, not across its face", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
     const deskFrontHeight = officeSpriteSize({ name: "desk-front" }).height;
     let checked = 0;
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk" || assignedSeatIds.has(seat.seatId)) continue;
-      if (obliqueReserveLabelSeatId(layout, seat.floorIndex) !== seat.seatId)
-        continue;
-      const props = painter.seatProps(layout, seat, idleDeskState(null), 2);
+    for (const seat of drawnEmpty) {
+      if (!spare.letteredSeatIds.has(seat.seatId)) continue;
+      const props = propsOf(seat);
       const deskFront = props.find(
         (item) =>
           item.drawable.kind === "sprite" &&
@@ -1748,41 +1820,24 @@ describe("oblique painters: fixup 6 rule 4 - one reserve label per storey, not o
           item.drawable.kind === "label" && item.drawable.text === "reserve",
       );
       if (deskFront === undefined || deskFront.drawable.kind !== "sprite") {
-        throw new Error(
-          "expected this storey's spokesman to draw a desk-front",
-        );
+        throw new Error("expected the lettered desk to draw a desk-front");
       }
       if (label === undefined || label.drawable.kind !== "label") {
-        throw new Error("expected this storey's spokesman to carry the label");
+        throw new Error("expected the lettered desk to carry the label");
       }
-      // The desk-front's own tile row, read off THIS SAME call rather than
-      // re-derived: `seatProps` starts every desk sprite at the tile the
-      // seat's own geometry names.
       expect(deskFront.drawable.y).toBeGreaterThanOrEqual(
         seat.deskTile.row * OFFICE_TILE,
       );
-      const deskFrontBottom = deskFront.drawable.y + deskFrontHeight;
-      // EXACTLY THE LINE A NAME TAG LANDS ON, which is the rule the fix is
-      // actually about: the scene letters a seated agent at
-      // `foot + OFFICE_LABEL_GAP` (`buildActors`, where a character is
-      // `OFFICE_CHARACTER_HEIGHT` tall with its feet on `foot`), and `foot` is
-      // the bottom of the chair tile. An empty desk has to letter on the same
-      // line as the occupied desk beside it or the shared gap buys nothing.
+      // The line a seated agent's name tag lands on, so an empty desk letters
+      // level with the occupied one beside it.
       expect(label.drawable.y).toBe(
         (seat.chairTile.row + 1) * OFFICE_TILE + OFFICE_LABEL_GAP,
       );
-      // CLEAR OF THE FURNITURE: at or below the sprite's own bottom edge -
-      // which for this geometry is the same line, since the desk-front ends
-      // where the chair tile does. Asserted against the desk-front THIS SAME
-      // call drew rather than a re-typed offset, so moving the desk cannot
-      // leave the lettering behind on its face. `y + 34` used to land
-      // mid-sprite, which is the exact bug filed ("lower half
-      // of labels on some agents are cut out").
-      expect(label.drawable.y).toBeGreaterThanOrEqual(deskFrontBottom);
+      expect(label.drawable.y).toBeGreaterThanOrEqual(
+        deskFront.drawable.y + deskFrontHeight,
+      );
       checked += 1;
     }
-    // Not vacuous: at least one storey's spokesman seat was actually walked -
-    // otherwise every assertion above passed by never running.
     expect(checked).toBeGreaterThan(0);
   });
 });
@@ -2295,4 +2350,885 @@ describe("oblique plates: finding 5 - a plate never letters over its own board",
     expect(wide).toBeGreaterThan(0);
     expect(narrow).toBeGreaterThan(0);
   });
+});
+
+describe("oblique plans: whoever comes back", () => {
+  function under(parentId: string | null, id: string, createdAt: number) {
+    return officeAgent({ id, parentId, createdAt });
+  }
+  const HQ = under(null, "hq", 1);
+  /** A lead under the HQ, with `size - 1` under them. */
+  function team(lead: string, size: number, createdAt: number) {
+    return [
+      under("hq", lead, createdAt),
+      ...Array.from({ length: size - 1 }, (_unused, index) =>
+        under(lead, `${lead}${index + 1}`, createdAt + 1 + index),
+      ),
+    ];
+  }
+  /** Somebody under the HQ with nobody under them, so in no team. */
+  function solo(id: string, createdAt: number) {
+    return under("hq", id, createdAt);
+  }
+  function idsOf(agents: ReadonlyArray<OfficeAgentInput>) {
+    return agents.map((one) => one.id);
+  }
+
+  interface Step {
+    readonly there: ReadonlyArray<OfficeAgentInput>;
+    /** Who a message names; anybody else is for the quiet stack. */
+    readonly named: ReadonlyArray<OfficeAgentInput>;
+  }
+  /** Everybody there is named. */
+  function all(...there: ReadonlyArray<OfficeAgentInput>): Step {
+    return { there, named: there };
+  }
+
+  /**
+   * The plans of these steps, each grown from the one before and told the places
+   * that the seat book has for whoever is there.
+   */
+  function planned(
+    plan: (input: OfficePlanInput) => OfficeLayout,
+    steps: ReadonlyArray<Step>,
+  ): ReadonlyArray<OfficeLayout> {
+    const layouts: OfficeLayout[] = [];
+    const book = new OfficeSeatBook();
+    for (const { there, named } of steps) {
+      const ids = idsOf(there);
+      const layout = plan({
+        agents: there,
+        partition: shownOfficePopulation({
+          agents: there,
+          namedAgentIds: new Set(idsOf(named)),
+        }),
+        occupancy: new Map(),
+        needsCapacity: [],
+        placesHad: book.placesHad(new Set(ids), () => true),
+        atWork: new Set(),
+        activityById: new Map(),
+        viewport: VIEWPORTS[0],
+        previous: layouts.at(-1) ?? null,
+        draft: null,
+      });
+      book.adopt(layout, ids, "keep");
+      book.noteWhoIsThere(ids);
+      layouts.push(layout);
+    }
+    return layouts;
+  }
+
+  function deskOf(layout: OfficeLayout, agent: OfficeAgentInput) {
+    const desk = layout.desks.get(agent.id);
+    if (desk === undefined) throw new Error(`${agent.id} has no desk`);
+    return desk;
+  }
+  function seatsOf(
+    layout: OfficeLayout,
+    agents: ReadonlyArray<OfficeAgentInput>,
+  ) {
+    return agents.map((one) => deskOf(layout, one).seatId);
+  }
+  /** The desks of the room `agent` is in, and those of them nobody has. */
+  function roomOf(layout: OfficeLayout, agent: OfficeAgentInput) {
+    const { roomId } = deskOf(layout, agent);
+    const seats = [...layout.seats.values()].filter(
+      (seat) => seat.roomId === roomId,
+    );
+    const held = new Set([...layout.desks.values()].map((desk) => desk.seatId));
+    return {
+      desks: seats.map((seat) => seat.seatId).sort(),
+      free: seats.flatMap((seat) =>
+        held.has(seat.seatId) ? [] : [seat.seatId],
+      ),
+    };
+  }
+  function expectNobodyShares(layout: OfficeLayout): void {
+    const taken = [...layout.desks.values()].map((desk) => desk.seatId);
+    expect(new Set(taken).size).toBe(taken.length);
+  }
+
+  it("gives a Building team that went quiet its desks, its room and its spare again", () => {
+    const a = team("a", 3, 10);
+    const b = team("b", 3, 20);
+    const c = team("c", 3, 30);
+    const there = [HQ, ...a, ...b, ...c];
+    const [before, quiet, after] = planned(planBuilding, [
+      all(...there),
+      { there, named: b },
+      { there, named: [...b, ...c] },
+    ]);
+    expect(deskOf(quiet, c[0]).kind).toBe("cubby");
+
+    expect(seatsOf(after, c)).toEqual(seatsOf(before, c));
+    expect(new Set(c.map((one) => deskOf(after, one).roomId)).size).toBe(1);
+    const room = roomOf(before, c[0]);
+    expect(room.free).toHaveLength(1);
+    expect(roomOf(after, c[0]).desks).toEqual(room.desks);
+    expect(roomOf(after, c[0]).free).toEqual(room.free);
+    const drawn = spareDesksOf(after, {
+      agents: there,
+      partition: shownOfficePopulation({
+        agents: there,
+        namedAgentIds: new Set(idsOf([...b, ...c])),
+      }),
+      activityById: new Map(),
+      viewport: VIEWPORTS[0],
+    }).seatIds;
+    expect(drawn).toContain(room.free[0]);
+  });
+
+  const s1 = solo("s1", 11);
+  const s2 = solo("s2", 12);
+  const s3 = solo("s3", 13);
+  const s4 = solo("s4", 14);
+  const solos = [HQ, s1, s2, s3, s4];
+
+  it.each([
+    { others: "nobody else at a desk", stay: [], room: [s3, s4] },
+    {
+      others: "another still in a room with a free desk",
+      stay: [s2],
+      room: [s1, s2, s3, s4],
+    },
+  ])(
+    "gives two in no team their own desks in Building, with $others",
+    ({ stay, room }) => {
+      const [before, , after] = planned(planBuilding, [
+        all(...solos),
+        { there: solos, named: stay },
+        { there: solos, named: [...stay, s3, s4] },
+      ]);
+
+      expect(seatsOf(after, [s3, s4])).toEqual(seatsOf(before, [s3, s4]));
+      expect(deskOf(after, s3).roomId).toBe(deskOf(after, s4).roomId);
+      // No desk is set aside beside them for a next one.
+      expect(roomOf(after, s3).desks).toEqual(
+        [...seatsOf(before, room)].sort(),
+      );
+    },
+  );
+
+  const large = team("a", 10, 10);
+  const [lead] = large;
+  const secondRoom = large[9];
+
+  it("gives the one who alone left a large team's second room their own desk", () => {
+    const stayed = large.filter((one) => one !== secondRoom);
+    const [before, , after] = planned(planBuilding, [
+      all(HQ, ...large),
+      all(HQ, ...stayed),
+      all(HQ, ...large),
+    ]);
+    expect(deskOf(before, secondRoom).roomId).not.toBe(
+      deskOf(before, lead).roomId,
+    );
+    expect(roomOf(before, lead).free).toHaveLength(1);
+
+    expect(deskOf(after, secondRoom).seatId).toBe(
+      deskOf(before, secondRoom).seatId,
+    );
+  });
+
+  it("seats somebody elsewhere once their desk is somebody else's, and gives one that two had to the later of them", () => {
+    const newcomer = solo("n", 20);
+    const [before, , taken, , returned] = planned(planBuilding, [
+      all(HQ, s1, s2),
+      all(HQ, s2),
+      all(HQ, s2, newcomer),
+      all(HQ, s2),
+      all(HQ, s1, s2, newcomer),
+    ]);
+    const desk = deskOf(before, s1).seatId;
+    expect(deskOf(taken, newcomer).seatId).toBe(desk);
+
+    expect(deskOf(returned, newcomer).seatId).toBe(desk);
+    expectNobodyShares(returned);
+  });
+
+  it("gives a desk that two had to the one before, while the later one is asleep in the quiet stack", () => {
+    const newcomer = solo("n", 20);
+    const everybody = [HQ, s1, s2, newcomer];
+    const [before, , taken, , returned] = planned(planBuilding, [
+      all(HQ, s1, s2),
+      all(HQ, s2),
+      all(HQ, s2, newcomer),
+      all(HQ, s2),
+      { there: everybody, named: [s1, s2] },
+    ]);
+    const desk = deskOf(before, s1).seatId;
+    expect(deskOf(taken, newcomer).seatId).toBe(desk);
+    expect(deskOf(returned, newcomer).kind).toBe("cubby");
+
+    expect(deskOf(returned, s1).seatId).toBe(desk);
+    expectNobodyShares(returned);
+  });
+
+  it("does not take back a desk that is now another team's spare", () => {
+    // Nine in no team, so the last one's desk is the ninth of a storey.
+    const nine = Array.from({ length: 9 }, (_unused, index) =>
+      solo(`p${index}`, 11 + index),
+    );
+    const ninth = nine[8];
+    // Eight and a spare, which only an empty storey has in a row.
+    const d = team("d", 8, 30);
+    const [before, , after] = planned(planBuilding, [
+      all(HQ, ...nine),
+      all(HQ, ...d),
+      all(HQ, ...d, ninth),
+    ]);
+    const desk = deskOf(before, ninth).seatId;
+    expect(roomOf(after, d[0]).free).toEqual([desk]);
+
+    expect(deskOf(after, ninth).seatId).not.toBe(desk);
+  });
+
+  it("keeps a free desk for whoever comes back to it, ahead of an arrival earlier in the order", () => {
+    const early = solo("early", 5);
+    const [before, , after] = planned(planBuilding, [
+      all(HQ, s1, s2),
+      all(HQ, s2),
+      all(HQ, early, s1, s2),
+    ]);
+
+    expect(deskOf(after, s1).seatId).toBe(deskOf(before, s1).seatId);
+  });
+
+  it("keeps a free desk for whoever comes back to it, ahead of a team that arrives", () => {
+    const d = team("d", 3, 30);
+    const [before, , after] = planned(planBuilding, [
+      all(...solos),
+      all(HQ),
+      all(HQ, s1, ...d),
+    ]);
+
+    expect(deskOf(after, s1).seatId).toBe(deskOf(before, s1).seatId);
+    expectNobodyShares(after);
+  });
+
+  it("seats every returning team before a team that arrives earlier in the order", () => {
+    const a = team("a", 3, 10);
+    // Eight and a spare, which only an empty storey has in a row.
+    const d = team("d", 8, 2);
+    const [before, , after] = planned(planBuilding, [
+      all(HQ, ...a),
+      all(HQ),
+      all(HQ, ...d, ...a),
+    ]);
+
+    expect(seatsOf(after, a)).toEqual(seatsOf(before, a));
+    expectNobodyShares(after);
+  });
+
+  it("gives somebody their own desk back though it was an earlier team's spare", () => {
+    const a = team("a", 3, 10);
+    // Enough to fill the free desks ahead of the team's, and its four after them.
+    const crowd = Array.from({ length: 12 }, (_unused, index) =>
+      solo(`n${index}`, 40 + index),
+    );
+    const last = crowd[11];
+    const report = under(last.id, "r", 90);
+    const [before, crowded, , after] = planned(planBuilding, [
+      all(HQ, ...a),
+      { there: [HQ, ...a, ...crowd], named: crowd },
+      { there: [HQ, ...a, last], named: [] },
+      all(HQ, ...a, last, report),
+    ]);
+    expect(roomOf(before, a[0]).free).toEqual([deskOf(crowded, last).seatId]);
+
+    expect(deskOf(after, last).seatId).toBe(deskOf(crowded, last).seatId);
+    expectNobodyShares(after);
+  });
+
+  it("takes no desk that somebody came back to in the same plan for a room's spare", () => {
+    const a = team("a", 3, 10);
+    // Enough to fill the free desks ahead of the team's, and its four after them.
+    const crowd = Array.from({ length: 12 }, (_unused, index) =>
+      solo(`n${index}`, 40 + index),
+    );
+    const last = crowd[11];
+    const [before, crowded, , after] = planned(planBuilding, [
+      all(HQ, ...a),
+      { there: [HQ, ...a, ...crowd], named: crowd },
+      { there: [HQ, ...a], named: [] },
+      all(HQ, ...a, last),
+    ]);
+    const spare = roomOf(before, a[0]).free;
+    expect(spare).toEqual([deskOf(crowded, last).seatId]);
+
+    expect(seatsOf(after, a)).toEqual(seatsOf(before, a));
+    expect(deskOf(after, last).seatId).toBe(spare[0]);
+    expect(roomOf(after, a[0]).free).toEqual([]);
+    expectNobodyShares(after);
+  });
+
+  it("draws the desk beside a team empty before any built earlier", () => {
+    // Enough rooms that the late team's is built after many free desks.
+    const early = Array.from({ length: 10 }, (_unused, index) =>
+      team(`e${index}`, 4, 100 + index * 10),
+    ).flat();
+    // Arriving with the late team and ahead of it, these fill the desks that
+    // were free.
+    const ahead = [
+      ...team("w", 7, 240),
+      ...["x", "y", "z", "v"].flatMap((id, index) =>
+        team(id, 8, 250 + index * 10),
+      ),
+    ];
+    const late = team("late", 3, 300);
+    const [, grown] = planned(planBuilding, [
+      all(HQ, ...early),
+      all(HQ, ...early, ...ahead, ...late),
+    ]);
+    const there = [HQ, ...late];
+    const beside = roomOf(grown, late[0]).free;
+
+    const drawn = spareDesksOf(grown, {
+      agents: there,
+      partition: shownOfficePopulation({
+        agents: there,
+        namedAgentIds: new Set(idsOf(there)),
+      }),
+      activityById: new Map(),
+      viewport: VIEWPORTS[0],
+    }).seatIds;
+
+    expect(beside).toHaveLength(1);
+    expect(drawn).toContain(beside[0]);
+  });
+
+  it("gives whoever goes back to the quiet stack their own cubby, ahead of somebody new there", () => {
+    const early = solo("early", 5);
+    const nobodyNamed = (...there: ReadonlyArray<OfficeAgentInput>): Step => ({
+      there,
+      named: [],
+    });
+    const [before, , after] = planned(planBuilding, [
+      nobodyNamed(HQ, s1, s2, s3),
+      nobodyNamed(HQ),
+      nobodyNamed(HQ, early, s3),
+    ]);
+    expect(deskOf(before, s3).kind).toBe("cubby");
+
+    expect(deskOf(after, s3).seatId).toBe(deskOf(before, s3).seatId);
+    expectNobodyShares(after);
+  });
+
+  describe("with desks to go back to, in the plan after", () => {
+    const a = team("a", 3, 10);
+    const c = team("c", 3, 30);
+    const [lead, one, two] = a;
+    const comer = c[1];
+
+    /**
+     * The plan after `before`: of these agents, with these desks to go back to.
+     * Those `waking` are named by nobody and at work.
+     */
+    function regrown(
+      before: OfficeLayout,
+      agents: ReadonlyArray<OfficeAgentInput>,
+      placesHad: ReadonlyArray<readonly [string, ReadonlyArray<string>]>,
+      waking: ReadonlyArray<OfficeAgentInput>,
+    ): OfficeLayout {
+      const asleep = new Set(idsOf(waking));
+      const layout = planBuilding({
+        agents,
+        partition: shownOfficePopulation({
+          agents,
+          namedAgentIds: new Set(idsOf(agents).filter((id) => !asleep.has(id))),
+        }),
+        occupancy: new Map(),
+        needsCapacity: [],
+        placesHad: new Map(placesHad),
+        atWork: asleep,
+        activityById: new Map(),
+        viewport: VIEWPORTS[0],
+        previous: before,
+        draft: null,
+      });
+      expectNobodyShares(layout);
+      return layout;
+    }
+    /** The office of two teams, and the desk that the first one keeps free. */
+    function twoTeams() {
+      const there = [HQ, ...a, ...c];
+      const [before] = planned(planBuilding, [all(...there)]);
+      return { there, before, spare: roomOf(before, lead).free[0] };
+    }
+
+    it("gives a former holder a desk in a room where nobody was seen yet", () => {
+      const { there, before, spare } = twoTeams();
+
+      const after = regrown(before, there, [[spare, [comer.id]]], []);
+
+      expect(deskOf(after, comer).seatId).toBe(spare);
+    });
+
+    it("keeps a former holder out of the room of another team that was seen there", () => {
+      const { there, before, spare } = twoTeams();
+
+      const after = regrown(
+        before,
+        there,
+        [
+          [deskOf(before, one).seatId, [one.id]],
+          [spare, [comer.id]],
+        ],
+        [],
+      );
+
+      expect(deskOf(after, comer).seatId).toBe(deskOf(before, comer).seatId);
+    });
+
+    it.each([
+      {
+        who: "somebody who was at it before",
+        earlier: (id: string) => [id],
+      },
+      { who: "somebody who was only given it", earlier: () => [] },
+    ])(
+      "keeps the desk of a sleeper at work free and moves off $who",
+      ({ earlier }) => {
+        // Somebody else keeps their room a room.
+        const s3 = solo("s3", 13);
+        const there = [HQ, s1, s2, s3, ...c];
+        const [before] = planned(planBuilding, [all(...there)]);
+        const desk = deskOf(before, s1).seatId;
+
+        const after = regrown(
+          before,
+          there,
+          [[desk, [s2.id, ...earlier(s1.id)]]],
+          [s2],
+        );
+
+        expect(deskOf(after, s1).seatId).not.toBe(desk);
+        expect(
+          [...after.desks.values()].map((held) => held.seatId),
+        ).not.toContain(desk);
+      },
+    );
+
+    it("keeps that desk from an earlier claimant of another team who comes into the room", () => {
+      const { there, before } = twoTeams();
+      const desk = deskOf(before, one).seatId;
+      const beside = deskOf(before, lead).seatId;
+
+      // The first team is quiet, so nobody of it has a desk in its room.
+      const after = regrown(
+        before,
+        there,
+        [
+          [desk, [two.id, c[2].id]],
+          [beside, [c[1].id]],
+        ],
+        a,
+      );
+
+      expect(deskOf(after, c[1]).seatId).toBe(beside);
+      expect(deskOf(after, c[2]).seatId).toBe(deskOf(before, c[2]).seatId);
+      expect(
+        [...after.desks.values()].map((held) => held.seatId),
+      ).not.toContain(desk);
+    });
+
+    it("still counts the one given a desk when whoever had been there moves on", () => {
+      const rest = [...team("b", 3, 20), ...team("e", 3, 40)];
+      const there = [HQ, ...a, ...rest, ...c, s3];
+      const [before] = planned(planBuilding, [all(...there)]);
+      // Two desks of the team's room, given to two of its people.
+      const low = deskOf(before, two).seatId;
+      const beside = deskOf(before, lead).seatId;
+      const high = deskOf(before, c[2]);
+      expect(high.floorIndex).toBeGreaterThan(deskOf(before, two).floorIndex);
+      const own = deskOf(before, c[1]).seatId;
+      const ids = new Set(idsOf(there));
+
+      const after = planBuilding({
+        agents: there,
+        partition: partitionOfficePopulation({
+          agents: there,
+          shownAgentIds: new Set(idsOf(there).filter((id) => id !== s3.id)),
+          namedAgentIds: ids,
+          aheadAgentIds: ids,
+        }),
+        occupancy: new Map(),
+        needsCapacity: [],
+        placesHad: new Map([
+          [low, [one.id]],
+          [high.seatId, [two.id]],
+          [own, [lead.id]],
+          [beside, [s3.id]],
+        ]),
+        atWork: new Set(),
+        activityById: new Map(),
+        viewport: VIEWPORTS[0],
+        previous: before,
+        draft: null,
+      });
+
+      expect(seatsOf(after, [one, two, lead])).toEqual([low, high.seatId, own]);
+      expect(deskOf(after, s3).seatId).toBe(deskOf(before, s3).seatId);
+    });
+
+    it("keeps nobody out of a room of people without a team", () => {
+      const there = [HQ, s1, s2, ...c];
+      const [before] = planned(planBuilding, [all(...there)]);
+      const desk = deskOf(before, s2).seatId;
+
+      const after = regrown(
+        before,
+        there,
+        [
+          [deskOf(before, s1).seatId, [s1.id]],
+          [desk, [comer.id]],
+        ],
+        [],
+      );
+
+      expect(deskOf(before, s1).roomId).toBe(deskOf(before, s2).roomId);
+      expect(deskOf(after, comer).seatId).toBe(desk);
+    });
+  });
+});
+
+describe("Building: whoever is not there yields the seat they had", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  // Has a desk before theirs, and is gone by the next plan.
+  const gone = officeAgent({ id: "gone", parentId: "hq", createdAt: 2 });
+  const stays = officeAgent({ id: "stays", parentId: "hq", createdAt: 3 });
+  const coming = officeAgent({ id: "coming", parentId: "hq", createdAt: 20 });
+  // Enough between the two that `coming` sits a storey higher.
+  const between = Array.from({ length: 9 }, (_unused, index) =>
+    officeAgent({
+      id: `between-${index}`,
+      parentId: "hq",
+      createdAt: 4 + index,
+    }),
+  );
+  const agents = [hq, gone, stays, ...between, coming];
+  const ids = new Set(agents.map((agent) => agent.id));
+
+  /** A plan of them all, of whom `shown` are there. */
+  function planOf(
+    shown: ReadonlySet<string>,
+    previous: OfficeLayout | null,
+    placesHad: OfficePlanInput["placesHad"],
+  ): OfficeLayout {
+    const known =
+      previous === null ? agents : agents.filter((agent) => agent !== gone);
+    return planBuilding({
+      agents: known,
+      partition: partitionOfficePopulation({
+        agents: known,
+        shownAgentIds: shown,
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      occupancy: new Map(
+        Array.from(previous?.desks.values() ?? [], (desk) => [
+          desk.seatId,
+          desk.agentId,
+        ]),
+      ),
+      needsCapacity: [],
+      placesHad,
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORTS[0],
+      previous,
+      draft: null,
+    });
+  }
+  /** The office of them all, and the plan after it with one still to come. */
+  function after(hadOwnPlace: boolean) {
+    const before = planOf(ids, null, new Map());
+    const seatOf = (layout: OfficeLayout, id: string) =>
+      layout.desks.get(id)?.seatId;
+    expect(before.desks.get(coming.id)?.floorIndex).toBeGreaterThan(
+      before.desks.get(stays.id)?.floorIndex ?? Number.POSITIVE_INFINITY,
+    );
+    const theirs = seatOf(before, stays.id);
+    const other = seatOf(before, coming.id);
+    if (theirs === undefined || other === undefined) {
+      throw new Error("an agent has no seat");
+    }
+    // `stays` was given the seat that `coming` had.
+    const layout = planOf(
+      new Set([...ids].filter((id) => id !== coming.id)),
+      before,
+      new Map([
+        [theirs, [coming.id]],
+        ...(hadOwnPlace ? [[other, [stays.id]] as const] : []),
+      ]),
+    );
+    return {
+      theirs,
+      other,
+      stays: seatOf(layout, stays.id),
+      coming: seatOf(layout, coming.id),
+    };
+  }
+
+  it("leaves somebody there at it, who has no place of their own", () => {
+    const seats = after(false);
+
+    expect(seats.stays).toBe(seats.theirs);
+    expect(seats.coming).not.toBe(seats.theirs);
+  });
+
+  it("gives it back in the same plan where the one there has a place a storey up", () => {
+    const seats = after(true);
+
+    expect(seats.stays).toBe(seats.other);
+    expect(seats.coming).toBe(seats.theirs);
+  });
+});
+
+describe("what a room's plate and board say", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  function under(parentId: string, id: string, createdAt: number) {
+    return officeAgent({ id, parentId, createdAt });
+  }
+  /** Agents under the HQ with nobody under them, `s0` first. */
+  function soloists(count: number): ReadonlyArray<OfficeAgentInput> {
+    return Array.from({ length: count }, (_unused, index) =>
+      under("hq", `s${index}`, 10 + index),
+    );
+  }
+  /** Lead `a` under the HQ, with `size - 1` under them. */
+  function teamA(size: number): ReadonlyArray<OfficeAgentInput> {
+    return [
+      under("hq", "a", 2),
+      ...Array.from({ length: size - 1 }, (_unused, index) =>
+        under("a", `a${index + 1}`, 3 + index),
+      ),
+    ];
+  }
+  function factsOf(
+    agents: ReadonlyArray<OfficeAgentInput>,
+    shown: ReadonlyArray<OfficeAgentInput>,
+  ) {
+    const ids = new Set(agents.map((agent) => agent.id));
+    return {
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: new Set(shown.map((agent) => agent.id)),
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      activityById: new Map<string, number>(),
+      viewport: VIEWPORTS[0],
+    };
+  }
+  function opened(
+    plan: (input: OfficePlanInput) => OfficeLayout,
+    agents: ReadonlyArray<OfficeAgentInput>,
+  ): OfficeLayout {
+    return plan({
+      ...factsOf(agents, agents),
+      occupancy: new Map(),
+      needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
+      previous: null,
+      draft: null,
+    });
+  }
+  /** Each plate and board: whose, where, how wide and how many people. */
+  function hung(layout: OfficeLayout): ReadonlyArray<string> {
+    return layout.signs
+      .filter((sign) => sign.kind === "plate" || sign.kind === "board")
+      .map(
+        (sign) =>
+          `${sign.kind} ${sign.ownerAgentId ?? "solos"} ${sign.tile.col},${sign.tile.row}+${sign.widthTiles} of ${sign.agentIds.length}${besideAndCounted(sign)}`,
+      );
+  }
+  /** The board at a plate's end, or whom a plate counts itself. */
+  function besideAndCounted(sign: OfficeSign): string {
+    const { boardTiles, seatedAgentIds } = sign;
+    const board = boardTiles === undefined ? "" : `, board ${boardTiles}`;
+    const counted =
+      seatedAgentIds === undefined
+        ? ""
+        : `, counts ${seatedAgentIds.join(" ")}`;
+    return `${board}${counted}`;
+  }
+  /** The readings of the plates that count. */
+  function countingReadings(layout: OfficeLayout) {
+    return layout.signs
+      .filter((sign) => sign.seatedAgentIds !== undefined)
+      .map((sign) => sign.rungs);
+  }
+  const HQ_PLATE = "plate hq 3,2+2 of 1";
+
+  it.each([
+    {
+      count: 1,
+      expected: [HQ_PLATE, "plate solos 3,6+2 of 1"],
+      readings: [],
+    },
+    {
+      count: 10,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9, board 1",
+        "board solos 20,6+1 of 9",
+        "plate solos 3,10+2 of 1, counts s9",
+      ],
+      readings: [["Bullpen", "BP"]],
+    },
+    {
+      count: 19,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9, board 1",
+        "board solos 20,6+1 of 9",
+        "plate solos 26,6+17 of 9, board 1",
+        "board solos 43,6+1 of 9",
+        "plate solos 3,10+2 of 1, counts s18",
+      ],
+      readings: [["Bullpen", "BP"]],
+    },
+  ])(
+    "gives each room of $count solos in Building the board it is due",
+    ({ count, expected, readings }) => {
+      const layout = opened(planBuilding, [hq, ...soloists(count)]);
+
+      expect(hung(layout)).toEqual(expected);
+      expect(countingReadings(layout)).toEqual(readings);
+    },
+  );
+
+  it.each([
+    {
+      others: "nine in the computer's other room",
+      stay: 9,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9, board 1",
+        "board solos 20,6+1 of 9",
+        "plate solos 3,10+17 of 1, board 1",
+        "board solos 20,10+1 of 1",
+      ],
+    },
+    {
+      others: "nobody else",
+      stay: 0,
+      expected: [HQ_PLATE, "plate solos 3,10+18 of 1"],
+    },
+  ])(
+    "counts the last solo of a room for its board with $others",
+    ({ stay, expected }) => {
+      const all = [hq, ...soloists(18)];
+      const before = opened(planBuilding, all);
+
+      const after = OFFICE_VIEWS.building.redress(
+        before,
+        factsOf(all, [hq, ...soloists(stay), ...soloists(10).slice(9)]),
+      );
+
+      expect(hung(after)).toEqual(expected);
+    },
+  );
+
+  it("counts no solo of another computer for a room's board", () => {
+    const [first, second] = soloists(2);
+    const layout = opened(planBuilding, [
+      hq,
+      { ...first, hostId: "host-1" },
+      { ...second, hostId: "host-2" },
+    ]);
+
+    expect(hung(layout).filter((line) => line.startsWith("board"))).toEqual([]);
+    expect(countingReadings(layout)).toEqual([]);
+  });
+
+  it("gives a team one board where it has two desks side by side, and none to its single desk", () => {
+    const layout = opened(planTowers, [hq, ...teamA(10)]);
+
+    expect(hung(layout)).toEqual([
+      HQ_PLATE,
+      "plate a 3,6+17 of 10, board 1",
+      "board a 20,6+1 of 10",
+      "plate a 3,10+2 of 10",
+    ]);
+  });
+
+  it("counts whoever of a team sits at its single desk on the plate there, and stands the others' board on their own last tile", () => {
+    const all = [hq, ...teamA(4)];
+    // The second and fourth desks of the team's room go to two solos.
+    const moved = all.map((agent) =>
+      agent.id === "a1" || agent.id === "a3"
+        ? { ...agent, parentId: "hq" }
+        : agent,
+    );
+
+    const after = OFFICE_VIEWS.building.redress(
+      opened(planBuilding, all),
+      factsOf(moved, moved),
+    );
+
+    expect(hung(after)).toEqual([
+      HQ_PLATE,
+      "plate a 3,6+2 of 2, counts a a2",
+      "plate solos 9,6+3 of 2, board 1",
+      "board solos 12,6+1 of 2",
+    ]);
+    expect(countingReadings(after)).toEqual(["name"]);
+  });
+
+  it.each([
+    {
+      view: "Building, whose room keeps a desk free",
+      plan: planBuilding,
+      expected: ["plate a 3,6+3 of 1, board 1", "board a 6,6+1 of 1"],
+    },
+    { view: "Towers", plan: planTowers, expected: ["plate a 3,6+2 of 1"] },
+  ])(
+    "gives a team of one on its computer a board in $view alone",
+    ({ plan, expected }) => {
+      const [lead, report] = teamA(2);
+      const layout = opened(plan, [
+        { ...hq, hostId: "host-1" },
+        { ...lead, hostId: "host-1" },
+        { ...report, hostId: "host-2" },
+      ]);
+
+      expect(hung(layout).filter((line) => line.includes(" a "))).toEqual(
+        expected,
+      );
+    },
+  );
+});
+
+describe("a team with its two people in two rooms", () => {
+  it.each(["building", "towers"] as const)(
+    "has each single-desk plate count its own one of the team of two, in %s",
+    (viewId) => {
+      const open = openOffice(viewId);
+      const lead = agent("a", "hq", 11);
+      const six = solos("s", 6, 20);
+      open(inputAt(here(HQ, lead), null));
+      open(inputAt(here(HQ, lead, ...six), null));
+
+      const office = open(
+        inputAt(here(HQ, lead, ...six, agent("a1", "a", 40)), null),
+      );
+
+      expect(
+        office.layout.signs
+          .filter((sign) => sign.kind === "plate" && sign.ownerAgentId === "a")
+          .map(({ tile, agentIds, seatedAgentIds }) => ({
+            row: tile.row,
+            agentIds,
+            seatedAgentIds,
+          })),
+      ).toEqual([
+        { row: 2, agentIds: ["a", "a1"], seatedAgentIds: ["a1"] },
+        { row: 6, agentIds: ["a", "a1"], seatedAgentIds: ["a"] },
+      ]);
+    },
+  );
 });

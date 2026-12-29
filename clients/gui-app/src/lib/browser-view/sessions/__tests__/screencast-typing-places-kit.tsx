@@ -207,13 +207,16 @@ export function mirroredPhone(): MountedController {
 }
 
 /** The keyboard closes and a settled tap on an editable field focuses it again. */
-export function refocusViaTap(mounted: MountedController): void {
+export function refocusViaTap(
+  mounted: MountedController,
+  documentRevision: number,
+): void {
   const { controller, sent } = mounted;
   const report = (settledTapId: number | null): void =>
     controller.noteTextFocus(
       textFocusFrame({
         armEpoch: null,
-        documentRevision: 1,
+        documentRevision,
         settledTapId,
         editable: true,
       }),
@@ -335,7 +338,7 @@ export const PRESS_KINDS: readonly PressKind[] = [
     phone: () => {
       const mounted = mirroredPhone();
       mounted.controller.noteTextFocusReady(true);
-      refocusViaTap(mounted);
+      refocusViaTap(mounted, 1);
       return mounted;
     },
     press: (mounted, point) => fireTap(mounted.overlay, point),

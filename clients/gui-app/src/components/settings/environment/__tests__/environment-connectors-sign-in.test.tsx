@@ -74,8 +74,7 @@ async function offersRemove(name: string): Promise<void> {
 }
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE =
-  "The connector changed while you were connecting";
+const REVISION_CONFLICT_LINE = "Couldn't connect Notion.";
 const NO_BROWSER_LOGIN_LINE = "Asana has no browser login. Use an API key";
 const CREATED_ACTION_SNAPSHOT = {
   tools: {
@@ -366,8 +365,8 @@ describe("Connector sign-in", () => {
     );
     if (suffixedRow === undefined)
       throw new Error("Suffixed Notion connector was not labeled.");
-    expect(offeredBy(customRow)).toContain("Disconnect");
-    expect(offeredBy(suffixedRow)).toContain("Disconnect");
+    expect(offeredBy(customRow)).toContain("Disconnect for Acme");
+    expect(offeredBy(suffixedRow)).toContain("Disconnect for Acme");
     expect(
       rows.filter(
         (row) =>
@@ -375,7 +374,7 @@ describe("Connector sign-in", () => {
           within(row).queryByRole("button", { name: "Connect" }) !== null,
       ),
     ).toHaveLength(0);
-    choose(customRow, "Disconnect");
+    choose(customRow, "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() => {
       expect(
@@ -1225,7 +1224,9 @@ describe("Connector sign-in", () => {
     }
 
     function linearConnect(): HTMLElement {
-      return screen.getByRole("button", { name: "Connect Linear" });
+      return within(connectorNamed("Linear")).getByRole("button", {
+        name: "Connect Linear",
+      });
     }
 
     it("adds a token to the created row once its list read returns", async () => {
@@ -1503,6 +1504,7 @@ describe("Connector sign-in", () => {
         visit={{
           environmentId: "env-a",
           catalogueId: "linear",
+          claimStart: () => false,
           onReturn: () => undefined,
         }}
       />,
@@ -1796,7 +1798,9 @@ describe("one press creates then connects", () => {
       switchSignIn: false,
     });
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
-    expect(await screen.findByText("Waiting for Notion")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     await press("Notion", "Cancel");
 
     await waitFor(() =>

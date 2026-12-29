@@ -153,6 +153,7 @@ function isMember(
 }
 
 export interface EnvironmentProviderComputer {
+  readonly platform: string | null;
   readonly hostId: string;
   readonly name: string;
   readonly offline: boolean;
@@ -176,6 +177,11 @@ export function useEnvironmentProviderComputers(
   inventory: UseQueryResult<EnvironmentHostSummaries, HostRpcError>,
   scope: CloudProviderKeyScope,
   personal: boolean,
+  /**
+   * One computer alone, and whether it may be asked now: unasked, it shows its
+   * last report. Null reads every computer of the environment.
+   */
+  only: { readonly hostId: string; readonly readable: boolean } | null,
 ): readonly EnvironmentProviderComputer[] {
   const binding = useHostBinding();
   const auth = useAuthService();
@@ -230,13 +236,15 @@ export function useEnvironmentProviderComputers(
   const computers = members
     .map((host, index) => ({
       hostId: host.hostId,
+      platform: host.hostPlatform ?? null,
       name:
         (nameCounts.get(names[index]) ?? 0) > 1
           ? `${names[index]} (${host.hostId.slice(0, 8)})`
           : names[index],
       client: resolveNamedHostClient(binding, host.hostId),
-      routable: routes.has(host.hostId),
+      routable: routes.has(host.hostId) && only?.readable !== false,
     }))
+    .filter((host) => only === null || host.hostId === only.hostId)
     .sort(
       (a, b) =>
         a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId),
@@ -329,7 +337,8 @@ export function useEnvironmentProviderComputers(
     computers.filter((host) => host.routable).map((host) => host.hostId),
   );
 
-  return computers.map(({ hostId, name, routable, client }, index) => {
+  return computers.map((computer, index) => {
+    const { hostId, name, platform, routable, client } = computer;
     const query = queries[index];
     const queryKey = options[index].queryKey;
     const queryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
@@ -356,6 +365,7 @@ export function useEnvironmentProviderComputers(
     return {
       hostId,
       name,
+      platform,
       offline: !routable || !readiness.canExecute || interrupted,
       list: refused ? undefined : report,
       query: {

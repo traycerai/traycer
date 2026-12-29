@@ -69,11 +69,14 @@ function tab(page: Page, name: string): Locator {
 
 /** The weights a tab draws its title in: the sizing copy and the one on show. */
 function tabWeights(page: Page, name: string): Promise<string[]> {
-  return tab(page, name)
-    .locator(`[data-title="${name}"]`)
-    .evaluateAll((titles) =>
-      titles.map((title) => getComputedStyle(title).fontWeight),
-    );
+  return (
+    tab(page, name)
+      // Each label also has a hidden copy for distinguishing long endings.
+      .locator(`.truncate[data-title="${name}"]`)
+      .evaluateAll((titles) =>
+        titles.map((title) => getComputedStyle(title).fontWeight),
+      )
+  );
 }
 
 async function expectNames(
@@ -161,7 +164,7 @@ test("the Agent group of the layout settings, pictured", async ({ page }) => {
     const query = new URLSearchParams({ section: "appearance", theme });
     await page.goto(`${fixture("settings-modal-only")}?${query}`);
     await page
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab", { name: "Layout", exact: true })
       .click();
     await page

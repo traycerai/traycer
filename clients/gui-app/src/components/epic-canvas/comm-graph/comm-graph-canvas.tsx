@@ -4,11 +4,10 @@
  * Agents are nodes, aggregated A2A exchanges are edges. Lineage is a layout
  * constraint rather than a drawn edge - see `comm-graph-layout.ts`.
  *
- * The graph is rendered AS OF THE EPIC'S TIME CURSOR: it receives the event
- * prefix up to the cursor, the set of agents that existed by then, and which
- * element the cursor event should pulse. Nothing below reads a clock - "now" is
- * just the cursor being live. The transport that MOVES the cursor is docked at
- * the bottom of this canvas.
+ * The graph is rendered AS OF THE POSITION SHOWN: it receives the picture there
+ * (`comm-graph-picture.ts`), and which element the row it stands on should
+ * pulse. Nothing below reads a clock - "now" is just the position being live. The
+ * transport that MOVES it is docked at the bottom of this canvas.
  */
 import {
   useCallback,
@@ -20,7 +19,6 @@ import {
 } from "react";
 import {
   Background,
-  Controls,
   ReactFlow,
   type OnMove,
   type NodeMouseHandler,
@@ -41,17 +39,22 @@ import type {
 import {
   aggregateCommGraphNodeEdges,
   commGraphAgentNodeId,
+  commGraphCardKind,
+  commGraphNodePairRows,
+  emptyCommGraphPair,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
   type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
+  commGraphLayoutCovers,
   commGraphTopology,
   layoutCommGraphNodes,
-  sameCommGraphTopology,
 } from "@/lib/comm-graph/comm-graph-layout";
 import {
   COMM_GRAPH_AGENT_NODE_TYPE,
@@ -64,9 +67,14 @@ import {
   CommGraphEdgeView,
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import { CommGraphFlowControls } from "@/components/epic-canvas/comm-graph/comm-graph-flow-controls";
+import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { commGraphEdgeInteraction } from "@/components/epic-canvas/comm-graph/comm-graph-edge-interaction";
 import {
   commGraphEdgeTravel,
@@ -76,7 +84,9 @@ import {
   commGraphNodePulse,
   type CommGraphPulse,
   type CommGraphPulseKind,
+  type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
@@ -93,11 +103,6 @@ const PRO_OPTIONS = { hideAttribution: true };
 const COMM_GRAPH_MIN_ZOOM = 0.1;
 const COMM_GRAPH_AUTO_PAN_MS = 250;
 const COMM_GRAPH_SEARCH_PAN_MS = 200;
-
-/** Which detail surface the canvas has open, if any. */
-type CommGraphSelectedDetail =
-  | { readonly kind: "pair"; readonly edgeId: string }
-  | { readonly kind: "agent"; readonly agentId: string };
 
 interface CommGraphFindRuntime {
   readonly getNodes: () => ReadonlyArray<CommGraphAgentFlowNode>;
@@ -146,18 +151,32 @@ function createCommGraphFindRuntime(): CommGraphFindRuntime {
 export interface CommGraphCanvasProps {
   readonly epicId: string;
   readonly tileInstanceId: string;
-  /** EVERY agent in the epic, shown or not: the layout places them all. */
+  /** Every agent of the epic, for its name and to open it. */
+  readonly epicAgents: ReadonlyArray<CommGraphAgentNode>;
+  /** The agents with a place, shown or not: the layout places them all. */
   readonly agents: ReadonlyArray<CommGraphAgentNode>;
   /**
-   * The agents that EXIST as of the cursor (they appear at `createdAt`). Both
-   * the rendered nodes and the edge endpoints are limited to this set.
+   * The ones of `agents` that are shown as of the cursor. Both the rendered
+   * nodes and the edge endpoints are limited to this set.
    */
   readonly agentIds: ReadonlySet<string>;
-  /** The merged event array up to the cursor. */
+  /** The rows the picture is drawn from: the newest ones up to the cursor. */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  /**
+   * `events` and the rows just ahead of the cursor. Who has a place is read off
+   * these, so a playback step that reveals one moves nothing already there.
+   */
+  readonly placedEvents: ReadonlyArray<CommGraphEvent>;
+  /** Every held row up to the cursor, which the detail panels list. */
+  readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  /** How far the held rows reach, and whether they are the ones asked for. */
+  readonly held: CommGraphShownFeed;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;
+  /** The position drawn, `null` being live: the held feed's, with its rows. */
+  readonly position: CommGraphTimeCursor | null;
   /** Whether the detached timeline cursor is currently advancing. */
   readonly playing: boolean;
   /** What the cursor event lights up, or null when it lights up nothing. */
@@ -180,6 +199,11 @@ export interface CommGraphCanvasProps {
    * whenever one is open.
    */
   readonly modeToggle: ReactNode;
+  /**
+   * What keeps the asked position from being drawn. Each renderer places it on
+   * its canvas area, for the same reason as the toggle.
+   */
+  readonly notice: ReactNode;
   readonly view: CommGraphTileViewState;
   /**
    * Persist the camera, and only the camera.
@@ -190,8 +214,6 @@ export interface CommGraphCanvasProps {
    * old rendering back - see `updateCommGraphTileCamera`.
    */
   readonly onCameraChange: (camera: CommGraphTileCamera) => void;
-  /** Whether this row's owning cloud origin can currently open endpoints. */
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   /** Whether a detail row can be opened at its source. */
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
@@ -201,15 +223,7 @@ export interface CommGraphCanvasProps {
   /** Created-row jump to the child's transcript start - see `CommGraphJump`. */
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agent: CommGraphAgentNode) => void;
-}
-
-interface CommGraphNodeCanvasProps extends CommGraphCanvasProps {
-  /**
-   * The merged event array, past the cursor too. The layout reads its pairs, so
-   * a playback step that reveals one moves nothing already on the canvas.
-   */
-  readonly allEvents: ReadonlyArray<CommGraphEvent>;
+  readonly openerOf: CommGraphAgentOpener;
 }
 
 /** Flattens the travel resolution into the edge's two data fields. */
@@ -233,6 +247,22 @@ function nodeHostStatus(
 ): CommGraphNodeHostStatus {
   if (hostId === null) return "host-unknown";
   return byHost.get(hostId) ?? "connecting";
+}
+
+function nodeNames(
+  agents: ReadonlyArray<CommGraphAgentNode>,
+  standIns: ReadonlyArray<CommGraphPeerTaskStub>,
+): ReadonlyMap<string, string> {
+  return new Map([
+    ...agents.map((agent): [string, string] => [
+      commGraphAgentNodeId(agent.id),
+      agent.name,
+    ]),
+    ...standIns.map((stub): [string, string] => [
+      stub.nodeId,
+      commGraphPeerTaskFallbackLabel(stub.peerEpicId),
+    ]),
+  ]);
 }
 
 function samePeerTaskStubs(
@@ -266,42 +296,53 @@ function pulseSenderNodeId(pulse: CommGraphPulse | null): string | null {
   return pulse.kind === "edge" ? pulse.fromAgentId : pulse.senderAgentId;
 }
 
-export function CommGraphCanvas(props: CommGraphNodeCanvasProps) {
+export function CommGraphCanvas(props: CommGraphCanvasProps) {
   // ReactFlow must create its own provider from the computed nodes below. An
   // empty outer provider would make it reuse a store initialized before those
   // nodes exist, so the first fit-to-view would have no graph to frame.
   return <CommGraphCanvasBody {...props} />;
 }
 
-function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
+function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   const {
     agentIds,
     agents,
-    allEvents,
-    canOpenAgentForEvent,
+    asOfEvents,
     canJump,
     canJumpToCreated,
     canJumpToSender,
+    epicAgents,
     epicId,
     events,
+    foreignEndOf,
+    held,
     hosts,
     initialHistoryCaughtUp,
     modeToggle,
+    notice,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     onCameraChange,
+    placedEvents,
     playing,
+    position,
     pulse: agentPulse,
     tileInstanceId,
     view,
   } = props;
   const pulse = useMemo(() => commGraphNodePulse(agentPulse), [agentPulse]);
+  const positionMs = position?.timestamp ?? null;
   // ONE detail surface at a time: opening an agent replaces an open pair and
   // vice versa, so the canvas never has two competing explanations beside it.
-  const [selectedDetail, setSelectedDetail] =
-    useState<CommGraphSelectedDetail | null>(null);
+  // It is opened from the canvas, and closing it gives the focus back there.
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const {
+    closeDetail,
+    detail: selectedDetail,
+    pressDetail,
+  } = useCommGraphDetail(canvasRef);
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<
     CommGraphAgentFlowNode,
     CommGraphFlowEdge
@@ -310,7 +351,6 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     readonly nodeIds: ReadonlySet<string>;
     readonly requestId: number;
   }>({ nodeIds: new Set(), requestId: 0 });
-  const canvasRef = useRef<HTMLDivElement | null>(null);
   const [findRuntime] = useState(createCommGraphFindRuntime);
   const wasPlayingRef = useRef(playing);
   // React Flow paints its own chrome (background dots, zoom controls) outside
@@ -319,15 +359,17 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
   const activityTiers = useEpicAgentActivityTiers();
 
   // A cross-task row names an agent this task has no record of; it draws as a
-  // stand-in for its task (see `commGraphPeerTaskStubs`).
-  const epicAgentIds = useMemo(
+  // stand-in for its task (see `commGraphPeerTaskStubs`). One stands beside an
+  // agent with a place, and is drawn beside a drawn one: an agent only named in
+  // the older rows must not bring one, or those rows leaving would remove it.
+  const placedAgentIds = useMemo(
     () => new Set(agents.map((agent) => agent.id)),
     [agents],
   );
   const peerTaskStubs = useStableValue(
     useMemo(
-      () => commGraphPeerTaskStubs(allEvents, epicAgentIds),
-      [allEvents, epicAgentIds],
+      () => commGraphPeerTaskStubs(placedEvents, placedAgentIds, foreignEndOf),
+      [foreignEndOf, placedAgentIds, placedEvents],
     ),
     samePeerTaskStubs,
   );
@@ -335,29 +377,19 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
   // cursor while what is named and placed does not.
   const drawnNodeIds = useMemo(() => {
     const ids = new Set(Array.from(agentIds, commGraphAgentNodeId));
-    for (const stub of commGraphPeerTaskStubs(events, epicAgentIds)) {
-      ids.add(stub.nodeId);
-    }
+    const stubs = commGraphPeerTaskStubs(events, agentIds, foreignEndOf);
+    for (const stub of stubs) ids.add(stub.nodeId);
     return ids;
-  }, [agentIds, epicAgentIds, events]);
+  }, [agentIds, events, foreignEndOf]);
   // Shared by both detail panels, so an agent is named the same way wherever it
-  // appears.
+  // appears. They list every held row, so only they read all its agents.
   const nameById = useMemo(
-    () => new Map(agents.map((agent) => [agent.id, agent.name])),
-    [agents],
+    () => new Map(epicAgents.map((agent) => [agent.id, agent.name])),
+    [epicAgents],
   );
+  const epicAgentIds = useMemo(() => new Set(nameById.keys()), [nameById]);
   const nameByNodeId = useMemo(
-    () =>
-      new Map([
-        ...agents.map((agent): [string, string] => [
-          commGraphAgentNodeId(agent.id),
-          agent.name,
-        ]),
-        ...peerTaskStubs.map((stub): [string, string] => [
-          stub.nodeId,
-          commGraphPeerTaskFallbackLabel(stub.peerEpicId),
-        ]),
-      ]),
+    () => nodeNames(agents, peerTaskStubs),
     [agents, peerTaskStubs],
   );
   const hostStatusById = useMemo(
@@ -368,18 +400,20 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     [hosts],
   );
   const aggregated = useMemo(
-    () => aggregateCommGraphNodeEdges(events, epicAgentIds, drawnNodeIds),
-    [drawnNodeIds, epicAgentIds, events],
+    () =>
+      aggregateCommGraphNodeEdges(events, agentIds, drawnNodeIds, foreignEndOf),
+    [agentIds, drawnNodeIds, events, foreignEndOf],
   );
   // Layout takes the PAIR edges too, so dagre pulls conversing agents together
   // instead of ranking them by lineage alone. It is the dearest step here, so
   // it runs when a node or a pair is new, never for one more message.
   const topology = useStableValue(
     useMemo(
-      () => commGraphTopology(agents, peerTaskStubs, allEvents),
-      [agents, allEvents, peerTaskStubs],
+      () =>
+        commGraphTopology(agents, peerTaskStubs, placedEvents, foreignEndOf),
+      [agents, foreignEndOf, peerTaskStubs, placedEvents],
     ),
-    sameCommGraphTopology,
+    commGraphLayoutCovers,
   );
   const positions = useMemo(
     () =>
@@ -397,24 +431,14 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     [pulse],
   );
 
-  const handleSelectEdge = useCallback((edgeId: string) => {
-    setSelectedDetail((current) =>
-      current?.kind === "pair" && current.edgeId === edgeId
-        ? current
-        : { kind: "pair", edgeId },
-    );
-  }, []);
-
-  // Idempotent by identity, because an agent has TWO live click paths that both
-  // legitimately fire (see `onNodeClick` below): re-selecting what is already
-  // open must be a genuine no-op, not a second render of the same panel.
-  const handleSelectAgent = useCallback((agentId: string) => {
-    setSelectedDetail((current) =>
-      current?.kind === "agent" && current.agentId === agentId
-        ? current
-        : { kind: "agent", agentId },
-    );
-  }, []);
+  const handleSelectEdge = useCallback(
+    (edgeId: string) => pressDetail({ kind: "pair", edgeId }),
+    [pressDetail],
+  );
+  const handleSelectAgent = useCallback(
+    (agentId: string) => pressDetail({ kind: "agent", agentId }),
+    [pressDetail],
+  );
 
   const handleNodeClick = useCallback<NodeMouseHandler<CommGraphAgentFlowNode>>(
     (_event, node) => {
@@ -436,8 +460,8 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
   // step hands it new objects only for what the step changed.
   const computedNodes = useMemo<ReadonlyArray<CommGraphAgentFlowNode>>(
     () => [
-      // Only agents that existed as of the cursor are drawn; the layout above
-      // still ran over the full set, so revealing one does not move the rest.
+      // Only agents shown as of the cursor are drawn; the layout above ran over
+      // all that have a place, so revealing one does not move the rest.
       ...agents
         .filter((agent) => agentIds.has(agent.id))
         .map((agent) => ({ agent, nodeId: commGraphAgentNodeId(agent.id) }))
@@ -457,7 +481,9 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
             agentId: agent.id,
             kind: agent.kind,
             name: agent.name,
-            archived: agent.archived,
+            hostId: agent.hostId,
+            cardKind: commGraphCardKind(agent),
+            archived: commGraphArchivedAsOf(agent.archivedAt, positionMs),
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,
             searchMatched: searchHighlight.nodeIds.has(nodeId),
@@ -502,6 +528,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
       handleSelectAgent,
       hostStatusById,
       peerTaskStubs,
+      positionMs,
       positions,
       pulsingNodeId,
       searchHighlight,
@@ -651,18 +678,20 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     // share a sender: every cursor step gets its own visibility decision.
   }, [findRuntime, flowInstance, nodes, playing, pulse, senderNodeId]);
 
-  const selectedEdge =
-    selectedDetail?.kind === "pair"
-      ? (aggregated.find((edge) => edge.id === selectedDetail.edgeId) ?? null)
-      : null;
-  // As of the cursor, like the canvas: a panel opened live and then scrubbed to
-  // before its agent existed has nothing to show for it.
-  const selectedAgentId =
-    selectedDetail?.kind === "agent" && agentIds.has(selectedDetail.agentId)
-      ? selectedDetail.agentId
-      : null;
-  const selectedEdgeHistoryCaughtUp =
-    selectedEdge !== null && initialHistoryCaughtUp;
+  const selectedEdgeId =
+    selectedDetail?.kind === "pair" ? selectedDetail.edgeId : null;
+  const selectedPair = useMemo(
+    () =>
+      selectedEdgeId === null
+        ? null
+        : (commGraphNodePairRows(
+            asOfEvents,
+            epicAgentIds,
+            selectedEdgeId,
+            foreignEndOf,
+          ) ?? emptyCommGraphPair(selectedEdgeId)),
+    [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
+  );
 
   const handleMoveEnd = useCallback(
     (_event: unknown, viewport: Viewport) => {
@@ -677,124 +706,132 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     [onCameraChange],
   );
 
-  const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
-
-  const closePanel = useCallback(() => setSelectedDetail(null), []);
-
   return (
     // The canvas fills the tile: the timeline lives in the epic sidebar now, so
     // the only thing sharing this row is the edge click-through.
-    <div
-      className="flex h-full min-h-0 w-full min-w-0"
-      data-history-gesture-owner=""
-    >
-      <div
-        ref={canvasRef}
-        // `relative` so the mode toggle floats over the graph rather than over
-        // a detail panel, which is this element's sibling.
-        className="relative min-h-0 min-w-0 flex-1"
-        data-testid="comm-graph-canvas"
-        onPointerDownCapture={stopAutoPan}
-        onWheelCapture={stopAutoPan}
-      >
-        <ReactFlow
-          nodes={[...nodes]}
-          edges={[...edges]}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
-          // The tile's view carries a `mode` React Flow has no use for, so the
-          // viewport is handed over as its own three fields.
-          defaultViewport={{ x: view.x, y: view.y, zoom: view.zoom }}
-          // A neutral schema viewport means this graph has never been framed by
-          // the user. Let React Flow derive its first viewport from every node;
-          // a persisted pan/zoom still restores exactly as the user left it.
-          fitView={isDefaultCommGraphView(view)}
-          minZoom={COMM_GRAPH_MIN_ZOOM}
-          onInit={setFlowInstance}
-          onMoveStart={handleMoveStart}
-          onMoveEnd={handleMoveEnd}
-          // REQUIRED, and not merely as a tidier click path. React Flow's
-          // `NodeWrapper` computes
-          //   hasPointerEvents = isSelectable || isDraggable || onClick || …
-          // and writes `pointerEvents: 'none'` on `.react-flow__node` when it is
-          // false. With `elementsSelectable={false}` and `draggable: false` and
-          // no `onNodeClick`, every node was pointer-inert in a real browser -
-          // the node's own <button> never saw a click at all. jsdom does not
-          // implement CSS pointer-events, so `fireEvent.click` on that button
-          // passed the whole time. Deleting this prop silently breaks the
-          // feature again; the node-wrapper test is what guards it.
-          onNodeClick={handleNodeClick}
-          // REQUIRED, like `onNodeClick`: without it every edge <g> is
-          // pointer-inert - see `commGraphEdgeInteraction`, which builds this
-          // and the per-edge half together for that reason.
-          onEdgeClick={onEdgeClick}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          // The node wrapper would otherwise take `tabIndex=0` and be a DEAD tab
-          // stop: its keydown handler only drives React Flow's own selection,
-          // which `elementsSelectable={false}` already rules out, so every agent
-          // would cost two Tabs to reach - one for a wrapper that does nothing,
-          // one for the real button inside it. Turning this off drops the
-          // wrapper's `tabIndex`, `onKeyDown`, `onFocus` and `group` role and
-          // leaves our own <button> as the single focus target. It cannot
-          // re-inert the node: `hasPointerEvents` is a function of `onClick`,
-          // not of `isFocusable`.
-          //
-          // `edgesFocusable` stays ON deliberately: an edge has no inner
-          // control, so its wrapper is the only keyboard route to the pair
-          // panel, and it earns the stop by carrying a real key handler.
-          nodesFocusable={false}
-          // Kept OFF deliberately, and it does not gate the click: React Flow
-          // gates only its INTERNAL selection (`handleNodeClick`) on
-          // `isSelectable`, then calls the user's `onClick(event, node)`
-          // unconditionally. So we get clicks without selection outlines or
-          // box-select.
-          elementsSelectable={false}
-          proOptions={PRO_OPTIONS}
-          colorMode={resolvedTheme}
-          aria-label="Communication graph"
+    <CommGraphBody data-history-gesture-owner="">
+      <CommGraphNoticeFrame notice={notice}>
+        <div
+          ref={canvasRef}
+          // `relative` so the mode toggle floats over the graph rather than over
+          // a detail panel, which is this element's sibling.
+          className="relative min-h-0 min-w-0 flex-1 comm-graph-covered:invisible comm-graph-covered:**:invisible!"
+          data-testid="comm-graph-canvas"
+          onPointerDownCapture={stopAutoPan}
+          onWheelCapture={stopAutoPan}
         >
-          <Background />
-          <Controls showInteractive={false} />
-        </ReactFlow>
-        {modeToggle}
-      </div>
-      {selectedEdge === null ? null : (
+          <ReactFlow
+            nodes={[...nodes]}
+            edges={[...edges]}
+            nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
+            // The tile's view carries a `mode` React Flow has no use for, so the
+            // viewport is handed over as its own three fields.
+            defaultViewport={{ x: view.x, y: view.y, zoom: view.zoom }}
+            // A neutral schema viewport means this graph has never been framed by
+            // the user. Let React Flow derive its first viewport from every node;
+            // a persisted pan/zoom still restores exactly as the user left it.
+            fitView={isDefaultCommGraphView(view)}
+            minZoom={COMM_GRAPH_MIN_ZOOM}
+            onInit={setFlowInstance}
+            onMoveStart={handleMoveStart}
+            onMoveEnd={handleMoveEnd}
+            // REQUIRED, and not merely as a tidier click path. React Flow's
+            // `NodeWrapper` computes
+            //   hasPointerEvents = isSelectable || isDraggable || onClick || …
+            // and writes `pointerEvents: 'none'` on `.react-flow__node` when it is
+            // false. With `elementsSelectable={false}` and `draggable: false` and
+            // no `onNodeClick`, every node was pointer-inert in a real browser -
+            // the node's own <button> never saw a click at all. jsdom does not
+            // implement CSS pointer-events, so `fireEvent.click` on that button
+            // passed the whole time. Deleting this prop silently breaks the
+            // feature again; the node-wrapper test is what guards it.
+            onNodeClick={handleNodeClick}
+            // REQUIRED, like `onNodeClick`: without it every edge <g> is
+            // pointer-inert - see `commGraphEdgeInteraction`, which builds this
+            // and the per-edge half together for that reason.
+            onEdgeClick={onEdgeClick}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            // The node wrapper would otherwise take `tabIndex=0` and be a DEAD tab
+            // stop: its keydown handler only drives React Flow's own selection,
+            // which `elementsSelectable={false}` already rules out, so every agent
+            // would cost two Tabs to reach - one for a wrapper that does nothing,
+            // one for the real button inside it. Turning this off drops the
+            // wrapper's `tabIndex`, `onKeyDown`, `onFocus` and `group` role and
+            // leaves our own <button> as the single focus target. It cannot
+            // re-inert the node: `hasPointerEvents` is a function of `onClick`,
+            // not of `isFocusable`.
+            //
+            // `edgesFocusable` stays ON deliberately: an edge has no inner
+            // control, so its wrapper is the only keyboard route to the pair
+            // panel, and it earns the stop by carrying a real key handler.
+            nodesFocusable={false}
+            // Kept OFF deliberately, and it does not gate the click: React Flow
+            // gates only its INTERNAL selection (`handleNodeClick`) on
+            // `isSelectable`, then calls the user's `onClick(event, node)`
+            // unconditionally. So we get clicks without selection outlines or
+            // box-select.
+            elementsSelectable={false}
+            proOptions={PRO_OPTIONS}
+            colorMode={resolvedTheme}
+            aria-label="Communication graph"
+          >
+            <Background />
+            <CommGraphFlowControls top={modeToggle} />
+          </ReactFlow>
+          <CommGraphQuietLine shownAgentIds={agentIds} />
+        </div>
+      </CommGraphNoticeFrame>
+      {selectedPair === null ? null : (
         <CommGraphThreadPanel
-          key={selectedEdge.id}
-          edge={selectedEdge}
-          endNames={nameByNodeId}
+          key={selectedPair.id}
+          pair={selectedPair}
+          // Its own stand-in, which the graph may have let go of.
+          endNames={nodeNames(
+            epicAgents,
+            commGraphPeerTaskStubs(
+              selectedPair.events,
+              epicAgentIds,
+              foreignEndOf,
+            ),
+          )}
           epicId={epicId}
           agentNames={nameById}
-          initialHistoryCaughtUp={selectedEdgeHistoryCaughtUp}
-          canOpenAgentForEvent={canOpenAgentForEvent}
+          foreignEndOf={foreignEndOf}
+          held={held}
+          initialHistoryCaughtUp={initialHistoryCaughtUp}
           canJump={canJump}
           onJump={onJump}
           canJumpToSender={canJumpToSender}
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgentId={openAgentById}
-          onClose={closePanel}
+          openerOf={openerOf}
+          onClose={closeDetail}
         />
       )}
       <CommGraphAgentDetailSurface
-        agentId={selectedAgentId}
-        agents={agents}
+        agentId={
+          selectedDetail?.kind === "agent" ? selectedDetail.agentId : null
+        }
+        agents={epicAgents}
+        shownAgentIds={agentIds}
         agentNames={nameById}
-        events={events}
+        events={asOfEvents}
         epicId={epicId}
+        foreignEndOf={foreignEndOf}
+        held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
-        canOpenAgentForEvent={canOpenAgentForEvent}
         canJump={canJump}
         onJump={onJump}
         canJumpToSender={canJumpToSender}
         onJumpToSender={onJumpToSender}
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
-        onOpenAgent={onOpenAgent}
-        onClose={closePanel}
+        openerOf={openerOf}
+        onClose={closeDetail}
       />
-    </div>
+    </CommGraphBody>
   );
 }

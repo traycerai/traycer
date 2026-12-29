@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BulkSendWindow } from "../bulk-send-window";
+import {
+  BulkSendWindow,
+  SESSION_BULK_SEND_WINDOW_LIMITS,
+} from "../bulk-send-window";
 import { BULK_CHUNK_SIZE_BYTES } from "../chunking";
 import {
   FINE_INITIAL_BULK_SEND_CREDITS,
@@ -25,7 +28,10 @@ class VirtualLink {
   private freeAt = 0;
   private received = 0;
   private readonly grantsDueAt: number[] = [];
-  readonly window = new BulkSendWindow(() => this.now);
+  readonly window = new BulkSendWindow(
+    () => this.now,
+    SESSION_BULK_SEND_WINDOW_LIMITS,
+  );
 
   constructor(
     mbps: number,
@@ -142,7 +148,10 @@ describe("BulkSendWindow", () => {
     "does not count idle time toward the base delay's age, %i frame left ungranted",
     (leftover) => {
       let now = 0;
-      const window = new BulkSendWindow(() => now);
+      const window = new BulkSendWindow(
+        () => now,
+        SESSION_BULK_SEND_WINDOW_LIMITS,
+      );
       for (let i = 0; i < leftover; i += 1) window.noteSent(100);
       // Two small frames every 11 s: never enough bulk to make a queue.
       for (let cycle = 0; cycle < 10; cycle += 1) {
@@ -167,5 +176,61 @@ describe("BulkSendWindow", () => {
     link.run(20_000);
 
     expect(link.grantedFrames).toBeGreaterThan(40);
+  });
+});
+
+describe("BulkSendWindow for batched reads", () => {
+  const limits = {
+    initialBytes: 32 * 1024,
+    minBytes: 16 * 1024,
+    maxBytes: 512 * 1024,
+    minInFlight: 2,
+  };
+
+  it("keeps room for a second read after a slow answer shrinks the window", () => {
+    let now = 0;
+    const window = new BulkSendWindow(() => now, limits);
+    const fast = window.noteSent(8 * 1024);
+    now += 50;
+    window.noteAnswered(fast);
+    const slow = window.noteSent(8 * 1024);
+    now += 1_000;
+    window.noteAnswered(slow);
+
+    expect(window.sizeBytes).toBe(16 * 1024);
+    window.noteSent(16 * 1024);
+    expect(window.hasRoom()).toBe(true);
+    window.noteSent(8 * 1024);
+    expect(window.hasRoom()).toBe(false);
+  });
+
+  it("caps fast batches at 512 KiB of requested bytes", () => {
+    let now = 0;
+    const window = new BulkSendWindow(() => now, limits);
+    let peakBytes = 0;
+    expect(window.sizeBytes).toBe(32 * 1024);
+    for (let round = 0; round < 16; round += 1) {
+      const readBytes = Math.floor(window.sizeBytes / 4);
+      const reads = Array.from({ length: 4 }, () => window.noteSent(readBytes));
+      peakBytes = Math.max(peakBytes, window.outstandingBytes);
+      now += 50;
+      for (const read of reads) window.noteAnswered(read);
+    }
+    expect(peakBytes).toBe(512 * 1024);
+  });
+
+  it("releases only the bytes belonging to each out-of-order answer", () => {
+    const window = new BulkSendWindow(() => 0, limits);
+    const first = window.noteSent(8 * 1024);
+    const second = window.noteSent(10 * 1024);
+    const third = window.noteSent(12 * 1024);
+
+    window.noteAnswered(second);
+    expect(window.outstandingBytes).toBe(20 * 1024);
+    window.noteAnswered(third);
+    window.noteAnswered(third);
+    expect(window.outstandingBytes).toBe(8 * 1024);
+    window.noteAnswered(first);
+    expect(window.outstandingBytes).toBe(0);
   });
 });

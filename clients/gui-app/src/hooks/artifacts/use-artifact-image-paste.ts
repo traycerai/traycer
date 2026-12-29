@@ -509,13 +509,14 @@ export function useArtifactImagePaste(
       const ready = () =>
         currentClient() !== null &&
         (!mounted.current || live.current.canInsert());
-      /** Where the task is read through the index lane, the pin's deletion. */
+      /** A deletion the index confirmed under its present standing. */
       const pinnedDeletion = (): boolean | null => {
         const indexSession = controller.readArtifactIndexSession(epicId);
         return indexSession === null
           ? null
-          : readArtifactPin(indexSession, artifactId, "row").state ===
-              "deleted";
+          : indexSession.pinAnswerConfirmed(artifactId) &&
+              readArtifactPin(indexSession, artifactId, "row").state ===
+                "deleted";
       };
       const accessRefusal = (): Error | null => {
         const state = registry.peek(epicId)?.store.getState();

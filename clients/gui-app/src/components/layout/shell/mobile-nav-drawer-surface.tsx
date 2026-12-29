@@ -32,6 +32,8 @@ interface MobileNavDrawerSurfaceProps {
   readonly onOpenChange: (next: boolean) => void;
   /** The panel's share of the screen's width, as a `w-*` class. */
   readonly widthClassName: string;
+  /** The panel's ground, the inset under its content included, as a `bg-*` class. */
+  readonly groundClassName: string;
   /** The panel's accessible name. */
   readonly label: string;
   /** Whether an edge swipe carries the panel out, or only asks for it to open. */
@@ -119,8 +121,8 @@ export function MobileNavDrawerSurface(
     animationDurationRef.current = animationDuration;
   });
 
-  // The toaster lives under the app root, outside this portal, so the document
-  // carries the fact `index.css` hides toasts on.
+  // Settling mounts and removes nothing, so the document carries the fact: the
+  // phone shell recolours the system bars on it (`mobile/src/window-background.ts`).
   useEffect(() => {
     if (!settledOpen) return undefined;
     const root = document.documentElement;
@@ -532,7 +534,10 @@ export function MobileNavDrawerSurface(
           // hands vertical scrolling to the browser and keeps the horizontal
           // axis for the drawer; the second stops a long sideways pull over a
           // task title from turning into a text selection.
-          className="pointer-events-auto flex h-full w-full touch-pan-y flex-col border-r bg-popover bg-clip-padding pb-safe-bottom text-popover-foreground shadow-lg outline-none select-none"
+          className={cn(
+            "pointer-events-auto flex h-full w-full touch-pan-y flex-col border-r bg-clip-padding pb-safe-bottom text-popover-foreground shadow-lg outline-none select-none",
+            props.groundClassName,
+          )}
           data-testid="mobile-nav-drawer"
           // What the first-task guide's overlay list reads
           // (`onboarding/guide-overlays.ts`): a settled-open drawer owns the

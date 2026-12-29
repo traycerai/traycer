@@ -1,11 +1,19 @@
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import {
+  placedTranscriptJump,
+  type TranscriptJumpPlacement,
+} from "@/lib/chats/request-placed-transcript-jump";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -14,15 +22,17 @@ import {
 } from "@/lib/chats/chat-open-tile-ref";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
+  isChatTabTileRef,
   isPublishedChatTileRef,
+  sameChat,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
@@ -33,6 +43,7 @@ export const NEW_THREAD_TITLE = displayTitle("", "thread");
 export interface TaskChatOpen {
   readonly taskId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly name: string;
   /** The chat's owner host, or `null` for a row that names none. */
   readonly ownerHostId: string | null;
@@ -52,24 +63,26 @@ export function openThread(
   taskId: string,
   chatId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
+): TranscriptJumpPlacement | null {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
-  const chats = handle.store.getState().chats.byId;
+  if (handle === null) return null;
+  const chats = taskAsDrawn(handle.store.getState()).chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
-  const node = taskChatTileRef({
-    taskId,
-    chatId,
-    name:
-      chat === undefined || chat.title.length === 0
-        ? NEW_THREAD_TITLE
-        : chat.title,
-    ownerHostId: chat === undefined ? null : chat.hostId,
-    ownerUserId: chat === undefined ? null : chat.userId,
-    sessionHostId: handle.hostId,
-  });
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInSidePane(taskId, node);
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId,
+      name:
+        chat === undefined || chat.title.length === 0
+          ? NEW_THREAD_TITLE
+          : chat.title,
+      ownerHostId: chat === undefined ? null : chat.hostId,
+      ownerUserId: chat === undefined ? null : chat.userId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
 }
 
 /** How long a created thread is waited on to reach the task's rows. */
@@ -129,15 +142,15 @@ export function openCreatedThread(created: TaskChatOpen): void {
  * live: reachability is a mounted read, and the live tab shows the published
  * copy itself for an owner it cannot reach.
  */
-export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
+export function taskChatTileRef(request: TaskChatOpen): EpicCanvasTileRef {
   return (
-    openTabOfChat(input) ??
+    openTabOfChat(request) ??
     makeChatOpenTileRef({
-      ...input,
+      ...request,
       ownerIsUnreachable: false,
       ownerRefusesStore: readHostRefusesEpicStore(
-        input.ownerHostId,
-        input.taskId,
+        request.ownerHostId,
+        request.taskId,
       ),
     })
   );
@@ -174,16 +187,16 @@ export function taskChatOpensPublishedCopy(
  * a tab of another view, and never an instance some canvas already holds.
  */
 export function taskChatDropTileRef(
-  input: TaskChatOpen & { readonly viewTabId: string },
+  request: TaskChatOpen & { readonly viewTabId: string },
 ): EpicCanvasTileRef {
-  const open = openTabOfChatInView(input.viewTabId, input);
+  const open = openTabOfChatInView(request.viewTabId, request);
   if (open !== null) return { ...open, instanceId: uuidv4() };
   return makeChatOpenTileRef({
-    ...input,
+    ...request,
     ownerIsUnreachable: false,
     ownerRefusesStore: readHostRefusesEpicStore(
-      input.ownerHostId,
-      input.taskId,
+      request.ownerHostId,
+      request.taskId,
     ),
   });
 }
@@ -199,48 +212,22 @@ function openTabOfChatInView(
   viewTabId: string,
   input: Omit<TaskChatOpen, "name">,
 ): EpicCanvasTileRef | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[viewTabId];
   if (canvas === undefined) return null;
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (
       ref !== undefined &&
-      isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
+      isChatTabTileRef(ref) &&
+      (isPublishedChatTileRef(ref) ? ref.ownerHostId : ref.hostId) ===
+        ownerHostId &&
+      sameChat(ref, { ...input, ownerHostId })
     ) {
       return ref;
     }
   }
   return null;
-}
-
-/**
- * Whether `ref` is a tab of the chat `chatId` on `ownerHostId`. A tab whose
- * owner is known and differs from a known `ownerUserId` is another person's
- * chat under the same id, never this one.
- */
-function isTabOfChat(
-  ref: EpicCanvasTileRef,
-  chatId: string,
-  ownerHostId: string,
-  ownerUserId: string | null,
-): boolean {
-  if (isPublishedChatTileRef(ref)) {
-    return (
-      ref.chatId === chatId &&
-      ref.ownerHostId === ownerHostId &&
-      knownOwnersAgree(ref.ownerUserId, ownerUserId)
-    );
-  }
-  return (
-    ref.type === "chat" &&
-    ref.id === chatId &&
-    ref.hostId === ownerHostId &&
-    knownOwnersAgree(ref.ownerUserId ?? null, ownerUserId)
-  );
-}
-
-function knownOwnersAgree(left: string | null, right: string | null): boolean {
-  return left === null || right === null || left === right;
 }
 
 /**
@@ -252,7 +239,7 @@ export function openInMobileTile(
   taskId: string,
   node: EpicCanvasTileRef,
   mobileTarget: MobileTileOpenTarget | null,
-): boolean {
+): { readonly opened: string | null } | null {
   const tabs = useEpicCanvasStore.getState();
   if (
     mobileTarget === null ||
@@ -260,22 +247,16 @@ export function openInMobileTile(
     tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
     !readMobileTwoTilesFit()
   ) {
-    return false;
+    return null;
   }
-  openTileWithNavigation(
-    {
-      node,
-      target: { tabId: mobileTarget.tabId },
-      gesture: "explicit",
-      modifiers: null,
-      placement: null,
-      dedupe: true,
-      source: "direct_ui",
-    },
+  const { placement } = openTileReportingPlacement(
+    tileIntent(node, { tabId: mobileTarget.tabId }, "explicit", "direct_ui"),
     readNestedFocusNavigation() ?? commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
   );
-  return true;
+  return {
+    opened: "instanceId" in placement ? placement.instanceId : null,
+  };
 }
 
 /**
@@ -287,43 +268,11 @@ export function openInMobileTile(
  * without one the canvas still updates and the route catches up from it
  * only while the URL has no nested focus of its own.
  */
-export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return;
-  const canvas = store.canvasByTabId[tabId];
-  // In side-by-side mode avoid creating a brand-new split pane when none
-  // exists yet; an existing threads pane still accepts the tab without
-  // mutating the tree structure.
-  if (
-    readEpicTabInTopLevelSplit(tabId) &&
-    findPaneByRole(canvas?.root ?? null, "threads") === null
-  ) {
-    openTileWithNavigation(
-      {
-        node,
-        target: { tabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement: null,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      readNestedFocusNavigation() ?? commitWithoutNavigation,
-      { ...MANUAL_TILE_OPEN, provenance: "user" },
-    );
-    return;
-  }
-  const prepare = (): NestedFocusTarget | null => {
-    replacePublishedCopyTabs(tabId, node);
-    return store.prepareOpenSidePaneTileFocusTarget(tabId, node);
-  };
-  const navigate = readNestedFocusNavigation();
-  if (navigate === null) {
-    prepare();
-    return;
-  }
-  navigate(taskId, tabId, prepare, "user");
+export function openInSidePane(
+  taskId: string,
+  node: EpicCanvasTileRef,
+): string | null {
+  return openInTaskPane(taskId, node, "threads");
 }
 
 /**
@@ -337,40 +286,46 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
 export function openInBotsPaneOnLeft(
   taskId: string,
   node: EpicCanvasTileRef,
-): void {
+): string | null {
+  return openInTaskPane(taskId, node, "bots");
+}
+
+function openInTaskPane(
+  taskId: string,
+  node: EpicCanvasTileRef,
+  role: "threads" | "bots",
+): string | null {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return;
-  const canvas = store.canvasByTabId[tabId];
+  if (tabId === null) return null;
+
+  const navigate = readNestedFocusNavigation() ?? commitWithoutNavigation;
+  // A split header can use an existing pane but should not add another split.
   if (
     readEpicTabInTopLevelSplit(tabId) &&
-    findPaneByRole(canvas?.root ?? null, "bots") === null
+    findPaneByRole(store.canvasByTabId[tabId]?.root ?? null, role) === null
   ) {
-    openTileWithNavigation(
-      {
-        node,
-        target: { tabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement: null,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      readNestedFocusNavigation() ?? commitWithoutNavigation,
+    const { placement } = openTileReportingPlacement(
+      tileIntent(node, { tabId }, "explicit", "direct_ui"),
+      navigate,
       { ...MANUAL_TILE_OPEN, provenance: "user" },
     );
-    return;
+    return "instanceId" in placement ? placement.instanceId : null;
   }
-  const prepare = (): NestedFocusTarget | null => {
-    replacePublishedCopyTabs(tabId, node);
-    return store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
-  };
-  const navigate = readNestedFocusNavigation();
-  if (navigate === null) {
-    prepare();
-    return;
-  }
-  navigate(taskId, tabId, prepare, "user");
+  const target = navigate(
+    taskId,
+    tabId,
+    () => {
+      const tile = tileToSave(taskId, node, undefined);
+      replacePublishedCopyTabs(tabId, tile);
+      return role === "bots"
+        ? store.prepareOpenBotsPaneTileFocusTarget(tabId, tile)
+        : store.prepareOpenSidePaneTileFocusTarget(tabId, tile);
+    },
+    "user",
+  );
+  const instanceId = target?.tileInstanceId;
+  return instanceId ?? null;
 }
 
 /**
@@ -379,7 +334,10 @@ export function openInBotsPaneOnLeft(
  * it is. Mints the task's view tab when it has none, and shows it when it is
  * closed.
  */
-export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
+export function openInBotsPane(
+  taskId: string,
+  node: EpicCanvasTileRef,
+): string | null {
   const tabId = useEpicCanvasStore
     .getState()
     .resolveTargetTabForEpic(taskId, undefined);
@@ -387,21 +345,33 @@ export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
   const botsPane =
     canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
   if (botsPane === null) {
-    openInBotsPaneOnLeft(taskId, node);
-    return;
+    return openInBotsPaneOnLeft(taskId, node);
   }
-  openTileWithNavigation(
+  const { placement } = openTileReportingPlacement(
     {
-      node,
-      target: { tabId },
-      gesture: "explicit",
-      modifiers: null,
+      ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
       placement: { kind: "tab", paneId: botsPane.id, index: null },
-      dedupe: true,
-      source: "direct_ui",
     },
     readNestedFocusNavigation() ?? commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
+  return "instanceId" in placement ? placement.instanceId : null;
+}
+
+/** Resolve the row's identity before finding a tile that might predate it. */
+export function openTaskChatInPane(
+  request: TaskChatOpen,
+  mobileTarget: MobileTileOpenTarget | null,
+  role: "bots" | "threads",
+): TranscriptJumpPlacement | null {
+  const publicId = request.publicId ?? knownChatPublicId(request);
+  const { taskId, chatId } = request;
+  const node = taskChatTileRef({ ...request, publicId });
+  const mobile = openInMobileTile(taskId, node, mobileTarget);
+  const open = role === "bots" ? openInBotsPane : openInSidePane;
+  return placedTranscriptJump(
+    mobile === null ? open(taskId, node) : mobile.opened,
+    { chatId, publicId },
   );
 }
 

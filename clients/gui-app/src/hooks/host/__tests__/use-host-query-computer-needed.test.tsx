@@ -545,7 +545,9 @@ describe("the pool's drafts scope", () => {
         snapshotSeq: 1,
         scopeId: "scp_pool",
       }),
-      "epic.listCloudChats": () => ({ chats: [chat, whole, live] }),
+      "epic.listCloudChats": () => ({
+        chats: [chat, whole, live].map((row) => ({ ...row, publicId: null })),
+      }),
       "epic.resolveCloudChatHead": () => ({
         chat,
         outcome: { status: "ok", head, headSha256 },

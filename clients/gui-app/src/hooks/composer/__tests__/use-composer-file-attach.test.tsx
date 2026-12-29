@@ -128,7 +128,7 @@ function filePaths(
     },
     mentionRoots: [],
     beginPathInsertion: () => (paths) => {
-      rig.insertedPaths.push([...paths]);
+      rig.insertedPaths.push(paths.map((path) => path.text));
       return true;
     },
     pathsReachTarget,

@@ -155,6 +155,36 @@ function completeEntry(entry: MentionMenuEntry) {
 }
 
 describe("mention provider registry", () => {
+  it("carries a task suggestion's activity through the Tasks menu and root search", () => {
+    const updatedAt = Date.now() - 3 * 60 * 60_000;
+    const taskSuggestion = {
+      kind: "epic" as const,
+      id: "epic:recent-task",
+      token: "epic:recent-task",
+      epicId: "recent-task",
+      label: "Recent task",
+      description: "1 spec",
+      status: "active",
+      updatedAt,
+    };
+    const taskContext = context({ epicEntries: [taskSuggestion] });
+    const taskProvider = entryByLabel(
+      mentionProviderRegistry.entries(ROOT_MENTION_STEP, taskContext),
+      "Task",
+    );
+    const menuRows = mentionProviderRegistry.entries(
+      navigateEntry(taskProvider),
+      taskContext,
+    );
+    const searchRows = mentionProviderRegistry.entries(
+      ROOT_MENTION_STEP,
+      context({ query: "recent", epicEntries: [taskSuggestion] }),
+    );
+
+    expect(entryByLabel(menuRows, "Recent task").updatedAt).toBe(updatedAt);
+    expect(entryByLabel(searchRows, "Recent task").updatedAt).toBe(updatedAt);
+  });
+
   it("returns root providers in the composer order", () => {
     expect(
       labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))),

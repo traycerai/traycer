@@ -64,7 +64,7 @@ function expectModeOptions(
 }
 
 describe("skills with no source to update from offer three setting choices", () => {
-  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and locks the row only while Frozen", async () => {
+  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and the row says which it is on", async () => {
     const skill = listedSkill({
       skillId: "style-guide",
       mode: "self_evolving",
@@ -99,7 +99,7 @@ describe("skills with no source to update from offer three setting choices", () 
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const rowBefore = await findListRow("style-guide");
-    expect(within(rowBefore).queryByLabelText("Frozen")).toBeNull();
+    expect(within(rowBefore).getByText("Self-evolving")).toBeTruthy();
 
     await user.click(rowBefore);
     const dialog = await screen.findByRole("dialog", { name: "style-guide" });
@@ -110,17 +110,17 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "self_evolving",
         label: "Self-evolving",
-        description: "Agents change it at once.",
+        description: "Agents edit it at once.",
       },
       {
         mode: "supervised",
         label: "Supervised",
-        description: "Nothing changes until an admin accepts it.",
+        description: "Changes wait for approval.",
       },
       {
         mode: "frozen",
         label: "Frozen",
-        description: "Agents can't change it.",
+        description: "Stays as it is. Nobody can edit it.",
       },
     ]);
     closeModeSelect();
@@ -129,22 +129,22 @@ describe("skills with no source to update from offer three setting choices", () 
     await findNotice("Set to Supervised.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Supervised"));
     expect(
-      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
-    ).toBeNull();
+      within(await findListRow("style-guide")).getByText("Supervised"),
+    ).toBeTruthy();
 
     chooseSkillMode(dialog, "frozen");
     await findNotice("Set to Frozen.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Frozen"));
     expect(
-      within(await findListRow("style-guide")).getByLabelText("Frozen"),
+      within(await findListRow("style-guide")).getByText("Frozen"),
     ).toBeTruthy();
 
     chooseSkillMode(dialog, "self_evolving");
     await findNotice("Set to Self-evolving.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Self-evolving"));
     expect(
-      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
-    ).toBeNull();
+      within(await findListRow("style-guide")).getByText("Self-evolving"),
+    ).toBeTruthy();
   });
 
   it("uses Personal wording on a skill made here", async () => {
@@ -178,17 +178,17 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "self_evolving",
         label: "Self-evolving",
-        description: "Agents change it at once.",
+        description: "Agents edit it at once.",
       },
       {
         mode: "supervised",
         label: "Supervised",
-        description: "Nothing changes until you accept it.",
+        description: "Changes wait for approval.",
       },
       {
         mode: "frozen",
         label: "Frozen",
-        description: "Agents can't change it.",
+        description: "Stays as it is. Nobody can edit it.",
       },
     ]);
     closeModeSelect();
@@ -346,7 +346,7 @@ describe("restoring an earlier version from History onto a skill that follows it
       }),
       historyVersion({
         version: "reach-v2",
-        reason: "Changed where it applies",
+        reason: "Changed who gets it",
         at: minutesAgo(30),
       }),
     ]);
@@ -491,8 +491,8 @@ describe("sourced repository skills", () => {
 
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
-    expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
-    expect(within(dialog).getByText("Customized")).toBeTruthy();
+    expect(within(dialog).getByText("Imported from acme/skills")).toBeTruthy();
+    expect(within(dialog).getByText("Edited here")).toBeTruthy();
     expect(modeLabelOf(dialog)).toBe("Supervised");
 
     const listbox = openModeSelect(dialog);
@@ -501,41 +501,37 @@ describe("sourced repository skills", () => {
         mode: "auto_update",
         label: "Auto-update",
         description:
-          "Always the repository's version. An agent's change waits for an admin.",
+          "GitHub's updates apply by themselves. Changes made here wait for approval.",
       },
       {
         mode: "supervised",
         label: "Supervised",
-        description:
-          "Nothing changes until an admin accepts it, an update from acme/skills included.",
+        description: "Changes and GitHub's updates wait for approval.",
       },
       {
         mode: "self_evolving",
         label: "Self-evolving",
         description:
-          "Agents change it at once. An update from acme/skills waits for an admin.",
+          "Agents edit it at once. GitHub's updates wait for approval.",
       },
       {
         mode: "frozen",
         label: "Frozen",
-        description:
-          "Agents can't change it, and no update from acme/skills arrives.",
+        description: "Stays as it is. No edits, no updates.",
       },
     ]);
     closeModeSelect();
 
     chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
-      name: "Take acme/skills's version again?",
+      name: "Replace your team's edits?",
     });
     expect(
       within(confirm).getByText(
-        "Agents will use the latest version from acme/skills, replacing your team's edits. Your earlier version stays in History if you want to restore it.",
+        "repo-deploy goes back to the version on GitHub. Yours stays in its History.",
       ),
     ).toBeTruthy();
-    await user.click(
-      within(confirm).getByRole("button", { name: "Auto-update" }),
-    );
+    await user.click(within(confirm).getByRole("button", { name: "Replace" }));
 
     await findNotice("Set to Auto-update.");
     expect(shell.writes()).toEqual([
@@ -548,14 +544,14 @@ describe("sourced repository skills", () => {
     ]);
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
     expect(document.activeElement).toBe(modeSelectOf(dialog));
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    expect(within(dialog).queryByText("Edited here")).toBeNull();
     const rowAfter = await findListRow("repo-deploy");
-    expect(within(rowAfter).queryByText("Customized")).toBeNull();
+    expect(within(rowAfter).queryByText("Edited here")).toBeNull();
     expect(within(rowAfter).queryByLabelText("Frozen")).toBeNull();
   });
 
   it.each(["supervised", "frozen", "self_evolving"] as const)(
-    "shows From <source> without Customized on an untouched %s repo skill and switches to Auto-update immediately with no confirmation dialog",
+    "shows Imported from <source> without Edited here on an untouched %s repo skill and switches to Auto-update immediately with no confirmation dialog",
     async (initialMode) => {
       const repoSkill = listedSkill({
         skillId: "repo-untouched",
@@ -591,20 +587,22 @@ describe("sourced repository skills", () => {
 
       const row = await findListRow("repo-untouched");
       expect(within(row).getByText("acme/skills")).toBeTruthy();
-      expect(within(row).queryByText("Customized")).toBeNull();
+      expect(within(row).queryByText("Edited here")).toBeNull();
 
       await user.click(row);
       const dialog = await screen.findByRole("dialog", {
         name: "repo-untouched",
       });
-      expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
-      expect(within(dialog).queryByText("Customized")).toBeNull();
+      expect(
+        within(dialog).getByText("Imported from acme/skills"),
+      ).toBeTruthy();
+      expect(within(dialog).queryByText("Edited here")).toBeNull();
 
       chooseSkillMode(dialog, "auto_update");
 
       expect(
         screen.queryByRole("dialog", {
-          name: "Take acme/skills's version again?",
+          name: "Replace your team's edits?",
         }),
       ).toBeNull();
       await findNotice("Set to Auto-update.");
@@ -619,67 +617,4 @@ describe("sourced repository skills", () => {
       await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
     },
   );
-
-  it("sends a member's History restore on a following repo skill for approval without the moves-to-Supervised dialog", async () => {
-    const repoSkill = listedSkill({
-      skillId: "repo-deploy",
-      reviewer: false,
-      mode: "auto_update",
-      source: { kind: "repo", label: "acme/skills" },
-      shared: "repo-v2",
-      inUse: {
-        version: "repo-v2",
-        name: "repo-deploy",
-        description: "Deployment checklist.",
-        places: [{ kind: "environment" }],
-        changedAt: minutesAgo(10),
-      },
-    });
-    const shell = shellWith(repoSkill);
-    shell.addVersion(
-      "repo-v1",
-      { "SKILL.md": "Earlier steps.\n" },
-      { name: "repo-deploy" },
-    );
-    shell.addVersion(
-      "repo-v2",
-      { "SKILL.md": "Latest steps.\n" },
-      { name: "repo-deploy" },
-    );
-    shell.histories.set("repo-deploy", [
-      historyVersion({ version: "repo-v1", reason: "Earlier version" }),
-      historyVersion({ version: "repo-v2", reason: "Latest version" }),
-    ]);
-    shell.onWrite = () =>
-      answered({ outcome: "waiting", skillId: "repo-deploy", version: "w1" });
-    shell.reviewer = false;
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-
-    await user.click(await findListRow("repo-deploy"));
-    const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
-    await user.click(
-      await within(dialog).findByRole("button", { name: /Earlier version/ }),
-    );
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: "Restore this version",
-      }),
-    );
-
-    expect(
-      screen.queryByRole("dialog", { name: "Restore this version?" }),
-    ).toBeNull();
-    await findNotice("Sent for approval");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "repo-deploy",
-        base: "repo-v2",
-        version: "repo-v1",
-        reason: "Restored",
-      },
-    ]);
-  });
 });

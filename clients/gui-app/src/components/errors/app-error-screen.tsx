@@ -23,8 +23,8 @@ export interface AppErrorScreenProps {
   readonly capture: ReportIssueErrorCapture | null;
   /** Reload the renderer window (`window.location.reload()`). */
   readonly onRefresh: () => void;
-  /** Navigate back to the home route and clear the error. */
-  readonly onReturnHome: () => void;
+  /** Navigate back to the root route and clear the error. */
+  readonly onReturnToStart: () => void;
 }
 
 /**
@@ -55,7 +55,8 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
             </h1>
             <p className="text-ui-sm text-muted-foreground">
               The app hit an unexpected error. Refreshing the window usually
-              clears it; if it keeps happening, return home and try again.
+              clears it; if it keeps happening, return to the Start Page and try
+              again.
             </p>
           </div>
           {detail === null ? null : (
@@ -84,10 +85,10 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
               variant="outline"
               size="lg"
               className="w-full"
-              onClick={props.onReturnHome}
+              onClick={props.onReturnToStart}
             >
               <House aria-hidden />
-              Return to Home
+              Return to Start Page
             </Button>
             <ReportIssueAction
               context={createReportIssueDraftContext({

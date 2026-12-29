@@ -1,3 +1,6 @@
+import { useLandingHeader } from "../first-landing-state";
+import { useMobileEngagement } from "../first-chat-pending";
+import { FirstChatControls, FirstChatPane } from "../first-chat-wait";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   use,
@@ -50,6 +53,10 @@ import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useShortKeyboardViewport,
 } from "@/hooks/ui/use-keyboard-focus-layout";
+import {
+  endMobileQuestionEditingForTile,
+  useMobileQuestionEditingForTile,
+} from "@/hooks/ui/use-mobile-question-editing";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
@@ -110,12 +117,9 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const secondary = reading.tiles === 2 ? reading.secondary : null;
   // Which tile the person last touched is the one the epic's focused surface
   // follows; with one tile on screen, it is that one.
-  const [engagedSlot, setEngagedSlot] = useState<MobileTileSlot>("primary");
-  // The second tile leaving (a rotation, its close) leaves the person in the
-  // first, and that does not change when a second tile shows again.
-  if (secondary === null && engagedSlot !== "primary") {
-    setEngagedSlot("primary");
-  }
+  const { engagedSlot, setEngagedSlot } = useMobileEngagement(
+    secondary !== null,
+  );
   const chooser = useSplitChooser(secondary, splitFits);
   useHostedTileEngagement({
     tabId,
@@ -456,7 +460,13 @@ function MobileTilePane(props: {
     () => useMobileTaskPanelStore.getState().openFrom(tabId, slot),
     [slot, tabId],
   );
-  const { tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  const { tile, tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  const questionEditing = useTileQuestionEditing(
+    selection.ref.instanceId,
+    chatId,
+    tile,
+    paneVisible,
+  );
   // State, not a ref: what is portalled into it is published during render.
   const [dock, setDock] = useState<HTMLElement | null>(null);
   const dockFilled = useHasChildren(dock);
@@ -465,15 +475,16 @@ function MobileTilePane(props: {
     keyboardInset,
   );
   const { dockFillsScreen, barHidden, askForWholeScreen } = useWholeScreenOwner(
-    { dockFilled, form, alone: props.alone },
+    { dockFilled, form, alone: props.alone, questionEditing },
   );
+  const headerProps = useLandingHeader(selection.ref.instanceId, readOnly);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   return (
     <div
       ref={tileRef}
       data-mobile-tile=""
       className={cn(
-        "group/tile flex h-full min-h-0 min-w-0 flex-1 flex-col",
+        "group/tile relative flex h-full min-h-0 min-w-0 flex-1 flex-col",
         slot === "secondary" && "border-l border-canvas-border/70",
       )}
       data-testid={
@@ -484,8 +495,10 @@ function MobileTilePane(props: {
       onFocusCapture={() => onEngage(slot)}
       style={coveredPx > 0 ? { paddingBottom: coveredPx } : undefined}
     >
-      <div inert={readOnly}>{children}</div>
-      <div inert={readOnly} hidden={barHidden}>
+      <FirstChatControls instanceId={selection.ref.instanceId} inert={readOnly}>
+        {children}
+      </FirstChatControls>
+      <div {...headerProps} hidden={barHidden}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -515,32 +528,43 @@ function MobileTilePane(props: {
         inert={readOnly ? !holdsItselfReadOnly(selection.ref.type) : undefined}
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
-        <TakesSystemBackContext value={takesSystemBack}>
-          <TabBodySelectedContext.Provider value>
-            <MobileTileOpenTargetContext value={openTarget}>
-              <TileDockContext value={dock}>
-                <TileBarSlotContext value={barSlot}>
-                  <TileScreenContext value={askForWholeScreen}>
-                    <ActiveTabBody
-                      activeTab={selection.ref}
-                      epicId={epicId}
-                      groupId={selection.paneId}
-                      tabId={tabId}
-                      selected
-                      // The tile the person is in IS the epic's active surface, so it is
-                      // globally active (drives focused-composer registration). Unlike
-                      // desktop it is not gated on `activePaneId`, which can lag the
-                      // shown tile in the fallback-pane case. This is a pure render prop
-                      // - no store write - so flipping back to desktop re-derives
-                      // activation from the real `activePaneId`.
-                      globallyActive={engaged}
-                    />
-                  </TileScreenContext>
-                </TileBarSlotContext>
-              </TileDockContext>
-            </MobileTileOpenTargetContext>
-          </TabBodySelectedContext.Provider>
-        </TakesSystemBackContext>
+        <FirstChatPane
+          slot={slot}
+          tile={selection.ref}
+          paneId={selection.paneId}
+          engaged={engaged}
+        />
+        <FirstChatControls
+          instanceId={selection.ref.instanceId}
+          className="contents"
+        >
+          <TakesSystemBackContext value={takesSystemBack}>
+            <TabBodySelectedContext.Provider value>
+              <MobileTileOpenTargetContext value={openTarget}>
+                <TileDockContext value={dock}>
+                  <TileBarSlotContext value={barSlot}>
+                    <TileScreenContext value={askForWholeScreen}>
+                      <ActiveTabBody
+                        activeTab={selection.ref}
+                        epicId={epicId}
+                        groupId={selection.paneId}
+                        tabId={tabId}
+                        selected
+                        // The tile the person is in IS the epic's active surface, so it is
+                        // globally active (drives focused-composer registration). Unlike
+                        // desktop it is not gated on `activePaneId`, which can lag the
+                        // shown tile in the fallback-pane case. This is a pure render prop
+                        // - no store write - so flipping back to desktop re-derives
+                        // activation from the real `activePaneId`.
+                        globallyActive={engaged}
+                      />
+                    </TileScreenContext>
+                  </TileBarSlotContext>
+                </TileDockContext>
+              </MobileTileOpenTargetContext>
+            </TabBodySelectedContext.Provider>
+          </TakesSystemBackContext>
+        </FirstChatControls>
       </div>
       <div
         ref={setDock}
@@ -564,6 +588,20 @@ function MobileTilePane(props: {
   );
 }
 
+function useTileQuestionEditing(
+  tileInstanceId: string,
+  chatId: string | null,
+  tile: HTMLElement | null,
+  paneVisible: boolean,
+): boolean {
+  const editing =
+    useMobileQuestionEditingForTile(tileInstanceId, chatId, tile) !== null;
+  useEffect(() => {
+    if (!paneVisible) endMobileQuestionEditingForTile(tileInstanceId, chatId);
+  }, [paneVisible, tileInstanceId, chatId]);
+  return editing;
+}
+
 /**
  * What takes the phone's whole screen from the app's header and the tile's own
  * bar, if anything does:
@@ -575,6 +613,7 @@ function MobileTilePane(props: {
  *   no height to spare for the rows above it. A wider pane keeps them.
  */
 function useWholeScreenOwner(tile: {
+  readonly questionEditing: boolean;
   readonly dockFilled: boolean;
   readonly form: MobileTileListForm;
   readonly alone: boolean;
@@ -588,7 +627,11 @@ function useWholeScreenOwner(tile: {
   const onPhone = tile.form === "bar" || shortLandscape;
   const barHidden = dockFillsScreen || (asked && tile.alone && onPhone);
   useFillScreen(barHidden && paneVisible);
-  return { dockFillsScreen, barHidden, askForWholeScreen };
+  return {
+    dockFillsScreen,
+    barHidden: barHidden || tile.questionEditing,
+    askForWholeScreen,
+  };
 }
 
 /**
@@ -607,7 +650,7 @@ function useTakesSystemBack(engaged: boolean) {
         : null;
     return tileOfPage === null ? engaged : tileOfPage === tile;
   }, [engaged, tile]);
-  return { tileRef, takesSystemBack };
+  return { tile, tileRef, takesSystemBack };
 }
 
 function useHasChildren(element: HTMLElement | null): boolean {

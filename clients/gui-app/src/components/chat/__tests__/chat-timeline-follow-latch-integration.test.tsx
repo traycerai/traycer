@@ -849,6 +849,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         authorStart: new Set(),
         otherPersonRows: new Map(),
         unreadFrom: null,
+        unreadReply: null,
         unreadCount: 0,
         unreadMore: false,
       },
@@ -1984,6 +1985,15 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
 
       expect(scrollToEnd).toHaveBeenCalled();
       expect(node.scrollTop).toBeGreaterThan(parked);
+    });
+
+    it("corrects before paint when a replacement inserts replies above the same last row", async () => {
+      const messages = makeMessages(ROW_COUNT);
+      const { node, commit } = await mountFollowing(messages);
+      commit(messages, true);
+      const earlier = appendAssistantRows(messages.slice(0, -1), 3, "earlier");
+      commit([...earlier, messages[messages.length - 1]], false);
+      expectAtTrueEnd(node);
     });
 
     it("a snapshot that lands in a commit which also reshapes the rows is corrected once, in the frame after", async () => {

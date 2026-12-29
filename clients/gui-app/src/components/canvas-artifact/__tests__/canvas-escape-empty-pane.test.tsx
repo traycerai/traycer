@@ -4,6 +4,7 @@
 // in the pane in use. The real TabGroupView says which tile is active, the real
 // TileFindScope registers it, and the real selection provider and comment box
 // hear the key.
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   act,
   cleanup,
@@ -179,6 +180,10 @@ function renderSplit(): void {
     userId: "user-1",
     factories: silentLaneFactories(),
     writeCommand: null,
+  });
+  session.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
   });
   onTestFinished(() => {
     cleanup();

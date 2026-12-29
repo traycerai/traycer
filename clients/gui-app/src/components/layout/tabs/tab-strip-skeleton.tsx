@@ -18,17 +18,9 @@ import { useTracyStrip } from "./use-tracy-entry";
 
 interface TabStripSkeletonProps {
   readonly count: number;
-  /** Whether the fixed Home tab will be there after hydration. Its slot is
-   * reserved here so the whole strip does not slide right by a tab's width the
-   * moment the bridge hydrates. */
-  readonly reserveHome: boolean;
 }
 
-export function TabStripSkeleton({
-  count,
-  reserveHome,
-}: TabStripSkeletonProps) {
-  // Tracy's slot is reserved as Home's is.
+export function TabStripSkeleton({ count }: TabStripSkeletonProps) {
   const reserveTracy = useTracyStrip().entry !== null;
   return (
     <div
@@ -40,12 +32,6 @@ export function TabStripSkeleton({
         "[-webkit-app-region:drag]",
       )}
     >
-      {reserveHome ? (
-        <Skeleton
-          data-testid="tab-strip-skeleton-home"
-          className="h-7 w-11 shrink-0 rounded-md [-webkit-app-region:no-drag]"
-        />
-      ) : null}
       {reserveTracy ? (
         <Skeleton
           data-testid="tab-strip-skeleton-tracy"

@@ -404,8 +404,8 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     close(): void {}
     closeWindow(): void {}
     send(): void {}
-    forgetLoginsOnEveryHost(): number {
-      return 0;
+    prepareForgetLogins() {
+      return () => new Map([["host-1", true]]);
     }
     sendRemotePartitionCookiesDelta(): boolean {
       return false;

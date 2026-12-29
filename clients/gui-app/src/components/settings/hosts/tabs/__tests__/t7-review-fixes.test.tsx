@@ -488,12 +488,7 @@ describe("T7 review fixes", () => {
     const mode = {
       kind: "environment" as const,
       hosts: [],
-      summary: undefined,
-      returnTo: {
-        section: "providers" as const,
-        label: "Providers",
-        providerId: "claude-code",
-      },
+      onOpenHost: null,
     };
 
     function optionsItem(timeout: number | null) {
@@ -508,6 +503,13 @@ describe("T7 review fixes", () => {
       });
     }
 
+    const pickTimeout = async (name: string): Promise<void> => {
+      await user.click(
+        screen.getByTestId("cloud-provider-model-list-timeout-select"),
+      );
+      await user.click(await screen.findByRole("option", { name }));
+    };
+
     const { rerender } = render(
       <CloudProviderOptionsGroups
         environmentId="env-a"
@@ -518,7 +520,7 @@ describe("T7 review fixes", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    await user.click(screen.getByTestId("cloud-provider-timeout-same-for-all"));
+    await pickTimeout("Same for all providers (60 s)");
     await waitFor(() => {
       expect(puts.length).toBeGreaterThanOrEqual(1);
     });
@@ -533,7 +535,7 @@ describe("T7 review fixes", () => {
         mode={mode}
       />,
     );
-    await user.click(screen.getByTestId("cloud-provider-timeout-same-for-all"));
+    await pickTimeout("60 s");
     await waitFor(() => {
       expect(puts).toHaveLength(2);
     });
@@ -962,7 +964,7 @@ describe("T7 review fixes", () => {
     const view = render(options(initial), { wrapper: harness.Wrapper });
     const put = hangPut(harness, "host-offline/provider_options");
     const input = screen.getByLabelText("Session name template");
-    const group = within(screen.getByTestId("cloud-claude-session-name-group"));
+    const group = within(screen.getByTestId("cloud-claude-session-name-row"));
     await user.clear(input);
     fireEvent.change(input, { target: { value: "Review {task}" } });
     const save = group.getByRole("button", { name: /^Save for / });
@@ -1006,10 +1008,9 @@ describe("T7 review fixes", () => {
     const user = userEvent.setup();
     const input = await screen.findByDisplayValue("Local {task}");
     await user.type(input, " draft");
-    const card = screen.getByTestId("cloud-claude-session-name-group");
-    const frame = card.closest("[data-host-override-row]");
-    if (!(frame instanceof HTMLElement)) throw new Error("Missing reset");
-    const reset = within(frame).getByRole("button", {
+    const card = screen.getByTestId("cloud-claude-session-name-row");
+    expect(within(card).getByText("Overridden here")).toBeTruthy();
+    const reset = within(card).getByRole("button", {
       name: "Use default",
     });
     const save = within(card).getByRole("button", { name: /^Save for / });

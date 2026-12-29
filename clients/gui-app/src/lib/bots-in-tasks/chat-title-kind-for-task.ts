@@ -1,6 +1,8 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { type ChatTitleKind } from "./chat-title-kind";
 import { classifiableChat, settledTaskChatRole } from "./classify-task-chat";
 import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
@@ -18,6 +20,21 @@ export function chatTitleKindForTask(
   return chatTitleKindIn(handle.store.getState(), chatId);
 }
 
+/** {@link chatTitleKindForTask}, for what draws the chat in the task's lists. */
+export function drawnChatTitleKind(
+  taskId: string,
+  chatId: string,
+): ChatTitleKind {
+  const state = drawnTask(taskId);
+  return state === null ? "chat" : chatTitleKindIn(state, chatId);
+}
+
+/** An open task as its lists draw it, `null` for one that is not open here. */
+function drawnTask(taskId: string): OpenEpicState | null {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  return handle === null ? null : taskAsDrawn(handle.store.getState());
+}
+
 /**
  * The chat whose row a task's lists show `chatId` on: the chat itself unless
  * it is a worker, then the nearest chat above it that is not one, its bot or
@@ -25,9 +42,8 @@ export function chatTitleKindForTask(
  * above it have not all arrived or settled.
  */
 export function workerOwnerForTask(taskId: string, chatId: string): string {
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return chatId;
-  const state = handle.store.getState();
+  const state = drawnTask(taskId);
+  if (state === null) return chatId;
   const seen = new Set<string>();
   let id = chatId;
   while (chatTitleKindIn(state, id) === "agent" && !seen.has(id)) {
@@ -56,9 +72,8 @@ export function workerOwnerForTask(taskId: string, chatId: string): string {
  * everything under it.
  */
 function underArchivedChat(taskId: string, chatId: string): boolean {
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return false;
-  const state = handle.store.getState();
+  const state = drawnTask(taskId);
+  if (state === null) return false;
   const seen = new Set<string>();
   let id: string | null = chatId;
   while (id !== null && Object.hasOwn(state.chats.byId, id) && !seen.has(id)) {

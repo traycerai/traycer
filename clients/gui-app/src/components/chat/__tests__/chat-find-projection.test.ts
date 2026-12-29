@@ -36,7 +36,18 @@ import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/int
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  DAY_ONE,
+  IDLE,
+  asListed,
+  drawRun,
+  outsideRow,
+  posted,
+  priya,
+  turn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import type {
   ApprovalSegment,
   ChatMessage as ChatMessageModel,
@@ -52,6 +63,7 @@ import { makeMessage, SETUP_MODEL } from "./chat-message-fixtures";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import {
   joinCourierLinesAcrossRows,
@@ -59,6 +71,7 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
   persistedCompaction,
   REFUSED_COMPACTION_ERROR,
@@ -431,6 +444,49 @@ describe("chat find projection", () => {
     ).toEqual([
       ["second", ["first", "second"]],
       ["third", ["second", "third"]],
+    ]);
+  });
+
+  it("does not attach a reply's thread chips to a browser card in Focused search", () => {
+    const rows = buildChatFindRows(
+      [
+        {
+          ...makeMessage(1, "assistant"),
+          segments: [
+            {
+              id: "browser",
+              kind: "text",
+              markdown: "Browser · Primary",
+              isStreaming: false,
+              browserSession: {
+                hostId: "studio",
+                sessionId: "trail",
+                tabId: "map",
+                profile: "primary",
+              },
+            },
+          ],
+        },
+      ],
+      TILE_INSTANCE_ID,
+      new Set(),
+      {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+        courierNames: {
+          ...PLAIN_FIND_RENDERING.courierNames,
+          threadsFrom: () => [
+            {
+              threadId: "thread",
+              title: "Hidden thread",
+              newest: "Hidden reply",
+            },
+          ],
+        },
+      },
+    );
+    expect(rows.flatMap((row) => row.units.map((unit) => unit.text))).toEqual([
+      "Browser · Primary",
     ]);
   });
 
@@ -2905,5 +2961,277 @@ describe("chat find projection: a person's reaction row", () => {
     expect(withReaction[0]).toEqual(without[0]);
     expect(withReaction[2]).toEqual(without[1]);
     expect(withReaction[0]?.units.length).toBeGreaterThan(0);
+  });
+});
+
+describe("chat find projection: repository connector proposal", () => {
+  const BOT_RENDERING = {
+    ...PLAIN_FIND_RENDERING,
+    isBotConversationRow: () => true,
+  };
+
+  function proposalRow(
+    state: "asked" | "added",
+    dismissed: boolean,
+    botConversation: boolean,
+  ): ChatFindRow | undefined {
+    const segment: ToolSegment = {
+      ...sendTool("repo-proposal", ""),
+      agentMessageSend: null,
+      connectorProposal: {
+        catalogueId: "github",
+        reason: "private agent reason",
+        dismissed,
+        repository: { state, owner: "acme", name: "billing" },
+      },
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(1, "assistant"),
+      segments: [segment],
+    };
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      botConversation ? BOT_RENDERING : PLAIN_FIND_RENDERING,
+    )[0];
+  }
+
+  it("keeps the repository card title searchable after dismissal in both chat views", () => {
+    const expectedUnit = {
+      unitId: proposalFindUnitId("repo-proposal"),
+      text: "Add billing to acme",
+      owningChain: [
+        deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, "repo-proposal"),
+      ],
+    };
+
+    expect(proposalRow("asked", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("asked", true, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("asked", true, true)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, true)?.units).toEqual([expectedUnit]);
+  });
+});
+
+describe("chat find projection of what came from a place outside", () => {
+  function unitTexts(message: ChatMessageModel): ReadonlyArray<string> {
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text));
+  }
+
+  it("indexes a deleted note with its writer and sentence in one unit", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          note: { kind: "deleted" },
+        },
+      }),
+    ).toEqual(["Priya Shah deleted a message"]);
+  });
+
+  it("indexes a told note's content without inventing a writer", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        content: "The on-call team restarted the worker.",
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: false,
+          late: false,
+          note: { kind: "told" },
+        },
+      }),
+    ).toEqual(["The on-call team restarted the worker."]);
+  });
+
+  it("reads a GitHub message's writer and conversation as its line draws them", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: {
+            displayName: "Priya Shah",
+            provider: "github",
+            detail: "Admin access to acme/web.",
+          },
+          replyable: true,
+          late: false,
+          place: {
+            id: "repo:1001",
+            name: "acme/web",
+            kind: "project",
+            shared: false,
+            thread: "#42",
+            threadTitle: "Retry failed payments",
+            message: "issuecomment-1",
+            asked: true,
+            botsInARow: null,
+            url: null,
+          },
+        },
+      }),
+    ).toContain("Priya Shah · acme/web #42");
+  });
+
+  it("finds the posted reply in both views and its delivery label only in Detailed", () => {
+    const { listed, pieces, rendered } = drawRun(
+      [
+        outsideRow(priya("ask", DAY_ONE)),
+        turn("a", DAY_ONE + 1, [posted("note", DAY_ONE + 1, "ask")]),
+      ],
+      IDLE,
+      [],
+      asListed,
+    );
+    const focused = buildChatFindRows(
+      listed.flatMap((row) => (row.kind === "hydrated" ? [row.model] : [])),
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, pieces, isBotConversationRow: () => true },
+    );
+    const detailed = buildChatFindRows(
+      rendered,
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    expect(focused[1].units.map((unit) => unit.text)).toEqual(["note"]);
+    expect(detailed[1].units.map((unit) => unit.text)).toEqual([
+      "note",
+      "Sent to #eng",
+    ]);
+  });
+
+  it("keeps the order and row keys of a turn split into text, a failed post and a sent post", () => {
+    const stamp = posted("sent", 200, null).connectorPost;
+    if (!stamp) throw new Error("Expected a post");
+    const message: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        { id: "start", kind: "text", markdown: "First", isStreaming: false },
+        { id: "next", kind: "text", markdown: "Then", isStreaming: false },
+        {
+          ...sendTool("failed", ""),
+          agentMessageSend: null,
+          connectorPost: {
+            ...stamp,
+            sendId: "failed",
+            status: "failed",
+            cause: "refused",
+            reason: "Upload refused",
+            text: "Deploy logs",
+            files: ["deploy.log", "trace.txt"],
+          },
+        },
+        {
+          id: "sent",
+          kind: "text",
+          markdown: "Done",
+          isStreaming: false,
+          connectorPost: { ...stamp, text: "Done" },
+        },
+      ],
+    };
+    const { pieces, targets } = foldOutsideActivity({
+      rows: transcriptListRows({
+        window: null,
+        rendered: [message],
+        splitLongTurns: true,
+        oldHistory: null,
+      }),
+      turnEvents: new Map(),
+      skeleton: [],
+      opened: new Set(),
+    });
+    const [row] = buildChatFindRows([message], TILE_INSTANCE_ID, new Set(), {
+      ...PLAIN_FIND_RENDERING,
+      pieces,
+    });
+    const failed = targets.get("failed")?.key;
+    const sent = targets.get("sent")?.key;
+    expect(
+      row.units.map(({ unitId, text, rowKey }) => [unitId, text, rowKey]),
+    ).toEqual([
+      ["segment:start", "First", message.id],
+      ["segment:next", "Then", `${message.id}#next`],
+      ["segment:failed", "Deploy logs", failed],
+      ["segment:failed:files", "deploy.log, trace.txt", failed],
+      ["segment:failed:delivery", "Upload refused", failed],
+      ["segment:sent", "Done", sent],
+      ["segment:sent:delivery", "Sent to #eng", sent],
+    ]);
+  });
+
+  it("finds the full Jira post on a stamped permission card", () => {
+    const question = "Post on HELP-42?";
+    const text = "x".repeat(1_100) + " last line";
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            id: "approval",
+            kind: "approval",
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: `${question}\n\n${text}`,
+            inputSummary: null,
+            inputDetail: null,
+            decision: null,
+            request: {
+              ...stampOf("post-request", null, null),
+              change: {
+                provider: "jira",
+                question,
+                subject: "HELP-42",
+                url: null,
+                always: {
+                  action: `public:12345:${"a".repeat(64)}`,
+                  label: "Always post",
+                },
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual([question, text]);
+  });
+
+  it("reads what a request to hear more asks for", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            ...sendTool("listen", ""),
+            agentMessageSend: null,
+            request: {
+              ...stampOf("listen-request", null, null),
+              listening: {
+                provider: "slack",
+                place: {
+                  id: "C-alerts",
+                  name: "#sentry-alerts",
+                  kind: "public",
+                },
+                thread: null,
+                threadTitle: null,
+                level: "everything",
+                posts: null,
+                receiver: null,
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual(["#sentry-alerts: Everything"]);
   });
 });

@@ -234,6 +234,8 @@ export type SelectionDialEvidence = {
   attemptId: string;
   outcome: "success" | "timeout" | "indeterminate" | "confirmed-refusal";
   hostInstanceId?: string;
+  /** A relay upgrade failed before open. Counts only on first contact. */
+  beforeRelayOpen?: true;
   /**
    * Set only on a `confirmed-refusal` the relay gave by saying it holds no
    * leg for the host at all (`host_detached` before the session was ready):
@@ -252,6 +254,21 @@ export type SelectionDialEvidence = {
    */
   at: number;
 };
+
+/** Only a local host can state this, on the session for this account. */
+export interface HostSignIn {
+  readonly userId: string;
+  readonly signedIn: boolean;
+}
+
+function parseHostSignIn(value: unknown): HostSignIn | undefined {
+  if (!isRecord(value)) return undefined;
+  const userId = value["userId"];
+  const signedIn = value["signedIn"];
+  return typeof userId === "string" && typeof signedIn === "boolean"
+    ? { userId, signedIn }
+    : undefined;
+}
 
 /**
  * A live transport session appearing or disappearing (window → authority).
@@ -275,6 +292,9 @@ export interface SelectionSessionEvidence {
   hostId: string;
   sessionId: string;
   transition: "established" | "lost";
+  /** The relay client retired its still-healthy socket after the last reader left. */
+  idleRetirement?: true;
+  hostSignIn?: HostSignIn;
   transportKind: SelectionTransportKind;
   /** Null means a legacy host was authenticated. Absence is unscoped proof. */
   hostInstanceId?: string | null;
@@ -425,13 +445,21 @@ export interface SelectionNobodySignedInEvidence {
  * is dropped with a debug log, never an error.
  */
 export type SelectionEvidenceReport =
+  | { kind: "relay-demand"; hostId: string; at: number }
   | SelectionDialEvidence
   | SelectionSessionEvidence
   | SelectionCompatEvidence
   | SelectionRestartIntentEvidence
   | SelectionFinalStopEvidence
   | SelectionHostAbsenceEndedEvidence
-  | SelectionNobodySignedInEvidence;
+  | SelectionNobodySignedInEvidence
+  | {
+      kind: "host-sign-in";
+      hostId: string;
+      sessionId: string;
+      hostSignIn: HostSignIn;
+      at: number;
+    };
 
 function parseAbsentParkId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -455,6 +483,8 @@ export function parseSelectionEvidenceReport(
   if (typeof hostId !== "string" || !isFiniteNumber(at)) return null;
   const transportKind = parseTransportKind(record["transportKind"]);
   switch (record["kind"]) {
+    case "relay-demand":
+      return { kind: "relay-demand", hostId, at };
     case "dial": {
       const attemptId = record["attemptId"];
       if (typeof attemptId !== "string") return null;
@@ -471,6 +501,12 @@ export function parseSelectionEvidenceReport(
         hostId,
         attemptId,
         outcome: inertOutcome,
+        ...(inertOutcome === "confirmed-refusal" &&
+        transportKind === "remote-relay" &&
+        record["beforeRelayOpen"] === true &&
+        parseAbsentParkId(record["absentParkId"]) === null
+          ? { beforeRelayOpen: true as const }
+          : {}),
         ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
           ? { hostInstanceId }
           : {}),
@@ -482,17 +518,35 @@ export function parseSelectionEvidenceReport(
         at,
       };
     }
+    case "host-sign-in": {
+      const sessionId = record["sessionId"];
+      const hostSignIn = parseHostSignIn(record["hostSignIn"]);
+      return typeof sessionId === "string" && hostSignIn !== undefined
+        ? { kind: "host-sign-in", hostId, sessionId, hostSignIn, at }
+        : null;
+    }
     case "session": {
       const sessionId = record["sessionId"];
       const transition = record["transition"];
       if (typeof sessionId !== "string") return null;
       if (transition !== "established" && transition !== "lost") return null;
       const hostInstanceId = record["hostInstanceId"];
+      const hostSignIn = parseHostSignIn(record["hostSignIn"]);
       return {
         kind: "session",
+        ...(hostSignIn &&
+        transition === "established" &&
+        transportKind === "local-ws"
+          ? { hostSignIn }
+          : {}),
         hostId,
         sessionId,
         transition,
+        ...(transition === "lost" &&
+        transportKind === "remote-relay" &&
+        record["idleRetirement"] === true
+          ? { idleRetirement: true as const }
+          : {}),
         transportKind,
         ...(transition === "established" &&
         (hostInstanceId === null || isHostInstanceId(hostInstanceId))
@@ -927,6 +981,29 @@ function readReturnWatches(value: unknown): {
   return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
+/** A session-loss deadline. Only the authority advances the clock. */
+export interface EditorRecovery {
+  readonly hostId: string;
+  readonly deadline: number;
+}
+
+function readEditorRecoveries(value: unknown): {
+  editorRecoveries?: readonly EditorRecovery[];
+} {
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (item): item is EditorRecovery =>
+        isRecord(item) &&
+        typeof item.hostId === "string" &&
+        typeof item.deadline === "number" &&
+        Number.isFinite(item.deadline),
+    )
+  )
+    return {};
+  return { editorRecoveries: value };
+}
+
 /**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
@@ -953,6 +1030,8 @@ export interface SelectionChange {
    * local computer has its own transport. Absent when there is none.
    */
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   /**
    * The engine's automatic target: the local host when registered (M5), or
@@ -1001,6 +1080,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       : {}),
     ...readDepartures(record.departedHostIds),
     ...readReturnWatches(record.returnWatchHostIds),
+    ...readEditorRecoveries(record.editorRecoveries),
     ...readFleetMembership(record.fleetMembership),
     targetHostId,
     effectiveHostId,
@@ -1026,6 +1106,8 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
 export interface SelectionAuthoritySnapshot {
   departedHostIds?: readonly string[];
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1137,6 +1219,7 @@ export function parseSelectionAttachResult(
       snapshot: {
         ...readDepartures(snapshot.departedHostIds),
         ...readReturnWatches(snapshot.returnWatchHostIds),
+        ...readEditorRecoveries(snapshot.editorRecoveries),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],
@@ -1184,6 +1267,7 @@ export function parseSelectionAttachResult(
  * `established` transition.
  */
 export interface LiveSessionAnnouncement {
+  hostSignIn?: HostSignIn;
   hostId: string;
   sessionId: string;
   transportKind: SelectionTransportKind;
@@ -1250,7 +1334,11 @@ export function parseSelectionAttachRequest(
     if (typeof hostId !== "string" || typeof sessionId !== "string") continue;
     if (counts.get(sessionId) !== 1) continue;
     const hostInstanceId = entry["hostInstanceId"];
+    const hostSignIn = parseHostSignIn(entry["hostSignIn"]);
     liveSessions.push({
+      ...(hostSignIn && entry["transportKind"] === "local-ws"
+        ? { hostSignIn }
+        : {}),
       hostId,
       sessionId,
       transportKind: parseTransportKind(entry["transportKind"]),

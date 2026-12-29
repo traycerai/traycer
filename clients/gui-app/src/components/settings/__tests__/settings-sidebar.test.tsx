@@ -20,6 +20,7 @@ import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -168,13 +169,6 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
 }));
-// The Guide group leaves the rail once every Getting started step is done;
-// the real answer reads several `useQuery`s and this suite mounts no query
-// client. Not done by default, as for a new account.
-const guideComplete = vi.hoisted(() => ({ current: false }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => guideComplete.current,
-}));
 
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
   AddHostDialog: () => null,
@@ -307,7 +301,6 @@ describe("<SettingsSidebar /> leader hints", () => {
     vi.useRealTimers();
     scopeOverrides.current = { client: null };
     setMobileApp(false);
-    guideComplete.current = false;
   });
 
   // Chord capture is keyboard-only, so the installed mobile app does not offer
@@ -499,21 +492,6 @@ describe("<SettingsSidebar /> leader hints", () => {
         })
       ).getAttribute("aria-valuenow"),
     ).toBe("1");
-  });
-
-  it("drops the Guide group once every Getting started step is done", async () => {
-    guideComplete.current = true;
-    const router = buildRouter("/settings/general");
-    render(
-      <KeybindingProvider router={router}>
-        <RouterProvider router={router} />
-      </KeybindingProvider>,
-    );
-
-    await screen.findByTestId("settings-sidebar-item-general");
-    expect(
-      screen.queryByTestId("settings-sidebar-item-getting-started"),
-    ).toBeNull();
   });
 
   it("delays sub-leader digit badges in settings navigation", async () => {
@@ -1028,6 +1006,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
       defaultPick: PERSONAL_PICK,
     });
     scopeOverrides.current = { client: null };
+    globalScopeOverrides.current = { client: null };
   });
 
   async function renderRail(): Promise<void> {
@@ -1047,6 +1026,44 @@ describe("<SettingsSidebar /> Environment pick", () => {
   function environmentRows(): string[] {
     return rowsBetween("Environment", null);
   }
+
+  it("labels the local Hosts sidebar row from its host platform", async () => {
+    for (const [platform, label] of [
+      ["darwin-arm64", "This Mac"],
+      ["win32-x64", "This computer"],
+      ["linux-x64", "This computer"],
+      [null, "This computer"],
+    ] as const) {
+      cleanup();
+      const local = hostScopeOptionFixture({
+        hostId: "target-local",
+        name: "Target computer",
+        platform,
+        isLocalMachine: true,
+      });
+      const viewer = hostScopeOptionFixture({
+        hostId: "viewer-mac",
+        name: "Viewer Mac",
+        platform: "darwin-arm64",
+        isLocalMachine: false,
+      });
+      globalScopeOverrides.current = { hosts: [local, viewer] };
+      useSettingsEnvironmentPickStore.setState({
+        pick: {
+          kind: "local",
+          hostId: local.hostId,
+          hostName: local.name,
+        },
+        defaultPick: PERSONAL_PICK,
+      });
+
+      await renderRail();
+
+      expect(
+        screen.getByTestId("settings-hosts-sidebar-meta").textContent,
+      ).toBe(label);
+    }
+  });
 
   const PERSONAL_ROWS = [
     "Hosts",

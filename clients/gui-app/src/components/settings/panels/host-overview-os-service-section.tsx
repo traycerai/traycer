@@ -1,19 +1,14 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
-import { describeHostBusy } from "@/components/host/host-restart-copy";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
-import { HostOverviewNotice } from "@/components/settings/panels/host-overview-status-card";
+import type { OverviewDegradeReason } from "@/components/settings/panels/host-overview-model";
 import {
-  describeOverviewDegrade,
-  type OverviewDegradeReason,
-} from "@/components/settings/panels/host-overview-model";
-import { SettingsGroup } from "@/components/settings/settings-group";
+  osServiceRegisterLabel,
+  type OsServiceConfirms,
+} from "@/components/settings/panels/use-os-service-confirms";
 import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
-import { useSettingsDensity } from "@/providers/settings-density-context";
 
 /**
  * The OS service registration, restored — and for every host, not just the one
@@ -85,156 +80,41 @@ export interface OsServiceSectionProps {
   readonly onDeregister: () => void;
 }
 
-export function OsServiceSection(props: OsServiceSectionProps): ReactNode {
-  return (
-    <SettingsGroup
-      group={HOST_OVERVIEW.definitions.osService}
-      showTitle
-      tone="default"
-      dataTestId="host-overview-service"
-      fill={false}
-    >
-      {/* One gate for the whole group: without a trustworthy description
-          there is nothing to act on, and acting on a registration you cannot
-          see is how someone deregisters a host they believed was already
-          unmanaged. The standard sentence replaces the group's contents; the
-          label stays, since "doesn't support this yet" needs a "this". */}
-      {props.degrade === null ? (
-        <OsServiceRow {...props} />
-      ) : (
-        <HostOverviewNotice testId="host-overview-service-degraded">
-          {describeOverviewDegrade(props.degrade, props.hostName)}
-        </HostOverviewNotice>
-      )}
-    </SettingsGroup>
-  );
-}
-
-/**
- * The registration and its manifest line, with repair verbs at the trailing
- * edge - a settings row's geometry, so the
- * verbs drop under the sentence on a narrow pane rather than squeeze it.
- */
-function OsServiceRow(props: OsServiceSectionProps): ReactNode {
-  const compact = useSettingsDensity() === "compact";
-  const [confirmDeregister, setConfirmDeregister] = useState(false);
-  const [confirmRegister, setConfirmRegister] = useState(false);
-
-  const anyPending =
-    props.registerPending || props.deregisterPending || props.busy;
-
-  // A confirmation that outlives the state it asked about is a stale
-  // question: these dialogs close BEFORE dispatching, so an armed page-wide
-  // gate while one is open can only mean some OTHER lifecycle operation
-  // (an automatic install, a restart) began after it opened. Its description
-  // — session counts included — no longer describes the world, and its
-  // confirm button would dispatch into the very operation the gate protects.
-  // Close it; the reopen path is a button `anyPending` already disables.
-  // Adjust-during-render, not an effect: the close must land in the same
-  // commit the gate arms in, not a frame later.
-  if (anyPending && (confirmRegister || confirmDeregister)) {
-    setConfirmRegister(false);
-    setConfirmDeregister(false);
-  }
-  // The same stale question from the other side: registering became
-  // withheld under an open confirm (a host started in a terminal began), and
-  // its Confirm would dispatch what the button no longer offers.
-  if (confirmRegister && props.registerBlockedReason !== null) {
-    setConfirmRegister(false);
-  }
-
-  return (
-    <div
-      className={cn(
-        "flex flex-wrap items-start justify-between gap-x-6 gap-y-2",
-        SETTINGS_ROW_STACK.container,
-        compact ? "px-4 py-2.5" : "px-5 py-4",
-      )}
-    >
-      <div
-        className={cn(
-          "flex min-w-[50%] flex-1 flex-col gap-1",
-          SETTINGS_ROW_STACK.label,
-        )}
-      >
-        <p
-          className="text-ui-sm text-foreground"
-          data-testid="host-overview-service-description"
-        >
-          {props.description}
-        </p>
-        {props.manifestLine === null ? null : (
-          <p
-            className="font-mono text-code-xs break-all text-muted-foreground"
-            data-testid="host-overview-service-manifest"
-          >
-            {props.manifestLine}
-          </p>
-        )}
-      </div>
-      <OsServiceActions
-        section={props}
-        anyPending={anyPending}
-        onRegister={() => setConfirmRegister(true)}
-        onDeregister={() => setConfirmDeregister(true)}
-      />
-      <ConfirmDestructiveDialog
-        blockedReason={null}
-        open={confirmRegister}
-        onOpenChange={(next) => {
-          if (!next) setConfirmRegister(false);
-        }}
-        title="Re-register this host's OS service?"
-        description={describeRegisterConfirm({
-          hostName: props.hostName,
-          settledBusy: props.settledBusy,
-          settledBusySessionCount: props.settledBusySessionCount,
-          settledBusyBreakdown: props.settledBusyBreakdown,
-        })}
-        cascadeSummary={null}
-        actionLabel="Re-register"
-        isPending={props.registerPending}
-        onConfirm={() => {
-          setConfirmRegister(false);
-          props.onRegister();
-        }}
-      />
-      <ConfirmDestructiveDialog
-        blockedReason={null}
-        open={confirmDeregister}
-        onOpenChange={(next) => {
-          if (!next) setConfirmDeregister(false);
-        }}
-        title="Deregister this host's OS service?"
-        description={describeDeregisterConfirm(
-          props.hostName,
-          props.foregroundRun,
-        )}
-        cascadeSummary={null}
-        actionLabel="Deregister"
-        isPending={props.deregisterPending}
-        onConfirm={() => {
-          setConfirmDeregister(false);
-          props.onDeregister();
-        }}
-      />
-    </div>
-  );
-}
-
-/**
- * The row's two repair verbs and, when Re-register is withheld, the reason
- * under them. The clicks only OPEN the row's confirms; nothing dispatches
- * from here.
- */
-function OsServiceActions(props: {
+/** The registration in words, and where it is written. */
+export function OsServiceState(props: {
   readonly section: OsServiceSectionProps;
-  readonly anyPending: boolean;
-  readonly onRegister: () => void;
-  readonly onDeregister: () => void;
 }): ReactNode {
-  const { section } = props;
-  const registerReasonId = useId();
+  const { description, manifestLine } = props.section;
+  return (
+    <>
+      <p
+        className="text-ui-sm text-foreground"
+        data-testid="host-overview-service-description"
+      >
+        {description}
+      </p>
+      {manifestLine === null ? null : (
+        <p
+          className="font-mono text-code-xs break-all text-muted-foreground"
+          data-testid="host-overview-service-manifest"
+        >
+          {manifestLine}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * The repair verbs. The clicks only OPEN the confirms; nothing dispatches from
+ * here.
+ */
+export function OsServiceActions(props: {
+  readonly section: OsServiceSectionProps;
+  readonly confirms: OsServiceConfirms;
+}): ReactNode {
+  const { section, confirms } = props;
+  if (!section.canRegister && !section.canDeregister) return null;
   return (
     <div
       className={cn(
@@ -242,43 +122,17 @@ function OsServiceActions(props: {
         SETTINGS_ROW_STACK.control,
       )}
     >
-      {!section.canRegister ? null : (
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={props.anyPending || section.registerBlockedReason !== null}
-          aria-describedby={
-            section.registerBlockedReason === null
-              ? undefined
-              : registerReasonId
-          }
-          data-testid="host-overview-service-register"
-          // Confirmed, always: on macOS this bootouts the running job before
-          // bootstrapping it again - a host restart wearing repair clothes -
-          // and it does so WITHOUT the busy-session refusal the restart flow
-          // gets, so the dialog is where the open-session fact is put in
-          // front of the person about to end them.
-          onClick={props.onRegister}
-        >
-          {section.registerPending ? (
-            <AgentSpinningDots
-              className="mr-2 size-3"
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Re-register
-        </Button>
-      )}
+      {section.canRegister ? (
+        <OsServiceRegisterButton section={section} confirms={confirms} />
+      ) : null}
       {!section.canDeregister ? null : (
         <Button
           type="button"
           variant="secondary"
           size="sm"
-          disabled={props.anyPending || section.nothingToDeregister}
+          disabled={confirms.anyPending || section.nothingToDeregister}
           data-testid="host-overview-service-deregister"
-          onClick={props.onDeregister}
+          onClick={confirms.askDeregister}
         >
           {section.deregisterPending ? (
             <AgentSpinningDots
@@ -290,56 +144,54 @@ function OsServiceActions(props: {
           Deregister
         </Button>
       )}
-      {section.registerBlockedReason === null ? null : (
-        // Last in the row, on a line of its own, so it reads as the reason
-        // under the actions rather than splitting them.
-        <p
-          id={registerReasonId}
-          className="order-last basis-full text-ui-xs text-muted-foreground"
-          data-testid="host-overview-service-register-reason"
-        >
-          {section.registerBlockedReason}
-        </p>
-      )}
     </div>
   );
 }
 
-/**
- * The deregister confirm's body. During a foreground run it must not say the
- * host stops: removing the registration leaves a host started in a terminal
- * running, on every platform, so the promise is only about the service.
- */
-function describeDeregisterConfirm(
-  hostName: string,
-  foregroundRun: boolean,
-): string {
-  const tail =
-    "Nothing is uninstalled and no data is deleted — but Traycer cannot start this host again from here, so bringing it back means running 'traycer host service install' on the computer itself.";
-  return foregroundRun
-    ? `This removes the registration that starts ${hostName} at login. The host you started in a terminal keeps running until you stop it there. ${tail}`
-    : `This stops ${hostName} and removes the registration that starts it again at login. ${tail}`;
-}
-
-/**
- * The register confirm's body, sized to what is known about work on the host.
- * A null helper sentence is NOT idle: a host that has not said it is idle
- * gets the hedged sentence, never a claim that nothing is running.
- */
-function describeRegisterConfirm(input: {
-  readonly hostName: string;
-  readonly settledBusy: boolean;
-  readonly settledBusySessionCount: number | null;
-  readonly settledBusyBreakdown: HostBusyBreakdown | null;
-}): string {
-  const restart = `Re-registering restarts ${input.hostName}: its OS service is booted out and registered again.`;
-  const copy = describeHostBusy({
-    breakdown: input.settledBusyBreakdown,
-    busySessionCount: input.settledBusySessionCount,
-    busy: input.settledBusy,
-  });
-  if (copy.sentence === null) {
-    return `${restart} Any work running on it right now will be interrupted.`;
-  }
-  return `${restart} ${copy.sentence}`;
+/** Register, or Re-register, and under it the reason while it is withheld. */
+export function OsServiceRegisterButton(props: {
+  readonly section: OsServiceSectionProps;
+  readonly confirms: OsServiceConfirms;
+}): ReactNode {
+  const { section, confirms } = props;
+  const reasonId = useId();
+  const blocked = section.registerBlockedReason;
+  return (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        disabled={confirms.anyPending || blocked !== null}
+        aria-describedby={blocked === null ? undefined : reasonId}
+        data-testid="host-overview-service-register"
+        // Confirmed, always: on macOS this bootouts the running job before
+        // bootstrapping it again - a host restart wearing repair clothes -
+        // and it does so WITHOUT the busy-session refusal the restart flow
+        // gets, so the dialog is where the open-session fact is put in
+        // front of the person about to end them.
+        onClick={confirms.askRegister}
+      >
+        {section.registerPending ? (
+          <AgentSpinningDots
+            className="mr-2 size-3"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        {osServiceRegisterLabel(section)}
+      </Button>
+      {blocked === null ? null : (
+        // Last in the row, on a line of its own, so it reads as the reason
+        // under the actions rather than splitting them.
+        <p
+          id={reasonId}
+          className="order-last basis-full text-ui-xs text-muted-foreground"
+          data-testid="host-overview-service-register-reason"
+        >
+          {blocked}
+        </p>
+      )}
+    </>
+  );
 }

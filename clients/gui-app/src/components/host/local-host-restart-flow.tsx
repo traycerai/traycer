@@ -1,3 +1,5 @@
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { handleHostRestartFailure } from "@/stores/host/host-start-failure";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { useRef, useState, type ReactNode } from "react";
@@ -8,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type {
+  IHostManagement,
   HostRestartRequestResult,
   HostServiceRestartResult,
 } from "@traycer-clients/shared/platform/runner-host";
@@ -33,7 +36,6 @@ import {
   runnerQueryKeys,
 } from "@/lib/query-keys/runner-mutation-keys";
 import { toastHostRestartDeclined } from "@/lib/host-restart-toast";
-import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 /**
@@ -45,6 +47,20 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 interface ForceOffer {
   readonly hostId: string;
   readonly message: string;
+  readonly unanswered?: boolean;
+}
+
+function forceOfferTitle(
+  offer: ForceOffer | null,
+  management: IHostManagement | null,
+) {
+  return offer?.unanswered && management?.getHostStartStatus
+    ? "Traycer Host isn’t responding"
+    : "Host is busy";
+}
+
+function restartTarget(entry: HostDirectoryEntry | null) {
+  return { hostId: entry?.hostId ?? null, lastVersion: entry?.version ?? null };
 }
 
 /**
@@ -162,6 +178,10 @@ const UNREACHABLE_CLIENT_MESSAGE =
 function useForceHostRespawn(
   close: () => void,
   onRestarted: () => void,
+  target: {
+    readonly hostId: string | null;
+    readonly lastVersion: string | null;
+  },
 ): {
   readonly forceRestart: UseMutationResult<
     HostRestartRequestResult,
@@ -212,7 +232,7 @@ function useForceHostRespawn(
     },
     onError: (err) => {
       close();
-      toastFromRunnerError(err, "Couldn't restart host");
+      return handleHostRestartFailure(runnerHost.hostManagement, target, err);
     },
   });
   return { forceRestart, announceRestartRequested };
@@ -295,6 +315,7 @@ function UnboundServiceRestartFlow(
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      local={{ lastVersion: null }}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -323,10 +344,14 @@ function UnboundServiceRestartFlow(
 function ForceOnlyRestartFlow(props: LocalHostRestartFlowProps): ReactNode {
   // No armed transition id on this arm - it never mints one, because it never
   // reaches the cooperative RPC that a transition id identifies.
-  const { forceRestart } = useForceHostRespawn(props.onClose, () => undefined);
+  const { forceRestart } = useForceHostRespawn(props.onClose, () => undefined, {
+    hostId: null,
+    lastVersion: null,
+  });
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      local={{ lastVersion: null }}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -380,7 +405,8 @@ function CooperativeFirstRestartFlow(
     binding === null ? null : binding.directory.getLocalEntry(),
     directoryQuery.data,
   );
-  const localHostId = localEntry === null ? null : localEntry.hostId;
+  const target = restartTarget(localEntry);
+  const localHostId = target.hostId;
   const client = useHostClientForHostId(localHostId);
   // NO capability gate on this dispatch, deliberately - not even the tri-state
   // one. The negotiated-manifest registry answers from a host's LAST handshake
@@ -464,6 +490,7 @@ function CooperativeFirstRestartFlow(
     () => {
       armedRestartIdRef.current = null;
     },
+    target,
   );
   // Cache-derived rather than observer-derived: menu, tray and Settings all
   // submit respawns under this key, and each surface's own observer only sees
@@ -471,6 +498,7 @@ function CooperativeFirstRestartFlow(
   const respawnInFlight =
     useIsMutatingOf({ mutationKey: runnerMutationKeys.hostRestart() }) > 0;
   const serviceRestart = useServiceHostRestart();
+  const management = useRunnerHost().hostManagement;
 
   // The service leg, against THIS machine's host id and no other: main
   // refuses it if that is no longer the local host, and a busy host keeps
@@ -497,7 +525,7 @@ function CooperativeFirstRestartFlow(
         },
         onError: (err) => {
           close();
-          toastFromRunnerError(err, "Couldn't restart host");
+          void handleHostRestartFailure(management, target, err);
         },
       },
     );
@@ -537,7 +565,11 @@ function CooperativeFirstRestartFlow(
           // Deliberately NOT cleared: a transport failure says nothing about
           // whether the host granted the claim, so the id stays armed for the
           // retry that adopts it.
-          setForceOffer({ hostId, message: UNANSWERED_RESTART_MESSAGE });
+          setForceOffer({
+            hostId,
+            message: UNANSWERED_RESTART_MESSAGE,
+            unanswered: true,
+          });
         },
       },
     );
@@ -549,6 +581,7 @@ function CooperativeFirstRestartFlow(
     <>
       <RestartHostConfirmDialog
         hostId={localHostId}
+        local={{ lastVersion: target.lastVersion }}
         open={confirmOpen}
         onOpenChange={(open) => {
           if (!open) close();
@@ -588,6 +621,7 @@ function CooperativeFirstRestartFlow(
             setForceOffer({
               hostId: localHostId,
               message: UNREACHABLE_CLIENT_MESSAGE,
+              unanswered: true,
             });
             return;
           }
@@ -599,7 +633,7 @@ function CooperativeFirstRestartFlow(
         detail={null}
         idleAction={null}
         open={busyOpen}
-        title="Host is busy"
+        title={forceOfferTitle(forceOffer, management)}
         message={forceOffer?.message ?? ""}
         isForcing={forceRestart.isPending || respawnInFlight}
         forceLabel="Force restart"

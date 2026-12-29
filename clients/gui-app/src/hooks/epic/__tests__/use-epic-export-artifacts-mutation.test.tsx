@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,9 +10,13 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), warning: vi.fn() },
 }));
 
-vi.mock("@/lib/logger", () => ({
-  appLogger: { errorSummary: vi.fn() },
-}));
+vi.mock("@/lib/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logger")>();
+  return {
+    ...actual,
+    appLogger: { ...actual.appLogger, errorSummary: vi.fn() },
+  };
+});
 
 vi.mock("@/lib/runner-error-toast", () => ({
   toastFromRunnerError: vi.fn(),
@@ -58,11 +63,11 @@ vi.mock("@/lib/artifacts/artifact-export", () => ({
   serializeArtifactMarkdown,
 }));
 
-const saveBlobToDisk = vi.hoisted(() => vi.fn());
+const saveBlobToDiskWithAdmission = vi.hoisted(() => vi.fn());
 const pauseReason = vi.hoisted(() => ({ current: null as string | null }));
 
 vi.mock("@/lib/files/save-blob-to-disk", () => ({
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
   openSavedFile: vi.fn(),
   hasSeparateDownloadRoute: () => false,
 }));
@@ -70,7 +75,14 @@ vi.mock("@/lib/files/save-blob-to-disk", () => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
+      subscribe: () => () => undefined,
       getState: () => ({
+        artifactRecordMode: WHOLE_LIST_MODE,
+        snapshotLoaded: true,
+        poolTaskStatus: null,
+        writeSessionEnded: false,
+        accessLost: false,
+        epicDeleted: null,
         acquireResidentArtifactBodyLease,
         getArtifactFragment,
         artifacts: { byId: artifactRecords.current },
@@ -83,7 +95,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 
 import { toast } from "sonner";
 import { AnalyticsEvent } from "@/lib/analytics";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useEpicRecoveryExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 
 function makeWrapper(): ({ children }: { children: ReactNode }) => ReactNode {
   const queryClient = new QueryClient({
@@ -93,14 +105,14 @@ function makeWrapper(): ({ children }: { children: ReactNode }) => ReactNode {
     createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
-describe("useEpicExportArtifacts", () => {
+describe("useEpicRecoveryExportArtifacts", () => {
   beforeEach(() => {
     artifactRecords.current = {};
     pauseReason.current = null;
     vi.mocked(toast.warning).mockReset();
     artifactTree.current = { rootIds: [], childrenByParent: {}, nodeById: {} };
-    saveBlobToDisk.mockReset();
-    saveBlobToDisk.mockResolvedValue(null);
+    saveBlobToDiskWithAdmission.mockReset();
+    saveBlobToDiskWithAdmission.mockResolvedValue(null);
     track.mockReset();
     acquireResidentArtifactBodyLease.mockReset();
     getArtifactFragment.mockReset();
@@ -119,7 +131,7 @@ describe("useEpicExportArtifacts", () => {
   });
 
   it("rejects an empty artifact selection with the export validation error", async () => {
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -144,7 +156,7 @@ describe("useEpicExportArtifacts", () => {
       resident: Promise.resolve(),
     }));
     getArtifactFragment.mockReturnValue(null);
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -182,7 +194,7 @@ describe("useEpicExportArtifacts", () => {
       events.push(`fragment:${artifactId}`);
       return artifactId === "artifact-a" ? firstFragment : null;
     });
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -222,7 +234,7 @@ describe("useEpicExportArtifacts", () => {
       artifactRecords.current = {
         "artifact-a": { kind, title: "Landing Page" },
       };
-      const { result } = renderHook(() => useEpicExportArtifacts(), {
+      const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
         wrapper: makeWrapper(),
       });
 
@@ -244,7 +256,7 @@ describe("useEpicExportArtifacts", () => {
 
   it("still exports an artifact id the local store has not resolved yet", async () => {
     artifactRecords.current = {};
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -269,8 +281,11 @@ describe("useEpicExportArtifacts", () => {
       ticket: { kind: "ticket", title: "Ticket" },
     };
     serializeArtifactMarkdown.mockImplementation(() => "# body");
-    saveBlobToDisk.mockResolvedValue({ name: "Spec.zip", path: null });
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    saveBlobToDiskWithAdmission.mockResolvedValue({
+      name: "Spec.zip",
+      path: null,
+    });
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
     // The child lands only after the hook rendered: the export must read the
@@ -330,7 +345,7 @@ describe("useEpicExportArtifacts", () => {
         ticket: { parentId: "story" },
       },
     };
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -373,7 +388,7 @@ describe("useEpicExportArtifacts", () => {
     getArtifactFragment.mockImplementation((artifactId: string) =>
       artifactId === "ticket" ? null : new Y.Doc().getXmlFragment("body"),
     );
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -406,8 +421,11 @@ describe("useEpicExportArtifacts", () => {
             ? null
             : new Y.Doc().getXmlFragment("body"),
         );
-        saveBlobToDisk.mockResolvedValue({ name: "Epic.zip", path: null });
-        const { result } = renderHook(() => useEpicExportArtifacts(), {
+        saveBlobToDiskWithAdmission.mockResolvedValue({
+          name: "Epic.zip",
+          path: null,
+        });
+        const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
           wrapper: makeWrapper(),
         });
         return result.current.mutateAsync({

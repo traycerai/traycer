@@ -66,7 +66,7 @@ function PreviewMenu(props: {
   const action = menu.exists ? "Replace" : "Add";
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={menu.onOpenChange}>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"

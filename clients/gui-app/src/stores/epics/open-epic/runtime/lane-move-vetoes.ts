@@ -1,7 +1,7 @@
 /**
  * Each committed lane move's veto on paths through its artifact, kept by main
- * and the write queue alike and apart from the move's command: the queue
- * superseding the move, or the person dismissing it, does not lift it.
+ * and the write queue alike and apart from the move's command: the person
+ * dismissing the move does not lift it.
  *
  * A veto is taken once, as its move commits. It stands until an answer
  * heard after the move's mark shows the move (`shown`, which each side notes
@@ -19,7 +19,7 @@ import type {
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { sameLaneIdentity, type LaneChainLink } from "./epic-write-command";
 
-/** The queue's own bound for judging a committed chain. */
+/** As long as the queue looks for an answer that shows a committed write. */
 const MOVE_VETO_MS = 30_000;
 
 export interface MoveVeto {

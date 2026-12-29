@@ -19,7 +19,7 @@ import type { CommandContext, CommandItem } from "@/lib/commands/types";
 export function commGraphOpenerItem(ctx: CommandContext): CommandItem {
   return openerActionLeaf({
     id: "open:comm-graph",
-    label: "Worker office",
+    label: "Office",
     keywords: [
       "graph",
       "communication",

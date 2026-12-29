@@ -109,20 +109,26 @@ const ENVIRONMENTS = ["env-personal", "env-acme"] as const;
 
 /** Tasks History lists as kept on this computer only; every other is cloud. */
 const localHomeTasks = new Set<string>();
+const pinnedTaskIds = new Set<string>();
+const titleOverrides = new Map<string, string>();
 
 /** Lists `ids` as local-only tasks in every History page seeded after. */
 export function seedLocalHomeTasks(ids: ReadonlyArray<string>): void {
   for (const id of ids) localHomeTasks.add(id);
 }
 
-function listed(index: number, nowMs: number): ListTaskLight {
+function listed(
+  index: number,
+  nowMs: number,
+  role: "editor" | "owner",
+): ListTaskLight {
   const id = phoneHistoryTaskId(index);
   const at = recentAt(index, nowMs);
   return {
     epic: {
       light: {
         id,
-        title: phoneHistoryTaskTitle(index),
+        title: titleOverrides.get(id) ?? phoneHistoryTaskTitle(index),
         initialUserPrompt: "",
         ticketCount: 0,
         specCount: 0,
@@ -135,7 +141,7 @@ function listed(index: number, nowMs: number): ListTaskLight {
         version: "1.0.0",
       },
       permission: {
-        role: "editor",
+        role,
         accessType: "direct",
         userId: "fixture-user",
         grantedBy: "fixture-user",
@@ -145,7 +151,7 @@ function listed(index: number, nowMs: number): ListTaskLight {
       workspaces: [],
       roomInfo: null,
     },
-    pinned: index < 3,
+    pinned: pinnedTaskIds.has(id),
     home: localHomeTasks.has(id) ? "local" : "cloud",
     ownerEnvironmentId: ENVIRONMENTS[index % 2] ?? "env-personal",
     kind: "task",
@@ -160,18 +166,46 @@ function listed(index: number, nowMs: number): ListTaskLight {
 function phoneHistoryPage(
   cursor: string | undefined,
   pageSize: number,
+  role: "editor" | "owner",
 ): ListTasksResponse {
   const nowMs = Date.now();
   const start = cursor === undefined ? 0 : Number(cursor);
   const end = Math.min(start + pageSize, PHONE_HISTORY_TASK_COUNT);
   const hasMore = end < PHONE_HISTORY_TASK_COUNT;
+  const orderedIndices = Array.from(
+    { length: PHONE_HISTORY_TASK_COUNT },
+    (_, index) => index,
+  ).sort((left, right) => {
+    const pinnedFirst =
+      Number(pinnedTaskIds.has(phoneHistoryTaskId(right))) -
+      Number(pinnedTaskIds.has(phoneHistoryTaskId(left)));
+    return pinnedFirst || left - right;
+  });
   return {
-    tasks: Array.from({ length: end - start }, (_, offset) =>
-      listed(start + offset, nowMs),
-    ),
+    tasks: orderedIndices
+      .slice(start, end)
+      .map((index) => listed(index, nowMs, role)),
     hasMore,
     ...(hasMore ? { nextCursor: String(end) } : {}),
   };
+}
+
+export function setPhoneDrawerPin(epicId: string, pinned: boolean): void {
+  if (!epicId.startsWith("fixture-history-")) return;
+  if (pinned) pinnedTaskIds.add(epicId);
+  else pinnedTaskIds.delete(epicId);
+}
+
+export function setPhoneDrawerTitle(epicId: string, title: string): void {
+  if (!epicId.startsWith("fixture-history-")) return;
+  titleOverrides.set(epicId, title);
+}
+
+export function phoneDrawerTasksPage(
+  cursor: string | undefined,
+  limit: number,
+): ListTasksResponse {
+  return phoneHistoryPage(cursor, limit, "owner");
 }
 
 /**
@@ -187,8 +221,15 @@ export async function seedPhoneDrawerHistory(input: {
   readonly accountId: string;
   readonly hostIds: readonly string[];
   readonly pageSize: number;
+  readonly includePhase: boolean;
+  readonly taskRole: "editor" | "owner";
 }): Promise<void> {
   const nowMs = Date.now();
+  pinnedTaskIds.clear();
+  titleOverrides.clear();
+  for (let index = 0; index < 3; index += 1) {
+    pinnedTaskIds.add(phoneHistoryTaskId(index));
+  }
   const refs: TabRef[] = Array.from(
     { length: PHONE_HISTORY_TASK_COUNT },
     (_, index) => {
@@ -253,7 +294,39 @@ export async function seedPhoneDrawerHistory(input: {
       ],
     },
   );
-  const page = phoneHistoryPage(undefined, input.pageSize);
+  const page = phoneHistoryPage(undefined, input.pageSize, input.taskRole);
+  if (input.includePhase) {
+    page.tasks.unshift({
+      phase: {
+        light: {
+          id: "fixture-phase-1",
+          title: "Phase row",
+          userQuery: "",
+          phaseLength: 1,
+          status: "draft",
+          createdAt: nowMs,
+          updatedAt: nowMs,
+          createdBy: "fixture-user",
+          version: "1.0.0",
+        },
+        permission: {
+          role: "owner",
+          accessType: "direct",
+          userId: input.accountId,
+          grantedBy: input.accountId,
+          grantedAt: 0,
+        },
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      pinned: false,
+      home: "cloud",
+      ownerEnvironmentId: "env-personal",
+      kind: "task",
+      recentAt: nowMs,
+    });
+  }
   await viewReplicaStore.warm(input.accountId);
   for (const hostId of input.hostIds) {
     rememberHistoryFirstPage({

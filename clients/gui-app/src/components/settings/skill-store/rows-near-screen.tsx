@@ -26,8 +26,8 @@ const PANE = "[data-settings-panel-pane]";
 export function RowsNearScreen(props: {
   /** Each draws one element, and has a key of its own. */
   readonly rows: readonly ReactElement[];
-  /** The index of a row to draw wherever it is; -1 for none. */
-  readonly always: number;
+  /** The keys of rows to draw wherever they are. */
+  readonly always: ReadonlySet<string>;
 }): ReactNode {
   const { rows, always } = props;
   const list = useRef<HTMLDivElement>(null);
@@ -56,7 +56,7 @@ export function RowsNearScreen(props: {
     space = 0;
   };
   rows.forEach((row, index) => {
-    if (index !== always && !isDrawn[index]) {
+    if (!isDrawn[index] && !always.has(keyOf(row))) {
       space += seen.heights.get(keyOf(row)) ?? seen.usualHeight;
       return;
     }

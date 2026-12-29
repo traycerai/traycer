@@ -3,6 +3,7 @@ import {
   connectConfigurationMcpServer,
   createConfigurationOAuthMcpServer,
   deleteConfigurationMcpServer,
+  deleteSeenConfigurationMcpServer,
   disconnectConfigurationMcpServer,
   putConfigurationMcpServer,
 } from "../configuration-settings";
@@ -99,6 +100,39 @@ describe("an MCP server row's DELETE", () => {
       actionSnapshot,
     });
   });
+
+  it.each([
+    [200, { deleted: true }, { outcome: "saved", reason: null }],
+    [
+      409,
+      { code: "revision_conflict" },
+      { outcome: "refused", reason: "revision_conflict" },
+    ],
+  ])(
+    "names the item as it was seen, in its one request (%i)",
+    async (status, answer, outcome) => {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        Response.json(answer, { status }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        deleteSeenConfigurationMcpServer(
+          createEnvironmentCloud("bearer"),
+          {
+            environmentId: ENVIRONMENT_ID,
+            serverId: MCP_SERVER_BODY.server.id,
+          },
+          { key: "docs", revision: 3 },
+        ),
+      ).resolves.toEqual(outcome);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sentBody(fetchMock, "DELETE", SERVER_URL)).toBe(
+        '{"item":{"key":"docs","revision":3}}',
+      );
+    },
+  );
 
   it("maps a managed delete refusal after the item read", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {

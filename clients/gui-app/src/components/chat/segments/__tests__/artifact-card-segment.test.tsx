@@ -104,6 +104,13 @@ const tileNavigation = vi.hoisted(() => ({
   openTile: vi.fn<(intent: TileOpenIntent) => null>(() => null),
 }));
 
+// The open task's record mode, as its handle states it: a whole list here,
+// which a test can withdraw.
+const openTask = vi.hoisted(() => ({
+  holdRecordMode: (): void => undefined,
+  serveWholeList: (): void => undefined,
+}));
+
 // The card renders its live form only inside an Epic session (the gate asks
 // the session handle); outside one it is inert, which the bot transcript
 // suite covers. This suite is the in-session half.
@@ -111,12 +118,51 @@ vi.mock("@/providers/use-open-epic-handle", async () => {
   const { createStore } = await import("zustand/vanilla");
   const { NO_INDEX_WRITES } =
     await import("@/stores/epics/artifact-index/index-write-overlay");
-  // One handle for every render, as a session's is: its store answers the
-  // drawn index's `indexWrites` read.
+  const { WHOLE_LIST_MODE } =
+    await import("@/stores/epics/open-epic/test-support/whole-list-mode");
+  const lists = () => ({
+    artifacts: {
+      byId: projection.artifacts,
+      get allIds() {
+        return Object.keys(this.byId);
+      },
+    },
+    deletedArtifacts: {
+      byId: projection.deleted,
+      get allIds() {
+        return Object.keys(this.byId);
+      },
+    },
+  });
   const handle = {
     epicId: "epic-1",
-    store: createStore(() => ({ indexWrites: NO_INDEX_WRITES })),
+    store: createStore<{
+      readonly indexWrites: typeof NO_INDEX_WRITES;
+      readonly artifactRecordMode: typeof WHOLE_LIST_MODE | null;
+      readonly artifactRecordDisplayMode: null;
+      readonly snapshotLoaded: boolean;
+      readonly artifactMembershipNeedsSnapshot: boolean;
+      readonly artifacts: {
+        readonly byId: TestProjectionState["artifacts"];
+        readonly allIds: string[];
+      };
+      readonly deletedArtifacts: {
+        readonly byId: TestProjectionState["deleted"];
+        readonly allIds: string[];
+      };
+    }>(() => ({
+      indexWrites: NO_INDEX_WRITES,
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifactRecordDisplayMode: null,
+      snapshotLoaded: true,
+      artifactMembershipNeedsSnapshot: false,
+      ...lists(),
+    })),
   };
+  openTask.holdRecordMode = () =>
+    handle.store.setState({ artifactRecordMode: null });
+  openTask.serveWholeList = () =>
+    handle.store.setState({ artifactRecordMode: WHOLE_LIST_MODE, ...lists() });
   return {
     useMaybeOpenEpicHandle: () => {
       hookCalls.openEpicHandle += 1;
@@ -204,6 +250,7 @@ describe("<ArtifactCardSegment />", () => {
     projection.deleted = {};
     projection.hostId = "host-1";
     projection.resolvedTabId = "tab-1";
+    openTask.serveWholeList();
     dnd.draggables = [];
     hookCalls.openEpicHandle = 0;
     hookCalls.artifactById = 0;
@@ -546,6 +593,25 @@ describe("<ArtifactCardSegment />", () => {
     expect(title.className).toContain("line-through");
     expect(tooltipTextNear(title)).toBe("This artifact was deleted.");
     expect(screen.queryByText("deleted")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
+  });
+
+  it("does not draw an absent titled artifact as deleted while the task states no record mode", () => {
+    openTask.holdRecordMode();
+    render(
+      <ArtifactCardSegment
+        findUnitId={null}
+        operation="update"
+        artifactKind="spec"
+        artifactId="not-listed"
+        title="Captured Spec"
+        change={null}
+      />,
+    );
+
+    const title = screen.getByText("Captured Spec");
+    expect(title.className).not.toContain("line-through");
+    expect(tooltipTextNear(title)).not.toBe("This artifact was deleted.");
     expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
   });
 

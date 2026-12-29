@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { SkillReview } from "@/lib/composer/skill-review";
 import {
   isNewSkill,
   isRestore,
@@ -10,9 +11,9 @@ import {
   type SkillOwner,
   type SkillPlace,
   type SkillSetting,
-  type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
+import type { SkillsPickEnvironment } from "./skills-pick";
 
 /**
  * Said when what the person was looking at changed under them: a write that
@@ -25,25 +26,13 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** What Frozen does. `source` is the repository whose updates the skill can take, which stop as well. */
-export function frozenDescription(source: SkillSource | null): string {
-  return source === null
-    ? "Agents can't change it."
-    : `Agents can't change it, and no update from ${source.label} arrives.`;
-}
-
-/** The lock on a frozen skill's row, on hover. */
-export function frozenLockTooltip(source: SkillSource | null): string {
-  return `Frozen. ${frozenDescription(source)}`;
-}
-
 /** What the page calls each setting: the one place that names them. */
 export function skillModeLabel(setting: SkillSetting): string {
   switch (setting) {
     case "auto_update":
       return "Auto-update";
     case "auto_update_proposing":
-      return "Auto-update, agents propose";
+      return "Auto-update, agents open PRs";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":
@@ -56,11 +45,18 @@ export function skillModeLabel(setting: SkillSetting): string {
 /** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
 export const DECIDE_FIRST = "Decide on what waits first.";
 
-/** The dot beside a skill in the list. */
-export const A_CHANGE_IS_WAITING = "A change is waiting.";
+/** Of a skill that `count` changes wait on: the dot beside it in the list, and the line over it when it is open. */
+export function needsApproval(count: number): string {
+  return count === 1
+    ? "A change needs approval."
+    : `${String(count)} changes need approval.`;
+}
 
-/** A skill's name that another skill in the environment has, in Add skill. */
-export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
+/** Of a skill's name that another skill in the environment has. */
+export const NAME_IN_USE = "This name is in use.";
+/** What to do about a name, where it stands in a file that the person can change. */
+export const RENAME_IT = "Rename it in the file.";
+const NAME_ALREADY_HERE = `${NAME_IN_USE} ${RENAME_IT}`;
 
 /** Why the pull request for the skill `name`, added by hand, was not opened. */
 export function whyNotRaised(
@@ -90,9 +86,6 @@ export function whyNotRaised(
       return `A pull request for ${name} is being opened. Try again in a moment.`;
   }
 }
-
-/** Shown in a review dialog footer when the person is not the reviewer. */
-export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
  * Whom an agent's change is shown as. People know their bots and tasks, not
@@ -200,12 +193,25 @@ export function authorWhere(author: Author): string | null {
   return shown.name === null ? "In a chat you can't open." : null;
 }
 
+/** The worker that did it, by its own name; null for anyone else, and for one this person cannot open. */
+export function workerName({ agent }: Author): string | null {
+  return agent?.kind === "worker" ? agent.name : null;
+}
+
+/** {@link authorWhere} of a worker: whose it is, too. */
+export function workerWhere({ bot, agent }: Author): string | null {
+  const task = agent?.taskName ?? null;
+  const name = bot?.name ?? null;
+  if (name === null) return task === null ? null : `In ${task}.`;
+  return `A worker of ${name}${task === null ? "" : `, in ${task}`}.`;
+}
+
 /**
  * A waiting change as its line names it: what it does first, then who asked,
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Removal, Restore, or a repository's Update. */
+  /** New skill, Change, Who gets it, Deletion, Restore, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -232,16 +238,28 @@ function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
   };
 }
 
-function requestAction(skill: ListedSkill, change: WaitingChange): string {
+/** What a waiting change is, in a word or two. */
+export function requestAction(
+  skill: ListedSkill,
+  change: WaitingChange,
+): string {
   if (sourceUpdateName(change) !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
-  if (change.gone) return "Removal";
+  if (change.gone) return "Deletion";
   if (isRestore(skill, change)) return "Restore";
-  // Where it applies only when that is all it changes: a change of both, or
+  // Who gets it only when that is all it changes: a change of both, or
   // of neither, reads as a Change.
-  return change.changes.places && !change.changes.text
-    ? "Where it applies"
-    : "Change";
+  return change.changes.places && !change.changes.text ? WHO_GETS_IT : "Change";
+}
+
+/** What waits on a skill, as its row says it. */
+export function waitingAction(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  return changes.length > 1
+    ? `${String(changes.length)} changes`
+    : requestAction(skill, changes[0]);
 }
 
 /** The bell's line under a waiting change's skill. */
@@ -255,7 +273,7 @@ export function sourceUpdateName(change: WaitingChange): string | null {
   return change.by.source;
 }
 
-/** Possessive form used on review tabs, Accept buttons, and bulk warnings. */
+/** Possessive form used on review tabs, Approve buttons, and bulk warnings. */
 export function possessive(name: string): string {
   return `${name}'s`;
 }
@@ -265,22 +283,6 @@ export function formatNaturalList(items: readonly string[]): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0];
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
-/**
- * The kind column label on a Needs approval row: `2 changes` (or `<N> changes`)
- * when competing changes wait on the same skill, `Update · <source>` for an
- * upstream update, or the single change's kind.
- */
-export function waitingRowKindLabel(
-  skill: ListedSkill,
-  changes: readonly [WaitingChange, ...WaitingChange[]],
-): string {
-  if (changes.length > 1) return `${String(changes.length)} changes`;
-  const [change] = changes;
-  const source = sourceUpdateName(change);
-  if (source !== null) return `Update · ${source}`;
-  return requestAction(skill, change);
 }
 
 /**
@@ -296,10 +298,10 @@ function waitingRowPromptKind(
   const source = sourceUpdateName(change);
   if (source !== null) return `update from ${source}`;
   if (isNewSkill(skill)) return "new skill";
-  if (change.gone) return "removal";
+  if (change.gone) return "deletion";
   if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
-    ? "where it applies"
+    ? "who gets it"
     : "change";
 }
 
@@ -320,7 +322,7 @@ export function competingChangePhrase(
   if (source !== null) return `${possessive(source)} update`;
   const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
-  if (change.gone) return `${who} removal`;
+  if (change.gone) return `${who} deletion`;
   if (isRestore(skill, change)) return `${who} restore`;
   return `${who} change`;
 }
@@ -329,12 +331,40 @@ export function competingChangePhrase(
 export const NO_OWN_HOST_FOR_AGENT_REVIEW =
   "Connect one of your own hosts to review with an agent.";
 
-/** Approved prefill for `Review with an agent` across the whole waiting list. */
-export function reviewAllWaitingPrompt(environmentName: string): string {
-  return `Go through the skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
+const REVIEW_TOGETHER =
+  "Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.";
+
+/** Prefill for `Review with an agent` on the skills attached to the message (`skillsToReview`), which say whose they are. */
+export const REVIEW_ATTACHED_PROMPT = `Go through these skill changes with me. ${REVIEW_TOGETHER}`;
+
+/** The waiting skills of `items`, as `Review with an agent` attaches them. */
+export function skillsToReview(
+  environment: Pick<SkillsPickEnvironment, "environmentId" | "name">,
+  items: readonly {
+    readonly skill: ListedSkill;
+    readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  }[],
+): SkillReview {
+  return {
+    environmentId: environment.environmentId,
+    environmentName: environment.name,
+    skills: items.map(({ skill, changes }) => ({
+      skillId: skill.skillId,
+      name: skillName(skill),
+      what: waitingRowPromptKind(skill, changes),
+      kind: waitingAction(skill, changes),
+      changes: changes.length,
+      included: true,
+    })),
+  };
 }
 
-/** Approved prefill for `Review with an agent` on selected or single waiting skill(s). */
+/** Prefill for `Merge with an agent` on a skill that several changes wait on. */
+export function mergeChangesPrompt(name: string, changes: number): string {
+  return `Merge these ${String(changes)} changes to ${name} into one and show me the result before you save it.`;
+}
+
+/** Approved prefill for `Review with an agent` on one waiting skill, named in it. */
 export function reviewSelectedWaitingPrompt(
   environmentName: string,
   items: readonly {
@@ -345,24 +375,38 @@ export function reviewSelectedWaitingPrompt(
   const listed = formatNaturalList(
     items.map(({ skill, changes }) => waitingSkillSummary(skill, changes)),
   );
-  return `Go through these skill changes waiting in ${environmentName} with me: ${listed}. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
+  return `Go through these skill changes in ${environmentName} with me: ${listed}. ${REVIEW_TOGETHER}`;
 }
+
+/** What the page calls the places a skill applies: a column, a field, a filter. */
+export const WHO_GETS_IT = "Who gets it";
 
 export interface PlaceWords {
   readonly text: string;
   readonly tooltip: string;
 }
 
+/** The name of a person's own environment. */
+const PERSONAL = "Personal";
+
 /** The name of the environment a skill belongs to: Personal, or its team's. */
 export function ownerEnvironmentName(owner: SkillOwner): string {
-  return owner.kind === "user" ? "Personal" : (owner.name ?? "a team");
+  return owner.kind === "user" ? PERSONAL : (owner.name ?? "a team");
+}
+
+/** Of a deletion that counts where it was made: the rest are the other places the skill reaches. */
+export const DECIDES_FOR_THE_REST = "An admin decides for the rest.";
+
+/** The environment whose skills the page shows, as in "Deleted in your Personal". */
+export function whereShown(environment: SkillsPickEnvironment): string {
+  return environment.personal ? `your ${PERSONAL}` : environment.name;
 }
 
 /**
- * Where a skill applies, as its chip and "Applies to" say it: the whole of
- * `environment` (the one it belongs to), Everywhere (that team's and each
- * member's Personal), or only the tasks and bots it is given to, the first by
- * name and "+N" for the rest, which the tooltip names.
+ * Who gets a skill, as its chip and "Who gets it" say it: all of `environment`
+ * (the one it belongs to), that team and each member's Personal, or only the
+ * tasks and bots it is given to, the first by name and "+N" for the rest, which
+ * the tooltip names.
  */
 export function reachWords(
   places: SkillInUse["places"],
@@ -370,8 +414,8 @@ export function reachWords(
 ): PlaceWords {
   if (places.some((place) => place.kind === "all_users"))
     return {
-      text: "Everywhere",
-      tooltip: `Every agent in ${environment}, and in each member's Personal.`,
+      text: `${environment} and everyone's Personal`,
+      tooltip: `Every agent in ${environment}, and each member's own agents.`,
     };
   if (
     places.some(
@@ -379,10 +423,15 @@ export function reachWords(
         place.kind === "environment" || place.kind === "all_environments",
     )
   )
-    return {
-      text: `All of ${environment}`,
-      tooltip: `Every agent in ${environment}.`,
-    };
+    return environment === PERSONAL
+      ? {
+          text: "All your agents",
+          tooltip: "Every agent in your Personal.",
+        }
+      : {
+          text: `All of ${environment}`,
+          tooltip: `Every agent in ${environment}.`,
+        };
   const only = places.filter(
     (place): place is TaskOrBotPlace =>
       place.kind === "factory" || place.kind === "bot",
@@ -390,7 +439,7 @@ export function reachWords(
   const first = `Only ${taskOrBotName(only[0])}`;
   return {
     text: only.length > 1 ? `${first} +${String(only.length - 1)}` : first,
-    tooltip: only.map(usedOnlyIn).join(" "),
+    tooltip: usedOnly(only),
   };
 }
 
@@ -408,6 +457,21 @@ export function runsOnYourOwn(sandbox: boolean): string {
   return `Runs on your ${sandbox ? "sandbox" : "computer"}, with your Personal skills.`;
 }
 
+/** Of what a member adds for everyone's Personal too, where the team's agents need no approval. */
+export function usedHereFirst(environment: string, count: number): string {
+  const it = count === 1 ? "it" : "them";
+  return `Agents in ${environment} use ${it} at once. Members' own agents get ${it} once an admin approves.`;
+}
+
+/** Why a skill cannot have the name in its `SKILL.md`, with one it can have. */
+export function nameFormLine(name: string): string {
+  const like = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return `The name "${name}" can't be used. Use lowercase letters, numbers and hyphens, as in ${like === "" ? "plan-a-change" : like}.`;
+}
+
 /** After Add skill from a bot's table: what was added does not reach the bot, so no new row shows. */
 export function addedOutsideTable(
   added: string,
@@ -420,9 +484,35 @@ export function addedOutsideTable(
     : `Added ${added}. They don't reach ${name}, so they aren't in this table.`;
 }
 
-function usedOnlyIn(place: TaskOrBotPlace): string {
-  if (place.kind === "bot") return `Used only by ${place.name ?? "a bot"}.`;
-  return place.name === null
-    ? "Used only in a task."
-    : `Used only in the task ${place.name}.`;
+/** "Used only in the task Release week and by Changelog and a bot." */
+function usedOnly(places: readonly TaskOrBotPlace[]): string {
+  const [tasks, bots] = (["factory", "bot"] as const).map((kind) => {
+    const names = places
+      .filter((place) => place.kind === kind)
+      .map(({ name }) => name);
+    const known = names.filter((name) => name !== null);
+    return { known, unknown: names.length - known.length };
+  });
+  const the = tasks.known.length === 1 ? "the task " : "the tasks ";
+  const inTasks = formatNaturalList([
+    ...tasks.known,
+    ...unnamed(tasks.unknown, "task"),
+  ]);
+  const byBots = formatNaturalList([
+    ...bots.known,
+    ...unnamed(bots.unknown, "bot"),
+  ]);
+  const where = [
+    ...(inTasks === ""
+      ? []
+      : [`in ${tasks.known.length === 0 ? "" : the}${inTasks}`]),
+    ...(byBots === "" ? [] : [`by ${byBots}`]),
+  ];
+  return `Used only ${where.join(" and ")}.`;
+}
+
+/** Those this person cannot open, counted. */
+function unnamed(count: number, one: string): readonly string[] {
+  if (count === 0) return [];
+  return [count === 1 ? `a ${one}` : `${String(count)} ${one}s`];
 }

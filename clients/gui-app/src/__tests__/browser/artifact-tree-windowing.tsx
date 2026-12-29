@@ -6,7 +6,7 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -36,6 +36,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { attachFixtureTab } from "./attach-fixture-tab";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -75,6 +76,10 @@ import { createPageQueryClient } from "./page-query-client";
 interface ArtifactTreeProbe {
   readonly ready: true;
   readonly indexWatches: () => IndexWatch[];
+  readonly answerTotal: () => void;
+  readonly answerIndex: () => void;
+  readonly confirmIndex: (confirmed: boolean) => void;
+  readonly disconnect: () => void;
   readonly indexPins: () => number;
   readonly reconnect: () => void;
   readonly sourceId: string;
@@ -202,13 +207,24 @@ const SURFACE: ArtifactTreeSurface | null = new URLSearchParams(
 const ARTIFACTS = INDEX
   ? []
   : seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
-const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+const lane = new FakeEpicIndexLane({
+  autoConnect: true,
+  mode: new URLSearchParams(window.location.search).has("held")
+    ? "queued"
+    : "sync",
+});
 if (INDEX)
   lane.upsert([
     ...rootEntries(24_000),
     entryOf("folder-file", { kind: "file", relativePath: "docs/file.txt" }),
     entryOf("child", { parentId: "a00000", title: "Nested child" }),
   ]);
+if (INDEX && new URLSearchParams(window.location.search).has("add-child")) {
+  const parent = entryOf("a00000", {});
+  lane.upsert([
+    { ...parent, artifact: { ...parent.artifact, layout: "folder" } },
+  ]);
+}
 const indexSession = INDEX
   ? createArtifactIndexSession({
       epicId: EPIC_ID,
@@ -271,6 +287,8 @@ handleHostIds.set(SESSION, HOST_ID);
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+if (!INDEX)
+  attachFixtureTab(EPIC_ID, VIEW_TAB_ID, HOST_ID, SESSION_HOST_CLIENT);
 useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, "artifacts");
 
 function expandFolders(open: boolean): void {
@@ -286,6 +304,25 @@ export function Toolbar(): ReactNode {
     window.__artifactTreeProbe = {
       ready: true,
       indexWatches,
+      answerTotal: () => {
+        const watch = lane.session.sentOfKind("watch").at(-1);
+        if (watch === undefined) throw new Error("no index watch");
+        lane.session.deliver({
+          kind: "levelsChanged",
+          hasBinaryPayload: false,
+          authorityEpoch: lane.authorityEpoch,
+          generation: watch.generation,
+          levels: watch.levels.map(({ levelId }) => ({
+            levelId,
+            revision: "before-page",
+            total: 24001,
+            folders: 1,
+          })),
+        });
+      },
+      answerIndex: () => lane.flush(),
+      confirmIndex: (confirmed) => lane.setIndexConfirmed(confirmed),
+      disconnect: () => SESSION.store.setState({ connectionStatus: "closed" }),
       indexPins: () => lane.session.sentOfKind("pin").length,
       reconnect: () => lane.session.requestReconnect(),
       sourceId: SOURCE_ID,

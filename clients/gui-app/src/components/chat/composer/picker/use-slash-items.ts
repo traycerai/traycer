@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -5,6 +6,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
 import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 import type { SlashCommand } from "@/lib/composer/types";
@@ -23,6 +25,8 @@ export interface UseSlashItemsParams {
   readonly harnessId: GuiHarnessId;
   readonly profileId: string | null;
   readonly workingDirectories: ReadonlyArray<string>;
+  /** See `UseSlashCommandsParams.agentSkills`. */
+  readonly agentSkills: AgentSkillsScope | null;
   /** See `UseSlashCommandsParams.localCommands`. */
   readonly localCommands: ReadonlyArray<SlashCommand>;
 }
@@ -60,6 +64,7 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     harnessId,
     profileId,
     workingDirectories,
+    agentSkills,
     localCommands,
   } = params;
 
@@ -77,13 +82,14 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     harnessId,
     profileId,
     workingDirectories,
+    agentSkills,
     enabled: active,
     localCommands,
   });
 
   // Nothing reads a sleeping sandbox's commands: none are loading, and there
   // is no read to try again.
-  const asleep = useHostAsleep(hostClient?.getActiveHostId() ?? null);
+  const asleep = useHostAsleep(useRequesterHostId(hostClient));
   const loading = (isLoading && !asleep) || Boolean(params.sandboxPending);
   const loadFailed = error !== null && !asleep;
 

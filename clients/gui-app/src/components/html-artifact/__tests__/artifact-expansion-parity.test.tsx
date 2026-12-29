@@ -270,6 +270,7 @@ function PickerControl(props: {
     // which a chat card builds without a number and this surface never makes.
     selectedVersionNumber: selected?.versionNumber ?? null,
     currentVersionNumber: 3,
+    undecided: false,
     selectionAvailable: true,
     selectVersion: setSelected,
     availability: "available",

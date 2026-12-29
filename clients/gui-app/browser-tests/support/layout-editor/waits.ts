@@ -1,19 +1,14 @@
 import type { Page } from "@playwright/test";
 
-import { nextFrames } from "../fixtures.ts";
+import { CONDITION_TIMEOUT_MS, waitForFiniteAnimations } from "../fixtures.ts";
+
+export { CONDITION_TIMEOUT_MS, waitForFiniteAnimations };
 
 /**
  * Condition waits. The driver spent about 230 seconds in fixed `settle(ms)`
  * sleeps; every one of those is one of these instead: a wait for the thing the
  * sleep was guessing at.
  */
-
-/**
- * How long a condition wait may take before it is the finding. The same bound
- * as the config's `expect.timeout`: a wait without one runs to the test's own
- * 180 seconds, and a claim that fails by hanging reports nothing.
- */
-export const CONDITION_TIMEOUT_MS = 10_000;
 
 /**
  * Waits, once per animation frame, for a page-side expression to be truthy, and
@@ -31,30 +26,6 @@ export async function waitUntil(page: Page, expression: string): Promise<void> {
       { cause: error },
     );
   }
-}
-
-/**
- * Resolves once every finite CSS transition and animation has finished and a
- * frame has been presented since. An endless one (a spinner, the waiting
- * pulse) is not something that "settles", so it does not hold this up.
- * Motion's springs run on `requestAnimationFrame`, not the Web Animations
- * API: for those, `waitForStableBox` on the moving element is the wait.
- */
-export async function waitForFiniteAnimations(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      document
-        .getAnimations()
-        .every(
-          (animation) =>
-            animation.playState !== "running" ||
-            animation.effect === null ||
-            animation.effect.getComputedTiming().iterations === Infinity,
-        ),
-    undefined,
-    { polling: "raf", timeout: CONDITION_TIMEOUT_MS },
-  );
-  await nextFrames(page, 2);
 }
 
 /** About five seconds of frames: a spring that has not landed by then is not going to. */

@@ -38,7 +38,7 @@ const hostRouting = vi.hoisted((): HostRouting => ({
 
 /**
  * Deliberately HOOK-SHAPED, and the `useState` is the whole point rather than
- * incidental detail. The real `useNotificationsServingHostId` consumes three
+ * incidental detail. The real `useActivityServingHostId` consumes several
  * hooks; a mock that consumes none is invisible to React's hook counter, so a
  * conditional call site would reorder nothing and the transition test below
  * would pass against the very defect it exists to catch. Consuming one real
@@ -48,7 +48,7 @@ const hostRouting = vi.hoisted((): HostRouting => ({
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
   const { useState } = await import("react");
   return {
-    useNotificationsServingHostId: (): string | null => {
+    useActivityServingHostId: (): string | null => {
       useState(0);
       return hostRouting.servingHostId;
     },
@@ -137,7 +137,7 @@ describe("useAgentActivityPresenceDegraded", () => {
   });
 
   it("survives the local host arriving mid-mount, which a short-circuited serving-host read cannot", () => {
-    // The regression: `localHostId ?? useNotificationsServingHostId()` drops
+    // The regression: `localHostId ?? useActivityServingHostId()` drops
     // the second hook the instant the first answers, so the hook order changes
     // between these two renders and React throws "Rendered fewer hooks than
     // expected". A booting local host publishing its id IS that edge, and it

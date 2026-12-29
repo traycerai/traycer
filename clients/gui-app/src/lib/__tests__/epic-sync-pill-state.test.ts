@@ -223,6 +223,44 @@ describe("summarizeEpicWriteCommands", () => {
     });
   });
 
+  it("counts a retry of a write that may have run as both pending and of unknown outcome", async () => {
+    let attempts = 0;
+    const queue = makeQueue(
+      (command) => {
+        attempts += 1;
+        if (attempts > 1) return new Promise(() => undefined);
+        queue.noteMayHaveRun(command.commandId);
+        return Promise.reject(new Error("connection dropped after send"));
+      },
+      () => ({
+        kind: "unknown-outcome",
+        reason: "connection dropped after send",
+      }),
+    );
+    const record = queue.enqueue({
+      intent: { value: "rename" },
+      expectedEntityVersion: null,
+    });
+    if (record === null) throw new Error("expected command");
+    await settleQueueMicrotasks();
+    // Waiting on the person, it is not being delivered.
+    expect(summarizeEpicWriteCommands(queue.list())).toMatchObject({
+      pendingCount: 0,
+      unknownOutcomeCount: 1,
+    });
+
+    queue.retry(record.commandId);
+
+    const summary = summarizeEpicWriteCommands(queue.list());
+    expect(summary).toEqual({
+      pendingCount: 1,
+      unknownOutcomeCount: 1,
+      rejectedCount: 0,
+      supersededCount: 0,
+    });
+    expect(deriveEpicWriteCommandAlert(summary)).toBe("outcomeUnknown");
+  });
+
   it("counts a real rejected record", async () => {
     const resolution: CommandResolution = {
       kind: "rejected",
@@ -1042,6 +1080,17 @@ describe("cloud freshness gates the synced claim", () => {
     expect(deriveEpicSyncPillState(pool)).toBe("connected");
     expect(
       deriveEpicSyncPillState({ ...pool, hasPendingPoolCommentWrite: true }),
+    ).toBe("syncing");
+  });
+
+  it("claims saving for a pool command of unknown outcome whose retry is under way", () => {
+    expect(
+      deriveEpicSyncPillState({
+        ...CLOUD_DURABLE_ARMED,
+        servedByPool: true,
+        hostDirtyState: "unknown",
+        writeCommands: { ...UNKNOWN_OUTCOME_SUMMARY, pendingCount: 1 },
+      }),
     ).toBe("syncing");
   });
 

@@ -45,6 +45,20 @@ export function navigateToSettingsSection(
   return moveSettingsTo(sectionId, null);
 }
 
+/**
+ * As {@link navigateToSettingsSection}, and runs `onSettled` once Settings is up
+ * on the section or has turned out not to open.
+ */
+export function openSettingsSection(
+  sectionId: SettingsSectionId,
+  onSettled: () => void,
+): boolean {
+  return moveSettingsTo(sectionId, {
+    onShown: onSettled,
+    onRejected: onSettled,
+  });
+}
+
 interface SettingsMoveOutcome {
   /** Settings is up on the section. */
   readonly onShown: () => void;
@@ -106,7 +120,7 @@ export function navigateToSettingsAnchor(
 }
 
 /**
- * Move the Settings surface to Customization's Layout tab AND say where on
+ * Move the Settings surface to Appearance's Layout tab AND say where on
  * it to land: a region's row, or an area.
  *
  * The companion to {@link navigateToSettingsAnchor}, for the places no anchor

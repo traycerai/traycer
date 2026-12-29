@@ -197,10 +197,3 @@ export function sameTriggers(
     );
   return canonical(left) === canonical(right);
 }
-
-/** The scope key's channel id, shown when the install's list does not name it. */
-export function channelIdOfScopeKey(scopeKey: string): string {
-  return scopeKey.startsWith("channel:")
-    ? scopeKey.slice("channel:".length)
-    : scopeKey;
-}

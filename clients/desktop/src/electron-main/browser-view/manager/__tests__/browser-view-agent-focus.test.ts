@@ -1887,6 +1887,10 @@ describe("BrowserViewAgentFocus", () => {
       const ownerHandBacksBefore = h.buttonless("owner").length;
       const pending = h.dispatch({ kind: "cdpApplyTextEdit", operation });
       await started;
+      expect(h.signals[0]).toMatchObject({
+        kind: "begin",
+        holdsGuestFocus: true,
+      });
       expect(h.buttonless("owner")).toHaveLength(ownerHandBacksBefore);
 
       if (outcome === "applied") resolveEdit({ outcome, sample: null });
@@ -3074,9 +3078,68 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
+  it.each(["answered", "replaced", "crashed"] as const)(
+    "keeps a key bracket open until the app renderer has answered or been replaced (%s)",
+    async (outcome) => {
+      const h = new FocusHarness();
+      const renderer = h.deferNextFrameTree("app");
+      const pending = h.dispatch(KEY);
+      const first = await Promise.race([
+        renderer.started.then(() => "renderer"),
+        pending.then(() => "closed"),
+      ]);
+      expect(first).toBe("renderer");
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin"]);
+      if (outcome === "replaced") {
+        emitAppFrameCommit(h, APP_FRAME.processId, APP_FRAME.routingId);
+      } else if (outcome === "crashed") {
+        h.window.emit("render-process-gone");
+      } else {
+        renderer.release();
+      }
+      await expect(pending).resolves.toEqual(KEY_OK);
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin", "end"]);
+      renderer.release();
+    },
+  );
+
+  it("releases the debugger at the input deadline if the app stops answering after a key", async () => {
+    vi.useFakeTimers();
+    const h = new FocusHarness();
+    const renderer = h.deferNextFrameTree("app");
+    try {
+      const pending = h.dispatch(KEY);
+      await renderer.started;
+      h.focus.forget(h.entry);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(pending).resolves.toEqual(KEY_OK);
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin", "end"]);
+      expect(h.detachCalls()).toBe(1);
+    } finally {
+      renderer.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks a touch menu action as holding guest focus", async () => {
+    const h = new FocusHarness();
+    vi.spyOn(h.session, "isTouchApplied").mockReturnValue(true);
+    await h.dispatch({
+      kind: "cdpTouchMenuAction",
+      frameDocument: null,
+      action: "copy",
+      text: null,
+    });
+    expect(h.signals[0]).toMatchObject({
+      kind: "begin",
+      holdsGuestFocus: true,
+    });
+  });
+
   it("sends a key after the move-in press when that press is delivered inside the call", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    expect(h.signals[0]).not.toHaveProperty("holdsGuestFocus");
     expect(h.inputTrace()).toEqual([
       "agent:mousePressed:none:",
       "agent:mouseReleased:none:",

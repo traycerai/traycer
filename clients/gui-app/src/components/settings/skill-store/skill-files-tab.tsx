@@ -25,15 +25,24 @@ import {
   type SkillFolderListing,
 } from "./skill-files";
 
+type RenderText = (path: string, text: string | null) => ReactNode;
+
 /** The Skill tab: the files of the copy in use here, and the chosen file's text. */
 export function SkillFilesTab(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly version: UseQueryResult<SkillVersion>;
+  /** Draws a file's text, null for one that is not text; null to only show it. */
+  readonly renderText: RenderText | null;
+  /**
+   * The files the person is typing into, by their paths. They stay as they
+   * are drawn while another version is read, and when it has them no more.
+   */
+  readonly drafted: readonly string[];
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  const { version } = props;
-  if (version.isError) {
+  const { version, drafted } = props;
+  if (version.isError && drafted.length === 0) {
     return (
       <div className="px-5 py-4">
         <TeamReadFailed
@@ -43,17 +52,20 @@ export function SkillFilesTab(props: {
       </div>
     );
   }
-  if (version.data === undefined) {
+  if (version.data === undefined && drafted.length === 0) {
     return (
       <div className="px-5 py-4">
         <MutedAgentSpinner />
       </div>
     );
   }
-  const data = version.data;
+  const files = version.data?.files ?? [];
+  const onlyDrafted = drafted
+    .filter((path) => files.every((file) => file.path !== path))
+    .map((path) => ({ path, sha256: null }));
   return (
     <SkillFilePane
-      files={data.files}
+      files={[...files, ...onlyDrafted]}
       chosenPath={chosenPath}
       onChoose={setChosenPath}
       renderFile={(file) => (
@@ -61,8 +73,10 @@ export function SkillFilesTab(props: {
           key={file.path}
           environmentId={props.environmentId}
           skillId={props.skillId}
-          version={data.version}
+          version={version.data?.version ?? null}
           file={file}
+          drafted={drafted.includes(file.path)}
+          renderText={props.renderText}
         />
       )}
     />
@@ -114,9 +128,19 @@ function SkillFilePane<T extends { readonly path: string }>(props: {
           onChoose={props.onChoose}
         />
       </ul>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4 sm:col-span-7">
-        {chosen === undefined ? null : props.renderFile(chosen)}
-      </div>
+      {chosen === undefined ? null : (
+        <div
+          role="region"
+          aria-label={chosen.path}
+          // A window's Tab goes from its last control back to its first, past a
+          // text that is only scrolled, and the keyboard could not read it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset sm:col-span-7"
+        >
+          {props.renderFile(chosen)}
+        </div>
+      )}
     </div>
   );
 }
@@ -178,14 +202,29 @@ function SkillFolderRows<T extends { readonly path: string }>(props: {
 export function SkillFileText(props: {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
-  readonly file: SkillVersionFile;
+  /** Null until it is read. */
+  readonly version: string | null;
+  /** `sha256` is null for a file that this version does not have. */
+  readonly file: { readonly path: string; readonly sha256: string | null };
+  readonly drafted: boolean;
+  readonly renderText: RenderText | null;
 }): ReactNode {
-  const text = useSkillFileTextQuery(props.environmentId, props.skillId, {
-    version: props.version,
-    sha256: props.file.sha256,
-  });
-  return <ReadFileText path={props.file.path} text={text} />;
+  const { version, file } = props;
+  const text = useSkillFileTextQuery(
+    props.environmentId,
+    props.skillId,
+    version === null || file.sha256 === null
+      ? null
+      : { version, sha256: file.sha256 },
+  );
+  return (
+    <ReadFileText
+      path={file.path}
+      text={text}
+      drafted={props.drafted}
+      renderText={props.renderText}
+    />
+  );
 }
 
 function TraycerSkillFileText(props: {
@@ -196,15 +235,25 @@ function TraycerSkillFileText(props: {
     props.environmentId,
     props.file.sha256,
   );
-  return <ReadFileText path={props.file.path} text={text} />;
+  return (
+    <ReadFileText
+      path={props.file.path}
+      text={text}
+      drafted={false}
+      renderText={null}
+    />
+  );
 }
 
 function ReadFileText(props: {
   readonly path: string;
   readonly text: UseQueryResult<string | null>;
+  /** The text shown is the person's own, so it waits for no read. */
+  readonly drafted: boolean;
+  readonly renderText: RenderText | null;
 }): ReactNode {
-  const { text } = props;
-  if (text.isError) {
+  const { text, drafted, renderText } = props;
+  if (text.isError && !drafted) {
     return (
       <TeamReadFailed
         message={READ_SKILL_FAILED}
@@ -212,8 +261,13 @@ function ReadFileText(props: {
       />
     );
   }
-  if (text.data === undefined) return <MutedAgentSpinner />;
-  return <SkillFilePreview path={props.path} text={text.data} />;
+  if (text.data === undefined && !drafted) return <MutedAgentSpinner />;
+  const read = text.data ?? null;
+  return renderText === null ? (
+    <SkillFilePreview path={props.path} text={read} />
+  ) : (
+    renderText(props.path, read)
+  );
 }
 
 /**
@@ -221,7 +275,7 @@ function ReadFileText(props: {
  * matter as written above its body, because a skill's name, description and
  * other metadata live there and can change like the rest of it.
  */
-function SkillFilePreview(props: {
+export function SkillFilePreview(props: {
   readonly path: string;
   readonly text: string | null;
 }): ReactNode {

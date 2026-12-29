@@ -58,6 +58,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
       bound = {
         hostClient: spine,
         directory: {
+          awaitsFirstListing: () => false,
           list: () => Promise.resolve([]),
           onChange: () => ({ dispose: () => undefined }),
           findById: (hostId: string) => spine.resolveHostById(hostId),

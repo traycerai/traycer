@@ -15,7 +15,7 @@ import {
 } from "@/components/settings/environment/environment-picker-model";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
+import { useSettingsEnvironmentDefaultHost } from "@/components/settings/settings-default-host";
 import {
   environmentPickValue,
   PERSONAL_PICK,
@@ -103,7 +103,8 @@ export function useEnvironmentPickerModel(
 ): EnvironmentPickerStatusModel {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
-  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
+  const { hostId: pageHostId, isOwnComputer } =
+    useSettingsEnvironmentDefaultHost(scope, scope.activeHostId);
   // The default belongs to the host it was written for: this page's.
   const shownDefault = useSettingsEnvironmentPickStore((state) =>
     state.pick === null && state.defaultHostId === pageHostId
@@ -113,8 +114,8 @@ export function useEnvironmentPickerModel(
   const setPickUnprompted = useSettingsEnvironmentPickStore(
     (state) => state.setPickUnprompted,
   );
-  const setDefaultPick = useSettingsEnvironmentPickStore(
-    (state) => state.setDefaultPick,
+  const setWindowDefaultPick = useSettingsEnvironmentPickStore(
+    (state) => state.setWindowDefaultPick,
   );
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
@@ -146,12 +147,19 @@ export function useEnvironmentPickerModel(
     const current = useSettingsEnvironmentPickStore.getState();
     if (
       current.defaultHostId === pageHostId &&
+      current.defaultHostIsOwn === isOwnComputer &&
       sameEnvironmentPick(current.defaultPick, defaultPick)
     ) {
       return;
     }
-    setDefaultPick(defaultPick, pageHostId);
-  }, [defaultMoved, defaultPick, setDefaultPick, pageHostId]);
+    setWindowDefaultPick(defaultPick, pageHostId, isOwnComputer);
+  }, [
+    defaultMoved,
+    defaultPick,
+    isOwnComputer,
+    setWindowDefaultPick,
+    pageHostId,
+  ]);
   // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
     if (staleHostId === null) return;

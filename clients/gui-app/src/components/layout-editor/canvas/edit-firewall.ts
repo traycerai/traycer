@@ -55,8 +55,8 @@ export const FIREWALLED_EVENT_TYPES = [
  * one. A named region says the verbs would know what they are about; a mounted
  * context-menu trigger says something is listening for the event. L-144 has
  * since put a trigger over every region a user can point at - the composer's
- * clusters, the dock's pill row and joined frame, the minimap, the Home tab
- * item, the header's usage cluster, plus the chrome that renders the verbs
+ * clusters, the dock's pill row and joined frame, the minimap,
+ * the header's usage cluster, plus the chrome that renders the verbs
  * INSIDE a menu it already owns, the sidebar rail. Keyed on the region alone
  * this let a press through to nothing wherever a host was missing or not yet
  * mounted, and it went on to Electron's own spell-check menu over sample

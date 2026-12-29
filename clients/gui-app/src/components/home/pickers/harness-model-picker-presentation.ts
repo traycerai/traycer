@@ -1,5 +1,8 @@
 import {
+  advertisedServiceTierOption,
   findReasoningLabel,
+  findReasoningOptionsForModel,
+  normalizeReasoningForModel,
   selectedServiceTierOption,
   findModelLabel,
   type HarnessModelSelection,
@@ -13,6 +16,8 @@ import {
   maxModeListedFor,
   type MaxModeContext,
 } from "@/components/home/data/model-max-mode";
+import type { SavedModelLook } from "@/components/chat/chat-model-label";
+import { effortLabel } from "@/components/settings/model-routing/routing-copy";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   profileAccentDotInput,
@@ -35,6 +40,9 @@ export function modelPickerLabel(
     : label;
 }
 
+/** A tier no list has named is a faster one than the model's own. */
+const UNNAMED_TIER_LABEL = "Fast";
+
 interface HarnessModelPickerPresentationInput {
   readonly selection: HarnessModelSelection;
   readonly models: ReadonlyArray<ModelOption>;
@@ -42,6 +50,10 @@ interface HarnessModelPickerPresentationInput {
   /** The name a pick sent to a sandbox is held under, which `models` may not
    *  list; empty when the send runs on the host, or with no pick to name. */
   readonly heldModelName: string;
+  /** What the chip draws while the lists are missing; `null` for a pick that
+   *  is not a chat's own. The footers never see it: nothing is chosen, sent
+   *  or saved from it. */
+  readonly savedLook: SavedModelLook | null;
   readonly reasoningFooter: ReasoningFooterConfig | null;
   readonly serviceTierFooter: ServiceTierFooterConfig | null;
   readonly maxModeContext?: MaxModeContext;
@@ -87,6 +99,8 @@ export interface HarnessModelPickerPresentation {
   readonly activeServiceTierLabel: string | null;
   readonly serviceTierActive: boolean;
   readonly maxModeRequired: boolean;
+  /** The same by the lists alone, for the picker's footer. */
+  readonly maxModeListed: boolean;
   readonly isLoading: boolean;
   readonly profileLabel: string | null;
   readonly profileAccentDot: ProfileAccentDotInput | null;
@@ -115,36 +129,20 @@ export function deriveHarnessModelPickerPresentation(
   const {
     selection,
     models,
-    selectedModel,
-    reasoningFooter,
-    serviceTierFooter,
-    maxModeContext,
     harnessesPending,
     modelsPending,
     selectedHarnessAvailable,
     heldModelName,
   } = input;
-
   const label = modelPickerLabel(
     selection,
     heldModelName.length > 0
       ? heldModelName
       : findModelLabel(models, selection),
   );
-  const reasoningLabel =
-    reasoningFooter !== null && reasoningFooter.options.length > 0
-      ? findReasoningLabel(reasoningFooter.value, reasoningFooter.options)
-      : null;
-  const reasoningStep = deriveReasoningStep(reasoningFooter);
-  const selectedServiceTier =
-    serviceTierFooter === null
-      ? null
-      : selectedServiceTierOption(
-          serviceTierFooter.value,
-          serviceTierFooter.selectedModel,
-        );
-  const serviceTierActive = selectedServiceTier !== null;
-  const activeServiceTierLabel = selectedServiceTier?.label ?? null;
+  const source = chipSource(input);
+  const { selectedModel, maxModeContext } = source;
+  const activeServiceTierLabel = chipTierLabel(source);
   const maxModeRequired = maxModeRequiredForSelection({
     selectedModel,
     models,
@@ -152,31 +150,126 @@ export function deriveHarnessModelPickerPresentation(
     context: maxModeContext,
   });
   const isLoading =
-    harnessesPending || (selectedHarnessAvailable && modelsPending);
+    heldModelName.length === 0 &&
+    (harnessesPending || (selectedHarnessAvailable && modelsPending));
   const { profileLabel, profileAccentDot } = pickerProfilePresentation(input);
+  const savedAccount = input.savedLook?.account ?? null;
 
   return {
     label,
-    reasoningLabel,
-    reasoningStep,
+    reasoningLabel: chipEffortLabel(source),
+    reasoningStep: deriveReasoningStep(source.reasoningFooter),
     activeServiceTierLabel,
-    serviceTierActive,
+    serviceTierActive: activeServiceTierLabel !== null,
     maxModeRequired,
+    maxModeListed: maxModeRequiredForSelection({
+      selectedModel: input.selectedModel,
+      models,
+      selection,
+      context: input.maxModeContext,
+    }),
     isLoading,
-    profileLabel,
-    profileAccentDot,
+    profileLabel: profileLabel ?? savedAccount?.label ?? null,
+    profileAccentDot: profileAccentDot ?? savedAccount,
   };
 }
 
-function pickerProfilePresentation({
+interface ChipSource extends Pick<
+  HarnessModelPickerPresentationInput,
+  "selectedModel" | "reasoningFooter" | "serviceTierFooter" | "maxModeContext"
+> {
+  /** The model's list is still to answer. An effort or a speed that no row
+   *  names is then the chat's own, and is named as it is. */
+  readonly waiting: boolean;
+}
+
+/** The pick's own values on the model's row, or on the saved one before it. */
+function chipSource(input: HarnessModelPickerPresentationInput): ChipSource {
+  const { savedLook, reasoningFooter, serviceTierFooter, maxModeContext } =
+    input;
+  const model = savedLook?.model ?? null;
+  const waiting = !input.selectedModel && savedLook?.waiting === true;
+  if (input.selectedModel || model === null) return { ...input, waiting };
+  const options = findReasoningOptionsForModel(model);
+  const effort = (value: string) =>
+    waiting && value !== ""
+      ? value
+      : normalizeReasoningForModel(value, model, "model-default");
+  return {
+    waiting,
+    selectedModel: model,
+    reasoningFooter: reasoningFooter && {
+      ...reasoningFooter,
+      value: effort(reasoningFooter.value),
+      options,
+    },
+    serviceTierFooter: serviceTierFooter && {
+      ...serviceTierFooter,
+      selectedModel: model,
+    },
+    maxModeContext: maxModeOnRow(maxModeContext, { waiting, model, effort }),
+  };
+}
+
+/** An unknown tuple for an effort or a speed that the row says nothing about. */
+function maxModeOnRow(
+  context: MaxModeContext | undefined,
+  row: {
+    readonly waiting: boolean;
+    readonly model: ModelOption;
+    readonly effort: (value: string) => string;
+  },
+): MaxModeContext | undefined {
+  if (context?.kind !== "chat" || context.tuple === null) return context;
+  const { waiting, model, effort } = row;
+  const { reasoningEffort, serviceTier } = context.tuple;
+  const own = effort(reasoningEffort ?? "");
+  const known =
+    (own === "" ||
+      model.supportedReasoningEfforts.some(({ id }) => id === own)) &&
+    !(waiting && isUnlistedTier(serviceTier ?? "", model));
+  return {
+    kind: "chat",
+    tuple: known ? { ...context.tuple, reasoningEffort: own || null } : null,
+  };
+}
+
+function chipEffortLabel(source: ChipSource): string | null {
+  const { reasoningFooter: footer, waiting } = source;
+  if (footer === null) return null;
+  const { value, options } = footer;
+  if (waiting && value !== "" && !options.some(({ id }) => id === value))
+    return effortLabel(value, null);
+  return options.length > 0 ? findReasoningLabel(value, options) : null;
+}
+
+function chipTierLabel(source: ChipSource): string | null {
+  const { serviceTierFooter: footer, waiting } = source;
+  if (footer === null) return null;
+  const { value, selectedModel } = footer;
+  if (waiting && isUnlistedTier(value, selectedModel))
+    return UNNAMED_TIER_LABEL;
+  return selectedServiceTierOption(value, selectedModel)?.label ?? null;
+}
+
+function isUnlistedTier(value: string, model: ModelOption | null): boolean {
+  return (
+    value.trim() !== "" && advertisedServiceTierOption(value, model) === null
+  );
+}
+
+export function pickerProfilePresentation({
   selection,
   selectedHarnessProfiles,
   selectedHarnessRemovedProfiles,
   localPinLabel = null,
-}: HarnessModelPickerPresentationInput): Pick<
-  HarnessModelPickerPresentation,
-  "profileLabel" | "profileAccentDot"
-> {
+}: Pick<
+  HarnessModelPickerPresentationInput,
+  | "selection"
+  | "selectedHarnessProfiles"
+  | "selectedHarnessRemovedProfiles"
+  | "localPinLabel"
+>): Pick<HarnessModelPickerPresentation, "profileLabel" | "profileAccentDot"> {
   const pin =
     localPinLabel !== null ||
     profileDropdownShown(

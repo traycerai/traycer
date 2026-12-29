@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 /**
  * Shared cmdk list views used by BOTH the modal command palette
  * (`command-palette-shell.tsx`) and the inline in-pane opener
@@ -17,16 +18,15 @@ import {
 import { useCommandState } from "cmdk";
 import {
   Bot,
-  BotMessageSquare,
   Building2,
   ChevronRight,
   Files,
   Folder,
+  BotMessageSquare,
   FolderOpen,
   FolderTree,
   GitBranch,
   Globe2,
-  MessageSquare,
   Plus,
   Search,
   Smartphone,
@@ -48,7 +48,6 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
-import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { cn } from "@/lib/utils";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
@@ -73,7 +72,6 @@ import {
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
 import {
-  useAgentsOpenerItems,
   useBotsOpenerItems,
   useThreadsOpenerItems,
 } from "@/lib/commands/sources/open/agents-subpage";
@@ -92,7 +90,7 @@ import type {
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
   "open:category:threads": ThreadGlyph,
-  "open:category:agents": BotMessageSquare,
+  "open:bots-depth": BotMessageSquare,
   "open:comm-graph": Building2,
   "open:category:files": FolderTree,
   "open:category:diff": GitBranch,
@@ -107,7 +105,6 @@ const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
 const MOVED_CHAT_SUBPAGE_IDS: ReadonlySet<string> = new Set([
   "open:bots",
   "open:threads",
-  "open:agents",
 ]);
 
 /**
@@ -135,31 +132,24 @@ function SubpageItemLabel({ label }: { label: string }) {
   );
 }
 
-function AgentTreeIndent(props: {
+function TreeIndent(props: {
   readonly depth: number;
   readonly children: ReactNode;
 }) {
   if (props.depth === 0) return props.children;
   return (
     <span className="flex min-w-0 flex-1 border-l border-border/60 pl-3">
-      <AgentTreeIndent depth={props.depth - 1}>
-        {props.children}
-      </AgentTreeIndent>
+      <TreeIndent depth={props.depth - 1}>{props.children}</TreeIndent>
     </span>
   );
 }
 
-function treeDescendantKeywords(
+function artifactDescendantKeywords(
   items: ReadonlyArray<CommandItemShape>,
-  getRow: (
-    item: CommandItemShape,
-  ) =>
-    | { readonly nodeId: string; readonly ancestorIds: ReadonlyArray<string> }
-    | undefined,
 ): ReadonlyMap<string, ReadonlyArray<string>> {
   const keywords = new Map<string, string[]>();
   for (const item of items) {
-    const row = getRow(item);
+    const row = item.artifactTreeRow;
     if (row === undefined) continue;
     const searchable = [item.label, ...item.keywords];
     for (const ancestorId of row.ancestorIds) {
@@ -172,32 +162,31 @@ function treeDescendantKeywords(
 }
 
 function chatRowAccessibleName(
-  item: CommandItemShape,
-  meta: OpenerChatRowMeta,
-  deepPath: ReadonlyArray<string> | null,
-  showArchivedQualifier: boolean,
+  props: OpenerChatRowProps,
+  working: string | null,
 ): string {
+  const { item, meta, deepPath, showArchivedQualifier } = props;
   const base =
     deepPath === null ? item.label : [...deepPath, item.label].join(" → ");
   const parts: string[] = [base];
   if (meta.ownerLabel !== null) parts.push(meta.ownerLabel);
   if (item.hostBadge !== undefined) parts.push(item.hostBadge);
   if (meta.parentBot !== null) parts.push(meta.parentBot.label);
-  if (meta.kind === "legacy-chat") parts.push("Chat");
   if (showArchivedQualifier && meta.archived) parts.push("Archived");
-  if (meta.activity === "turn") parts.push("Working");
-  if (meta.activity === "background") parts.push("Working in background");
+  if (working) parts.push(working);
+  else if (meta.activity === "background") parts.push("Working in background");
   return parts.join(" · ");
 }
 
 function OpenerChatActivityMark(props: {
+  readonly working: string | null;
   readonly itemId: string;
   readonly activity: OpenerChatRowMeta["activity"];
 }) {
-  if (props.activity === "turn") {
+  if (props.working) {
     return (
       <TooltipWrapper
-        label="Working"
+        label={props.working}
         side="right"
         sideOffset={undefined}
         align={undefined}
@@ -205,7 +194,7 @@ function OpenerChatActivityMark(props: {
         <span
           className="inline-flex size-3.5 shrink-0 items-center justify-center text-primary"
           role="status"
-          aria-label="Working"
+          aria-label={props.working}
         >
           <AgentSpinningDots
             className="size-3.5"
@@ -254,21 +243,8 @@ function OpenerChatIdentityMark(props: { readonly meta: OpenerChatRowMeta }) {
       />
     );
   }
-  if (meta.kind === "thread") {
-    return (
-      <ThreadMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
-    );
-  }
-  if (meta.kind === "worker") {
-    return (
-      <WorkerMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
-    );
-  }
   return (
-    <MessageSquare
-      aria-hidden
-      className="size-4 shrink-0 text-muted-foreground group-data-[selected=true]/command-item:text-foreground"
-    />
+    <ThreadMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
   );
 }
 
@@ -277,11 +253,9 @@ function chatRowSecondaryLine(
   meta: OpenerChatRowMeta,
   showArchivedQualifier: boolean,
 ): string {
-  const rightSlotOccupied =
-    meta.kind === "thread" || meta.kind === "legacy-chat";
   const parts: string[] = [];
   if (meta.ownerLabel !== null) parts.push(meta.ownerLabel);
-  if (rightSlotOccupied && item.hostBadge !== undefined) {
+  if (meta.kind === "thread" && item.hostBadge !== undefined) {
     parts.push(item.hostBadge);
   }
   if (showArchivedQualifier && meta.archived) parts.push("Archived");
@@ -335,31 +309,43 @@ function OpenerChatRowTrailing(props: {
       </TooltipWrapper>
     );
   }
-  if (meta.kind === "legacy-chat") {
-    return (
-      <span className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
-        Chat
-      </span>
-    );
-  }
   if (item.hostBadge !== undefined) {
     return <OpenerHostBadge>{item.hostBadge}</OpenerHostBadge>;
   }
   return null;
 }
 
-function OpenerChatRowContent(props: {
+interface OpenerChatRowProps {
+  readonly value: string;
+  readonly onSelect: (item: CommandItemShape) => void;
   readonly item: CommandItemShape;
   readonly meta: OpenerChatRowMeta;
   readonly deepPath: ReadonlyArray<string> | null;
   readonly showArchivedQualifier: boolean;
-}) {
+}
+function OpenerChatRow(props: OpenerChatRowProps) {
   const { item, meta, deepPath, showArchivedQualifier } = props;
   const secondaryLine = chatRowSecondaryLine(item, meta, showArchivedQualifier);
+  const move = useChatRowMove(meta.taskId, meta.chatId);
+  const working =
+    move?.activity.word ?? (meta.activity === "turn" ? "Working" : null);
 
   return (
-    <>
-      <OpenerChatActivityMark itemId={item.id} activity={meta.activity} />
+    <PaletteItemRow
+      value={props.value}
+      {...(deepPath === null ? { keywords: [...item.keywords] } : {})}
+      aria-label={chatRowAccessibleName(props, working)}
+      aria-description={
+        deepPath === null ? undefined : (item.description ?? undefined)
+      }
+      disabled={item.disabled === true}
+      onSelect={() => props.onSelect(item)}
+    >
+      <OpenerChatActivityMark
+        itemId={item.id}
+        activity={meta.activity}
+        working={working}
+      />
       <OpenerChatIdentityMark meta={meta} />
       <span className="flex min-w-0 flex-1 flex-col">
         {deepPath !== null ? (
@@ -400,7 +386,7 @@ function OpenerChatRowContent(props: {
         ) : null}
       </span>
       <OpenerChatRowTrailing item={item} meta={meta} />
-    </>
+    </PaletteItemRow>
   );
 }
 
@@ -517,26 +503,15 @@ function OpenerChatSubpageView(props: {
     const meta = item.openerChatRow;
     if (meta !== undefined) {
       return (
-        <PaletteItemRow
+        <OpenerChatRow
           key={item.id}
           value={rowValue(openerRows, item)}
-          keywords={[...item.keywords]}
-          aria-label={chatRowAccessibleName(
-            item,
-            meta,
-            null,
-            showArchivedQualifier,
-          )}
-          disabled={item.disabled === true}
-          onSelect={() => props.onSelect(item)}
-        >
-          <OpenerChatRowContent
-            item={item}
-            meta={meta}
-            deepPath={null}
-            showArchivedQualifier={showArchivedQualifier}
-          />
-        </PaletteItemRow>
+          onSelect={props.onSelect}
+          item={item}
+          meta={meta}
+          deepPath={null}
+          showArchivedQualifier={showArchivedQualifier}
+        />
       );
     }
     return (
@@ -615,264 +590,6 @@ function OpenerChatSubpageView(props: {
   );
 }
 
-function AgentTreeItemLabel(props: {
-  readonly item: CommandItemShape;
-  readonly expanded: boolean;
-  readonly onToggle: ((event: MouseEvent<HTMLSpanElement>) => void) | undefined;
-  readonly showArchivedQualifier: boolean;
-}) {
-  const row = props.item.agentTreeRow;
-  const meta = props.item.openerChatRow;
-  if (row === undefined) return <SubpageItemLabel label={props.item.label} />;
-  if (meta !== undefined) {
-    return (
-      <AgentTreeIndent depth={row.depth}>
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          {row.hasChildren ? (
-            <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
-          ) : (
-            <TreeChevronSpacer />
-          )}
-          <OpenerChatRowContent
-            item={props.item}
-            meta={meta}
-            deepPath={null}
-            showArchivedQualifier={props.showArchivedQualifier}
-          />
-        </span>
-      </AgentTreeIndent>
-    );
-  }
-  return (
-    <AgentTreeIndent depth={row.depth}>
-      <span className="flex min-w-0 flex-1 items-center gap-2">
-        {row.hasChildren ? (
-          <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
-        ) : (
-          <TreeChevronSpacer />
-        )}
-        <OpenerChatActivityMark
-          itemId={props.item.id}
-          activity={row.activity}
-        />
-        <WorkerMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
-        <SubpageItemLabel label={props.item.label} />
-        {props.item.hostBadge !== undefined ? (
-          <OpenerHostBadge>{props.item.hostBadge}</OpenerHostBadge>
-        ) : null}
-      </span>
-    </AgentTreeIndent>
-  );
-}
-
-function AgentSubpageView(props: {
-  readonly heading: string;
-  readonly items: ReadonlyArray<CommandItemShape>;
-  readonly onSelect: (item: CommandItemShape) => void;
-}) {
-  // Expansion belongs to this picker instance. It deliberately does not use
-  // the sidebar expansion store: collapsing here must not rearrange the user's
-  // persistent left-panel tree (and vice versa).
-  const [userExpandedIds, setUserExpandedIds] = useState<ReadonlySet<string>>(
-    () => new Set<string>(),
-  );
-  const [userCollapsedIds, setUserCollapsedIds] = useState<ReadonlySet<string>>(
-    () => new Set<string>(),
-  );
-  const openerRows = useOpenerRows();
-  const filtering = useFlatResults(openerRows);
-  const ownerMarkerRef = useRef<HTMLSpanElement>(null);
-  const statusItem = props.items.find(
-    (item) => item.statusNotice !== undefined,
-  );
-  const selectable = props.items.filter(
-    (item) => item.statusNotice === undefined,
-  );
-  const isExpanded = (row: NonNullable<CommandItemShape["agentTreeRow"]>) =>
-    !userCollapsedIds.has(row.nodeId) &&
-    (row.depth === 0 || userExpandedIds.has(row.nodeId));
-  const setRowExpanded = (
-    row: NonNullable<CommandItemShape["agentTreeRow"]>,
-    expanded: boolean,
-  ) => {
-    setUserExpandedIds((ids) => {
-      const next = new Set(ids);
-      if (expanded) next.add(row.nodeId);
-      else next.delete(row.nodeId);
-      return next;
-    });
-    setUserCollapsedIds((ids) => {
-      const next = new Set(ids);
-      if (expanded) next.delete(row.nodeId);
-      else next.add(row.nodeId);
-      return next;
-    });
-  };
-  const rowByNodeId = new Map(
-    selectable.flatMap((item) =>
-      item.agentTreeRow === undefined
-        ? []
-        : [[item.agentTreeRow.nodeId, item.agentTreeRow] as const],
-    ),
-  );
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const ownerRoot = ownerMarkerRef.current?.closest("[cmdk-root]");
-      if (
-        !(event.target instanceof Element) ||
-        ownerRoot === null ||
-        ownerRoot === undefined ||
-        event.target.closest("[cmdk-root]") !== ownerRoot
-      ) {
-        return;
-      }
-      // Read at the key press rather than subscribed: a subscription would
-      // re-render every row of this page on each selection move.
-      const selectedValue = ownerRoot
-        .querySelector('[cmdk-item=""][aria-selected="true"]')
-        ?.getAttribute("data-value");
-      const item = selectable.find(
-        (candidate) => rowValue(openerRows, candidate) === selectedValue,
-      );
-      const row = item?.agentTreeRow;
-      if (row?.hasChildren !== true) return;
-      const expanded = isExpanded(row);
-      if (event.key === "ArrowRight" && !expanded) {
-        event.preventDefault();
-        event.stopPropagation();
-        setRowExpanded(row, true);
-      } else if (event.key === "ArrowLeft" && expanded) {
-        event.preventDefault();
-        event.stopPropagation();
-        setRowExpanded(row, false);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  });
-  const descendantKeywords = treeDescendantKeywords(
-    selectable,
-    (item) => item.agentTreeRow,
-  );
-  const rowKeywords = (item: CommandItemShape): ReadonlyArray<string> => [
-    ...item.keywords,
-    ...(descendantKeywords.get(item.agentTreeRow?.nodeId ?? "") ?? []),
-  ];
-  const filterVisible = (
-    list: ReadonlyArray<CommandItemShape>,
-  ): ReadonlyArray<CommandItemShape> =>
-    filtering
-      ? list
-      : list.filter(
-          (item) =>
-            item.agentTreeRow === undefined ||
-            item.agentTreeRow.ancestorIds.every((id) => {
-              const ancestor = rowByNodeId.get(id);
-              return ancestor !== undefined && isExpanded(ancestor);
-            }),
-        );
-
-  const renderRows = (
-    list: ReadonlyArray<CommandItemShape>,
-    showArchivedQualifier: boolean,
-  ) =>
-    filterVisible(list).map((item) => {
-      const row = item.agentTreeRow;
-      const meta = item.openerChatRow;
-      const expanded = row !== undefined && isExpanded(row);
-      return (
-        <PaletteItemRow
-          key={item.id}
-          value={rowValue(openerRows, item)}
-          keywords={[...rowKeywords(item)]}
-          aria-label={
-            meta !== undefined
-              ? chatRowAccessibleName(item, meta, null, showArchivedQualifier)
-              : undefined
-          }
-          disabled={item.disabled === true}
-          onSelect={() => props.onSelect(item)}
-        >
-          <AgentTreeItemLabel
-            item={item}
-            expanded={expanded}
-            showArchivedQualifier={showArchivedQualifier}
-            onToggle={
-              row?.hasChildren === true
-                ? (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setRowExpanded(row, !expanded);
-                  }
-                : undefined
-            }
-          />
-        </PaletteItemRow>
-      );
-    });
-
-  const activeItems = selectable.filter(
-    (item) => item.openerChatRow?.archived !== true,
-  );
-  const archivedItems = selectable.filter(
-    (item) => item.openerChatRow?.archived === true,
-  );
-
-  if (filtering) {
-    const results = rankForOpener(
-      openerRows,
-      [...activeItems, ...archivedItems],
-      (item) => ({
-        value: buildCmdkValue(item),
-        keywords: rowKeywords(item),
-        matchedFor: item.matchedFor ?? null,
-      }),
-    );
-    return (
-      <>
-        <span ref={ownerMarkerRef} className="hidden" />
-        {results.length > 0 ? (
-          <CommandGroup>{renderRows(results, true)}</CommandGroup>
-        ) : null}
-        <FilteredEmptyState statusItem={statusItem} />
-      </>
-    );
-  }
-
-  if (activeItems.length === 0 && archivedItems.length === 0) {
-    return (
-      <>
-        <span ref={ownerMarkerRef} className="hidden" />
-        <div className="px-2 py-1.5 text-ui-xs font-medium text-muted-foreground">
-          {props.heading}
-        </div>
-        {statusItem !== undefined ? (
-          <OpenerEmptyStatusMessage label={statusItem.label} />
-        ) : null}
-      </>
-    );
-  }
-
-  return (
-    <>
-      <span ref={ownerMarkerRef} className="hidden" />
-      {activeItems.length > 0 ? (
-        <CommandGroup heading={props.heading}>
-          {renderRows(activeItems, false)}
-        </CommandGroup>
-      ) : null}
-      {archivedItems.length > 0 ? (
-        <CommandGroup
-          heading="Archived"
-          className={activeItems.length > 0 ? "mt-2" : undefined}
-        >
-          {renderRows(archivedItems, false)}
-        </CommandGroup>
-      ) : null}
-    </>
-  );
-}
-
 function ArtifactTreeItemLabel(props: {
   readonly item: CommandItemShape;
   readonly expanded: boolean;
@@ -884,7 +601,7 @@ function ArtifactTreeItemLabel(props: {
   const statusLabel =
     row.status === null ? null : (STATUS_LABELS[row.status] ?? "Unknown");
   return (
-    <AgentTreeIndent depth={row.depth}>
+    <TreeIndent depth={row.depth}>
       <span className="flex min-w-0 items-center gap-2">
         {row.hasChildren ? (
           <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
@@ -916,7 +633,7 @@ function ArtifactTreeItemLabel(props: {
           </TooltipWrapper>
         ) : null}
       </span>
-    </AgentTreeIndent>
+    </TreeIndent>
   );
 }
 
@@ -992,10 +709,7 @@ function ArtifactSubpageRows(props: {
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   });
-  const descendantKeywords = treeDescendantKeywords(
-    props.items,
-    (item) => item.artifactTreeRow,
-  );
+  const descendantKeywords = artifactDescendantKeywords(props.items);
   const visibleItems = searching
     ? props.items
     : props.items.filter(
@@ -1055,7 +769,7 @@ function PathTreeItemLabel(props: {
   const gitStyle =
     row.gitStatus === undefined ? null : statusBadgeStyle(row.gitStatus);
   return (
-    <AgentTreeIndent depth={row.depth}>
+    <TreeIndent depth={row.depth}>
       <span className="flex min-w-0 items-center gap-2">
         {row.hasChildren ? (
           <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
@@ -1084,7 +798,7 @@ function PathTreeItemLabel(props: {
           />
         )}
       </span>
-    </AgentTreeIndent>
+    </TreeIndent>
   );
 }
 
@@ -1355,22 +1069,10 @@ export function SubpageView(props: SubpageViewProps) {
       />
     );
   }
-  if (subpage.id === "open:agents") {
-    return (
-      <AgentSubpageView
-        heading={subpage.title}
-        items={items}
-        onSelect={onSelect}
-      />
-    );
-  }
   let rows: ReactNode;
   let shown: ReadonlyArray<CommandItemShape>;
   if (subpage.id === "open:artifacts") {
-    const descendantKeywords = treeDescendantKeywords(
-      items,
-      (item) => item.artifactTreeRow,
-    );
+    const descendantKeywords = artifactDescendantKeywords(items);
     shown = rankForOpener(openerRows, items, (item) => ({
       value: buildCmdkValue(item),
       keywords: [
@@ -1457,7 +1159,6 @@ function sharedChatSliceForSubpage(
 ): SharedChatSlice | null {
   if (subpage.useItems === useBotsOpenerItems) return "bots";
   if (subpage.useItems === useThreadsOpenerItems) return "threads";
-  if (subpage.useItems === useAgentsOpenerItems) return "workers";
   return null;
 }
 
@@ -1627,8 +1328,8 @@ function OpenerSharedChatDeepRows(
 
 /**
  * Mounts every category's deep-row source while a root query is typed. Shares
- * one `OpenerChatPartitionProvider` pass across the real Bots, Threads, and
- * Workers pickers.
+ * one `OpenerChatPartitionProvider` pass across the real Bots and Threads
+ * pickers.
  */
 function OpenerDeepSources(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
@@ -1684,16 +1385,6 @@ function OpenerDeepRowContent(props: {
   readonly path: ReadonlyArray<string>;
 }) {
   const { item, path } = props;
-  if (item.openerChatRow !== undefined) {
-    return (
-      <OpenerChatRowContent
-        item={item}
-        meta={item.openerChatRow}
-        deepPath={path}
-        showArchivedQualifier
-      />
-    );
-  }
   if (item.id === "open:chats:new") {
     return <OpenerCreateBotRowContent label={item.label} deepPath={path} />;
   }
@@ -1719,6 +1410,17 @@ function OpenerDeepResultRow(props: {
   const { row, onSelect } = props;
   const { item, path } = row;
   const meta = item.openerChatRow;
+  if (meta !== undefined)
+    return (
+      <OpenerChatRow
+        item={item}
+        meta={meta}
+        deepPath={path}
+        value={row.key}
+        onSelect={onSelect}
+        showArchivedQualifier
+      />
+    );
   return (
     <PaletteItemRow
       key={item.browserHostGestureKey}
@@ -1726,11 +1428,7 @@ function OpenerDeepResultRow(props: {
         item.browserHostGestureKey === undefined ? undefined : "true"
       }
       value={row.key}
-      aria-label={
-        meta !== undefined
-          ? chatRowAccessibleName(item, meta, path, true)
-          : deepRowName(path, item.label, item.statusBadge)
-      }
+      aria-label={deepRowName(path, item.label, item.statusBadge)}
       aria-description={
         item.browserHostGestureKey === undefined
           ? undefined

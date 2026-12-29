@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
+import { useDrawnIndexAnswer } from "@/hooks/epic/use-drawn-index-answer";
 import {
   epicIndexConfirmationOf,
   useEpicIndexConfirmation,
@@ -19,7 +20,10 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 const NO_PATHS: ReadonlyMap<string, EpicIndexResolvedPath> = new Map();
 
 interface PathBatchInput {
+  /** The active index: what is asked, and what an open is checked against. */
   readonly session: ArtifactIndexSession | null;
+  /** `session`, kept while the index is held: for drawing alone. */
+  readonly displaySession: ArtifactIndexSession | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly hostId: string | null;
@@ -27,8 +31,13 @@ interface PathBatchInput {
 }
 
 export interface ArtifactPathBatchLookup {
-  readonly paths: ReadonlyMap<string, EpicIndexResolvedPath>;
+  /**
+   * What each path last resolved to, to name its row. It may be from before a
+   * hold, so nothing opens from it.
+   */
+  readonly drawnPaths: ReadonlyMap<string, EpicIndexResolvedPath>;
   readonly pending: boolean;
+  /** What the active index says of `path` now: the one answer to open from. */
   readonly readCurrent: (path: string) => EpicIndexResolvedPath | null;
 }
 
@@ -46,9 +55,22 @@ function answeredPaths(
   return new Map(answer.paths.map((entry) => [entry.path, entry.resolved]));
 }
 
+function pathsFitOneAsk(paths: readonly string[]): boolean {
+  return paths.length > 0 && paths.length <= EPIC_INDEX_MAX_PATHS_PER_REQUEST;
+}
+
+/** An ask is on its way, or waits for the index to be confirmed. */
+function answerMayCome(
+  query: { readonly isFetching: boolean; readonly isError: boolean },
+  confirmation: string | null,
+): boolean {
+  return query.isFetching || (confirmation === null && !query.isError);
+}
+
 /** One result page's logical paths, scoped to the task's confirmed index. */
 export function useEpicIndexResolvePaths({
   session,
+  displaySession,
   client,
   epicId,
   hostId,
@@ -68,11 +90,8 @@ export function useEpicIndexResolvePaths({
     [epicId, paths],
   );
   const confirmation = useEpicIndexConfirmation(session);
-  const enabled =
-    session?.epicId === epicId &&
-    hostId !== null &&
-    params.paths.length > 0 &&
-    params.paths.length <= EPIC_INDEX_MAX_PATHS_PER_REQUEST;
+  const askable = hostId !== null && pathsFitOneAsk(params.paths);
+  const enabled = askable && session?.epicId === epicId;
   const pass = useMemo(
     () => ({ params, confirmation, client, hostId, session }),
     [params, confirmation, client, hostId, session],
@@ -110,30 +129,36 @@ export function useEpicIndexResolvePaths({
     // controls dispatch while the page pass controls opening a result.
     passIsCurrent: hasCurrentAuthority,
   });
-  const answer =
-    enabled && query.isEnabled && query.isSuccess && hasCurrentAuthority()
-      ? query.data
-      : undefined;
+  const settled =
+    enabled && query.isEnabled && !query.isPending && hasCurrentAuthority();
+  const answer = settled && query.isSuccess ? query.data : undefined;
   const resolved = useMemo(
     () => answeredPaths(params.paths, answer),
     [answer, params.paths],
   );
+  const drawnPaths =
+    useDrawnIndexAnswer({
+      displaySession,
+      client,
+      hostId,
+      question: [epicId, params.paths],
+      activeAnswer: settled ? resolved : undefined,
+    }) ?? NO_PATHS;
   const available = resolved ?? NO_PATHS;
   const currentAnswer = useRef(available);
   useLayoutEffect(() => {
     currentAnswer.current = available;
   }, [available]);
-  const pending =
-    enabled && (query.isFetching || (confirmation === null && !query.isError));
+  const pending = askable && answerMayCome(query, confirmation);
   return useMemo(
     () => ({
-      paths: available,
+      drawnPaths,
       pending,
       readCurrent: (path: string): EpicIndexResolvedPath | null =>
         passIsCurrent() && currentAnswer.current === available
           ? (available.get(path) ?? null)
           : null,
     }),
-    [available, passIsCurrent, pending],
+    [available, drawnPaths, passIsCurrent, pending],
   );
 }

@@ -395,4 +395,111 @@ describe("toast chat mark", () => {
       expect(await toastIcon("Relayed bot")).toBeNull();
     });
   });
+
+  describe("a bot's told answer and an approved connection", () => {
+    it("draws the bot's mascot on a told answer, in-window and relayed", async () => {
+      act(() => {
+        displayNotificationRows(
+          [
+            {
+              ...buildRow("told-1", "bot", "Incident triage found a cause"),
+              hostKind: "bot.told",
+              payload: {
+                kind: "chat",
+                epicId: EPIC_ID,
+                chatId: "bot",
+                messageId: "answer-1",
+                told: {},
+              },
+              chatSender: BOT_SENDER,
+            },
+          ],
+          target,
+          null,
+        );
+        displayForwardedForegroundNotification(
+          {
+            ...forwarded("bot", BOT_SENDER),
+            title: "Relayed told answer",
+            replaceKey: "relay:told",
+            payload: buildNotificationActivationEnvelope({
+              route: {
+                kind: "chat",
+                epicId: EPIC_ID,
+                chatId: "bot",
+                messageId: "answer-1",
+                told: {},
+              },
+              feed: { source: "cloud", id: "told-relay" },
+              chimeEventType: "done",
+              originHostId: "origin-host-1",
+              sender: BOT_SENDER,
+            }),
+          },
+          relayTarget,
+        );
+      });
+
+      for (const title of [
+        "Incident triage found a cause",
+        "Relayed told answer",
+      ]) {
+        const icon = await requiredToastIcon(title);
+        expect(
+          icon.querySelector('[data-testid="bot-mascot-docs-bot"]'),
+        ).not.toBeNull();
+      }
+    });
+
+    it("draws Sentry's mark on an approved Sentry connection, in-window and relayed", async () => {
+      const route = {
+        kind: "connectors" as const,
+        environmentId: "env-1",
+        catalogueId: "sentry",
+      };
+      act(() => {
+        displayNotificationRows(
+          [
+            {
+              ...buildRow("approved-1", "bot", "A Sentry admin approved Acme"),
+              hostKind: "connector.approved",
+              payload: route,
+            },
+          ],
+          target,
+          null,
+        );
+        displayForwardedForegroundNotification(
+          {
+            title: "Relayed Sentry approval",
+            body: "Sentry",
+            payload: buildNotificationActivationEnvelope({
+              route,
+              feed: { source: "cloud", id: "approved-relay" },
+              chimeEventType: "done",
+              originHostId: null,
+              sender: null,
+            }),
+            replaceKey: "relay:approved-sentry",
+            deliveryKey: null,
+            feedSource: "cloud",
+            foregroundAppLocal: null,
+          },
+          relayTarget,
+        );
+      });
+
+      for (const title of [
+        "A Sentry admin approved Acme",
+        "Relayed Sentry approval",
+      ]) {
+        const icon = await requiredToastIcon(title);
+        const images = [...icon.querySelectorAll("img")];
+        expect(images.length).toBeGreaterThan(0);
+        expect(
+          images.every((img) => img.getAttribute("src")?.includes("sentry")),
+        ).toBe(true);
+      }
+    });
+  });
 });

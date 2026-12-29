@@ -12,6 +12,7 @@ import {
   tileLoadNoun,
   type TileLoadSubject,
 } from "./tile-host-load-copy";
+import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -84,8 +85,16 @@ export function TileHostLoadState(props: TileHostLoadStateProps): ReactNode {
         />
       ) : null}
       <p className="max-w-md">
-        {(pending ? props.pendingMessage : undefined) ??
-          tileHostLoadMessage(props.load, noun)}
+        {props.load.kind === "loading" &&
+        props.subject === "agent" &&
+        props.pendingMessage !== undefined ? (
+          <WorkingShimmerText className={undefined}>
+            {props.pendingMessage}
+          </WorkingShimmerText>
+        ) : (
+          ((pending ? props.pendingMessage : undefined) ??
+          tileHostLoadMessage(props.load, noun))
+        )}
       </p>
       {props.load.kind === "timed-out" || props.load.kind === "dead" ? (
         <div className="flex flex-wrap justify-center gap-2">

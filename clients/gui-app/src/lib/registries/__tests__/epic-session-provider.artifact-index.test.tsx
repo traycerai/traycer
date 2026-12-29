@@ -9,7 +9,7 @@ import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing_
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
-  fakeArtifactIndexLaneSource,
+  permissiveArtifactIndexLaneSource,
   setTestArtifactIndexLane,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -77,7 +77,7 @@ describe("EpicSessionProvider: the artifact index session", () => {
   it("reads a pin live from the lane under a tab whose session is served by it", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf("doc", { title: "Design doc" })]);
-    setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
+    setTestArtifactIndexLane(permissiveArtifactIndexLaneSource(lane));
 
     render(
       <TestEpicSessionTab epicId={EPIC_ID} tabId="tab-provider-index">

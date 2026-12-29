@@ -4,6 +4,7 @@ import {
   TabIcon,
   WorkerTabIcon,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { useChatFirstPaintTitle } from "@/components/epic-canvas/canvas/use-saved-tile-label";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
@@ -16,7 +17,8 @@ import {
   useBrowserTabPresentation,
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
-import { useThreadTabTitle } from "@/components/epic-canvas/canvas/use-thread-tab-title";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
+import { useConversationTabTitle } from "@/components/epic-canvas/canvas/use-conversation-tab-title";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -36,6 +38,8 @@ import type {
 export interface MobileTileLabelParts {
   readonly icon: ReactNode;
   readonly title: string;
+  readonly titlePending: boolean;
+  readonly saveableTitle: string;
   /**
    * What the title leaves out: a browser's address, or the program running in
    * a terminal the person named; `null` for every other tile.
@@ -58,12 +62,20 @@ interface MobileTileLabelProps {
 
 /**
  * Resolves a tile's icon and title with the desktop tab strip's own resolution
- * (`TabIcon`, `useThreadTabTitle`, `useEpicTabDisplayTitle`), a terminal's
+ * (`TabIcon`, `useConversationTabTitle`, `useEpicTabDisplayTitle`), a terminal's
  * through its bound host so
  * it shows the live host title rather than the stored name, and a browser's
  * from its page, and hands them to `children`.
  */
 export function MobileTileLabel(props: MobileTileLabelProps): ReactNode {
+  return (
+    <ChatsAheadScope>
+      <TileLabel {...props} />
+    </ChatsAheadScope>
+  );
+}
+
+function TileLabel(props: MobileTileLabelProps): ReactNode {
   const { tile } = props;
   if (tile.type === "browser-session") {
     return <BrowserTileLabel {...props} tile={tile} />;
@@ -176,18 +188,24 @@ function TileLabelBody(props: {
   );
   // A thread is named as the desktop's tab names it: "New thread" until a
   // message names it.
-  const threadTitle = useThreadTabTitle(tile);
+  const conversationTitle = useConversationTabTitle(tile);
   const titleGenerationPending = useEpicLiveArtifactTitleGenerating(
     tile.type === "chat" ? tile.id : null,
     epicId,
     tile.hostId,
   );
-  const title =
+  const resolvedTitle =
     browserPresentation?.title ??
     terminalTabDisplayTitle(
       terminalControl,
-      threadTitle ?? fallbackDisplayTitle.display,
+      conversationTitle ?? fallbackDisplayTitle.display,
     );
+  const firstPaint = useChatFirstPaintTitle(
+    epicId,
+    tile,
+    resolvedTitle,
+    titleOwner.withheld ? "withheld" : "live",
+  );
   return props.children({
     icon: (
       <MobileTileIcon
@@ -210,7 +228,9 @@ function TileLabelBody(props: {
         }
       />
     ),
-    title,
+    title: firstPaint.title,
+    titlePending: firstPaint.pending,
+    saveableTitle: conversationTitle ?? fallbackDisplayTitle.saveable,
     detail:
       browserPresentation === null
         ? (terminalControl?.hiddenProcessName ?? null)

@@ -3,6 +3,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -24,11 +25,13 @@ export interface ListedChats {
  * The chat of the open task that carried on under the cloud id `chatId`, or
  * `null`. Such an id is not a chat of its own: a link or a tab naming it means
  * the chat under its first id. Asked only for an id the task does not list.
+ * `waiting` while the question is out: until then `null` does not mean the id
+ * is no chat's second one. A failed lookup is not waiting.
  */
 export function useContinuedChatFirstId(
   handle: ListedChats | null,
   chatId: string | null,
-): string | null {
+): { readonly firstId: string | null; readonly waiting: boolean } {
   const client = useEpicSessionHostClient();
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? "",
@@ -60,10 +63,13 @@ export function useContinuedChatFirstId(
     params,
     options: { enabled: listed.length > 0 && viewerUserId.length > 0 },
   });
-  return (
-    query.data?.redirected.find((entry) => entry.publicationChatId === chatId)
-      ?.chatId ?? null
-  );
+  return {
+    firstId:
+      query.data?.redirected.find((entry) => entry.publicationChatId === chatId)
+        ?.chatId ?? null,
+    // A lookup that is off, as when the host cannot be asked, stays pending.
+    waiting: query.isEnabled && query.isPending,
+  };
 }
 
 /** Puts a chat tab opened under a chat's second id onto the chat itself. */
@@ -75,22 +81,26 @@ export function useReopenContinuedChatTab(tab: {
 }): void {
   const { chatId, viewTabId, paneId, instanceId } = tab;
   const handle = useMaybeOpenEpicHandle();
-  const firstId = useContinuedChatFirstId(handle, chatId);
+  const { firstId } = useContinuedChatFirstId(handle, chatId);
   useEffect(() => {
     if (handle === null || firstId === null) return;
-    const chats = handle.store.getState().chats.byId;
-    if (!Object.hasOwn(chats, firstId)) return;
-    const chat = chats[firstId];
+    const { chats, chatRecordRefs } = handle.store.getState();
+    if (!Object.hasOwn(chats.byId, firstId)) return;
+    const chat = chats.byId[firstId];
+    const address = {
+      taskId: handle.epicId,
+      chatId: firstId,
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+    };
     useEpicCanvasStore.getState().replacePublishedChatTileInTab(
       viewTabId,
       paneId,
       instanceId,
       makeChatOpenTileRef({
-        taskId: handle.epicId,
-        chatId: firstId,
+        ...address,
+        publicId: publicIdOfHeldChat(address, chatRecordRefs),
         name: chat.title,
-        ownerHostId: chat.hostId,
-        ownerUserId: chat.userId,
         ownerIsUnreachable: false,
         ownerRefusesStore: false,
         sessionHostId: handle.hostId,

@@ -22,9 +22,9 @@ export type RevokeTarget =
  */
 export interface OwnerTeamRow {
   readonly teamId: string;
-  readonly name: string;
+  readonly name: string | null;
   readonly avatarUrl: string | null;
-  readonly memberCount: number;
+  readonly memberCount: number | null;
   /**
    * The team's computers run the task but a person still owns it (an
    * environment attachment): the panel offers to make it the team's task.
@@ -37,7 +37,8 @@ export type TeamRow =
       readonly kind: "shared";
       readonly key: string;
       readonly teamId: string;
-      readonly name: string;
+      readonly name: string | null;
+      readonly memberCount: number | null;
       readonly avatarUrl: string | null;
       readonly role: PermissionRole;
       readonly members: ReadonlyArray<EpicCollaboratorView>;

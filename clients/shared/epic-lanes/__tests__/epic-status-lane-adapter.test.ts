@@ -737,6 +737,41 @@ describe("createEpicStatusLaneAdapter - replacement signalling", () => {
     expect(replacementReasons(log)).toEqual(["migration-completed"]);
   });
 
+  it.each(["snapshot", "live"])(
+    "keeps an older pool's ERASURE in flight on %s until publication",
+    (delivery) => {
+      const { factory, latest } = createFakeStreamClientFactory();
+      const adapter = createEpicStatusLaneAdapter(
+        createSources(factory, undefined),
+      );
+      const { host, log } = createRecordingHost();
+      adapter.attach(host);
+      const { callbacks } = latest();
+      callbacks.onSnapshot(
+        snapshotFrame({
+          authorityEpoch: "epoch-1",
+          migration:
+            delivery === "snapshot"
+              ? { state: "failed", reason: "ERASURE" }
+              : null,
+        }),
+        true,
+      );
+      if (delivery === "live")
+        callbacks.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch: "epoch-1",
+            reason: "ERASURE",
+            hasBinaryPayload: false,
+          },
+          true,
+        );
+      callbacks.onSnapshot(snapshotFrame({ authorityEpoch: "epoch-2" }), true);
+      expect(replacementReasons(log)).toEqual(["migration-completed"]);
+    },
+  );
+
   it("migrationFailed then an epoch-changed snapshot -> authority-epoch-changed (a failed attempt is not in flight)", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(

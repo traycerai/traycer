@@ -9,6 +9,10 @@ import {
 } from "@/components/home/composer/surface-activity-hooks";
 import { useModelRouteRequest } from "@/components/chat/composer/use-profile-routed-models";
 import {
+  useAgentSkillsQuery,
+  type AgentSkillsScope,
+} from "@/hooks/harnesses/use-agent-skills-query";
+import {
   useGuiHarnessCommandsQuery,
   useGuiHarnessesQueryForClient,
   useGuiHarnessModelsQueryForClient,
@@ -18,7 +22,11 @@ import { useProvidersReadModelRoutesQuery } from "@/hooks/providers/use-provider
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { discoveringPackLine } from "@/components/providers/provider-pack-readiness";
+import {
+  currentNewBotPack,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 
 const NO_PROFILES = [] as const;
 
@@ -31,11 +39,11 @@ interface ChatComposerListReadsProps {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   /** The next turn runs on a sandbox that rests, not on the tab's host. */
   readonly resting: boolean;
-  /** No saved settings yet, and the toolbar not on them yet. */
-  readonly settingsUnknown: boolean;
-  readonly settingsPending: boolean;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
+  readonly agentSkills: AgentSkillsScope | null;
 }
 
 /**
@@ -58,9 +66,9 @@ export function ChatComposerListReads(
 }
 
 function AskForLists(props: ChatComposerListReadsProps): ReactNode {
-  const { toolbarStore, hostClient, resting, settingsPending } = props;
-  const toolbarClient = props.settingsUnknown ? null : hostClient;
-  const commandsClient = settingsPending ? null : hostClient;
+  const { toolbarStore, hostClient, resting } = props;
+  // An agent's own commands are read by starting it, which waits for the yes.
+  const commandsClient = props.awaitsAccess ? null : hostClient;
   const runClient = resting ? null : commandsClient;
   const visible = usePaneVisible();
   const toolbarAsks = useDeferredStart(useSurfaceActivity() && visible);
@@ -70,11 +78,17 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const selection = useStore(toolbarStore, (state) => state.selection);
   const selectedModel = useStore(toolbarStore, (state) => state.selectedModel);
   const cloudModels = resting && selection.harnessId === "traycer";
-  useProvidersListForClient(toolbarClient, toolbar);
-  useGuiHarnessesQueryForClient(toolbarClient, toolbar);
-  const asksHostModels = toolbarAsks && !cloudModels;
-  useGuiHarnessModelsQueryForClient(toolbarClient, selection.harnessId, null, {
+  useProvidersListForClient(hostClient, toolbar);
+  useGuiHarnessesQueryForClient(hostClient, toolbar);
+  // This reader must wake the same model slot the retained box follows.
+  const pack = useStore(toolbarStore, (state) =>
+    currentNewBotPack(state, props.hostId),
+  );
+  const discovering = discoveringPackLine(pack, selection.harnessId);
+  const asksHostModels = toolbarAsks && !cloudModels && !discovering;
+  useGuiHarnessModelsQueryForClient(hostClient, selection.harnessId, null, {
     profileId: selection.profileId,
+    line: pack?.line ?? null,
     enabled: asksHostModels,
     subscribed: asksHostModels,
   });
@@ -84,6 +98,12 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
     selection.harnessId,
     props.mentionRoots,
     { profileId: selection.profileId, ...box },
+  );
+  useAgentSkillsQuery(
+    commandsClient,
+    selection.harnessId,
+    props.agentSkills,
+    box,
   );
   const providers = useProvidersListForClient(runClient, box);
   const providerId = providerCliIdForHarness(selection.harnessId);

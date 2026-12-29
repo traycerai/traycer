@@ -1,3 +1,10 @@
+import {
+  artifactIndexPinConfirmsAbsence,
+  artifactIndexReadAttachment,
+  artifactIndexReadAttachmentCurrent,
+  retainedIndexReferences,
+  artifactIndexAttachmentSubscription,
+} from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 /**
  * A pinned artifact's content, for a viewer on a task read through the index
  * lane: the row and the references of one content pin answer, and a byte
@@ -9,7 +16,8 @@
  *   the pin still retains exactly that content: a later answer is never
  *   paired with earlier references. A viewer that showed nothing says the
  *   content is unavailable.
- * - `deleted` and `unknownId` close it; a pin not answered yet waits.
+ * - Published deletion closes the page-backed body. Stream readers also
+ *   close on an answered `unknownId`. An unanswered reader waits.
  *
  * A read is sent only while the requester, the session and its authority
  * epoch are the ones the reader was made for, and the pin's own answer names
@@ -66,6 +74,7 @@ import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/arti
 import {
   readArtifactPin,
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 
@@ -180,10 +189,9 @@ function pinNames(
   sha256: string,
 ): boolean {
   const view = readArtifactPin(session, artifactId, "content");
-  if (view.state === "deleted" || view.state === "unknownId") return false;
   return (
     contentNames(answerOf(view)?.content ?? null, sha256) ||
-    contentNames(view.retained, sha256)
+    contentNames(retainedIndexReferences(session, artifactId, view), sha256)
   );
 }
 
@@ -239,6 +247,10 @@ function pinReadyToRead(
  * while the pin is pending or answers without references while retaining the
  * object. `null` when the wait ends without one: `signal` aborted or the
  * session closed.
+ *
+ * The pin is held for the whole wait: `awaitPinAnswer` lets go of its own as
+ * it ends, and a read whose viewer has gone would find the pin pending again
+ * and ask without end.
  */
 async function answerFor(
   session: ArtifactIndexSession,
@@ -246,20 +258,25 @@ async function answerFor(
   sha256: string,
   signal: AbortSignal,
 ): Promise<ArtifactPinView | null> {
-  for (;;) {
-    const view = readArtifactPin(session, artifactId, "content");
-    if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
-      const answer = await session.awaitPinAnswer(
-        artifactId,
-        "content",
-        signal,
-      );
-      if (answer.state === "cancelled") return null;
-    } else if (!awaitsAnswer(view, sha256)) {
-      return view;
-    } else if (!(await nextStoreChange(session, signal))) {
-      return null;
+  const release = session.acquirePin(artifactId, "content");
+  try {
+    for (;;) {
+      const view = readArtifactPin(session, artifactId, "content");
+      if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
+        const answer = await session.awaitPinAnswer(
+          artifactId,
+          "content",
+          signal,
+        );
+        if (answer.state === "cancelled") return null;
+      } else if (!awaitsAnswer(view, sha256)) {
+        return view;
+      } else if (!(await nextStoreChange(session, signal))) {
+        return null;
+      }
     }
+  } finally {
+    release();
   }
 }
 
@@ -283,10 +300,11 @@ async function liveAnswerNames(
  * while the pin retains exactly the content shown with it.
  */
 function pairToShow(
-  view: ArtifactPinView,
+  view: ArtifactPinView | null,
   last: ShownPair | null,
   confirmed: boolean,
 ): ShownPair | null {
+  if (view === null) return null;
   if (view.state === "deleted" || view.state === "unknownId")
     return confirmed ? null : last;
   const answer = answerOf(view);
@@ -310,6 +328,7 @@ function createIndexContentReader(input: {
     readonly hostId: string;
     readonly userId: string | null;
     readonly epoch: string | null;
+    readonly attachment: object | null;
   };
   readonly artifactId: string;
 }): {
@@ -327,6 +346,7 @@ function createIndexContentReader(input: {
     binding.hostId,
     binding.userId,
     binding.epoch,
+    binding.attachment === null ? null : tokenOf(binding.attachment),
     artifactId,
   ]);
   const self = {};
@@ -350,6 +370,7 @@ function createIndexContentReader(input: {
             session.epicId,
           ) === session)) &&
       session.store.getState().authorityEpoch === binding.epoch &&
+      artifactIndexReadAttachmentCurrent(session, binding.attachment) &&
       pinNames(session, artifactId, sha256)
     );
   };
@@ -364,8 +385,9 @@ function createIndexContentReader(input: {
       contentNames(view.content, sha256)
     );
   };
+  // While the index is withheld the pin is unconfirmed, so a read asked for
+  // then waits for its next answer, as one asked for in a reconnect does.
   const waits = (sha256: string): boolean =>
-    activeSession() &&
     authorityHolds(sha256) &&
     (!pinReadyToRead(session, artifactId) ||
       awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256));
@@ -385,9 +407,9 @@ function createIndexContentReader(input: {
     const { sha256 } = params;
     const holds = (): boolean => authorityHolds(sha256);
     if (
-      !activeSession() ||
       !holds() ||
-      !(await liveAnswerNames(session, artifactId, sha256, signal))
+      !(await liveAnswerNames(session, artifactId, sha256, signal)) ||
+      !holds()
     )
       return SUPERSEDED;
     const dispatch = { asked: false, withdrawn: false };
@@ -468,6 +490,10 @@ function useIndexContentReader(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
     () => session?.store.getState().authorityEpoch ?? null,
   );
+  const attachment = useSyncExternalStore(
+    artifactIndexAttachmentSubscription(session),
+    () => artifactIndexReadAttachment(session),
+  );
   const made = useMemo(
     () =>
       session === null || client === null || hostId === null
@@ -475,10 +501,10 @@ function useIndexContentReader(
         : createIndexContentReader({
             session,
             client,
-            binding: { hostId, userId, epoch },
+            binding: { hostId, userId, epoch, attachment },
             artifactId,
           }),
-    [session, client, hostId, userId, epoch, artifactId],
+    [session, client, hostId, userId, epoch, attachment, artifactId],
   );
   // A replaced or unmounted reader reads only for another viewer still
   // holding a reader of its cohort.
@@ -492,38 +518,19 @@ function useIndexContentReader(
 
 /**
  * `artifactId`'s content, pinned at the `content` grade while mounted;
- * `null` where the task is not read through the index lane.
+ * `null` where the task is not read through the index lane. While the index is
+ * withheld it stays on the content last answered, which reads as awaiting its
+ * next answer.
  */
-export function useIndexArtifactContent(
-  artifactId: string,
-): IndexArtifactContent | null {
-  return useIndexArtifactContentFrom(
-    artifactId,
-    useIndexArtifactPathSource(),
-    true,
-  );
-}
-
 export function useDisplayedIndexArtifactContent(
   artifactId: string,
 ): IndexArtifactContent | null {
   const session = useArtifactIndexDisplaySession();
-  const active = useArtifactIndexSession();
+  const active = useArtifactIndexSession() === session;
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
-  return useIndexArtifactContentFrom(
-    artifactId,
-    session === null ? null : { session, client, hostId },
-    active === session,
-  );
-}
-
-function useIndexArtifactContentFrom(
-  artifactId: string,
-  source: IndexArtifactPathSource | null,
-  active: boolean,
-): IndexArtifactContent | null {
-  const view = useArtifactPinOn(source?.session ?? null, artifactId, "content");
+  const source = session === null ? null : { session, client, hostId };
+  const view = useArtifactPinOn(session, artifactId, "content");
   const reader = useIndexContentReader(artifactId, source);
   const scope = reader?.scope ?? null;
   const [last, setLast] = useState<{
@@ -531,11 +538,13 @@ function useIndexArtifactContentFrom(
     readonly scope: string | null;
   } | null>(null);
   const kept = last !== null && last.scope === scope ? last.pair : null;
+  const answered = usePinAnswerConfirmed(session, artifactId);
   const confirmed =
     active &&
-    (!TASK_STATE_SELECTION_SUPPORTED ||
-      source?.session.pinAnswerConfirmed(artifactId) === true);
-  const pair = view === null ? null : pairToShow(view, kept, confirmed);
+    (!TASK_STATE_SELECTION_SUPPORTED || answered) &&
+    (view?.state !== "unknownId" ||
+      artifactIndexPinConfirmsAbsence(session, view.state));
+  const pair = pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
   )
@@ -579,18 +588,13 @@ function contentFromPin(
 
 /**
  * A page held to where its artifact is placed: only while the artifact's pin
- * answers with the folder the page is mounted in does the page resolve its
- * relative links against where the artifact is.
+ * answers, under the present confirmation of the index, with the folder the
+ * page is mounted in does the page resolve its relative links against where
+ * the artifact is.
  */
 export interface PagePlacement {
   /** Whether the page is where its artifact is placed now. */
   readonly holds: () => boolean;
-  /**
-   * `signal`, also aborted the first time the page stops being where its
-   * artifact is placed: a demand made under it ends then, and is not taken
-   * up again if the artifact moves back.
-   */
-  readonly retireOnLoss: (signal: AbortSignal) => AbortSignal;
 }
 
 /**
@@ -598,10 +602,7 @@ export interface PagePlacement {
  * saved page whose folders no longer meet the artifact's: it never holds, so
  * its relative links open nothing, while its rooted links need no placement.
  */
-const UNPLACED_PAGE: PagePlacement = {
-  holds: () => false,
-  retireOnLoss: () => AbortSignal.abort(),
-};
+const UNPLACED_PAGE: PagePlacement = { holds: () => false };
 
 /**
  * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
@@ -619,27 +620,14 @@ export function useIndexPagePlacement(
   return useMemo(() => {
     if (session === null || !shown) return null;
     if (treePath === null) return UNPLACED_PAGE;
-    const holds = (): boolean => {
-      const view = readArtifactPin(session, artifactId, "content");
-      return (
-        view.state === "live" &&
-        indexArtifactSourcePaths(view.row)?.treePath === treePath
-      );
-    };
     return {
-      holds,
-      retireOnLoss: (signal) => {
-        const lost = new AbortController();
-        const demand = AbortSignal.any([signal, lost.signal]);
-        if (!holds()) {
-          lost.abort();
-          return demand;
-        }
-        const stop = session.store.subscribe(() => {
-          if (!holds()) lost.abort();
-        });
-        demand.addEventListener("abort", stop, { once: true });
-        return demand;
+      holds: () => {
+        const view = readArtifactPin(session, artifactId, "content");
+        return (
+          view.state === "live" &&
+          session.pinAnswerConfirmed(artifactId) &&
+          indexArtifactSourcePaths(view.row)?.treePath === treePath
+        );
       },
     };
   }, [session, artifactId, shown, treePath]);

@@ -61,7 +61,7 @@ import {
   LINE_DOTS,
   holdSeenWrites,
   lineOf,
-} from "./skill-activity-bell-test-support";
+} from "./skill-log-bell-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 
@@ -135,9 +135,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
 
     const group = await screen.findByTestId("skill-review-environment-item");
-    expect(
-      within(group).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(group).getByText("2 skills need approval")).toBeTruthy();
     expect(
       within(group).getByText("traycerai · latest from Linter"),
     ).toBeTruthy();
@@ -191,8 +189,8 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     // Away from Skills first, so the press has to bring the page back to it.
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+    await user.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("tab", { name: "History", selected: true });
 
     const group = await screen.findByTestId("skill-review-environment-item");
     await user.click(group);
@@ -212,7 +210,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pane = await screen.findByTestId("settings-pane");
     // jsdom's scrollTop holds no value, so give the pane one: a tab left
-    // scrolled down the Skills tab.
+    // scrolled down the Shared tab.
     let offset = 400;
     Object.defineProperty(pane, "scrollTop", {
       configurable: true,
@@ -275,7 +273,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
   it("keeps two team skills that only Personal has listed as two rows, and pressing one opens the change itself", async () => {
     const shell = new SkillStoreShell();
-    // Personal lists a team's skill that applies everywhere before the team's
+    // Personal lists a team's skill that everyone gets before the team's
     // own list holds it, but only the team's Needs approval list shows it.
     shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       withWaiting(skillOn(TEAM_OWNER, "alpha", [EVERYWHERE]), "alpha-w", 30),
@@ -309,10 +307,10 @@ describe("the bell's row for several skills waiting in one environment", () => {
     await user.click(group);
 
     await waitFor(() => {
-      const list = screen.getByRole("region", { name: "Needs approval" });
+      const list = screen.getByRole("table", { name: "Needs approval" });
       expect(within(list).getByText("gamma")).toBeTruthy();
     });
-    const teamList = screen.getByRole("region", { name: "Needs approval" });
+    const teamList = screen.getByRole("table", { name: "Needs approval" });
     // alpha has two waiting versions folded into one competing row.
     expect(within(teamList).getAllByText("alpha")).toHaveLength(1);
     expect(within(teamList).getByText("2 changes")).toBeTruthy();
@@ -337,9 +335,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const unread = await waitingRowIn("unread", REQUEST_ROW);
     expect(within(unread).getByText("journal")).toBeTruthy();
     const read = await waitingRowIn("read", ENVIRONMENT_ROW);
-    expect(
-      within(read).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(read).getByText("2 skills need approval")).toBeTruthy();
     expect(waitingRows("unread", ENVIRONMENT_ROW)).toEqual([]);
     expect(screen.queryByText("Needs attention")).toBeNull();
     // The unread row gives the bell its dot, in no number.
@@ -387,9 +383,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await user.click(within(rowAround(row)).getByTestId(ENVIRONMENT_TICK));
 
     const moved = await waitingRowIn("read", ENVIRONMENT_ROW);
-    expect(
-      within(moved).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(moved).getByText("2 skills need approval")).toBeTruthy();
     // gamma's request, not alpha's older one.
     expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
   });
@@ -404,7 +398,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const bell = within(recentActivitySection());
     expect(
       bell.getByRole("button", {
-        name: "2 skills waiting for approval",
+        name: "2 skills need approval",
         description: "traycerai · latest from Linter",
       }),
     ).toBe(team);
@@ -420,7 +414,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
 
     expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
+      await screen.findByRole("table", { name: "Needs approval" }),
     ).toBeTruthy();
     await waitFor(() =>
       expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
@@ -549,9 +543,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await readAgain(harness);
 
     const unread = await waitingRowIn("unread", ENVIRONMENT_ROW);
-    expect(
-      within(unread).getByText("3 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(unread).getByText("3 skills need approval")).toBeTruthy();
     expect(
       within(rowAround(unread)).getByTestId(ENVIRONMENT_TICK),
     ).toBeTruthy();
@@ -623,10 +615,10 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const user = userEvent.setup();
     await waitingRowIn("unread", REQUEST_ROW);
     await screen.findByRole("button", {
-      name: "Integration head updated checks",
+      name: "Integration head edited checks",
     });
     await screen.findByRole("button", {
-      name: "Integration head updated notes",
+      name: "Integration head edited notes",
     });
 
     await user.click(
@@ -645,7 +637,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await waitFor(() =>
       expect(
         screen.queryByRole("button", {
-          name: "Integration head updated checks",
+          name: "Integration head edited checks",
         }),
       ).toBeNull(),
     );

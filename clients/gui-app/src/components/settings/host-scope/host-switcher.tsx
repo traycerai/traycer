@@ -108,6 +108,8 @@ export interface HostSwitcherComposerMode {
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
   readonly refusalFor?: (host: HostScopeOption) => string | null;
+  /** Whether the task may use the host; one it may not is not listed. */
+  readonly offersHost?: (host: HostScopeOption) => boolean;
   readonly isInTaskAtDispatch?: (host: HostScopeOption) => boolean;
   /** Supplementary host details such as shape, rate, payer and reachability. */
   readonly subLinesFor: (hostId: string) => readonly string[];
@@ -153,6 +155,8 @@ export interface HostSwitcherComposerMode {
  *   so the row read as a heading with a stray chevron rather than something you
  *   could open. It borrows the search field's own border and fill, which is
  *   what makes the two read as siblings instead of as a label above a control.
+ * - `toolbar`: the first of the buttons over a table, as high as the search
+ *   beside it and outlined as they are.
  * - `inline`: a compact peer of other ghost controls below a composer. It
  *   shares their muted resting text and foreground-alpha hover, while its
  *   list still uses the same full host-row vocabulary as every other surface.
@@ -164,7 +168,12 @@ export interface HostSwitcherComposerMode {
  *   square, and the list drops flush from its bottom edge at exactly its width
  *   — one shared edge, one continuous surface.
  */
-export type HostSwitcherSurface = "rail" | "panel-header" | "field" | "inline";
+export type HostSwitcherSurface =
+  | "rail"
+  | "panel-header"
+  | "field"
+  | "toolbar"
+  | "inline";
 
 interface HostSwitcherSurfacePresentation {
   /**
@@ -212,6 +221,12 @@ const HOST_SWITCHER_SURFACES: Record<
     // (`InputGroup`, `border-input/40 bg-input/25`), one control above it.
     trigger:
       "rounded-lg border border-input/40 bg-input/25 hover:bg-input/40 dark:hover:bg-input/40",
+    list: "",
+    sideOffsetPx: 4,
+  },
+  toolbar: {
+    trigger:
+      "h-7 rounded-md border border-border bg-background px-2.5 py-0 hover:bg-foreground/5 dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
     list: "",
     sideOffsetPx: 4,
   },

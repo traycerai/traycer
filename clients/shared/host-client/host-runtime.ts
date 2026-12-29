@@ -385,7 +385,9 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   // Only this computer's host and hosts with a live connection; any other host's
   // token is minted when it is next opened.
   private hostsInUse(userId: string): readonly string[] {
-    const hostIds = new Set(liveRemoteSessionHostIds(userId));
+    const hostIds = new Set(
+      liveRemoteSessionHostIds(userId, "host-token-renewal"),
+    );
     if (this.localHostId !== null) hostIds.add(this.localHostId);
     return Array.from(hostIds);
   }

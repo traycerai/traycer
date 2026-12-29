@@ -1,6 +1,7 @@
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Offer } from "@/components/chat/segments/answer-offer";
 import { ConnectorProposalCard } from "@/components/chat/segments/connector-proposal-card";
 
 afterEach(cleanup);
@@ -8,7 +9,7 @@ afterEach(cleanup);
 function renderCard(props: {
   readonly connected: boolean;
   readonly dismissed: boolean;
-  readonly showConnect: boolean;
+  readonly connectOffer: Offer;
   readonly connectDisabled: boolean;
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
@@ -17,13 +18,17 @@ function renderCard(props: {
   return render(
     <ConnectorProposalCard
       blockId="proposal-block"
+      catalogueId="slack"
       name="Slack"
-      returnControls={null}
+      addedBot={undefined}
+      place={undefined}
+      standing={null}
       waiting={false}
       workspace={null}
       connected={props.connected}
       dismissed={props.dismissed}
-      showConnect={props.showConnect}
+      connectOffer={props.connectOffer}
+      showDismiss
       reconnect={false}
       connectDisabled={props.connectDisabled}
       dismissDisabled={props.dismissDisabled}
@@ -37,20 +42,26 @@ function renderCard(props: {
 }
 
 function renderTitled(props: {
+  readonly toolsAlone?: boolean;
   readonly reconnect: boolean;
   readonly readOnly: boolean;
 }) {
   return render(
     <ConnectorProposalCard
       blockId="proposal-block"
+      catalogueId="slack"
       name="Slack"
-      returnControls={null}
+      addedBot={undefined}
+      place={undefined}
+      standing={null}
       waiting={false}
       workspace={null}
       connected={false}
       dismissed={false}
-      showConnect={!props.readOnly}
+      connectOffer={props.readOnly ? "gone" : "ready"}
+      showDismiss
       reconnect={props.reconnect}
+      toolsAlone={props.toolsAlone}
       connectDisabled={false}
       dismissDisabled={false}
       onConnect={() => undefined}
@@ -75,6 +86,15 @@ describe("ConnectorProposalCard", () => {
     expect(screen.getByRole("button", { name: verb })).toBeTruthy();
   });
 
+  it.each([
+    ["Connect tools for Slack", false],
+    ["Reconnect Slack to Personal", true],
+  ])("with bots there by themselves says %s", (title, reconnect) => {
+    renderTitled({ toolsAlone: true, reconnect, readOnly: false });
+
+    expect(screen.getByText(markedLine(title))).toBeTruthy();
+  });
+
   it("titles a read-only card by the service's name alone", () => {
     renderTitled({ reconnect: true, readOnly: true });
 
@@ -88,7 +108,7 @@ describe("ConnectorProposalCard", () => {
     renderCard({
       connected: false,
       dismissed: false,
-      showConnect: true,
+      connectOffer: "ready",
       connectDisabled: false,
       dismissDisabled: false,
       onConnect,
@@ -103,13 +123,13 @@ describe("ConnectorProposalCard", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  it("runs Dismiss only after the person clicks it", () => {
+  it("runs Not now only after the person clicks it", () => {
     const onConnect = vi.fn();
     const onDismiss = vi.fn();
     renderCard({
       connected: false,
       dismissed: false,
-      showConnect: true,
+      connectOffer: "ready",
       connectDisabled: false,
       dismissDisabled: false,
       onConnect,
@@ -118,7 +138,7 @@ describe("ConnectorProposalCard", () => {
 
     expect(onConnect).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 
     expect(onConnect).not.toHaveBeenCalled();
     expect(onDismiss).toHaveBeenCalledTimes(1);
@@ -130,7 +150,7 @@ describe("ConnectorProposalCard", () => {
     renderCard({
       connected: false,
       dismissed: false,
-      showConnect: true,
+      connectOffer: "ready",
       connectDisabled: true,
       dismissDisabled: true,
       onConnect,
@@ -138,7 +158,7 @@ describe("ConnectorProposalCard", () => {
     });
 
     const connect = screen.getByRole("button", { name: "Connect" });
-    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    const dismiss = screen.getByRole("button", { name: "Not now" });
     expect(connect).toHaveProperty("disabled", true);
     expect(dismiss).toHaveProperty("disabled", true);
     fireEvent.click(connect);
@@ -154,7 +174,7 @@ describe("ConnectorProposalCard", () => {
     renderCard({
       connected: true,
       dismissed: false,
-      showConnect: true,
+      connectOffer: "ready",
       connectDisabled: false,
       dismissDisabled: false,
       onConnect,
@@ -163,7 +183,7 @@ describe("ConnectorProposalCard", () => {
 
     expect(screen.getByText("Connected")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(onConnect).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
   });
@@ -174,7 +194,7 @@ describe("ConnectorProposalCard", () => {
     renderCard({
       connected: false,
       dismissed: true,
-      showConnect: true,
+      connectOffer: "ready",
       connectDisabled: false,
       dismissDisabled: false,
       onConnect,
@@ -187,13 +207,13 @@ describe("ConnectorProposalCard", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  it("renders Dismiss and no Connect when showConnect is false", () => {
+  it("renders Not now and no Connect when there is none", () => {
     const onConnect = vi.fn();
     const onDismiss = vi.fn();
     renderCard({
       connected: false,
       dismissed: false,
-      showConnect: false,
+      connectOffer: "gone",
       connectDisabled: false,
       dismissDisabled: false,
       onConnect,
@@ -201,7 +221,7 @@ describe("ConnectorProposalCard", () => {
     });
 
     expect(screen.getByText("Slack")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(onConnect).not.toHaveBeenCalled();

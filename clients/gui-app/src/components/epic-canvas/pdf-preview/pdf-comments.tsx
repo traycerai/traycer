@@ -14,7 +14,10 @@ import {
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
+import {
+  useActivateCommentThread,
+  useOpenArtifactComments,
+} from "@/hooks/comments/use-activate-comment-thread";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -215,6 +218,7 @@ export function PdfComments({
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
+  const openComments = useOpenArtifactComments(scope);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
@@ -484,15 +488,22 @@ export function PdfComments({
       </>
     );
 
+  const openThreads = threads.filter((thread) => !thread.resolved);
   return (
     <>
       <FrameCommentsToolbar
         active={commenting}
-        openCount={threads.filter((thread) => !thread.resolved).length}
+        openCount={openThreads.length}
         onToggle={() => {
           if (ownDraft !== null && !yieldOpenDraft(epicId, false)) return;
           setRequested(!commenting);
           setDrawing(false);
+          // One without a place on this file has no mark to open it by.
+          if (
+            !commenting &&
+            openThreads.some(({ threadId }) => !targets.has(threadId))
+          )
+            openComments();
         }}
       />
       {commenting ? (

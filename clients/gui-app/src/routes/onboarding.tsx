@@ -1,5 +1,4 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
-import { OnboardingPage } from "@/components/onboarding/onboarding-page";
+import { createFileRoute, Navigate, redirect } from "@tanstack/react-router";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 export const Route = createFileRoute("/onboarding")({
@@ -11,5 +10,6 @@ export const Route = createFileRoute("/onboarding")({
       redirect({ to: "/", replace: true, throw: true });
     }
   },
-  component: OnboardingPage,
+  // The root draws the setup over every route. This is what is under it.
+  component: () => <Navigate to="/" replace />,
 });

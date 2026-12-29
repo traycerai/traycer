@@ -151,19 +151,6 @@ export function gettingStartedVisibleCards(
   return CARDS.filter((card) => cardApplies(card, facts));
 }
 
-/**
- * True when every step the Guide group currently shows is done. E4 hides
- * the group from this. Credits is in the count only while a sandbox is
- * staged in this window, and the move only while this computer can answer it.
- */
-export function gettingStartedGuideIsComplete(
-  facts: GettingStartedFacts,
-): boolean {
-  return gettingStartedVisibleCards(facts).every((card) =>
-    stepIsDone(card.id, facts),
-  );
-}
-
 function cardPresentation(
   card: GettingStartedCard,
   facts: GettingStartedFacts,
@@ -245,11 +232,6 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   };
 }
 
-/** Whether the Guide group has nothing left to show (E4). */
-export function useGettingStartedGuideIsComplete(): boolean {
-  return gettingStartedGuideIsComplete(useGettingStartedFacts());
-}
-
 /**
  * The checklist as every surface reads it: one entry per visible card, plus
  * the "n of m" over those cards.
@@ -258,7 +240,6 @@ export function useGettingStartedChecklist(): {
   readonly entries: readonly GettingStartedEntry[];
   readonly complete: number;
   readonly guideCount: number;
-  readonly allDone: boolean;
 } {
   const facts = useGettingStartedFacts();
   const entries = gettingStartedEntries(facts);
@@ -267,6 +248,5 @@ export function useGettingStartedChecklist(): {
     entries,
     complete,
     guideCount: entries.length,
-    allDone: gettingStartedGuideIsComplete(facts),
   };
 }

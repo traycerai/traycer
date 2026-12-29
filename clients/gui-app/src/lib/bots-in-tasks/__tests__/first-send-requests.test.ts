@@ -278,6 +278,24 @@ describe("the first Send of a thread draft", () => {
     expect(Object.values(request.overrideMask ?? {}).some(Boolean)).toBe(false);
   });
 
+  it("releases an unissued claim when the pack fails before dispatch", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "still editable");
+    await sendOf(r, draft, () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const editable = await stored(r, draft);
+    expect(editable).toMatchObject({
+      submission: null,
+      issue: null,
+      content: doc("still editable"),
+    });
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    await sendOf(r, editable, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
   it("freezes nothing and sends nothing while a chosen setting has no value", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
@@ -301,12 +319,11 @@ describe("the first Send of a thread draft", () => {
         boundary: "assistantMessage" as const,
         sourceChatId: BOT,
         assistantMessageId: "a-1",
-        interviewBlockId: "b-1",
+        interviewBlockId: null,
         carriedInterviews: "settled" as const,
         sourceOwnerUserId: null,
       },
       worktreeIntent: null,
-      titlePrefix: null,
     };
     const created1 = await r.store.createChatDraft(
       { ...THREAD_TARGET, fork },
@@ -331,12 +348,11 @@ describe("the first Send of a thread draft", () => {
             boundary: "assistantMessage" as const,
             sourceChatId: BOT,
             assistantMessageId: "a-1",
-            interviewBlockId: "b-1",
+            interviewBlockId: null,
             carriedInterviews: "settled" as const,
             sourceOwnerUserId: null,
           },
           worktreeIntent,
-          titlePrefix: null,
         },
       },
       null,
@@ -371,79 +387,6 @@ describe("the first Send of a thread draft", () => {
     const dispatchFresh = vi.fn<Dispatch>(created(fresh));
     await sendOf(r, fresh, dispatchFresh);
     expect(dispatchFresh.mock.calls[0][0].title).toBe("");
-  });
-
-  it("keeps a Cross Question fork's prefixed title over its anchor's name", async () => {
-    const r = await rig();
-    const draft = await stored(
-      r,
-      await r.store.createChatDraft(
-        {
-          ...THREAD_TARGET,
-          anchorTitle: "The export fails on Sundays",
-          fork: {
-            forkSource: {
-              boundary: "assistantMessage" as const,
-              sourceChatId: BOT,
-              assistantMessageId: "a-1",
-              interviewBlockId: "b-1",
-              carriedInterviews: "settled" as const,
-              sourceOwnerUserId: null,
-            },
-            worktreeIntent: null,
-            titlePrefix: "Cross Question",
-          },
-        },
-        null,
-      ),
-    );
-    const dispatch = vi.fn<Dispatch>(created(draft));
-
-    await sendOf(r, draft, dispatch);
-
-    expect(dispatch.mock.calls[0][0].title).toBe("Cross Question");
-  });
-
-  it("prefixes the create title from the first visible line when fork.titlePrefix is set", async () => {
-    const r = await rig();
-    const fork = {
-      forkSource: {
-        boundary: "assistantMessage" as const,
-        sourceChatId: BOT,
-        assistantMessageId: "a-1",
-        interviewBlockId: "b-1",
-        carriedInterviews: "settled" as const,
-        sourceOwnerUserId: null,
-      },
-      worktreeIntent: null,
-      titlePrefix: "Cross Question",
-    };
-    const quote = {
-      type: "blockquote",
-      content: [
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "Staging: Enable caching?" }],
-        },
-      ],
-    };
-    const withQuote = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, quote),
-    );
-    const dispatchQuoted = vi.fn<Dispatch>(created(withQuote));
-    await sendOf(r, withQuote, dispatchQuoted);
-    expect(dispatchQuoted.mock.calls[0][0].title).toBe(
-      "Cross Question - Staging: Enable caching?",
-    );
-
-    const blank = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, null),
-    );
-    const dispatchBlank = vi.fn<Dispatch>(created(blank));
-    await sendOf(r, blank, dispatchBlank);
-    expect(dispatchBlank.mock.calls[0][0].title).toBe("Cross Question");
   });
 });
 
@@ -582,6 +525,18 @@ describe("Retry", () => {
     return { draft, first, request: first.mock.calls[0][0] };
   }
 
+  it("a local refusal on a retry cannot unfreeze a request that may have arrived", async () => {
+    const r = await rig();
+    const { draft, request } = await failedOnce(r, "hello");
+    await sendOf(r, await stored(r, draft), () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const retry = await stored(r, draft);
+    expect(retry.submission?.request).toEqual(request);
+    expect(retry.issue?.retryable).toBe(true);
+  });
   it("sends the same frozen request: same chat, message and action ids", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "hello");
@@ -758,7 +713,6 @@ describe("the computer of a thread draft", () => {
             sourceOwnerUserId: null,
           },
           worktreeIntent: null,
-          titlePrefix: null,
         },
       },
       null,

@@ -26,9 +26,11 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
+import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { retireOnboardingReminder } from "@/lib/toast/onboarding-reminder-toast";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
 import { clearAllBrowserPeekFrames } from "@/lib/browser-view/sessions/peek-frame-cache";
@@ -138,6 +140,8 @@ export function EpicSessionLifecycleBridge(
       // host, profile and sign-in flag together; the tab half is separate.
       useProvidersFocusStore.getState().clearFocusHarnessId();
       useProvidersFocusStore.getState().clearFocusTab();
+      // A link's environment is one the outgoing account may see.
+      useConnectorLinkStore.getState().clear();
       // The move dialogs are module-level too, and each names the outgoing
       // account's computer: the review holds the host and where it goes, the
       // progress dialog the team name, plan and generation of a move that
@@ -183,6 +187,8 @@ export function EpicSessionLifecycleBridge(
       // The move reminder survives navigation, but its host belongs to the
       // outgoing identity. Retire the toast and any retained action callback.
       retireOnboardingReminder();
+      // The first task's guide lists the outgoing account's imported tasks.
+      useFirstTaskGuideStore.getState().prepare();
       // Chat/artifact blob-cache keys omit the account. Drop in-memory
       // maps so remount grace cannot join the outgoing fetch, then drop
       // the outgoing IndexedDB partition.

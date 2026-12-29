@@ -14,6 +14,14 @@ const DESKTOP_ROOT = path.resolve(
 const ROUTES = path.resolve(DESKTOP_ROOT, "..", "gui-app", "src", "routes");
 const ENTRY = "\0every-route";
 
+// Load the real production config during collection. Bundling the renderer
+// plugins can otherwise consume most of the route build's timeout.
+const loaded = await loadConfigFromFile(
+  { command: "build", mode: "production" },
+  path.join(DESKTOP_ROOT, "vite.renderer.config.ts"),
+  DESKTOP_ROOT,
+);
+
 /** Routes that draw their own page, or whose page the tabs load late anyway. */
 const DRAWS_ITS_OWN_PAGE = /^(?:onboarding|when-you-quit|settings)\b/;
 
@@ -24,11 +32,6 @@ const DRAWS_ITS_OWN_PAGE = /^(?:onboarding|when-you-quit|settings)\b/;
  * `codeSplitGroupings: []`.
  */
 it("splits no component off a route whose page the tabs draw", async () => {
-  const loaded = await loadConfigFromFile(
-    { command: "build", mode: "production" },
-    path.join(DESKTOP_ROOT, "vite.renderer.config.ts"),
-    DESKTOP_ROOT,
-  );
   if (loaded === null) throw new Error("could not load renderer Vite config");
   const routerPlugins = (loaded.config.plugins ?? [])
     .flat()

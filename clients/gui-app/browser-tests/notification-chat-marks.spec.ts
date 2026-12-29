@@ -40,6 +40,8 @@ interface RowReading {
 interface Probe {
   readonly ready: true;
   readonly showToast: () => void;
+  readonly showNotice: (notice: "answer-told" | "app-told") => void;
+  readonly opened: () => number;
 }
 
 declare global {
@@ -109,6 +111,12 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
     },
     { id, markTestId: MARK_TEST_ID[id] },
   );
+}
+
+async function boxOf(part: Locator): Promise<Box> {
+  const box = await part.boundingBox();
+  if (box === null) throw new Error("The part isn't drawn");
+  return box;
 }
 
 function inside(inner: Box, outer: Box): boolean {
@@ -292,6 +300,73 @@ test.describe("notification chat marks", () => {
               `${open ? "after" : "before"}-toast-${width}.png`,
             ),
           });
+        });
+      }
+
+      for (const { notice, mark, title, button } of [
+        {
+          notice: "answer-told",
+          mark: '[data-testid="bot-mascot-bot"]',
+          title: "Incident triage found a cause",
+          button: "Open",
+        },
+        {
+          notice: "app-told",
+          mark: "img:visible",
+          title: "A Sentry admin approved Acme",
+          button: "Connect",
+        },
+      ] as const) {
+        test(`${notice}: the button stands below the words, at the toast's end`, async ({
+          page,
+        }, testInfo) => {
+          await load(page, true);
+          await page.evaluate(
+            (shown) => window.__notificationMarksProbe?.showNotice(shown),
+            notice,
+          );
+          const toast = page.locator(
+            '[data-sonner-toast][data-mounted="true"]',
+          );
+          await expect(toast).toBeVisible();
+          await expect(
+            toast.locator("[data-icon]").locator(mark),
+          ).toBeVisible();
+          await nextFrames(page, 3);
+          // It slides in, and the boxes below are read one after the other.
+          await toast.evaluate((element) =>
+            Promise.all(
+              element.getAnimations().map((animation) => animation.finished),
+            ),
+          );
+
+          const action = toast.getByRole("button", {
+            name: button,
+            exact: true,
+          });
+          const words = toast.getByRole("button", { name: title });
+          const [card, end, text] = await Promise.all(
+            [toast, action, words].map((part) => boxOf(part)),
+          );
+          expect(inside(end, card)).toBe(true);
+          expect(inside(text, card)).toBe(true);
+          expect(end.y).toBeGreaterThanOrEqual(text.y + text.height);
+          const lead = await boxOf(toast.locator("[data-icon]"));
+          const middle = (part: Box) => part.y + part.height / 2;
+          expect(Math.abs(middle(lead) - middle(text))).toBeLessThanOrEqual(1);
+          // As far from the card's edge as the mark is from the other one.
+          const gap = card.x + card.width - (end.x + end.width);
+          expect(Math.abs(gap - (lead.x - card.x))).toBeLessThanOrEqual(4);
+          await toast.screenshot({
+            path: testInfo.outputPath(`${notice}-${width}.png`),
+          });
+
+          await action.click();
+          expect(
+            await page.evaluate(() =>
+              window.__notificationMarksProbe?.opened(),
+            ),
+          ).toBe(1);
         });
       }
     });

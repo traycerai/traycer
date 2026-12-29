@@ -20,7 +20,19 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
     hosts.get(HOST_A)?.spine.createRequesterForHostId(HOST_A) ?? null,
 }));
 
-import { act, cleanup, renderHook } from "@testing-library/react";
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({
+    resolvedTheme: "dark" as const,
+    themePreset: "default",
+  }),
+}));
+
+import {
+  act,
+  cleanup,
+  render as renderElement,
+  renderHook,
+} from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -43,7 +55,19 @@ import {
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  commGraphMessageOf,
+  heldChatsOf,
+  heldFeedOf,
+  stretchCardOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import { streamedChatRecord } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -58,7 +82,16 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { OfficeFloor } from "@/components/epic-canvas/comm-graph/__tests__/office-floor";
+import {
+  ControllableIntersectionObserver,
+  installCanvasRuntime,
+  resetIntersectionObservers,
+  setIntersecting,
+} from "@/components/epic-canvas/comm-graph/__tests__/office-floor-fixture";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -339,7 +372,7 @@ function wrapper(props: { readonly children: ReactNode }) {
 }
 
 function render(readsModels: boolean) {
-  return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
+  return renderHook(() => useAgentsOfChatList(readsModels), { wrapper });
 }
 
 function nodeOf(nodes: ReadonlyArray<CommGraphAgentNode>, id: string) {
@@ -950,6 +983,27 @@ describe("useCommGraphAgents model read", () => {
     expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(HAIKU);
   });
 
+  it("shows the next person who signs in no model answered for the one before", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
+    const { result } = render(true);
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
+
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: OTHER_USER, username: OTHER_USER },
+      }),
+    );
+
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
+  });
+
   it("leaves a moved chat's model unknown while its chunk is asked again, and re-asks only that chunk", async () => {
     const count = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 1;
     const { host, request } = holdingHost(HOST_A);
@@ -979,6 +1033,8 @@ describe("useCommGraphAgents model read", () => {
     const reasked = await request(2);
     expect(reasked.chatIds).toEqual(host.asked[0]);
     expect(nodeOf(result.current.nodes, "chat-000")?.model).toBeNull();
+    // One beside it in the chunk, and one of the other chunk.
+    expect(nodeOf(result.current.nodes, "chat-001")?.model).toBe(OPUS);
     expect(nodeOf(result.current.nodes, "chat-050")?.model).toBe(OPUS);
 
     vi.useFakeTimers();
@@ -1037,7 +1093,7 @@ describe("useCommGraphAgents model read", () => {
     expect(host.asked).toHaveLength(4);
   });
 
-  it("asks only the last chunk again when a chat created after the others joins a full host", async () => {
+  it("asks the last chunk alone again for a chat created after the others, and keeps their models meanwhile", async () => {
     const count = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 1;
     const { host, request } = holdingHost(HOST_A);
     installBinding();
@@ -1063,83 +1119,14 @@ describe("useCommGraphAgents model read", () => {
     });
     const extended = await request(2);
     expect(extended.chatIds).toEqual(["chat-050", "chat-newest"]);
+    expect(
+      result.current.nodes.filter((node) => node.model === OPUS),
+    ).toHaveLength(count);
     vi.useFakeTimers();
     answerEach(extended, settingsOf(OPUS, "claude"));
     await flushModelUpdates();
     expect(nodeOf(result.current.nodes, "chat-newest")?.model).toBe(OPUS);
     expect(host.asked).toHaveLength(3);
-  });
-
-  it("asks again when a chat returns to a cached chunk after changing harness", async () => {
-    const { host, request } = holdingHost(HOST_A);
-    installBinding();
-    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
-    const { result } = render(true);
-    const first = await request(0);
-    vi.useFakeTimers();
-    answerEach(first, settingsOf(OPUS, "claude"));
-    await flushModelUpdates();
-    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
-
-    vi.useRealTimers();
-    await upsert("chat-b", HOST_A, {
-      revision: 1,
-      runSettingsSummary: "claude",
-      title: "chat-b",
-      updatedAt: 4,
-      createdAt: 2,
-    });
-    const expanded = await request(1);
-    vi.useFakeTimers();
-    answerEach(expanded, settingsOf(OPUS, "claude"));
-    await flushModelUpdates();
-    expect(nodeOf(result.current.nodes, "chat-b")?.model).toBe(OPUS);
-
-    vi.useRealTimers();
-    await upsert("chat-a", HOST_A, {
-      revision: 2,
-      runSettingsSummary: "codex",
-      title: "chat-a",
-      updatedAt: 5,
-      createdAt: 1,
-    });
-    const changed = await request(2);
-    vi.useFakeTimers();
-    changed.answer(
-      changed.chatIds.map((chatId) => ({
-        chatId,
-        settings:
-          chatId === "chat-a"
-            ? settingsOf(CODEX_MODEL, "codex")
-            : settingsOf(OPUS, "claude"),
-      })),
-    );
-    await flushModelUpdates();
-    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
-
-    vi.useRealTimers();
-    await act(async () => {
-      session.store.getState().applyChatRecordDeltas([
-        {
-          kind: "remove",
-          epicId: EPIC_ID,
-          chatId: "chat-b",
-          ownerUserId: VIEWER,
-          originHostId: HOST_A,
-          ownerEpoch: 0,
-          reason: "deleted",
-        },
-      ]);
-      await session.flush();
-    });
-    const returned = await request(3);
-    expect(returned.chatIds).toEqual(["chat-a"]);
-    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
-    vi.useFakeTimers();
-    answerEach(returned, settingsOf(CODEX_MODEL, "codex"));
-    await flushModelUpdates();
-    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
-    expect(host.asked).toHaveLength(4);
   });
 
   it.each([
@@ -1241,7 +1228,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { result, rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: false } },
     );
     await settle();
@@ -1265,7 +1252,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: true } },
     );
     await settle();
@@ -1292,4 +1279,515 @@ describe("useCommGraphAgents model read", () => {
 
     expect(host.asked).toHaveLength(2);
   });
+});
+
+/** A held feed with a message from the bot to each of `receivers`. */
+function naming(receivers: ReadonlyArray<string>) {
+  return heldFeedOf({
+    events: receivers.map((receiverAgentId, index) =>
+      commGraphMessageOf({
+        id: index + 1,
+        senderAgentId: "bot",
+        receiverAgentId,
+      }),
+    ),
+  });
+}
+
+function worker(chatId: string, hostId: string): CompatibleChatRecordSummary {
+  return {
+    ...listedRow(chatId, "claude", VIEWER, hostId),
+    chatKind: "agent",
+  };
+}
+
+function renderKnown(
+  held: CommGraphHeldFeed,
+  initialPlacedEvents: ReadonlyArray<CommGraphEvent>,
+) {
+  return renderHook(
+    (placedEvents: ReadonlyArray<CommGraphEvent>) => {
+      const listed = useCommGraphAgents();
+      const known = useCommGraphKnownAgents(listed, held, {
+        placedEvents,
+        readsModels: true,
+      });
+      return { ...known, hostIds: listed.hostIds };
+    },
+    { wrapper, initialProps: initialPlacedEvents },
+  );
+}
+
+/** `rows`, and how often they were read since `reads` was last asked. */
+function countingReads(rows: ReadonlyArray<CommGraphEvent>) {
+  let count = 0;
+  return {
+    rows: new Proxy(rows, {
+      get: (target, key, receiver) => {
+        count += 1;
+        const value: unknown = Reflect.get(target, key, receiver);
+        return value;
+      },
+    }),
+    reads: () => {
+      const since = count;
+      count = 0;
+      return since;
+    },
+  };
+}
+
+describe("useCommGraphKnownAgents model read of workers", () => {
+  it("draws and asks for the bot, the thread and the workers its messages name alone", async () => {
+    const host = addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    const other = addHost(
+      HOST_B,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-placed", HOST_A),
+      worker("worker-older", HOST_A),
+      worker("worker-silent", HOST_B),
+    ]);
+    const held = naming(["worker-placed", "worker-older"]);
+
+    const { result } = renderKnown(held, held.events.slice(0, 1));
+
+    await vi.waitFor(() => {
+      expect(host.asked).not.toEqual([]);
+    });
+    expect(result.current.nodes.map((node) => node.id).sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-older",
+      "worker-placed",
+    ]);
+    expect(result.current.hostIds).toEqual([HOST_A, HOST_B]);
+    expect(host.asked.flat().sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-placed",
+    ]);
+    expect(other.asked).toEqual([]);
+  });
+
+  it("keeps the models of the workers that stay in the picture while one leaves it and another comes", async () => {
+    const workerIds = Array.from(
+      { length: GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 3 },
+      (_unused, index) => `worker-${String(index).padStart(3, "0")}`,
+    );
+    const { host, request } = holdingHost(HOST_A);
+    installBinding();
+    await listRows(workerIds.map((chatId) => worker(chatId, HOST_A)));
+    const held = naming(workerIds);
+    const { rerender, result } = renderKnown(held, held.events.slice(0, -1));
+    const first = await request(0);
+    const second = await request(1);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    answerEach(second, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    vi.useRealTimers();
+    const staying = workerIds.slice(1, -1);
+    const modelsOfStaying = () =>
+      staying.map((id) => nodeOf(result.current.nodes, id)?.model);
+    expect(new Set(modelsOfStaying())).toEqual(new Set([OPUS]));
+
+    rerender(held.events.slice(1));
+    await request(3);
+
+    expect(new Set(modelsOfStaying())).toEqual(new Set([OPUS]));
+    expect(host.asked.slice(2).flat()).toEqual(workerIds.slice(1));
+  });
+
+  it.each([
+    { harness: "claude", model: HAIKU },
+    { harness: "codex", model: CODEX_MODEL },
+  ] as const)(
+    "asks no more for a worker that has left the picture, and afresh once it is back on $harness, beside one that stays",
+    async ({ harness, model }) => {
+      const { host, request } = holdingHost(HOST_A);
+      installBinding();
+      const chat = listedRow("chat-1", "claude", VIEWER, HOST_A);
+      await listRows([chat, worker("worker-1", HOST_A)]);
+      const held = naming(["worker-1"]);
+      const { rerender, result } = renderKnown(held, held.events);
+      const models = () =>
+        ["chat-1", "worker-1"].map(
+          (id) => nodeOf(result.current.nodes, id)?.model,
+        );
+      const together = await request(0);
+      vi.useFakeTimers();
+      answerEach(together, settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      expect(models()).toEqual([OPUS, OPUS]);
+
+      rerender([]);
+      await flushModelUpdates();
+      answerEach(await request(1), settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      act(() => invalidateChatRunSettings(queryClient, HOST_A));
+      await flushModelUpdates();
+      answerEach(await request(2), settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      expect(host.asked.slice(1)).toEqual([["chat-1"], ["chat-1"]]);
+
+      vi.useRealTimers();
+      await listRows([
+        chat,
+        {
+          ...worker("worker-1", HOST_A),
+          revision: 2,
+          runSettingsSummary: harness,
+        },
+      ]);
+      rerender(held.events);
+      const returned = await request(3);
+      expect(returned.chatIds).toEqual(["chat-1", "worker-1"]);
+      expect(models()).toEqual([OPUS, null]);
+      vi.useFakeTimers();
+      returned.answer([
+        { chatId: "chat-1", settings: settingsOf(OPUS, "claude") },
+        { chatId: "worker-1", settings: settingsOf(model, harness) },
+      ]);
+      await flushModelUpdates();
+      expect(models()).toEqual([OPUS, model]);
+      expect(host.asked).toHaveLength(4);
+    },
+  );
+
+  it("does not read held messages again when the chat list alone changes", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([
+      listedRow("chat-1", "claude", VIEWER, HOST_A),
+      worker("worker-1", HOST_A),
+    ]);
+    const { events } = naming(["worker-1"]);
+    const history = countingReads(events);
+    const picture = countingReads(events);
+    const held = heldFeedOf({
+      events: history.rows,
+    });
+    const { result } = renderKnown(held, picture.rows);
+    expect(history.reads()).toBeGreaterThan(0);
+    expect(picture.reads()).toBeGreaterThan(0);
+    const changes = {
+      revision: 2,
+      runSettingsSummary: "claude",
+      title: "Renamed",
+      updatedAt: 5,
+      createdAt: 1,
+    };
+
+    await upsert("chat-1", HOST_A, changes);
+    expect(nodeOf(result.current.nodes, "chat-1")?.name).toBe("Renamed");
+    expect(history.reads()).toBe(0);
+    expect(picture.reads()).toBe(0);
+
+    await upsert("chat-2", HOST_A, changes);
+    expect(result.current.nodes.map((node) => node.id).sort()).toEqual([
+      "chat-1",
+      "chat-2",
+      "worker-1",
+    ]);
+    expect(history.reads()).toBe(0);
+  });
+
+  it("gives a worker known by its card a model while the session holds its record", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    const held: CommGraphHeldFeed = {
+      ...naming(["worker-1"]),
+      ...heldChatsOf(
+        EPIC_ID,
+        [
+          stretchCardOf({
+            chatId: "worker-1",
+            taskId: EPIC_ID,
+            kind: "agent",
+            hostId: HOST_A,
+            harnessId: "claude",
+          }),
+        ],
+        () => null,
+      ),
+    };
+    const { result } = renderKnown(held, held.events);
+    const model = () => nodeOf(result.current.nodes, "worker-1")?.model;
+    expect(model()).toBeNull();
+
+    await listRows([worker("worker-1", HOST_A)]);
+    await vi.waitFor(() => {
+      expect(model()).toBe(OPUS);
+    });
+
+    await listRows([]);
+    expect(nodeOf(result.current.nodes, "worker-1")?.card?.kind).toBe("agent");
+    expect(model()).toBeNull();
+  });
+
+  it.each([
+    { named: "no message", receivers: [] },
+    { named: "a message of the picture", receivers: ["child"] },
+  ])(
+    "keeps a child chat that says no kind, named by $named",
+    async ({ receivers }) => {
+      const host = addHost(
+        HOST_A,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      const other = addHost(
+        HOST_B,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      installBinding();
+      // Neither row says what it is; one has a parent in the task.
+      await listRows([
+        listedRow("parentless", "claude", VIEWER, HOST_A),
+        {
+          ...listedRow("child", "claude", VIEWER, HOST_B),
+          parentChatId: "parentless",
+          parentKind: "chat",
+        },
+      ]);
+      const held = naming(receivers);
+
+      const { result } = renderKnown(held, held.events);
+
+      await vi.waitFor(() => {
+        expect(nodeOf(result.current.nodes, "parentless")?.model).toBe(OPUS);
+        expect(nodeOf(result.current.nodes, "child")?.model).toBe(OPUS);
+      });
+      expect(result.current.nodes.map((node) => node.id)).toEqual([
+        "parentless",
+        "child",
+      ]);
+      expect([...result.current.namedOnlyIds]).toEqual([]);
+      expect(result.current.hostIds).toEqual([HOST_A, HOST_B]);
+      expect(host.asked.flat()).toEqual(["parentless"]);
+      expect(other.asked.flat()).toEqual(["child"]);
+    },
+  );
+});
+
+describe.each([
+  { beside: "no office", office: false },
+  { beside: "the office on screen", office: true },
+])("after a change to one chat of many, with $beside", ({ office }) => {
+  const SILENT = Array.from(
+    { length: 200 },
+    (_unused, index) => `silent-${String(index).padStart(3, "0")}`,
+  );
+
+  let restoreCanvas: (() => void) | null = null;
+  afterEach(() => {
+    cleanup();
+    restoreCanvas?.();
+    restoreCanvas = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** The office floor over the graph's agents, painted once. */
+  function showOffice(held: CommGraphHeldFeed): void {
+    resetIntersectionObservers();
+    vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
+    const canvas = installCanvasRuntime();
+    restoreCanvas = canvas.restore;
+    function Office() {
+      const known = useCommGraphKnownAgents(useCommGraphAgents(), held, {
+        placedEvents: held.events,
+        readsModels: true,
+      });
+      return <OfficeFloor epicId={EPIC_ID} agents={known.nodes} />;
+    }
+    renderElement(<Office />, { wrapper });
+    setIntersecting(true);
+    canvas.step();
+  }
+
+  /**
+   * Puts `change` on chat `chatId` as a patch from the worker does, the same
+   * ids with one row replaced, and returns the ids of the rows read from then on.
+   */
+  function patchChat(
+    chatId: string,
+    change: Partial<ChatProjection>,
+  ): ReadonlySet<string> {
+    const read = new Set<string>();
+    const note = (key: string | symbol): void => {
+      if (typeof key === "string") read.add(key);
+    };
+    act(() => {
+      session.store.setState(({ chats }) => {
+        const next = new Proxy(
+          { ...chats.byId, [chatId]: { ...chats.byId[chatId], ...change } },
+          {
+            get: (rows, key, receiver) => {
+              note(key);
+              const value: unknown = Reflect.get(rows, key, receiver);
+              return value;
+            },
+            has: (rows, key) => {
+              note(key);
+              return Reflect.has(rows, key);
+            },
+            getOwnPropertyDescriptor: (rows, key) => {
+              note(key);
+              return Reflect.getOwnPropertyDescriptor(rows, key);
+            },
+          },
+        );
+        noteChangedRows(next, chats.byId, [chatId]);
+        return { chats: { allIds: chats.allIds, byId: next } };
+      });
+    });
+    return read;
+  }
+
+  /** The graph's agents over a bot, a thread, one named worker and 200 more. */
+  async function renderOverMany() {
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-named", HOST_A),
+      ...SILENT.map((chatId) => worker(chatId, HOST_B)),
+    ]);
+    const held = naming(["worker-named"]);
+    const rendered = renderHook(
+      () => {
+        const listed = useCommGraphAgents();
+        const known = useCommGraphKnownAgents(listed, held, {
+          placedEvents: held.events,
+          readsModels: true,
+        });
+        return { ...known, listed };
+      },
+      { wrapper },
+    );
+    expect(rendered.result.current.nodes.map((node) => node.id)).toEqual([
+      "bot",
+      "thread",
+      "worker-named",
+    ]);
+    if (office) showOffice(held);
+    return rendered;
+  }
+
+  it("reads that row alone for a worker no message names, and gives the same agents", async () => {
+    const { result } = await renderOverMany();
+    const { listed, nodes } = result.current;
+
+    const read = patchChat("silent-007", { title: "Renamed" });
+
+    expect([...read].filter((id) => id !== "silent-007")).toEqual([]);
+    expect(result.current.listed.chats).toBe(listed.chats);
+    expect(result.current.listed.hostIds).toBe(listed.hostIds);
+    expect(result.current.nodes).toBe(nodes);
+  });
+
+  it.each(["bot", "worker-named"])(
+    "renames %s without reading a worker no message names",
+    async (chatId) => {
+      const { result } = await renderOverMany();
+
+      const read = patchChat(chatId, { title: "Renamed" });
+
+      expect(nodeOf(result.current.nodes, chatId)?.name).toBe("Renamed");
+      expect(SILENT.filter((id) => read.has(id))).toEqual([]);
+    },
+  );
+
+  /** A task whose chats are all checked, and one with an unchecked chat. */
+  const CHECKS = [
+    { task: "checked", unchecked: false },
+    { task: "holding an unchecked chat", unchecked: true },
+  ];
+
+  /** The reads of the task's unchecked chats from then on. */
+  function countUncheckedReads(): () => number {
+    let reads = 0;
+    const uncheckedChatIds = new Proxy(
+      [
+        {
+          chatId: "silent-100",
+          ownerUserId: VIEWER,
+          reason: "no-evidence" as const,
+        },
+      ],
+      {
+        get: (entries, key, receiver) => {
+          reads += 1;
+          const value: unknown = Reflect.get(entries, key, receiver);
+          return value;
+        },
+      },
+    );
+    act(() => {
+      session.store.setState(({ chatMigration }) => ({
+        chatMigration: {
+          ...chatMigration,
+          result: {
+            authorityEpoch: "epoch-1",
+            generation: "generation-1",
+            seq: 1,
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds,
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+        },
+      }));
+    });
+    reads = 0;
+    return () => reads;
+  }
+
+  // The office asks of each bot whether it is settled, which reads the row of
+  // every unchecked chat.
+  it.each(office ? CHECKS.slice(0, 1) : CHECKS)(
+    "draws a worker no message names once it is a thread, and not once it is a worker again, in a task $task",
+    async ({ unchecked }) => {
+      const { result } = await renderOverMany();
+      const uncheckedReads = unchecked ? countUncheckedReads() : () => 0;
+      const listedIds = () => result.current.listed.chats.map(({ id }) => id);
+      const before = listedIds();
+      const otherSilent = (read: ReadonlySet<string>) =>
+        SILENT.filter((id) => id !== "silent-007" && read.has(id));
+
+      const promoted = patchChat("silent-007", { chatKind: "thread" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeDefined();
+      const { allIds } = session.store.getState().chats;
+      expect(listedIds()).toEqual(
+        allIds.filter((id) => id === "silent-007" || before.includes(id)),
+      );
+      expect(otherSilent(promoted)).toEqual([]);
+
+      const demoted = patchChat("silent-007", { chatKind: "agent" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeUndefined();
+      expect(listedIds()).toEqual(before);
+      expect(otherSilent(demoted)).toEqual([]);
+      expect(uncheckedReads()).toBe(0);
+    },
+  );
 });

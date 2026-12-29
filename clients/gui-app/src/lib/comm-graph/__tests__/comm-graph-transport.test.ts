@@ -3,18 +3,26 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   BASE_STEP_MS,
-  commGraphCursorAtEnd,
   commGraphCursorIndex,
   commGraphEventAtFraction,
+  commGraphIsShown,
   commGraphMarkerIndexNearFraction,
+  commGraphMoveToFraction,
   commGraphPlaybackPace,
   commGraphPlayheadFraction,
+  commGraphStep,
+  commGraphStepsWith,
   commGraphTrackFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
+  commGraphWalk,
   MIN_TICK_MS,
+  NO_COMM_GRAPH_STEPS,
+  type CommGraphHeldRows,
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 function event(
   overrides: Partial<CommGraphEvent> & {
@@ -158,18 +166,31 @@ describe("commGraphTrackFraction", () => {
 });
 
 describe("commGraphTransportMarkers", () => {
-  it("emits ONE marker per event, never bucketed or thinned", () => {
+  it("emits one marker per millisecond, standing for the last message in it", () => {
     const crowded = [
       event({ id: 1, timestamp: 1_000 }),
       event({ id: 2, timestamp: 1_000 }),
       event({ id: 3, timestamp: 1_000 }),
       event({ id: 4, timestamp: 3_000 }),
     ];
-    // Three of them land on the same tick. Dropping any would misreport how
-    // much happened.
-    expect(commGraphTransportMarkers(crowded, trackFor(crowded))).toHaveLength(
-      4,
-    );
+    expect(
+      commGraphTransportMarkers(crowded, trackFor(crowded)).map(
+        (marker) => marker.event.id,
+      ),
+    ).toEqual([3, 4]);
+  });
+
+  it("flags a mark whose millisecond holds a notice, and no other", () => {
+    const rows = [
+      event({ id: 1, timestamp: 1_000, kind: "a2a_notice" }),
+      event({ id: 2, timestamp: 1_000 }),
+      event({ id: 3, timestamp: 2_000 }),
+    ];
+    expect(
+      commGraphTransportMarkers(rows, trackFor(rows)).map(
+        (marker) => marker.hasNotice,
+      ),
+    ).toEqual([true, false]);
   });
 
   it("keys markers by host AND row id, because ids are per-host", () => {
@@ -323,28 +344,6 @@ describe("commGraphMarkerIndexNearFraction", () => {
     expect(commGraphMarkerIndexNearFraction(MARKERS, 0.75, 0.25)).toBe(2);
   });
 
-  it("gives a pile of ticks to the last row drawn on it, from either side", () => {
-    // Rows two to four share an instant, so they share a pixel. Later ticks
-    // paint over earlier ones, so the one under the pointer is the last.
-    const piled = [
-      event({ id: 1, timestamp: 0 }),
-      event({ id: 2, timestamp: 1_000 }),
-      event({ id: 3, timestamp: 1_000 }),
-      event({ id: 4, timestamp: 1_000 }),
-      event({ id: 5, timestamp: 2_000 }),
-    ];
-    const markers = commGraphTransportMarkers(piled, trackFor(piled));
-    expect(markers.map((marker) => marker.fraction)).toEqual([
-      0, 0.5, 0.5, 0.5, 1,
-    ]);
-
-    expect(commGraphMarkerIndexNearFraction(markers, 0.5, REACH)).toBe(3);
-    expect(commGraphMarkerIndexNearFraction(markers, 0.52, REACH)).toBe(3);
-    // Approached from the LEFT the search lands on the first of the pile,
-    // which is the case a plain upper bound gets wrong.
-    expect(commGraphMarkerIndexNearFraction(markers, 0.48, REACH)).toBe(3);
-  });
-
   it("is null for an empty log", () => {
     expect(commGraphMarkerIndexNearFraction([], 0.5, REACH)).toBeNull();
   });
@@ -367,10 +366,9 @@ describe("commGraphMarkerIndexNearFraction", () => {
       event({ id: 3, timestamp: 1_000 }),
     ];
     const markers = commGraphTransportMarkers(together, trackFor(together));
-    expect(markers.map((marker) => marker.fraction)).toEqual([1, 1, 1]);
+    expect(markers.map((marker) => marker.fraction)).toEqual([1]);
 
-    expect(commGraphMarkerIndexNearFraction(markers, 0.99, REACH)).toBe(2);
-    expect(commGraphMarkerIndexNearFraction(markers, 1, REACH)).toBe(2);
+    expect(commGraphMarkerIndexNearFraction(markers, 0.99, REACH)).toBe(0);
     expect(commGraphMarkerIndexNearFraction(markers, 0.5, REACH)).toBeNull();
   });
 
@@ -440,28 +438,235 @@ describe("commGraphPlaybackPace", () => {
   });
 });
 
-describe("commGraphCursorAtEnd", () => {
-  it("treats live as the end", () => {
-    expect(commGraphCursorAtEnd(EVENTS, null)).toBe(true);
+/** `events` held with nothing beyond either end, unless `ends` says so. */
+function held(
+  events: ReadonlyArray<CommGraphEvent>,
+  ends: Omit<Partial<CommGraphHeldRows>, "events">,
+): CommGraphHeldRows {
+  return { events, older: "end", newer: "end", opened: true, ...ends };
+}
+
+describe("commGraphMoveToFraction", () => {
+  it("means live at the right end where nothing newer exists", () => {
+    expect(commGraphMoveToFraction(held(EVENTS, {}), TRACK, 1)).toEqual({
+      to: null,
+    });
   });
 
-  it("is true on the newest row and false behind it", () => {
+  it("means the last held message at the right end where more exist", () => {
     expect(
-      commGraphCursorAtEnd(EVENTS, commGraphCursorForEvent(EVENTS[2])),
-    ).toBe(true);
-    expect(
-      commGraphCursorAtEnd(EVENTS, commGraphCursorForEvent(EVENTS[1])),
-    ).toBe(false);
+      commGraphMoveToFraction(held(EVENTS, { newer: "more" }), TRACK, 1),
+    ).toEqual({ to: commGraphCursorForEvent(EVENTS[2]) });
   });
 
-  it("leaves a cursor DETACHED when a newer row lands under it", () => {
-    // The user sat at what was then the end; a new arrival must not silently
-    // drag them forward into live.
-    const grown = [...EVENTS, event({ id: 4, timestamp: 4_000 })];
+  it("means the last held message at the right end of a feed not opened yet", () => {
     expect(
-      commGraphCursorAtEnd(grown, commGraphCursorForEvent(EVENTS[2])),
-    ).toBe(false);
+      commGraphMoveToFraction(held(EVENTS, { opened: false }), TRACK, 1),
+    ).toEqual({ to: commGraphCursorForEvent(EVENTS[2]) });
   });
+
+  it("means the outermost mark at the left end, older messages or not", () => {
+    expect(
+      commGraphMoveToFraction(held(EVENTS, { older: "more" }), TRACK, 0),
+    ).toEqual({ to: commGraphCursorForEvent(EVENTS[0]) });
+  });
+
+  it.each([
+    { messages: "one message", ids: [1] },
+    { messages: "several of one millisecond", ids: [1, 2, 3] },
+  ])("means live at the right edge alone, with $messages", ({ ids }) => {
+    const rows = ids.map((id) => event({ id, timestamp: 1_000 }));
+    const track = trackFor(rows);
+    const newest = commGraphCursorForEvent(rows[rows.length - 1]);
+
+    expect(commGraphMoveToFraction(held(rows, {}), track, 1)).toEqual({
+      to: null,
+    });
+    for (const fraction of [0, 0.5, 0.999]) {
+      expect(commGraphMoveToFraction(held(rows, {}), track, fraction)).toEqual({
+        to: newest,
+      });
+    }
+  });
+
+  it("leads nowhere with nothing held", () => {
+    expect(commGraphMoveToFraction(held([], {}), TRACK, 0.5)).toBeNull();
+  });
+});
+
+describe("commGraphStep", () => {
+  // One millisecond, told apart by id alone, which is compared as text.
+  const BURST = ["m-1", "m-10", "m-2"].map((eventId, index) =>
+    event({ id: index + 1, eventId, timestamp: 1_000 }),
+  );
+
+  function at(row: CommGraphEvent) {
+    return commGraphCursorForEvent(row);
+  }
+
+  it("goes one row at a time through the messages of one millisecond", () => {
+    const rows = held(BURST, {});
+    expect(commGraphStep(rows, at(BURST[0]), 1)).toEqual({ to: at(BURST[1]) });
+    expect(commGraphStep(rows, at(BURST[1]), 1)).toEqual({ to: at(BURST[2]) });
+    expect(commGraphStep(rows, at(BURST[2]), -1)).toEqual({ to: at(BURST[1]) });
+    expect(commGraphStep(rows, at(BURST[1]), -1)).toEqual({ to: at(BURST[0]) });
+  });
+
+  it("treats live as a place after the newest message", () => {
+    const rows = held(EVENTS, {});
+    expect(commGraphStep(rows, null, -1)).toEqual({ to: at(EVENTS[2]) });
+    expect(commGraphStep(rows, at(EVENTS[1]), 1)).toEqual({
+      to: at(EVENTS[2]),
+    });
+    expect(commGraphStep(rows, at(EVENTS[2]), 1)).toEqual({ to: null });
+    expect(commGraphStep(rows, null, 1)).toEqual({ to: null });
+  });
+
+  it("does not move past an end with more messages", () => {
+    expect(
+      commGraphStep(held(EVENTS, { newer: "more" }), at(EVENTS[2]), 1),
+    ).toBe("unheld");
+    expect(
+      commGraphStep(held(EVENTS, { older: "more" }), at(EVENTS[0]), -1),
+    ).toBe("unheld");
+    expect(commGraphStep(held(EVENTS, {}), at(EVENTS[0]), -1)).toBe("end");
+  });
+
+  it.each([
+    {
+      deleted: 0,
+      back: null,
+      on: 0,
+    },
+    { deleted: 1, back: 0, on: 1 },
+  ])(
+    "steps from deleted row $deleted onto the rows it stood between",
+    ({ deleted, back, on }) => {
+      const kept = EVENTS.filter((_row, index) => index !== deleted);
+      const from = at(EVENTS[deleted]);
+
+      expect(commGraphStep(held(kept, {}), from, 1)).toEqual({
+        to: at(kept[on]),
+      });
+      expect(commGraphStep(held(kept, {}), from, -1)).toEqual(
+        back === null ? "end" : { to: at(kept[back]) },
+      );
+    },
+  );
+
+  it.each([
+    { where: "after", timestamp: 9_000, ends: { newer: "more" as const } },
+    { where: "before", timestamp: 500, ends: { older: "more" as const } },
+  ])(
+    "does not move from a place $where the held messages with others between",
+    ({ timestamp, ends }) => {
+      const from = at(event({ id: 9, timestamp }));
+      expect(commGraphStep(held(EVENTS, ends), from, 1)).toBe("unheld");
+      expect(commGraphStep(held(EVENTS, ends), from, -1)).toBe("unheld");
+    },
+  );
+
+  it("does not step back from live while newer messages are not held", () => {
+    expect(commGraphStep(held(EVENTS, { newer: "more" }), null, -1)).toBe(
+      "unheld",
+    );
+  });
+
+  it("counts the first position as the first message once the start is held", () => {
+    expect(
+      commGraphStep(held(EVENTS, {}), COMM_GRAPH_FIRST_POSITION, 1),
+    ).toEqual({ to: at(EVENTS[1]) });
+    expect(
+      commGraphStep(
+        held(EVENTS, { older: "more" }),
+        COMM_GRAPH_FIRST_POSITION,
+        1,
+      ),
+    ).toBe("unheld");
+    expect(
+      commGraphStep(
+        held(EVENTS, { opened: false }),
+        COMM_GRAPH_FIRST_POSITION,
+        1,
+      ),
+    ).toBe("unheld");
+  });
+});
+
+describe("commGraphIsShown", () => {
+  it("waits for a complete picture of the asked position", () => {
+    const position = commGraphCursorForEvent(EVENTS[1]);
+    const loading = heldFeedOf({ events: EVENTS, position, state: "loading" });
+    expect(commGraphIsShown(loading, position)).toBe(false);
+
+    const ready = heldFeedOf({ events: EVENTS, position });
+    expect(commGraphIsShown(ready, position)).toBe(true);
+    expect(commGraphIsShown(ready, null)).toBe(false);
+  });
+});
+
+describe("commGraphStepsWith", () => {
+  it("adds up presses one way and keeps opposite ones apart", () => {
+    const presses = [-1, -1, 1, 1, -1] as const;
+
+    expect(presses.reduce(commGraphStepsWith, NO_COMM_GRAPH_STEPS)).toEqual([
+      -2, 2, -1,
+    ]);
+  });
+});
+
+describe("commGraphWalk", () => {
+  function at(index: number) {
+    return commGraphCursorForEvent(EVENTS[index]);
+  }
+
+  it.each([
+    { walk: "several steps on", from: at(0), steps: [2], to: at(2) },
+    {
+      walk: "several steps back from live",
+      from: null,
+      steps: [-2],
+      to: at(1),
+    },
+    { walk: "on past live", from: at(1), steps: [5], to: null },
+    {
+      walk: "back past the first message",
+      from: at(1),
+      steps: [-5],
+      to: at(0),
+    },
+    {
+      walk: "past the first message and on",
+      from: at(0),
+      steps: [-1, 1],
+      to: at(1),
+    },
+    { walk: "past live and back", from: at(1), steps: [5, -1], to: at(2) },
+  ])("takes $walk, leaving none waiting", ({ from, steps, to }) => {
+    expect(commGraphWalk(held(EVENTS, {}), from, steps)).toEqual({
+      to,
+      waiting: [],
+    });
+  });
+
+  it.each([
+    { ends: { newer: "more" as const }, steps: [3], to: at(2), waiting: [2] },
+    { ends: { older: "more" as const }, steps: [-3], to: at(0), waiting: [-2] },
+    {
+      ends: { older: "more" as const },
+      steps: [-2, 1],
+      to: at(0),
+      waiting: [-1, 1],
+    },
+  ])(
+    "takes what it can of $steps and leaves $waiting waiting",
+    ({ ends, steps, to, waiting }) => {
+      expect(commGraphWalk(held(EVENTS, ends), at(1), steps)).toEqual({
+        to,
+        waiting,
+      });
+    },
+  );
 });
 
 describe("commGraphCursorIndex", () => {
@@ -487,6 +692,16 @@ describe("commGraphCursorIndex", () => {
         id: 99,
       }),
     ).toBe(1);
+  });
+
+  it("puts a position before every row on the first", () => {
+    expect(
+      commGraphCursorIndex(EVENTS, {
+        timestamp: 0,
+        hostId: "host-a",
+        id: 0,
+      }),
+    ).toBe(0);
   });
 
   it("is -1 only for an empty log", () => {

@@ -9,16 +9,23 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
  * a person's own Personal while the app's window runs on a team's computer.
  */
 export function useKnownTeamViewer(environmentId: string | null): boolean {
-  const environments = useEnvironmentListQuery(environmentId !== null);
-  if (environments.isError) return false;
-  const team = environments.data?.environments.find(
-    (environment) =>
-      environment.ownerKind === "organization" &&
-      environment.environmentId === environmentId,
-  );
-  return (
-    team !== undefined &&
-    team.providerHandle !== null &&
-    configurationRoleOf(team) === "viewer"
+  return useKnownViewerTeams(environmentId !== null).has(environmentId);
+}
+
+/** The environments of the teams that {@link useKnownTeamViewer} is true of. */
+export function useKnownViewerTeams(
+  enabled: boolean,
+): ReadonlySet<string | null> {
+  const environments = useEnvironmentListQuery(enabled);
+  if (environments.isError) return new Set();
+  return new Set(
+    environments.data?.environments
+      .filter(
+        (environment) =>
+          environment.ownerKind === "organization" &&
+          environment.providerHandle !== null &&
+          configurationRoleOf(environment) === "viewer",
+      )
+      .map(({ environmentId }) => environmentId),
   );
 }

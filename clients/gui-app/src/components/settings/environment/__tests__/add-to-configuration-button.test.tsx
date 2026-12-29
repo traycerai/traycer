@@ -43,7 +43,6 @@ function elementFor(
   return (
     <ConfigurationSourceContext.Provider value={source}>
       <AddToConfigurationButton
-        entryKind="mcp"
         providerId="claude-code"
         scope="global"
         workspaceRoot={null}

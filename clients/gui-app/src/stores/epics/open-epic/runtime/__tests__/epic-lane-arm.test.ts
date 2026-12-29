@@ -45,11 +45,15 @@ import type {
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  epicStatusSubscribeServerFrameSchemaV14,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type {
   EpicStateDeltaFrame,
   EpicStateSnapshotFrame,
+  EpicStateResume,
   EpicStateStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
@@ -90,14 +94,44 @@ function statusSnapshotFrame(): EpicStatusSnapshotFrame {
 // ── Counting factories - trivial and honest, per the shared adapters' own
 //    factory contracts ("(epicId, callbacks[, ...]) => { close(): void }") ──
 
+function statusSnapshotFrameV14(
+  authorityEpoch: string,
+  artifactPair: "state1" | "state2Index1",
+): EpicStatusSnapshotFrame {
+  const parsed = epicStatusSubscribeServerFrameSchemaV14.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    securityEpoch: 1,
+    permissionRole: "owner",
+    cloudSyncStatus: "connected",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+    artifactPair,
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a snapshot frame, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
 interface CountingStatusFactory {
   readonly factory: EpicStatusStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  /** Deliver connection open on the status stream. */
+  deliverOpen(): void;
   /** Deliver the control lane's snapshot, the way a served subscription does. */
   deliverSnapshot(): void;
+  /** Deliver a `@1.4` status snapshot with an attested artifact pair. */
+  deliverV14Snapshot(
+    authorityEpoch: string,
+    artifactPair: "state1" | "state2Index1",
+  ): void;
   /** Resolve the subscribe as closed, carrying an arbitrary close reason. */
-  deliverClosed(reason: StreamCloseReason): void;
+  deliverClosed(reason: StreamCloseReason | null): void;
+  deliverHeldReconnect(): void;
 }
 
 function createCountingStatusFactory(): CountingStatusFactory {
@@ -117,13 +151,31 @@ function createCountingStatusFactory(): CountingStatusFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    deliverOpen(): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onConnectionStatus("open", null, null, null);
+    },
     deliverSnapshot(): void {
       if (live === null) throw new Error("no status client was constructed");
       live.onSnapshot(statusSnapshotFrame(), true);
     },
-    deliverClosed(reason: StreamCloseReason): void {
+    deliverV14Snapshot(
+      authorityEpoch: string,
+      artifactPair: "state1" | "state2Index1",
+    ): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onSnapshot(
+        statusSnapshotFrameV14(authorityEpoch, artifactPair),
+        true,
+      );
+    },
+    deliverClosed(reason: StreamCloseReason | null): void {
       if (live === null) throw new Error("no status client was constructed");
       live.onConnectionStatus("closed", reason, null, null);
+    },
+    deliverHeldReconnect(): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onConnectionStatus("reconnecting", null, null, "held");
     },
   };
 }
@@ -132,19 +184,26 @@ interface CountingStateFactory {
   readonly factory: EpicStateStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  /** Deliver connection open and negotiated major on the state stream. */
+  deliverOpen(major: number): void;
   /** Deliver a snapshot, the way a served subscription does. */
   deliverSnapshot(frame: EpicStateSnapshotFrame): void;
   /** Deliver a delta on the live subscription. */
   deliverDelta(frame: EpicStateDeltaFrame): void;
+  deliverInterruption(connection: "closed" | "reconnecting"): void;
+  redeclare(): void;
+  resumeOffer(): EpicStateResume | null;
 }
 
 function createCountingStateFactory(): CountingStateFactory {
   let opens = 0;
   let closes = 0;
   let live: EpicStateStreamCallbacks | null = null;
-  const factory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+  let readResume = (): EpicStateResume | null => null;
+  const factory: EpicStateStreamClientFactory = (_epicId, callbacks, offer) => {
     opens += 1;
     live = callbacks;
+    readResume = offer;
     return {
       close: () => {
         closes += 1;
@@ -155,6 +214,11 @@ function createCountingStateFactory(): CountingStateFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    deliverOpen(major: number): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onNegotiatedMajor?.(major);
+      live.onConnectionStatus("open", null, null, null);
+    },
     deliverSnapshot(frame): void {
       if (live === null) throw new Error("no state client was constructed");
       live.onSnapshot(frame);
@@ -163,6 +227,15 @@ function createCountingStateFactory(): CountingStateFactory {
       if (live === null) throw new Error("no state client was constructed");
       live.onDelta(frame);
     },
+    deliverInterruption(connection): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onConnectionStatus(connection, null, null, null);
+    },
+    redeclare(): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onRedeclare?.();
+    },
+    resumeOffer: () => readResume(),
   };
 }
 
@@ -254,6 +327,7 @@ interface ArmRig {
   readonly artifacts: UnusedArtifactFactory;
   readonly probeSuccesses: () => number;
   readonly requiredLaneUnsupportedCount: () => number;
+  readonly membershipAnswers: readonly boolean[];
   /** Every `(reason, transition)` the arm has funnelled upward, in order. */
   readonly replacements: Array<{
     readonly reason: ReplicaReplacementReason;
@@ -277,6 +351,7 @@ function buildArmRig(): ArmRig {
     readonly transition: ReplicaTransitionToken;
   }> = [];
   let requiredLaneUnsupported = 0;
+  const membershipAnswers: boolean[] = [];
   const arm = createEpicLaneArm({
     epicId: "epic-lane-arm-test",
     environment: createRendererRuntimeEnvironment(),
@@ -306,6 +381,8 @@ function buildArmRig(): ArmRig {
     onRequiredLaneUnsupported: () => {
       requiredLaneUnsupported += 1;
     },
+    onArtifactMembershipReadSettled: (applied) =>
+      membershipAnswers.push(applied),
   });
   return {
     arm,
@@ -314,6 +391,7 @@ function buildArmRig(): ArmRig {
     artifacts,
     probeSuccesses: () => probeSuccesses,
     requiredLaneUnsupportedCount: () => requiredLaneUnsupported,
+    membershipAnswers,
     replacements,
   };
 }
@@ -584,3 +662,128 @@ describe("rebuildBodiesAfterReset", () => {
     expect(rig.artifacts.openCount()).toBe(1);
   });
 });
+
+// ── A refused records frame while status is dropped reopens once status returns
+
+describe("refused records frames during a status-stream drop (#7554)", () => {
+  it("reopens the state lane after a delta is refused while status is closed", async () => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot(stateSnapshotFrame("epoch-1"));
+    expect(rig.state.openCount()).toBe(1);
+
+    // Only the status stream drops; the records stream stays open.
+    rig.status.deliverClosed(null);
+    // A delta arrives in the gap and is refused because status is unattested.
+    rig.state.deliverDelta(stateDeltaFrame("epoch-1", 1));
+
+    // Status reconnects on the same epoch and pair: the state lane must reopen
+    // so the refused delta is recovered instead of staying missing.
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    await Promise.resolve();
+
+    expect(rig.state.openCount()).toBe(2);
+  });
+
+  it("does not reopen the state lane when no frame was refused during a status drop", async () => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot(stateSnapshotFrame("epoch-1"));
+    expect(rig.state.openCount()).toBe(1);
+
+    rig.status.deliverClosed(null);
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    await Promise.resolve();
+
+    expect(rig.state.openCount()).toBe(1);
+  });
+});
+
+it.each<{
+  title: string;
+  interrupt: (rig: ArmRig) => void;
+  next: (rig: ArmRig) => void;
+}>([
+  {
+    title: "records close",
+    interrupt: ({ state }) => state.deliverInterruption("closed"),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "records reconnect",
+    interrupt: ({ state }) => state.deliverInterruption("reconnecting"),
+    next: ({ state }) => state.redeclare(),
+  },
+  {
+    title: "wire redeclaration",
+    interrupt: ({ state }) => state.redeclare(),
+    next: () => {},
+  },
+  {
+    title: "status close",
+    interrupt: ({ status }) => status.deliverClosed(null),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "held status reconnect",
+    interrupt: ({ status }) => status.deliverHeldReconnect(),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "records replacement",
+    interrupt: ({ arm }) => arm.reopenRecordsTransport(),
+    next: () => {},
+  },
+  {
+    title: "explicit transport close",
+    interrupt: ({ arm }) => arm.closeTransport(),
+    next: ({ arm }) => arm.openTransport(),
+  },
+  {
+    title: "transport detach",
+    interrupt: ({ arm }) => arm.detach("transport-only"),
+    next: ({ arm }) => arm.attach(),
+  },
+  {
+    title: "lane supersession",
+    interrupt: ({ arm }) => arm.detach("superseded"),
+    next: ({ arm }) => arm.attach(),
+  },
+  {
+    title: "authority reset",
+    interrupt: ({ arm }) =>
+      arm.reset({ origin: "authority", reason: "authority-epoch-changed" }),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+])(
+  "settles a membership read and requires a snapshot after $title",
+  ({ interrupt, next }) => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot({
+      ...stateSnapshotFrame("epoch-1"),
+      position: 4,
+    });
+    expect(rig.state.resumeOffer()).toMatchObject({ position: 4 });
+    expect(rig.arm.refreshArtifactMembership()).toBe(true);
+    expect(rig.state.resumeOffer()).toBeNull();
+    expect(rig.membershipAnswers).toEqual([]);
+
+    interrupt(rig);
+    expect(rig.membershipAnswers).toEqual([false]);
+    next(rig);
+    expect(rig.state.resumeOffer()).toBeNull();
+    expect(rig.membershipAnswers).toEqual([false]);
+  },
+);

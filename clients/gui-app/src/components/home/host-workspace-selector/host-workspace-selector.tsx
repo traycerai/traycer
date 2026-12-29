@@ -32,13 +32,13 @@ import { ChatHostPicker } from "./chat-host-picker";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import {
   useHostOptions,
-  type LocalHostReading,
+  type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
 import {
   connectingHostOption,
   findHostOption,
   noComputerOption,
-  unavailableHostOption,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -59,7 +59,6 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useWorktreeListByWorkspacePathsForClient } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
@@ -84,6 +83,7 @@ import {
 } from "@/hooks/workspace/use-workspace-folder-actions";
 import { useWorkspaceRecordRecentWorkspace } from "@/hooks/workspace/use-workspace-record-recent-workspace-mutation";
 import {
+  releaseAutomaticDraftProfile,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
@@ -113,13 +113,11 @@ import {
 import { PrimaryChangeLiveRegion } from "./primary-change-live-region";
 import { usePrimaryChangeAnnouncement } from "./use-primary-change-announcement";
 import {
-  applySeedIntentOverride,
   defaultFolderIntent,
   mainCheckoutHasCommit,
   rememberedNeedsBranchValidation,
   seedEntryForFolder,
   type SeedFolderContext,
-  type SeedIntentOverride,
 } from "@/lib/worktree/worktree-intent-seeding";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
@@ -234,6 +232,8 @@ type BoundOwnerSurface = {
   // received). Lets the chip distinguish "still loading"
   // (spinner) from "resolved with no folders" (a folderless epic / degraded
   // host — a real terminal state, not an indefinite spinner).
+  /** Display only. An empty string means the inherited listing is pending. */
+  readonly inheritedFolder?: string | null;
   readonly bindingResolved: boolean;
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
@@ -349,11 +349,8 @@ interface HostWorkspaceSelectorProps {
 
 export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
   const directoryList = useHostDirectoryList();
-  const activeHostId = useAddressableHostId();
   const directoryEntries = directoryList.data ?? [];
-  const activeEntry =
-    directoryEntries.find((entry) => entry.hostId === activeHostId) ?? null;
-  const hostLabel = activeEntry?.label ?? "Local";
+  const localHostId = useReactiveLocalHostId();
   const ownerHostId =
     props.surface.kind === "home" ? null : props.surface.hostId;
   const ownerHostEntry =
@@ -363,9 +360,12 @@ export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
         null);
   const ownerHostClient = useHostClientFor(ownerHostEntry);
   // In-epic operations stay on the bound host even when it disappears.
+  const unknown = directoryList.isLoading ? "Connecting…" : "Unavailable";
   const inEpicHostLabel =
     ownerHostEntry?.label ??
-    (directoryList.data === undefined ? hostLabel : "Unavailable");
+    (ownerHostId !== null && ownerHostId === localHostId
+      ? "This computer"
+      : unknown);
 
   if (props.surface.kind === "home") {
     return (
@@ -422,7 +422,6 @@ function HomeSurface(props: HomeSurfaceProps) {
       layout="inline"
       workspaceSeed={null}
       seedIntent={null}
-      seedIntentOverride={null}
       folderless={false}
       hostScope={
         namedHostId === null
@@ -463,13 +462,6 @@ type ActiveHostWorkspaceControlsProps = {
    * workspace as the latest conversation.
    */
   readonly seedIntent: WorktreeIntent | null;
-  /**
-   * Per-folder transform applied on top of `seedIntent` when seeding: force
-   * every seeded folder to a new worktree carrying the working tree ("A/B
-   * Fork"). `null` stages the seed verbatim (the Cross Question fork's "same
-   * working copy" semantics).
-   */
-  readonly seedIntentOverride: SeedIntentOverride | null;
   // "inline" (landing composer): folder rows with the host chip pushed to the
   // far right of row 1. "stacked" (chat fork): a file-tree-style Host list above a Folders section, no trailing
   // chip.
@@ -531,8 +523,7 @@ export function ActiveHostWorkspaceControls(
     activeHostId,
     following: unpicked,
     hostLabel,
-    hosts: hostOptions.hosts,
-    localHost: hostOptions.localHost,
+    hostOptions,
     surface: props.stagingKey.surface,
   });
   const staging = useSandboxStaging({
@@ -614,6 +605,8 @@ export function ActiveHostWorkspaceControls(
       props.stagingKey.surface === "landing" &&
       props.stagingKey.draftId !== null
     ) {
+      if (hostId !== activeHostId)
+        releaseAutomaticDraftProfile(props.stagingKey.draftId);
       useLandingDraftStore
         .getState()
         .restoreDraftWorkspaceForHost(props.stagingKey.draftId, hostId);
@@ -677,7 +670,6 @@ export function ActiveHostWorkspaceControls(
               hostLabel={hostLabel}
               stagingKey={props.stagingKey}
               seedIntent={props.seedIntent}
-              seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
               foldersHidden={false}
@@ -725,7 +717,6 @@ export function ActiveHostWorkspaceControls(
         hostLabel={hostLabel}
         stagingKey={props.stagingKey}
         seedIntent={props.seedIntent}
-        seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
         foldersHidden={foldersHidden}
@@ -756,20 +747,20 @@ function useActiveHostRows(args: {
   readonly activeHostId: string | null;
   readonly following: boolean;
   readonly hostLabel: string;
-  readonly hosts: readonly HostScopeOption[];
-  readonly localHost: LocalHostReading;
+  readonly hostOptions: HostOptions;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
   const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
+  const { localHost } = args.hostOptions;
   // A host already running needs no stand-in once nothing is bringing it up:
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
     hostStarting &&
-    (!args.localHost.running || args.localHost.settingUp)
+    (!localHost.running || localHost.settingUp)
       ? localHostId
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
@@ -777,11 +768,11 @@ function useActiveHostRows(args: {
     activeHostId: args.activeHostId,
     following: args.following,
     hostLabel: args.hostLabel,
-    hosts: args.hosts,
+    hostOptions: args.hostOptions,
     awaitedLocalHostId,
     localHostId,
     lease,
-    takingHostDown: args.localHost.takingDown,
+    takingHostDown: localHost.takingDown,
   });
 }
 
@@ -828,11 +819,12 @@ function activeHostRows(args: {
   readonly localHostId: string | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly takingHostDown: boolean;
-  readonly hosts: readonly HostScopeOption[];
+  readonly hostOptions: HostOptions;
   readonly following: boolean;
   readonly hostLabel: string;
 }): ActiveHostRows {
-  const { activeHostId, hosts } = args;
+  const { activeHostId, hostOptions } = args;
+  const { hosts } = hostOptions;
   const shownHostId = activeHostId ?? args.awaitedLocalHostId;
   const listed = findHostOption(hosts, shownHostId);
   const phase =
@@ -871,7 +863,7 @@ function activeHostRows(args: {
     activeListed ??
     (args.following
       ? connectingHostOption(activeHostId, null)
-      : unavailableHostOption(activeHostId, args.hostLabel));
+      : unlistedHostOption(activeHostId, args.hostLabel, hostOptions));
   return { shownHostId: activeHostId, selected, listed: activeListed, hosts };
 }
 
@@ -977,9 +969,6 @@ function HomeWorkspaceRows(props: {
    * per-epic / per-folder memory / default seeding applies instead.
    */
   readonly seedIntent: WorktreeIntent | null;
-  // Per-folder transform on top of `seedIntent` (A/B Fork → new worktree
-  // carrying the working tree; null = verbatim). See `SeedIntentOverride`.
-  readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
   /** A sandbox is staged or the chat takes no folders: the summary shows no folder control. */
@@ -993,7 +982,6 @@ function HomeWorkspaceRows(props: {
     activeHostClient,
     stagingKey,
     seedIntent,
-    seedIntentOverride,
   } = props;
   // Remembered defaults are host-local, so every read and write here is bound
   // to the surface's target host. Both maps are stable references (the bucket
@@ -1332,17 +1320,10 @@ function HomeWorkspaceRows(props: {
         ).name,
         summary,
       };
-      // A fork surface may override the seed's per-folder disposition (Cross
-      // Question → local, A/B Fork → new worktree carrying the working tree);
-      // the overridden entry stays top-precedence like the verbatim seed.
-      const seedEntry = applySeedIntentOverride({
-        override: seedIntentOverride,
-        seedEntry:
-          seedIntent?.entries.find(
-            (entry) => entry.workspacePath === summary.workspacePath,
-          ) ?? null,
-        folder,
-      });
+      const seedEntry =
+        seedIntent?.entries.find(
+          (entry) => entry.workspacePath === summary.workspacePath,
+        ) ?? null;
       const epicEntry = epicEntryFor(summary.workspacePath);
       const remembered = rememberedFor(summary.workspacePath);
       // A seed (the source conversation's live binding) is authoritative and
@@ -1377,7 +1358,6 @@ function HomeWorkspaceRows(props: {
     resolvedPrimaryPath,
     branchesByValidationPath,
     seedIntent,
-    seedIntentOverride,
   ]);
 
   const baseItems = useMemo<ReadonlyArray<WorkspaceRunItem>>(
@@ -2849,6 +2829,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       const defaultNewBranchName = branchDefault.name;
       const branchPrefixWarning = branchDefault.warning;
       const currentBranch = branchForSummary(ws);
+      const savedBranch =
+        ws.resolvedAt === null
+          ? branchForSavedLocation(entry, currentMode, currentIntent)
+          : null;
       const otherWorktrees = ws.worktrees.filter((w) => !w.isMain);
       const liveResolvedAt =
         summariesByPath.get(ws.workspacePath)?.resolvedAt ?? ws.resolvedAt;
@@ -2866,6 +2850,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return {
         currentMode,
         modeLabel,
+        savedBranch,
         removePending,
         isPrimary,
         currentIntent,
@@ -2902,6 +2887,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           const {
             currentMode,
             modeLabel,
+            savedBranch,
             removePending,
             isPrimary,
             currentIntent,
@@ -3030,9 +3016,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             isGitRepo: rowIsGitRepo,
             mode: currentMode,
             branchLabel:
-              currentMode === "local"
+              savedBranch ??
+              (currentMode === "local"
                 ? (currentBranch ?? modeLabel)
-                : branchLabel,
+                : branchLabel),
             summary: ws,
             currentIntent,
             defaultNewBranchName,
@@ -3259,6 +3246,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               items={recentAwareWorkspaceRunItems}
               readOnly={readOnly}
               readOnlyNote={readOnlyNote}
+              inheritedFolder={surface.inheritedFolder}
               bindingResolved={surface.bindingResolved}
               addFolderPending={
                 folderActions.isPreparing || addFolderMutation.isPending
@@ -3371,4 +3359,18 @@ function findBindingEntry(
     binding.entries.find((entry) => entry.workspacePath === workspacePath) ??
     null
   );
+}
+
+// An unresolved disk row is not evidence of a rename. This hint belongs
+// only to the bound path and must never become a branch picker default.
+function branchForSavedLocation(
+  entry: WorktreeBindingEntry | null,
+  mode: "local" | "worktree",
+  intent: WorktreeFolderIntent | null,
+): string | null {
+  if (!entry || mode !== entry.mode) return null;
+  if (mode === "local") return entry.branch;
+  return intent?.kind === "import" && intent.worktreePath === entry.worktreePath
+    ? entry.branch
+    : null;
 }

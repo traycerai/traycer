@@ -112,6 +112,11 @@ describe("desktop winget manifest", () => {
     expect(locale).toMatchObject({
       PackageLocale: "en-US",
       PackageName: "Traycer",
+      // Microsoft's moderators send a submission back without a privacy link or
+      // with a description that only repeats the app's name.
+      PrivacyUrl: "https://traycer.ai/legal/privacy-policy",
+      ShortDescription:
+        "Open-source desktop app for orchestrating coding agents with shared context, collaboration, and cross-device sync.",
       ReleaseNotesUrl: `https://github.com/traycerai/traycer/releases/tag/desktop-v${VERSION}`,
     });
   });

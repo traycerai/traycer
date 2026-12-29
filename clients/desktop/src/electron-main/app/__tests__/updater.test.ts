@@ -502,6 +502,17 @@ describe("desktop app updater", () => {
     });
   });
 
+  it("disarms a downloaded Windows installer for an authorized host reopen", async () => {
+    setPlatform("win32");
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-downloaded", { version: "2.0.0" });
+    expect(updater.isInstallingUpdate()).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    updater.disarmQuitInstall();
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+  });
+
   it("does not flag an update install before the user requests a restart", async () => {
     const { updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
     await updater.installAutoUpdater(true, makeDeps(true));
@@ -2401,6 +2412,29 @@ describe("compat recovery: staged-artifact policy", () => {
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
     expect(updater.getAppUpdateSnapshot().status).toBe("idle");
     expect(updater.getAppUpdateSnapshot().latestCompatibilityEpoch).toBeNull();
+  });
+
+  it("keeps the manual steps of a failed Linux install whose build clears the floor", async () => {
+    setPlatform("linux");
+    const { autoUpdater, updater } = await loadUpdater({
+      packageType: "deb",
+      silentInstallSupported: true,
+      isEscalationError: true,
+    });
+    await stageReadyBuild(updater, autoUpdater);
+    updater.installDownloadedUpdate();
+    autoUpdater.emit("error", new Error("Command pkexec exited with code 127"));
+    const failed = updater.getAppUpdateSnapshot();
+    expect(failed.status).toBe("error");
+    expect(failed.installGuidance).not.toBeNull();
+
+    const plan = await updater.resolveCompatRecovery({
+      minimumEpoch: 1,
+      hostAllowsRcRecovery: true,
+    });
+
+    expect(plan.route).toBe("update-available");
+    expect(updater.getAppUpdateSnapshot()).toEqual(failed);
   });
 
   it("on darwin, an insufficient staged build routes restart-to-clear-staged and mutates nothing", async () => {

@@ -46,7 +46,8 @@ export function useSkillHome(
   changes: readonly ToolCallSkillChange[],
 ): SkillHome | null {
   const environments =
-    environmentReadData(useEnvironmentListQuery(true))?.environments ?? [];
+    environmentReadData(useEnvironmentListQuery("while-open"))?.environments ??
+    [];
   const madeIn = environments.find(
     ({ environmentId }) => environmentId === changes[0].environmentId,
   );

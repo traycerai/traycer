@@ -1,3 +1,4 @@
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   act,
   cleanup,
@@ -27,7 +28,16 @@ import {
   type IndexedArtifactRow,
 } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  servePagedTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { ArtifactIndexSelectionProvider } from "@/components/epic-canvas/sidebar/artifact-index-selection-provider";
 import { ArtifactIndexTreePanelBody } from "@/components/epic-canvas/sidebar/artifact-index-tree-panel";
@@ -37,10 +47,8 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   SidebarIndexTreeContext,
   useArtifactIndexSelection,
@@ -286,24 +294,28 @@ describe("the lane-backed artifact panel", () => {
       },
       now: () => 0,
     });
-    const handle = openSeededArtifactStore(EPIC, [], null);
-    handle.projection.apply(
-      {
-        artifactRecordMode: {
-          pair: pair === "state1" ? "state1" : "state2Index1",
-          authorityEpoch: "epoch",
-          replicaGeneration: 0,
-          cycle: 1,
-        },
-      },
-      1,
-    );
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const handle = openStoreForTest({
+      epicId: EPIC,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    if (pair === "state2Index1") servePagedTask(lanes, lane.authorityEpoch);
+    else lanes.serve(laneTask({ authorityEpoch: lane.authorityEpoch }));
     const view = render(
       <QueryClientProvider client={new QueryClient()}>
         <EpicSessionContext value={handle}>
-          <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
-            <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
-          </ArtifactIndexSelectionProvider>
+          <ArtifactIndexSessionContext
+            value={pair === "state2Index1" ? session : null}
+          >
+            <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
+              <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+            </ArtifactIndexSelectionProvider>
+          </ArtifactIndexSessionContext>
         </EpicSessionContext>
       </QueryClientProvider>,
     );

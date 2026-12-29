@@ -592,10 +592,11 @@ export type {
  * - `appearance`: the chat's mascot. Mutable.
  * - `threadOf`: the chat id of the bot this chat is a thread of, with the bot
  *   message it was branched from (`anchorMessageId`, `anchorAt`). Set when the
- *   chat is created and never changed.
- * - `chatKind`: {@link chatKindSchema}, set when the chat is created and never
- *   changed. Absent on a chat created where the kind could not be stored, and
- *   on every chat created before the field existed.
+ *   chat is created; a person can change it later.
+ * - `chatKind`: {@link chatKindSchema}, set when the chat is created; a person
+ *   can change it later (`epic.changeChatRole`). Absent until the chat's host
+ *   states it, such as on a chat from before the field existed whose role has
+ *   not been worked out yet.
  * - `oldHistory`: {@link chatOldHistorySchema}. Absent when the chat's host
  *   stated nothing about it.
  */
@@ -635,7 +636,9 @@ const chatRecordBotFactsShapeV111 = {
  * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
  * A stream frame below the minor parses at its own minor and keeps no key.
  */
-const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+export const chatRecordPublicIdSchema = lazySchema(() =>
+  z.string().min(1).nullable(),
+);
 
 /** The first `epic.listChatRecords` minor whose rows state `publicId`. */
 export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 8;

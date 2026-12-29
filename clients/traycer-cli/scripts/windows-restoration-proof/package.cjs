@@ -62,6 +62,7 @@ async function main() {
     tsconfig: join(cli, "tsconfig.json"),
     cwd: cli,
     externals,
+    target: "node24",
   });
   const legacyWriter = join(build, "legacy-writer.cjs");
   await bundleCjs({
@@ -70,6 +71,7 @@ async function main() {
     tsconfig: join(legacy, "tsconfig.json"),
     cwd: legacy,
     externals,
+    target: "node24",
     plugins: [
       {
         name: "legacy-windows-restoration-manifest",

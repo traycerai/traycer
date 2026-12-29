@@ -16,7 +16,7 @@ export interface TabStripItem {
   readonly kind: "tab";
   readonly id: string;
   readonly ref: TabRef;
-  /** Only the transient sample tab carries this; null remembers Home. */
+  /** Only the transient sample tab carries this. */
   readonly sampleReturnItemId?: string | null;
 }
 
@@ -386,11 +386,9 @@ export function replaceLayoutRef(
   );
 }
 
-/** Home availability only affects the sample tab's captured return selection. */
 export function removeLayoutRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
-  homeEnabled: boolean,
 ): PersistedTabStripLayout {
   const itemIndex = layout.items.findIndex((item) =>
     flattenStripItemRefs(item).some((entry) => refsEqual(entry, ref)),
@@ -411,8 +409,7 @@ export function removeLayoutRef(
       ref.kind === "sample-workspace" &&
       layout.activeItemId === item.id &&
       item.sampleReturnItemId !== undefined &&
-      ((item.sampleReturnItemId === null && homeEnabled) ||
-        items.some((candidate) => candidate.id === item.sampleReturnItemId))
+      items.some((candidate) => candidate.id === item.sampleReturnItemId)
     )
       activeItemId = item.sampleReturnItemId;
     return {
@@ -581,7 +578,7 @@ export function repairLayout(
       (ref.kind === "settings" && systemTabs.settings === null),
   );
   const withoutMissingSystemRefs = missingSystemRefs.reduce(
-    (current, ref) => removeLayoutRef(current, ref, false),
+    (current, ref) => removeLayoutRef(current, ref),
     withSystemRefs,
   );
   return {
@@ -783,11 +780,6 @@ function validRef(ref: TabRef, isKnownTabKind: IsKnownTabKind): boolean {
   if (!isKnownTabKind(ref.kind) || ref.id.length === 0) return false;
   if (ref.kind === "history") return ref.id === "history";
   if (ref.kind === "settings") return ref.id === "settings";
-  // Home is a registered kind but never a strip item: it has no source record,
-  // is not persisted, and is rendered structurally beside the strip. Refusing
-  // it here is what keeps a persisted or hand-edited payload from materializing
-  // one as an ordinary, closable, draggable tab.
-  if (ref.kind === "home") return false;
   if (ref.kind === "sample-workspace") return ref.id === "sample-workspace";
   return true;
 }
@@ -864,11 +856,9 @@ function repairSystemTabs(systemTabs: SystemTabs): SystemTabs {
 /** Ephemeral editor tabs never survive a renderer restart. */
 export function withoutSampleWorkspace(
   layout: PersistedTabStripLayout,
-  homeEnabled: boolean,
 ): PersistedTabStripLayout {
-  return removeLayoutRef(
-    layout,
-    { kind: "sample-workspace", id: "sample-workspace" },
-    homeEnabled,
-  );
+  return removeLayoutRef(layout, {
+    kind: "sample-workspace",
+    id: "sample-workspace",
+  });
 }

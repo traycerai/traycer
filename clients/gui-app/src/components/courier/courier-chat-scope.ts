@@ -24,11 +24,12 @@ export interface CourierChatScope {
   readonly canCreateThread: boolean;
 }
 
-/** The conversation's scope below a bot chat or thread, `null` elsewhere. */
-export const CourierChatScopeContext = createContext<CourierChatScope | null>(
-  null,
-);
+/** An unread task list can still supply the bot (`undefined`). Outside
+ * that wait, a conversation without actions has a `null` scope. */
+export const CourierChatScopeContext = createContext<
+  CourierChatScope | null | undefined
+>(null);
 
 export function useCourierChatScope(): CourierChatScope | null {
-  return useContext(CourierChatScopeContext);
+  return useContext(CourierChatScopeContext) ?? null;
 }

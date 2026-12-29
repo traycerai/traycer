@@ -3,10 +3,10 @@
  * Update that file whenever this settings surface changes.
  */
 import type { ComponentProps, ReactNode } from "react";
-import { Info } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HostUpdateDrainGateRow } from "@/components/settings/host-scope/host-registry-updates";
+import { HostNoticeBox } from "@/components/settings/panels/host-notice-box";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
 
@@ -16,7 +16,8 @@ import { ComputerNeededActions } from "@/components/host/computer-needed-actions
  *
  * Top to bottom and only while each applies: the offline notice (with "Start
  * a sandbox" and "Connect a computer" under it while `computerNeeded`), the update
- * card (the host's own report) and the account's wait on open work. At rest
+ * card (the host's own report), a failed update attempt and the account's wait
+ * on open work. At rest
  * it draws nothing, so a healthy, current host's header sits directly on the
  * tab bar. There is only ever one wait on screen: the panel withholds the
  * account's once the host reports a wait of its own.
@@ -58,6 +59,12 @@ export interface HostOverviewNoticesProps {
    * the same predicate).
    */
   readonly operation: ComponentProps<typeof HostOverviewOperationCard> | null;
+  /** The last update attempt was refused or failed, `null` for neither. */
+  readonly updateFailure: {
+    readonly message: string;
+    /** `null` when pressing it could change nothing. */
+    readonly onRetry: (() => void) | null;
+  } | null;
   /**
    * The account's wait ("Waiting for 2 agents", Apply now). `null` for a host
    * with no account registry row, while the host can't be reached (it names
@@ -74,6 +81,7 @@ export function HostOverviewNotices(
     props.offlineNotice === null &&
     props.offlineRetry === null &&
     props.operation === null &&
+    props.updateFailure === null &&
     props.drainGate === null
   ) {
     return null;
@@ -99,16 +107,14 @@ export function HostOverviewNotices(
       {notice === null ? (
         action
       ) : (
-        <div
-          className="flex items-start gap-2 rounded-md border border-border/60 bg-foreground/3 px-3 py-2.5 text-ui-sm text-muted-foreground"
-          data-testid="host-overview-offline-notice"
+        <HostNoticeBox
+          tone="note"
+          testId="host-overview-offline-notice"
+          alert={false}
+          action={action}
         >
-          <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1">
-            {typeof notice === "string" ? notice : notice.message}
-          </span>
-          {action}
-        </div>
+          {typeof notice === "string" ? notice : notice.message}
+        </HostNoticeBox>
       )}
       {props.computerNeeded && props.offlineNotice !== null ? (
         <ComputerNeededActions placement={null} />
@@ -116,10 +122,39 @@ export function HostOverviewNotices(
       {props.operation === null ? null : (
         <HostOverviewOperationCard {...props.operation} />
       )}
+      {props.updateFailure === null ? null : (
+        <UpdateFailure {...props.updateFailure} />
+      )}
       {props.drainGate === null ? null : (
         <HostUpdateDrainGateRow {...props.drainGate} />
       )}
     </div>
+  );
+}
+
+function UpdateFailure(
+  props: NonNullable<HostOverviewNoticesProps["updateFailure"]>,
+): ReactNode {
+  return (
+    <HostNoticeBox
+      tone="failure"
+      testId="host-overview-update-failure"
+      alert
+      action={
+        props.onRetry === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.onRetry}
+          >
+            Try again
+          </Button>
+        )
+      }
+    >
+      {props.message}
+    </HostNoticeBox>
   );
 }
 

@@ -24,7 +24,7 @@ import {
 } from "./side-tab-row";
 
 /**
- * Tracy in the vertical strip, after Home: a fixed row, so no drag, no close
+ * Tracy in the vertical strip: a fixed row, so no drag, no close
  * and no Alt-digit, that is the assistant task's own tab. It carries that
  * task's unread name, counts and live agents, and is filled while it is in
  * front, as the other fixed rows are.

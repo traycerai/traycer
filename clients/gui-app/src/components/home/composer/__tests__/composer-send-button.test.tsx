@@ -245,11 +245,11 @@ describe("ComposerSendButton mid-turn", () => {
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("phone shows a single disabled Stopping button while the turn is stopping", () => {
+  it("phone shows a disabled Stopping button with no draft to send", () => {
     viewport.mobile = true;
     renderButton({
       activeTurnStatus: "stopping",
-      canSubmit: true,
+      canSubmit: false,
       attachmentPending: false,
       onSubmit: vi.fn(),
       onStopTurn: null,

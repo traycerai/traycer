@@ -9,6 +9,8 @@ import type {
   ConnectedBotChannel,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -38,10 +40,9 @@ export type BotChannelUpdate = WithoutBot<BotChannelWrite>;
 
 /** The list with `channel` in its platform's place; other platforms keep theirs. */
 export function withChannel(
-  channels: ReadonlyArray<BotChannel> | undefined,
+  channels: ReadonlyArray<BotChannel>,
   channel: ConnectedBotChannel,
 ): ReadonlyArray<BotChannel> {
-  if (channels === undefined) return [channel];
   return channels.map((current) =>
     current.provider === channel.provider ? channel : current,
   );
@@ -112,7 +113,22 @@ async function sendChannelUpdate(
   // and so may a call that did not answer.
   const refreshEveryRead = (): Promise<void> =>
     refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
+  const before = queryClient.getQueryData<BotChannelsRead>(key);
+  if (serviceUnread(before, update.provider))
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
   await pressed.picture?.();
+  const current = queryClient.getQueryData<BotChannelsRead>(key);
+  if (
+    serviceUnread(current, update.provider) ||
+    (before !== undefined &&
+      !current?.channels.some(
+        (entry) =>
+          entry.provider === update.provider &&
+          entry.state === "connected" &&
+          entry.installKey === update.installKey,
+      ))
+  )
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
   // The same sign-in's token may have been replaced while the picture was sent.
   const origin = liveSignIn(client, pressed.drawn);
   if (origin === null) {
@@ -124,8 +140,10 @@ async function sendChannelUpdate(
       { op: "channels.update", write: channelWriteOf(bot, update) },
       origin,
     );
-    queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
-      withChannel(current, channel),
+    queryClient.setQueryData<BotChannelsRead>(key, (current) =>
+      current === undefined
+        ? { channels: [channel], mayChange: true }
+        : { ...current, channels: withChannel(current.channels, channel) },
     );
     await refreshEveryRead();
     return channel;

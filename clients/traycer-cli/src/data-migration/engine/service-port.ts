@@ -26,6 +26,10 @@ import {
   type ServiceController,
 } from "../../service";
 import {
+  OS_HOME_PROBE,
+  serviceManagerRunsThisHome,
+} from "../../service/home-binding";
+import {
   serviceLabelFor,
   serviceManifestPath,
   type ServiceLabel,
@@ -264,16 +268,22 @@ async function startHosts(
 }
 
 export function windowsServiceRelocationPort(): ServiceRelocationPort {
+  const runsThisHome = (): boolean => serviceManagerRunsThisHome(OS_HOME_PROBE);
   return {
-    startHosts,
+    startHosts: async (root, actions, verify, confirmRunning) =>
+      runsThisHome() ? startHosts(root, actions, verify, confirmRunning) : [],
     planQuiesce: async (roots) =>
-      planWindowsTaskQuiesce({
-        labels: await migrationServiceLabels(roots.sourceRoot),
-      }),
+      runsThisHome()
+        ? planWindowsTaskQuiesce({
+            labels: await migrationServiceLabels(roots.sourceRoot),
+          })
+        : { actions: [], blockers: [] },
     planRelocation: async (roots, ledger) => {
       const labels = await migrationServiceLabels(roots.sourceRoot);
       return mergePlans([
-        await planWindowsTaskRelocation({ labels, roots, ledger }),
+        ...(runsThisHome()
+          ? [await planWindowsTaskRelocation({ labels, roots, ledger })]
+          : []),
         await planWindowsUserPathRelocation({ labels, roots }),
       ]);
     },

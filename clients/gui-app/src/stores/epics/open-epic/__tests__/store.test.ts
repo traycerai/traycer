@@ -169,6 +169,7 @@ describe("lane status through the store", () => {
       "ROOM_UNINITIALIZED",
       "This task cannot be opened because its collaboration room was never initialized.",
     ],
+    ["UNAUTHORIZED", "This computer couldn't verify your sign-in. Try again."],
     ["ENTITLEMENT_REQUIRED", "Host refusal detail"],
   ] as const)(
     "retains the task error presentation for %s",
@@ -198,4 +199,41 @@ describe("lane status through the store", () => {
       expect(handle.store.getState().migration.status).toBe("idle");
     },
   );
+
+  it("marks only a revoked-host UNAUTHORIZED snapshot error and keeps sanitized sign-in copy", async () => {
+    const snapshotError = async (reason: string) => {
+      const { handle, lanes } = openWithLanes();
+      lanes.statusCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "UNAUTHORIZED",
+            reason,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      await handle.flush();
+      return handle.store.getState().snapshotFetchError;
+    };
+
+    const revoked = await snapshotError("Host access was revoked");
+    expect(revoked).toMatchObject({
+      code: "UNAUTHORIZED",
+      message: "This computer couldn't verify your sign-in. Try again.",
+      hostAccessRevoked: true,
+    });
+
+    const unrelated = await snapshotError("Credentials expired");
+    expect(unrelated).toMatchObject({
+      code: "UNAUTHORIZED",
+      message: "This computer couldn't verify your sign-in. Try again.",
+    });
+    expect(unrelated?.hostAccessRevoked).not.toBe(true);
+  });
 });

@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { desktopStamp } from "./desktop-target-fixture";
 import { parse } from "yaml";
 import {
   makeMldsaKey,
@@ -320,6 +321,27 @@ describe("set-deploy-target scripts", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("TRAYCER_RELEASE_REPO");
   });
+
+  it.each(["production", "staging"] as const)(
+    "stamps the %s desktop pool URL from the target input",
+    (target) => {
+      const fixture = createFixture("desktop");
+      const input = desktopStamp(target);
+      const poolUrl = `wss://pool.${target}.example/v1/session`;
+      writeFileSync(
+        fixture.targetInputPath,
+        JSON.stringify({ ...input, cloud: { ...input.cloud, poolUrl } }),
+      );
+      const result = run(fixture, [
+        `--target=${target}`,
+        `--target-input=${fixture.targetInputPath}`,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(fixture.configPath, "utf8")).toContain(
+        `poolBaseUrl: "${poolUrl}"`,
+      );
+    },
+  );
 
   it("stamps and restores the desktop config in an isolated copy", () => {
     const fixture = createFixture("desktop");

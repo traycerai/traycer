@@ -36,6 +36,8 @@ import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -130,6 +132,38 @@ describe("TabGroupView with the live and published chat renderers", () => {
     TASK_ID,
     waitForCanvasHandle,
   } = canvas;
+
+  it.each([
+    { ranOn: "the chat's own host", shellHostId: OWNER_NODE.hostId, labels: 0 },
+    { ranOn: "the host serving the copy", shellHostId: "host-1", labels: 1 },
+  ])(
+    "labels a published copy's shell against the chat's host: run on $ranOn",
+    async ({ shellHostId, labels }) => {
+      createCanvasAuthority("dead");
+      await clearChatPartCache(undefined);
+      await publishCohort([
+        publishedToolCall("run-shell-1", {
+          toolName: "traycer_run_shell",
+          managedCommand: {
+            event: "started",
+            commandId: "cmd-1",
+            description: "deploy watcher",
+            monitoring: true,
+            cwd: "/work/repo",
+            hostId: shellHostId,
+          },
+        }),
+      ]);
+      openCanvasChat(publishedCanvasChat("host-1"));
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      expect(await screen.findByText("deploy watcher")).not.toBeNull();
+      expect(
+        screen.queryAllByTestId(/^managed-command-host-pill-/),
+      ).toHaveLength(labels);
+    },
+  );
 
   it("keeps the live pool stream when a real cloud chat press sees negotiated chat.subscribe 1.8", async () => {
     installRealPoolChatTransport();
@@ -604,9 +638,21 @@ describe("TabGroupView with the live and published chat renderers", () => {
       environments.list ??= { environments: [] };
       createCanvasAuthority("dead");
       await clearChatPartCache(undefined);
-      openCanvasChat(publishedCanvasChat("host-1"));
+      const copy = publishedCanvasChat("host-1");
+      openCanvasChat(copy);
       renderCanvas();
       await advanceLegendListTime(0);
+      // WebCrypto runs outside the fake list clock, which can advance
+      // past waitFor's deadline before transcript verification finishes.
+      const read = fixtureState.queryClient.getQueryCache().find({
+        queryKey: cloudChatQueryKeys.scope(
+          copy.hostId,
+          readCloudChatViewerId(),
+        ),
+        exact: false,
+      });
+      if (!read?.promise) throw new Error("Expected the saved chat read");
+      await read.promise;
     }
 
     it("becomes the chat itself, as its row opens it, for a teammate's chat", async () => {

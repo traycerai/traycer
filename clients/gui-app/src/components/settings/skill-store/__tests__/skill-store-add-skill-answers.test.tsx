@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  ACME_PLACE,
   ENVIRONMENT_ID,
+  PICKER_NAME,
   SkillStoreShell,
   answered,
+  botRow,
+  environmentRow,
   dropFiles,
   findNotice,
   mountSkillsPage,
@@ -17,7 +21,16 @@ import {
   type RepositoryRow,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
-import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
+import {
+  NAME_IN_USE,
+  encoder,
+  makeFile,
+  opensPullRequest,
+  pickOnly,
+  shownSkill,
+  skillMarkdown,
+  usedHereFirst,
+} from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -47,7 +60,7 @@ async function giveDeployNotes(user: UserEvent): Promise<HTMLElement> {
       encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
     ),
   ]);
-  await within(dialog).findByText("deploy-notes");
+  await shownSkill(dialog, "deploy-notes");
   return dialog;
 }
 
@@ -66,7 +79,7 @@ async function openPullRequestButton(
 
 describe("Add skill while new skills become pull requests", () => {
   it.each(["admin", "editor"] as const)(
-    "tells an %s it becomes a pull request, waits for the repository's name, and after opening it says its number and shows Activity with nothing added",
+    "tells an %s it becomes a pull request, waits for the repository's name, and after opening it says its number and shows History with nothing added",
     async (role) => {
       const shell = shellRaisingNewSkills();
       shell.reviewer = role === "admin";
@@ -105,9 +118,7 @@ describe("Add skill while new skills become pull requests", () => {
 
       releaseRepositories();
       expect(
-        await within(dialog).findByText(
-          "Becomes a pull request in acme/skills.",
-        ),
+        await within(dialog).findByText(opensPullRequest("acme/skills", false)),
       ).toBeTruthy();
       const button = await openPullRequestButton(dialog);
 
@@ -123,13 +134,39 @@ describe("Add skill while new skills become pull requests", () => {
       });
       expect(
         screen
-          .getByRole("tab", { name: /^Activity/ })
+          .getByRole("tab", { name: /^History/ })
           .getAttribute("aria-selected"),
       ).toBe("true");
       expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
       expect(shell.writes()).toMatchObject([{ kind: "create" }]);
     },
   );
+
+  it("sends who gets it with the pull request, for when the skill arrives", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    shell.onWrite = () =>
+      answered({ outcome: "raised", repository: "acme/skills", number: 7 });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    await pickOnly(user, dialog, PICKER_NAME, ["Release bot"]);
+
+    await user.click(await openPullRequestButton(dialog));
+
+    await findNotice("Pull request #7 opened.");
+    expect(shell.writes()).toMatchObject([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+        ],
+      },
+    ]);
+  });
 
   it.each([
     {
@@ -153,7 +190,7 @@ describe("Add skill while new skills become pull requests", () => {
         name: "deploy-notes",
         in: "environment",
       },
-      line: "Couldn't open the pull request. Already here. Rename it in the file.",
+      line: `Couldn't open the pull request. ${NAME_IN_USE}`,
     },
     {
       why: "their own pull request adds it",
@@ -216,7 +253,7 @@ describe("Add skill while new skills become pull requests", () => {
       const reason = await within(dialog).findByText(line);
       expect(reason.getAttribute("role")).toBe("alert");
       expect(noticeIsShown("Couldn't open the pull request.")).toBe(false);
-      expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
+      expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
       expect(await openPullRequestButton(dialog)).toBeTruthy();
     },
   );
@@ -229,17 +266,17 @@ describe("Add skill while new skills become pull requests", () => {
     {
       said: "is public",
       repository: { isPublic: true },
-      line: "Becomes a pull request in acme/skills, which is public.",
+      line: opensPullRequest("acme/skills", true),
     },
     {
       said: "is not known to be either",
       repository: { isPublic: null },
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
     {
       said: "comes from a server that does not say",
       repository: {},
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
   ])(
     "names the repository a pull request goes to, which $said",
@@ -265,7 +302,7 @@ describe("Add skill while new skills become pull requests", () => {
       where: "another branch of it is followed too",
       goesTo: { ref: "dev" },
       other: { sourceId: "source-2", ref: "main", follow: {}, skills: [] },
-      line: "Becomes a pull request in acme/skills · dev.",
+      line: opensPullRequest("acme/skills · dev", false),
     },
     {
       where: "another folder of it is followed too",
@@ -277,13 +314,13 @@ describe("Add skill while new skills become pull requests", () => {
         follow: {},
         skills: [],
       },
-      line: "Becomes a pull request in acme/skills/docs.",
+      line: opensPullRequest("acme/skills/docs", false),
     },
     {
       where: "another branch of it was only imported from",
       goesTo: {},
       other: { sourceId: "source-2", ref: "next", follow: null, skills: [] },
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
   ])(
     "names the repository so it is told apart, where $where",
@@ -364,17 +401,18 @@ describe("Add skill, whatever the store answers to Add", () => {
     );
   });
 
-  it("says Sent for approval, closes and marks a skill that is live here only", async () => {
+  it("says who has it now, closes and marks a member's skill that is live here only", async () => {
     const shell = new SkillStoreShell();
+    shell.reviewer = false;
     shell.onWrite = () =>
       answered({ outcome: "live_here", skillId: "here-1", version: "v1" });
-    mountSkillsPage(shell, "team", "admin");
+    mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await giveDeployNotes(user);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
-    expect(await findNotice("Sent for approval")).toBeTruthy();
+    expect(await findNotice(usedHereFirst("it"))).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
@@ -433,7 +471,7 @@ describe("Add skill, whatever the store answers to Add", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 

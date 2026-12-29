@@ -1,13 +1,16 @@
-import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type {
   ChatLocateRowArgs,
   ChatReadPeer,
 } from "@/hooks/chats/use-chat-locate-row";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import { activityTargetKey } from "./outside-fold-open";
 
 export interface UnreadSource extends Omit<ChatLocateRowArgs, "target"> {
   readonly stream: number;
+  readonly transcript?: TranscriptWindow;
   readonly skeleton: TranscriptWindow["skeleton"];
 }
 
@@ -39,6 +42,7 @@ export function unreadSource({
       ? {}
       : { servingHostId: peer.servingHostId }),
     ...(peer.poolStream === undefined ? {} : { poolStream: peer.poolStream }),
+    transcript,
     epoch: transcript.epoch,
     skeleton: transcript.skeleton,
   };
@@ -55,25 +59,41 @@ export interface UnreadAnswer {
 // accept a press but must not take it to a provisional row.
 export type UnreadResult = UnreadAnswer | "pending" | "unknown" | null;
 
-/** The host names a durable row. Long turns can have several list keys,
- * so use the block to select the part the current view actually draws. */
-export function unreadMarks(
-  answer: UnreadAnswer,
+/** Split turns can place each send in a different conversation. */
+export function loadedUnreadKey(
+  rowId: string,
+  blockId: string | null,
   rows: readonly TranscriptListRow[],
+  closedOver: ReadonlyMap<string, string> | undefined,
+): string | null {
+  const closed =
+    blockId === null
+      ? undefined
+      : closedOver?.get(activityTargetKey(rowId, blockId));
+  if (closed !== undefined) return closed;
+  const row = rows.find(
+    (candidate) =>
+      candidate.kind === "hydrated" &&
+      candidate.model.id === rowId &&
+      (blockId === null ||
+        assistantTurnPartSegments(
+          candidate.model.segments,
+          candidate.part,
+        ).some((segment) => segmentContainsBlockId(segment, blockId))),
+  );
+  return row?.key ?? closedOver?.get(rowId) ?? null;
+}
+
+export function unreadMarks(
+  answer: Omit<UnreadAnswer, "ordinal">,
+  rows: readonly TranscriptListRow[],
+  closedOver: ReadonlyMap<string, string> | undefined,
 ) {
   const { firstRowId, firstBlockId } = answer;
-  const row =
-    firstRowId === null
-      ? undefined
-      : rows.find((candidate) => candidate.key === firstRowId);
   const unreadFrom =
-    row?.kind === "hydrated" && row.part !== null
-      ? chatTimelineRowKeyForBlock(
-          [row.model],
-          row.model.id,
-          firstBlockId,
-          true,
-        )
-      : firstRowId;
+    firstRowId === null
+      ? null
+      : (loadedUnreadKey(firstRowId, firstBlockId, rows, closedOver) ??
+        firstRowId);
   return { unreadFrom, unreadCount: answer.count, unreadMore: false };
 }

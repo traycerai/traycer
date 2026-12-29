@@ -1,3 +1,5 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
@@ -12,11 +14,12 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   type RegisteredEpicLiveAgent,
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import {
   clearPaneOutline,
   flashPaneOf,
@@ -206,6 +209,8 @@ function OpenAgentRow(props: {
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
+  const pausedService = usePausedService(epicId, agent.id);
+  const move = useChatRowMove(epicId, agent.id);
   const refs = useMemo(
     () => [
       { epicId, agentId: agent.id },
@@ -213,7 +218,7 @@ function OpenAgentRow(props: {
     ],
     [epicId, agent.id, agent.openId],
   );
-  const [live, opened] = useRegisteredEpicLiveAgents(refs);
+  const [live, opened] = useRegisteredEpicDrawnAgents(refs);
   // The row opens its waiting worker, under that worker's own name and host.
   const opensOwn = agent.openId === agent.id;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
@@ -225,9 +230,8 @@ function OpenAgentRow(props: {
     ownerUserId: opened?.userId ?? null,
     sessionHostId,
   });
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const identity = useMemo(() => openRef(), [openRef]);
   const onScreen = useAgentOnScreen(tabId, identity);
   const [hovering, setHovering] = useState(false);
@@ -243,6 +247,8 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
+      move={move}
+      pausedService={pausedService}
       onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}
       leadMark={
@@ -267,8 +273,24 @@ function OpenAgentRow(props: {
           return;
         }
         const node = openRef();
+        const land = jumpOnPlacement(
+          {
+            chatId: agent.openId,
+            publicId: knownChatPublicId({
+              taskId: epicId,
+              chatId: agent.openId,
+              ownerHostId: opened?.hostId ?? null,
+              ownerUserId: opened?.userId ?? null,
+            }),
+          },
+          { kind: "end" },
+        );
         if (active) {
-          openTile(tileIntent(node, { tabId }, "single", "direct_ui"), "user");
+          const { placement } = openTileReportingPlacement(
+            tileIntent(node, { tabId }, "single", "direct_ui"),
+            "user",
+          );
+          land(placement);
         } else {
           // Tile placement alone does not activate another task's header tab.
           activateTabIntent(
@@ -278,15 +300,16 @@ function OpenAgentRow(props: {
               tabId,
               name: undefined,
               focus: NO_FOCUS,
-              preparation: { kind: "open-tile", node, gesture: "single" },
+              preparation: {
+                kind: "open-tile",
+                node,
+                gesture: "single",
+                onPlacement: land,
+              },
               includeNestedFocus: true,
             }),
             undefined,
           );
-        }
-        // Parked, so a chat this click opens picks it up when it mounts.
-        if (node.type === "chat") {
-          requestJump(node.hostId, node.id, { kind: "end" });
         }
       }}
     />

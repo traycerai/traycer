@@ -2,7 +2,7 @@ import { Share2Icon } from "lucide-react";
 import { useState } from "react";
 import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { useArtifactShareOffer } from "@/hooks/epic/use-epic-artifact-share-query";
-import { isShareableArtifactKind } from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 
 /**
  * An artifact row menu's "Share", as the entries to put in the menu: none
@@ -22,7 +22,7 @@ export function useArtifactShareMenuEntry(input: {
   readonly onShare: () => void;
 }): ReadonlyArray<SidebarRowMenuEntry> {
   const { artifactId, artifactType, menuOpen, testIdPrefix } = input;
-  const shareable = isShareableArtifactKind(artifactType);
+  const shareable = isEpicArtifactKind(artifactType);
   const { offered, reason } = useArtifactShareOffer({
     epicId: input.epicId,
     artifactId,

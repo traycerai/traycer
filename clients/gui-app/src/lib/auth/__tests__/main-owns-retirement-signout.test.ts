@@ -18,6 +18,17 @@ import { worktreeIntentStagingKey } from "@/lib/persist";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DesktopAccountRetirement } from "@/lib/windows/types";
 
+function waitForWindowProfile(opened: shared.OpenedWindow): Promise<void> {
+  if (shared.windowFace(opened).userId !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = opened.auth.useAuthStore.subscribe((state) => {
+      if (state.profile === null) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
 
@@ -527,6 +538,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
           userId: "user-1",
         });
         expect(pair.session.get().token).toBe("account-a-token");
+        // The file watcher can finish before either renderer has applied the account.
+        await Promise.all([
+          waitForWindowProfile(pair.first),
+          waitForWindowProfile(pair.second),
+        ]);
         expect(shared.windowFace(pair.first).userId).toBe("user-1");
         expect(shared.windowFace(pair.second).userId).toBe("user-1");
         expect(shared.browserPrincipal(pair.session)).toBe("user-1");

@@ -127,9 +127,12 @@ function organizationLabelsEntry(input: {
 export function HistoryTaskOrganizationMenu({
   item,
   canEdit,
+  dropdown,
 }: {
   readonly item: HistoryItem;
   readonly canEdit: boolean;
+  /** Drawn in a dropdown menu rather than a context menu. */
+  readonly dropdown: boolean;
 }) {
   if (!historyItemIsOrganizable(item)) return null;
   return (
@@ -138,12 +141,13 @@ export function HistoryTaskOrganizationMenu({
         taskId={item.epicId}
         title={item.title}
         source={moveSourceOf(item)}
-        dropdown={false}
+        dropdown={dropdown}
       />
       <TaskOrganizationMenu
         taskId={item.epicId}
         canEdit={canEdit}
         title={item.title}
+        dropdown={dropdown}
         includeType
         rightsUnknown={false}
       />

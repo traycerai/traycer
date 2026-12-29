@@ -291,7 +291,6 @@ export type AnalyticsNotificationSurface =
   | "center"
   | "toast"
   | "native"
-  | "home"
   | "strip";
 
 export type AnalyticsNotificationAcknowledgmentSource =
@@ -338,22 +337,11 @@ export type AnalyticsSessionAgeBucket =
  * 4 GB old-space ceiling with room to still report before an OOM. */
 export type AnalyticsResourcePressureTier = "elevated" | "high" | "critical";
 
-/** Every act id either tour can show, desktop and mobile alike. Mirrors
- * `OnboardingActId` - a step the union does not carry is dropped by the
- * allowed-values pinning below. */
+/** The steps of the setup, as the usage numbers name them. A step the union
+ * does not carry is dropped by the allowed-values pinning below. */
 export type AnalyticsOnboardingStep =
-  | "agent-guide"
-  | "command-theme"
-  | "login-import"
-  | "mobile-switcher"
-  | "mobile-tasks"
-  | "navigation"
   | "providers"
   | "session-import"
-  | "task-context"
-  | "task-tabs"
-  // The installed mobile app's whole tour is the welcome screen, so that is
-  // the step it finishes on. No act follows it there.
   | "welcome";
 
 /** Which surface opened the import wizard - onboarding act or Settings. */
@@ -409,7 +397,6 @@ export type AnalyticsSetting =
   | "artifactIconColors"
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
-  | "chatAutoArchive"
   | "claudeSessionName"
   | "codeFontFamily"
   | "codeFontSize"
@@ -438,6 +425,8 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeArchivingBot"
+  | "askBeforeDeletingBot"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -1435,7 +1424,6 @@ const ANALYTICS_HARNESSES = new Set<string>([
  */
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
-    homeTab: true,
     tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
@@ -1567,7 +1555,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     artifactIconColors: true,
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
-    chatAutoArchive: true,
     claudeSessionName: true,
     codeFontFamily: true,
     codeFontSize: true,
@@ -1593,6 +1580,8 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeArchivingBot: true,
+    askBeforeDeletingBot: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
@@ -1639,15 +1628,8 @@ const ANALYTICS_THEMES = new Set<string>([
 ]);
 
 const ANALYTICS_ONBOARDING_STEPS = new Set<string>([
-  "agent-guide",
-  "command-theme",
-  "mobile-switcher",
-  "mobile-tasks",
-  "navigation",
   "providers",
   "session-import",
-  "task-context",
-  "task-tabs",
   "welcome",
 ]);
 
@@ -2374,12 +2356,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.NotificationActivationCompleted],
     "surface",
-    // `home` is the fourth, and it is not optional: Home's prompt rows activate
-    // through the same `activationResultHandler` and pass it. Left out here the
-    // whole event failed validation and never reached `posthog.capture`, so
-    // every activation from Home was silently unrecorded while the TYPE
-    // (`AnalyticsNotificationSurface`) said it was a legal value.
-    new Set(["center", "toast", "native", "home", "strip"]),
+    new Set(["center", "toast", "native", "strip"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SessionImportStarted],

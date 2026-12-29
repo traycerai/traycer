@@ -18,6 +18,7 @@ import {
   byBot,
   byPerson,
   bySource,
+  cellsOf,
   chooseMode,
   diffLines,
   findListRow,
@@ -27,10 +28,11 @@ import {
   mountSkillsPage,
   needsApprovalRowButton,
   needsApprovalRowButtons,
-  tooltipOf,
+  needsApprovalRowOf,
   unmountSkillsPage,
   waitingChange,
   openNeedsApproval,
+  selectionBar,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -89,7 +91,7 @@ function reachPersonalComputer(): void {
 }
 
 describe("imported skill mode transitions and history restore confirmations", () => {
-  it("asks Take acme/skills's version again? when switching a Customized imported skill back to Auto-update, and switches an untouched one immediately", async () => {
+  it("asks before it replaces the edits when switching an imported skill edited here back to Auto-update, and switches an untouched one immediately", async () => {
     const customizedSkill = importedSkill({
       skillId: "imp-custom",
       name: "custom-deploy",
@@ -143,14 +145,14 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const customDialog = await screen.findByRole("dialog", {
       name: "custom-deploy",
     });
-    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, customDialog, "Mode", "Auto-update");
 
     const confirmDialog = await screen.findByRole("dialog", {
-      name: "Take acme/skills's version again?",
+      name: "Replace your team's edits?",
     });
     expect(
       within(confirmDialog).getByText(
-        "Agents will use the latest version from acme/skills, replacing your team's edits. Your earlier version stays in History if you want to restore it.",
+        "custom-deploy goes back to the version on GitHub. Yours stays in its History.",
       ),
     ).toBeTruthy();
     await user.click(
@@ -158,12 +160,12 @@ describe("imported skill mode transitions and history restore confirmations", ()
     );
     expect(shell.writes()).toEqual([]);
 
-    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, customDialog, "Mode", "Auto-update");
     const confirmAgain = await screen.findByRole("dialog", {
-      name: "Take acme/skills's version again?",
+      name: "Replace your team's edits?",
     });
     await user.click(
-      within(confirmAgain).getByRole("button", { name: "Auto-update" }),
+      within(confirmAgain).getByRole("button", { name: "Replace" }),
     );
     await findNotice(
       "Set to Auto-update. The edits made here stay in History.",
@@ -185,11 +187,11 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const cleanDialog = await screen.findByRole("dialog", {
       name: "clean-deploy",
     });
-    await chooseMode(user, cleanDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, cleanDialog, "Mode", "Auto-update");
 
     expect(
       screen.queryByRole("dialog", {
-        name: "Take acme/skills's version again?",
+        name: "Replace your team's edits?",
       }),
     ).toBeNull();
     await waitFor(() => {
@@ -308,7 +310,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       historyVersion({
         version: "reach-v1",
         by: byPerson("Dana"),
-        reason: "Changed Applies to",
+        reason: "Changed who gets it",
         at: minutesAgo(120),
         customized: false,
       }),
@@ -344,7 +346,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
     await user.click(
       await within(dialog).findByRole("button", {
-        name: /Changed Applies to/,
+        name: /Changed who gets it/,
       }),
     );
 
@@ -424,7 +426,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         within(review).getByRole("button", { name: "Decline" }),
       ).toBeTruthy();
       expect(
-        within(review).getByRole("button", { name: "Accept" }),
+        within(review).getByRole("button", { name: "Approve" }),
       ).toBeTruthy();
       expect(
         within(review).queryByRole("group", { name: "Compare" }),
@@ -436,9 +438,9 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         within(review).queryByRole("button", { name: "Take theirs" }),
       ).toBeNull();
       // The update is not in use anywhere until it is taken.
-      expect(within(review).queryByText(/Already in use/)).toBeNull();
+      expect(within(review).queryByText(/already use/)).toBeNull();
 
-      const accept = within(review).getByRole("button", { name: "Accept" });
+      const accept = within(review).getByRole("button", { name: "Approve" });
       await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
       await user.click(accept);
       await waitFor(() => {
@@ -505,7 +507,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
 
       expect(
         within(review).queryByText(
-          "Accepting moves this skill to Supervised so future changes wait for approval.",
+          "Approving moves this skill to Supervised so future changes wait for approval.",
         ) !== null,
       ).toBe(warns);
     },
@@ -609,9 +611,18 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
             content: [
               {
                 type: "text",
-                text: "acme/skills updated deploy-checks, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
+                text: "acme/skills updated deploy-checks, which we edited. Merge its update into ours and show me the result before you save it.",
               },
             ],
+          },
+          {
+            type: "skillReview",
+            attrs: {
+              environmentName: "Acme",
+              skills: [
+                { skillId: "imp-custom", what: "update from acme/skills" },
+              ],
+            },
           },
         ],
       },
@@ -642,23 +653,25 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    const updateRow = needsApprovalRowButton(strip, "deploy-checks", false);
-    expect(within(updateRow).getByText("Update · acme/skills")).toBeTruthy();
+    const updateRow = needsApprovalRowOf(strip, "deploy-checks");
+    expect(cellsOf(updateRow)).toContain("acme/skills");
     await user.click(
       within(strip).getByRole("checkbox", { name: "Select deploy-checks" }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept 1 selected change?",
+      name: "Approve 1 selected change?",
     });
     expect(
       within(confirm).getByText(
-        "Accepting replaces your team's edits with acme/skills's version.",
+        "Approving replaces your team's edits with acme/skills's version.",
       ),
     ).toBeTruthy();
     expect(
-      within(confirm).getByRole("button", { name: "Replace & accept" }),
+      within(confirm).getByRole("button", { name: "Replace & approve" }),
     ).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });
@@ -720,9 +733,9 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
 
     await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
-    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(review).getByText("2 changes need approval")).toBeTruthy();
     expect(
-      within(review).getByText("Accepting one drops the other."),
+      within(review).getByText("Approving one drops the other."),
     ).toBeTruthy();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();
     expect(
@@ -730,7 +743,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     ).toBeNull();
 
     const tablist = within(review).getByRole("tablist", {
-      name: "Waiting proposals",
+      name: "Changes to choose from",
     });
     const sourceTab = within(tablist).getByRole("tab", {
       name: /acme\/skills/,
@@ -746,7 +759,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       within(review).getByRole("button", { name: "Merge with an agent" }),
     ).toBeTruthy();
     expect(
-      within(review).getByRole("button", { name: "Accept acme/skills's" }),
+      within(review).getByRole("button", { name: "Approve acme/skills's" }),
     ).toBeTruthy();
     await waitFor(() => {
       expect(diffLines()).toEqual({
@@ -763,7 +776,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       within(review).getByRole("button", { name: "Decline both" }),
     ).toBeTruthy();
     expect(
-      within(review).getByRole("button", { name: "Accept Scribe's" }),
+      within(review).getByRole("button", { name: "Approve Scribe's" }),
     ).toBeTruthy();
     await waitFor(() => {
       expect(diffLines()).toEqual({
@@ -773,7 +786,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     });
   });
 
-  it("keeps a pinned customized import's From badge and Edited here tooltip in Needs approval and the competing review header", async () => {
+  it("marks a pinned import with edits as Edited here in Needs approval", async () => {
     const scribeProposal = waitingChange({
       version: "scribe-v2",
       name: "deploy-checks",
@@ -809,21 +822,9 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       );
     }
     mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    const row = needsApprovalRowButton(strip, "deploy-checks", false);
-    expect(await tooltipOf(within(row).getByText("Customized"))).toBe(
-      "Edited here.",
-    );
-
-    await user.click(row);
-    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
-    expect(await tooltipOf(within(review).getByText("From acme/skills"))).toBe(
-      "Taken at commit 1234567. It will not update.",
-    );
-    expect(await tooltipOf(within(review).getByText("Customized"))).toBe(
-      "Edited here.",
-    );
+    const row = needsApprovalRowOf(strip, "deploy-checks");
+    expect(within(row).getByText("Edited here")).toBeTruthy();
   });
 });

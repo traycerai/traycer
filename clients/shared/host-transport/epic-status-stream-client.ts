@@ -25,13 +25,17 @@
  */
 import {
   epicStatusSubscribeServerFrameSchemaV13,
-  epicStatusSubscribeServerFrameSchemaV15,
+  epicStatusSubscribeServerFrameSchemaV16,
+  epicStatusSubscribeServerFrameSchemaV17,
+  EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
   EPIC_STATUS_ARTIFACT_PAIR_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   type EpicStatusSubscribeServerFrameV13,
   type EpicStatusSubscribeServerFrameV14,
   type EpicStatusSubscribeServerFrameV15,
+  type EpicStatusSubscribeServerFrameV16,
+  type EpicStatusSubscribeServerFrameV17,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -46,7 +50,9 @@ export const EPIC_STATUS_SUBSCRIBE_METHOD = "epic.status.subscribe";
 export type EpicStatusServerFrame =
   | EpicStatusSubscribeServerFrameV13
   | EpicStatusSubscribeServerFrameV14
-  | EpicStatusSubscribeServerFrameV15;
+  | EpicStatusSubscribeServerFrameV15
+  | EpicStatusSubscribeServerFrameV16
+  | EpicStatusSubscribeServerFrameV17;
 
 export type EpicStatusSnapshotFrame = Extract<
   EpicStatusServerFrame,
@@ -178,7 +184,8 @@ export class EpicStatusStreamClient {
     if (this.closed) return;
     // Text-only by contract, exactly as on the records lane.
     if (binaryPayload !== null) return;
-    const frame = parseEpicStatusFrame(envelope, this.peerServesArtifactPair());
+    const version = this.session.getNegotiatedSchemaVersion();
+    const frame = parseEpicStatusFrame(envelope, version?.minor);
     if (frame === null || frame.kind === "pong") return;
     const servesLegs = this.peerServesDurabilityLegs();
     if (frame.kind === "snapshot") {
@@ -189,14 +196,17 @@ export class EpicStatusStreamClient {
   }
 }
 
-/** The legacy superset preserves optional fields that an older parser strips. */
+/** Selects the closed parser for the negotiated status line. */
 export function parseEpicStatusFrame(
   envelope: StreamFrameEnvelope,
-  servesArtifactPair: boolean,
+  minor: number | undefined,
 ): EpicStatusServerFrame | null {
-  const schema = servesArtifactPair
-    ? epicStatusSubscribeServerFrameSchemaV15
-    : epicStatusSubscribeServerFrameSchemaV13;
+  const schema =
+    minor !== undefined && minor >= EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR
+      ? epicStatusSubscribeServerFrameSchemaV17
+      : minor !== undefined && minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR
+        ? epicStatusSubscribeServerFrameSchemaV16
+        : epicStatusSubscribeServerFrameSchemaV13;
   const parsed = schema.safeParse(envelope);
   return parsed.success ? parsed.data : null;
 }

@@ -11,6 +11,7 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import type { TileOpenGesture } from "@/lib/canvas/tile-open/intent";
 
 export interface EpicRouteFocus {
@@ -28,6 +29,10 @@ export interface EpicRouteFocus {
 
 export type EpicPostResolvePreparation =
   | {
+      readonly kind: "await-record";
+      readonly onPlacement: (placement: TilePlacement) => void;
+    }
+  | {
       readonly kind: "open-tile";
       readonly node: EpicCanvasTileRef;
       /**
@@ -40,11 +45,13 @@ export type EpicPostResolvePreparation =
       readonly gesture: TileOpenGesture;
       /** `TileOpenIntent.landsOnCanvas`. */
       readonly landsOnCanvas?: boolean;
+      readonly onPlacement?: (placement: TilePlacement) => void;
     }
   | {
       readonly kind: "activate-tile";
       readonly paneId: string;
       readonly tileTabId: string;
+      readonly onPlacement?: (placement: TilePlacement) => void;
     };
 
 export type TabNavigationIntent =
@@ -63,7 +70,6 @@ export type TabNavigationIntent =
   | { readonly kind: "draft"; readonly draftId: string }
   | { readonly kind: "history" }
   | { readonly kind: "settings"; readonly section: SettingsSectionId }
-  | { readonly kind: "home" }
   | { readonly kind: "sample-workspace" };
 
 /**
@@ -316,13 +322,6 @@ export function historyTabIntent(): Extract<
   { kind: "history" }
 > {
   return { kind: "history" };
-}
-
-export function homeTabIntent(): Extract<
-  TabNavigationIntent,
-  { kind: "home" }
-> {
-  return { kind: "home" };
 }
 
 export function promoteSettingsTabIntent(

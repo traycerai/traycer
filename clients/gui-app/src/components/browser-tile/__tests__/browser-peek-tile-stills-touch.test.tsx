@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,12 +15,7 @@ import {
   FakeStreamClient,
   PEEK_NODE,
   ScreencastLineStreamClient,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  runnerOpenExternalLinkModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { viewportState } from "@/components/browser-tile/__tests__/browser-viewport-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";

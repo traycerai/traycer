@@ -65,7 +65,7 @@ export function useActivateCommentThread(
 }
 
 /** Reveal the shared comments sidebar without changing document interaction mode. */
-function useOpenArtifactComments(
+export function useOpenArtifactComments(
   target: ActivateCommentThreadTarget,
 ): () => void {
   const { epicId, artifactId, viewTabId } = target;

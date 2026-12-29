@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   fileAttachmentAttrsSchema,
@@ -189,6 +190,19 @@ function isPendingFileNode(node: JsonContent): boolean {
     node.type === FILE_ATTACHMENT_NODE_TYPE &&
     isPendingFileAttachmentAttrs(node.attrs)
   );
+}
+
+/** Upload and cancellation belong to a single draft. A clone can resume
+ * the same bytes by hash, but must have its own pending file node. */
+export function copyPendingFileUploads(content: JsonContent): JsonContent {
+  if (!containsPendingFileAttachment(content)) return content;
+  const copy = (node: JsonContent): JsonContent => {
+    if (isPendingFileNode(node))
+      return { ...node, attrs: { ...node.attrs, id: uuidv4() } };
+    if (node.content === undefined) return node;
+    return { ...node, content: node.content.map(copy) };
+  };
+  return copy(content);
 }
 
 /** The node ids of the draft's files that are not yet confirmed on the host. */

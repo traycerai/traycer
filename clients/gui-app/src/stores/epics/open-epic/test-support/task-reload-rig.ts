@@ -57,31 +57,36 @@ export async function settleSession(session: LaneServedSession): Promise<void> {
 
 /** The status lane names a new authority epoch; no records have arrived. */
 export function announceAuthorityEpoch(
-  session: LaneServedSession,
+  session: Pick<LaneServedSession, "lanes">,
   authorityEpoch: string,
   permissionRole: LaneTask["permissionRole"],
 ): void {
   session.lanes.statusCallbacks().onSnapshot(
-    laneStatusSnapshot({
-      authorityEpoch,
-      permissionRole,
-      deletion: LIVE_TASK,
-      chatMigrationGeneration: null,
-    }),
+    {
+      ...laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole,
+        deletion: LIVE_TASK,
+        chatMigrationGeneration: null,
+      }),
+      artifactPair: "state1",
+    },
     true,
   );
 }
 
 /** The records lane replaces every row. */
 export function replaceRows(
-  session: LaneServedSession,
+  session: Pick<LaneServedSession, "lanes">,
   input: {
     readonly authorityEpoch: string;
     readonly basis: "authorityEpochChanged" | "resumeTooOld";
     readonly rows: readonly EpicArtifactRecord[];
   },
 ): void {
-  session.lanes.stateCallbacks().onSnapshot(
+  const records = session.lanes.stateCallbacks();
+  records.onConnectionStatus("open", null, null, null);
+  records.onSnapshot(
     laneStateSnapshot({
       authorityEpoch: input.authorityEpoch,
       basis: input.basis,

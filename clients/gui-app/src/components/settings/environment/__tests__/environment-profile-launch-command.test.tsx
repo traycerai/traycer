@@ -88,6 +88,38 @@ describe("an environment profile's terminal command", () => {
     expect(screen.getByRole("button", { name: "Host: Mac mini" })).toBeTruthy();
   });
 
+  it("uses the local host's reported platform in the picker, not the viewer's", async () => {
+    const user = userEvent.setup();
+    for (const [platform, label] of [
+      ["darwin-arm64", "This Mac"],
+      ["win32-x64", "This computer"],
+      ["linux-x64", "This computer"],
+      [null, "This computer"],
+    ] as const) {
+      cleanup();
+      const local = {
+        ...computerWithCommand(LOCAL_HOST_ID, "Mac mini", "local-claude"),
+        platform,
+      };
+      const viewer = {
+        ...computerWithCommand("viewer-mac", "Viewer Mac", "viewer-claude"),
+        platform: "darwin-arm64",
+      };
+      renderCommand([viewer, local]);
+
+      await user.click(screen.getByRole("button", { name: "Host: Mac mini" }));
+      const selectedHost = await screen.findByRole("menuitemradio", {
+        name: /Mac mini/,
+      });
+      const viewerHost = screen.getByRole("menuitemradio", {
+        name: /Viewer Mac/,
+      });
+      expect(selectedHost.textContent).toContain(label);
+      expect(viewerHost.textContent).not.toContain("This Mac");
+      expect(viewerHost.textContent).not.toContain("This computer");
+    }
+  });
+
   it("falls to another connected computer when the local one lacks the profile", () => {
     renderCommand([
       computerWithoutProfile(LOCAL_HOST_ID, "Mac mini"),

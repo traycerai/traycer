@@ -288,7 +288,7 @@ function acknowledgedPrefixCases() {
 }
 
 it.each(acknowledgedPrefixCases())(
-  "places a key typed during the hold in the unique equal successor paragraph ($name)",
+  "places a key typed during the hold in the matching successor paragraph ($name)",
   async ({ name, order, paragraphs, localIndex, peerIndex }) => {
     const rig = await openReleaseRig({
       name: `unique-paragraph-${name.replaceAll(" ", "-")}`,
@@ -334,13 +334,10 @@ it.each(acknowledgedPrefixCases())(
       await rig.reaches({ text: authored, order: "exact" });
       await rig.computerEdits(peerEdit, 73, "now");
     }
-    // No server says what arrived, so a line the peer changed first is left
-    // alone and the writer's own line stands below it.
-    const ownLine = order === "peer first" && localIndex === peerIndex;
-    const expected = authored.flatMap((text, index) => {
-      if (index !== peerIndex) return [text];
-      return ownLine ? [`PEER ${saved[index]}`, text] : [`PEER ${text}`];
-    });
+    // The prefix and suffix have independent positions in either order.
+    const expected = authored.map((text, index) =>
+      index === peerIndex ? `PEER ${text}` : text,
+    );
     await rig.reaches({ text: expected, order: "exact" });
     expect(bridge.commits).toHaveLength(1);
   },

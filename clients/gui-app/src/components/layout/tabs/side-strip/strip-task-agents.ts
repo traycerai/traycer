@@ -16,7 +16,7 @@ import {
 import {
   useRegisteredEpicAgentUpdatedAts,
   useRegisteredEpicLiveAgentIds,
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
 } from "@/lib/epic-selectors";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
@@ -39,10 +39,7 @@ import { usePhoneTaskList } from "@/components/layout/tabs/side-strip/strip-agen
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type { TaskBotState } from "@/components/task-bots/task-panel/task-bots-model";
-import {
-  chatTitleKindForTask,
-  useWorkerOwnersForTask,
-} from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import { useWorkerOwnersForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /**
  * A row's three marks, each read on its own across the bot or thread and the
@@ -416,7 +413,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
       epicId === null ? [] : listedIds.map((agentId) => ({ epicId, agentId })),
     [epicId, listedIds],
   );
-  const named = useRegisteredEpicLiveAgents(refs);
+  const named = useRegisteredEpicDrawnAgents(refs);
   const updatedAts = useRegisteredEpicAgentUpdatedAts(epicId, sourceIds);
   const agents = useMemo(
     () =>
@@ -427,14 +424,13 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           // A waiting agent's time is its prompt's; with none loaded, it has none.
           const since =
             status === "waiting" ? (askedAt ?? 0) : (updatedAts.at(index) ?? 0);
-          if (agent === null || epicId === null) return [];
-          const titleKind = chatTitleKindForTask(epicId, id);
+          if (agent === null) return [];
           return [
             {
               id,
               openId: status === "waiting" ? row.sourceId : id,
               title: agent.title,
-              titleKind,
+              titleKind: agent.titleKind,
               status,
               marks,
               since,
@@ -443,7 +439,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           ];
         }),
       ),
-    [epicId, statuses, named, updatedAts],
+    [statuses, named, updatedAts],
   );
   const warm = liveAgentIds !== null;
   const unlistedWork = useMemo(() => {

@@ -162,6 +162,14 @@ describe("turnCheckpointManifestSchema: artifact tag kind", () => {
       expect(parsed.data.entries[0]?.artifact).toBeUndefined();
     }
   });
+
+  it("keeps `realPath` on the entry that has one and adds none to the entry that lacks it", () => {
+    const parsed = turnCheckpointManifestSchema.parse(
+      manifest([entry({ realPath: "/repo/real/file.ts" }), entry({})]),
+    );
+    expect(parsed.entries[0]?.realPath).toBe("/repo/real/file.ts");
+    expect(parsed.entries[1]).not.toHaveProperty("realPath");
+  });
 });
 
 describe("checkpointArtifactTagSchemaPreHtml: the frozen pre-html tag", () => {

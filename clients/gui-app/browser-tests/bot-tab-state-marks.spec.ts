@@ -240,10 +240,10 @@ async function assertDotPlacement(
   iconTestId: string,
   active: boolean,
 ): Promise<void> {
-  const titleBounds = await tabLocator
-    .getByText(title, { exact: true })
-    .first()
-    .boundingBox();
+  // Measure the clipped title box. The inner text can extend past the dot.
+  const label = tabLocator.locator('[data-testid^="tab-title-"] .truncate');
+  await expect(label).toHaveText(title);
+  const titleBounds = await label.boundingBox();
   const iconBounds = await tabLocator.getByTestId(iconTestId).boundingBox();
   const dotBounds = await tabLocator.locator("[data-status-dot]").boundingBox();
   if (titleBounds === null || iconBounds === null || dotBounds === null) {

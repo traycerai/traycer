@@ -67,10 +67,12 @@ type NonDurableTileType =
   | "managed-command-output"
   | "blank"
   | "comm-graph"
+  | "bots-depth"
   | "dashboard"
   | "deleted-artifacts"
   // Opened at the message its line stands for, every time.
   | "agent-conversation"
+  | "outside-activity"
   // One message, replaced by the chat's own tile.
   | "chat-opening"
   | "pr-detail"

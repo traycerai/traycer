@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 
-// The rich editor's line carries the role; the "Other" row is a native textarea.
+// The rich editor's line carries the role; the older card has a native textarea.
 const ANSWER_LINE = '[role="textbox"], textarea';
 
 /**
@@ -10,7 +10,15 @@ const ANSWER_LINE = '[role="textbox"], textarea';
  */
 export function focusAnswerOnFramePress(event: MouseEvent<HTMLElement>): void {
   if (event.button !== 0 || !(event.target instanceof Element)) return;
+  // Portalled popups (the mention menu and its filter) bubble React mouse
+  // events through this frame without living inside its DOM.
+  if (!event.currentTarget.contains(event.target)) return;
   if (event.target.closest(ANSWER_LINE) !== null) return;
+  // The send arrow acts on its own: the caret, or its absence, stays as it is.
+  if (event.target.closest("button") !== null) {
+    event.preventDefault();
+    return;
+  }
   const line = event.currentTarget.querySelector(ANSWER_LINE);
   if (
     !(line instanceof HTMLElement) ||

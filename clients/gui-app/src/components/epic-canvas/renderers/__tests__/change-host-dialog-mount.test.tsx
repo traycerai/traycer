@@ -24,6 +24,7 @@ import {
   chatMoveRunnerHost,
   computer,
   ENVIRONMENTS,
+  MOVED_STAY,
   offline,
   openMovedChatTab,
   PERSONAL_ENVIRONMENT_ID,
@@ -59,6 +60,9 @@ const harness = vi.hoisted(() => ({
   reach: vi.fn<(hostId: string, signal: AbortSignal) => Promise<boolean>>(),
 }));
 
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => ({ kind: "unknown", teamId: null }),
+}));
 vi.mock("sonner", () => ({ toast: vi.fn() }));
 vi.mock("@/lib/host-error-toast", () => ({ toastFromHostError: vi.fn() }));
 vi.mock("@/lib/host", () => ({ useHostBinding: () => null }));
@@ -262,6 +266,7 @@ beforeEach(() => {
     kind: "accepted",
     operationId: "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11",
     ownerHostId: SANDBOX_HOST_ID,
+    ...MOVED_STAY,
   });
   harness.client = chatMoveClient(request);
   queryClient = new QueryClient({

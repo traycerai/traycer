@@ -8,6 +8,7 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { ROUTE_PENDING_MS } from "@/components/loading/route-pending-screen";
+import { epicPathname } from "@/lib/routes";
 import { EpicRoute } from "@/routes/epic-tab-route-components";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -23,6 +24,9 @@ vi.mock("@/components/epic-canvas/epic-shell", async () => {
   await shellCode.arrived;
   return { EpicShell: () => <div data-testid="shell" /> };
 });
+vi.mock("@/hooks/auth/use-shell-local-plane-admission", () => ({
+  useShellLocalPlaneAdmission: () => ({ admitted: true }),
+}));
 vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: () => undefined }),
 }));
@@ -38,7 +42,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
-it("draws a shell only for a task without a tab here, and the loading screen while its code is late", async () => {
+async function openRoute() {
   const root = createRootRoute();
   const route = createRoute({
     path: "/epics/$epicId/$tabId",
@@ -55,6 +59,11 @@ it("draws a shell only for a task without a tab here, and the loading screen whi
   });
   await router.load();
   render(<RouterProvider router={router} />);
+  return router;
+}
+
+it("draws a shell only for a task without a tab here, and the loading screen while its code is late", async () => {
+  await openRoute();
 
   expect(screen.getByTestId("route").childElementCount).toBe(0);
   await act(() => vi.advanceTimersByTimeAsync(ROUTE_PENDING_MS));
@@ -72,4 +81,29 @@ it("draws a shell only for a task without a tab here, and the loading screen whi
     useEpicCanvasStore.getState().openEpicTabWithId("tab-1", "epic-1", "Task");
   });
   expect(screen.getByTestId("route").childElementCount).toBe(0);
+});
+
+it("draws nothing for a tab that was open here and has closed, and a shell for another that is not", async () => {
+  shellCode.arrive();
+  const canvas = useEpicCanvasStore.getState();
+  canvas.openEpicTabWithId("tab-1", "epic-1", "Task");
+  const router = await openRoute();
+  await act(() => vi.dynamicImportSettled());
+  const route = () => screen.getByTestId("route");
+  expect(route().childElementCount).toBe(0);
+
+  act(() => canvas.closeTab("tab-1"));
+  await act(() => vi.advanceTimersByTimeAsync(ROUTE_PENDING_MS));
+  expect(route().childElementCount).toBe(0);
+
+  for (const [epicId, tabId] of [
+    ["epic-1", "tab-2"],
+    ["epic-2", "tab-1"],
+  ]) {
+    await act(async () => {
+      router.history.push(epicPathname({ epicId, tabId }));
+      await router.latestLoadPromise;
+    });
+    expect(screen.getByTestId("shell")).toBeDefined();
+  }
 });

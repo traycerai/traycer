@@ -8,6 +8,7 @@ import {
   app,
   session,
   webContents as electronWebContents,
+  webFrameMain,
   type Certificate,
   type SelectWebauthnAccountDetails,
   type Session,
@@ -42,6 +43,7 @@ import {
 } from "./storage/browser-cookie-change-observer";
 import { SiteRemovalMarks } from "./storage/site-removal-marks";
 import { isSiteJustUsed } from "./storage/site-use";
+import { removePageBadge } from "../../ipc-contracts/page-badge";
 
 /**
  * The one durable jar every account on this computer shared before each
@@ -134,7 +136,7 @@ interface BrowserViewPolicySession {
   on(event: "will-download", listener: BrowserDownloadListener): void;
   on(event: "select-webauthn-account", listener: BrowserPasskeyListener): void;
   registerPreloadScript(script: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }): string;
   readonly webRequest: {
@@ -146,6 +148,18 @@ interface BrowserViewPolicySession {
 interface BrowserViewTrackedWebContents {
   readonly id: number;
   once(event: "destroyed", listener: () => void): void;
+  on(
+    event: "did-frame-navigate",
+    listener: (
+      event: unknown,
+      url: string,
+      httpResponseCode: number,
+      httpStatusText: string,
+      isMainFrame: boolean,
+      frameProcessId: number,
+      frameRoutingId: number,
+    ) => void,
+  ): void;
 }
 
 /**
@@ -609,11 +623,18 @@ function installBrowserViewSessionPolicy(
   if (installedPolicySessions.has(target)) return;
   installedPolicySessions.add(target);
 
-  // `dist/main/index.js` → `dist/preload/guest-prompt.js`.
+  // `dist/main/index.js` → `dist/preload/`.
+  const preloads = join(__dirname, "..", "preload");
   target.registerPreloadScript({
     type: "frame",
-    filePath: join(__dirname, "..", "preload", "guest-prompt.js"),
+    filePath: join(preloads, "guest-prompt.js"),
   });
+  for (const type of ["frame", "service-worker"] as const) {
+    target.registerPreloadScript({
+      type,
+      filePath: join(preloads, "guest-badge.js"),
+    });
+  }
 
   target.setPermissionRequestHandler(
     (_webContents, permission, callback, _details) => {
@@ -721,10 +742,25 @@ function isBrowserPermissionAllowed(permission: string): boolean {
   return BROWSER_ALLOWED_PERMISSIONS.has(permission);
 }
 
+/** The guest's preloads run in its main frame only. */
+function removeEmbeddedPageBadge(processId: number, routingId: number): void {
+  webFrameMain
+    .fromId(processId, routingId)
+    ?.executeJavaScript(`(${removePageBadge.toString()})()`)
+    // The page is already gone, and its badge calls with it.
+    .catch(() => undefined);
+}
+
 export function registerBrowserViewWebContents(
   webContents: BrowserViewTrackedWebContents,
 ): void {
   browserWebContentsIds.add(webContents.id);
+  webContents.on(
+    "did-frame-navigate",
+    (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (!isMainFrame) removeEmbeddedPageBadge(processId, routingId);
+    },
+  );
   webContents.once("destroyed", () => {
     browserWebContentsIds.delete(webContents.id);
     for (const [id, pending] of pendingCertificateErrorsById) {

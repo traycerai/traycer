@@ -1,4 +1,18 @@
-import { use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { appLogger } from "@/lib/logger";
+import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import { returningMessages } from "@/lib/bots-in-tasks/sent-draft-box";
+import {
+  use,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -51,6 +65,8 @@ import type {
 } from "@/stores/chats/rendered-messages";
 import {
   closeSentDraft,
+  sentDraftScope,
+  saveSentDraftQueue,
   isOpeningPendingConsume,
   selectOpeningHandoff,
   refreshInitialHandoff,
@@ -64,10 +80,46 @@ import {
 
 /** The chat a new task's first message was sent to, as its tile names it. */
 export interface OpeningChat {
+  readonly sentDraftId?: string;
   readonly userId: string | null;
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
+}
+
+/** Invalidate a waiting press even if the same box is selected again. */
+export function useOpeningPress(chat: OpeningChat | null, active: boolean) {
+  const generation = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      generation.current += 1;
+    },
+    [
+      active,
+      chat?.chatId,
+      chat?.epicId,
+      chat?.hostId,
+      chat?.userId,
+      chat?.sentDraftId,
+    ],
+  );
+  return useCallback(
+    (heldDraftCurrent: (() => boolean) | null) => {
+      const atPress = generation.current;
+      const revision =
+        chat && chat.sentDraftId === undefined
+          ? readComposerDraftSnapshot(chat).revision
+          : null;
+      return () =>
+        active &&
+        chat !== null &&
+        generation.current === atPress &&
+        (heldDraftCurrent?.() ??
+          (revision === null ||
+            readComposerDraftSnapshot(chat).revision === revision));
+    },
+    [active, chat],
+  );
 }
 
 /** What the tile draws of a new task's first message while it is on its way. */
@@ -242,7 +294,7 @@ export function useChatTileOpening(
             item.content === undefined
               ? []
               : buildAttachmentsFromJSONContent(item.content),
-          settings: fields.settings,
+          settings: item.settings ?? fields.settings,
           timestamp: fields.createdAt + index + 1,
           sender,
         })),
@@ -262,6 +314,8 @@ export function useRetiredSentDraft(
 ): void {
   const sent = useInitialChatHandoffStore((state) => {
     const handoff = selectOpeningHandoff(state, chat);
+    if (handoff?.sentDraftId !== undefined)
+      return state.sentDrafts.get(handoff.sentDraftId) ?? null;
     return handoff !== null && state.sentDrafts.get(handoff.key) === handoff
       ? handoff
       : null;
@@ -398,41 +452,176 @@ export function queueOpeningFollowUp(
   input: ChatComposerSubmitInput,
   steer: boolean,
 ): boolean | Promise<boolean> {
+  return enqueueFollowUp(chat, input, steer, null);
+}
+
+type FollowUpInput = Pick<
+  ChatComposerSubmitInput,
+  | "content"
+  | "restore"
+  | "settings"
+  | "attachments"
+  | "restartConfirmed"
+  | "deliveryPolicy"
+>;
+
+function refuseOpening(chat: OpeningChat, reason: string): false {
+  appLogger.info("[composer] opening follow-up refused", {
+    chatId: chat.chatId,
+    hostId: chat.hostId,
+    reason,
+  });
+  return false;
+}
+
+export function enqueueFollowUp(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  steer: boolean,
+  stillEditing: (() => boolean | "merged") | null,
+): boolean | Promise<boolean> {
+  // Another window's draft can join this box at confirmation. The person
+  // hasn't cancelled Enter, but they never submitted the combined text.
+  const accepted = tryEnqueueFollowUp(
+    chat,
+    input,
+    steer,
+    stillEditing && (() => stillEditing() === true),
+  );
+  // Only the opening queue knows this promise represents storage, not a
+  // dismissed consent dialog. A refusal is relevant only to the original box.
+  if (typeof accepted === "boolean" || chat.sentDraftId || !stillEditing)
+    return accepted;
+  const lifetime = captureDraftOwnerLifetime();
+  return accepted.then((ok) => {
+    if (
+      !ok &&
+      stillEditing() !== false &&
+      draftOwnerLifetimeCurrent(lifetime)
+    ) {
+      toast.info("Couldn't confirm the send. Try again.", {
+        id: `chat-composer-send-disabled:${chat.chatId}`,
+      });
+    }
+    return ok;
+  });
+}
+
+function tryEnqueueFollowUp(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  steer: boolean,
+  stillEditing: (() => boolean) | null,
+): boolean | Promise<boolean> {
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
-  if (handoff === null || handoff.messageId === null) return false;
-  if (!queueCarries(chat, input, handoff.settings, steer)) return false;
+  if (handoff === null || handoff.messageId === null)
+    return refuseOpening(chat, "missing-handoff");
+  const draft = sentDraftScope(handoff);
+  if (
+    !queueCarries(chat, input, draft ? input.settings : handoff.settings, steer)
+  )
+    return refuseOpening(chat, "unsupported-options");
   const text = typedText(input.content);
-  const content = queuedContent(input, handoff);
-  if (content === null) return false;
+  const content = queuedContent(input, handoff, draft !== null);
+  if (content === null) return refuseOpening(chat, "unsupported-content");
   const drafts = input.restore.draftDeliveries ?? [];
   const hasDraft = drafts.length > 0;
-  if (!draftsMatchChat(chat, drafts)) return false;
-  const previous = selectUnsettledFollowUps(store, handoff);
+  if (!draftsMatchChat(chat, drafts))
+    return refuseOpening(chat, "draft-address");
   const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
     ? "after_safe_point"
     : "after_turn";
   const item: TaskFollowUp = {
     text,
-    ...(handoff.opening === undefined ? {} : { content }),
+    ...(handoff.opening === undefined && !draft ? {} : { content }),
+    ...(draft ? { settings: input.settings } : {}),
     accountContext: useAccountContextStore.getState().accountContext,
     deliveryPolicy,
     messageId: uuidv4(),
     clientActionId: uuidv4(),
     ...(hasDraft ? { desktopDraft: true as const } : {}),
   };
-  if (isBrowserOpening(handoff)) return appendBrowserFollowUp(handoff, item);
-  if (
-    !store.attachFollowUps(chat, chat.chatId, handoff.messageId, [
-      ...previous,
-      item,
-    ])
+  if (isBrowserOpening(handoff))
+    return appendBrowserFollowUp(handoff, item, stillEditing).then(
+      (ok) => ok || refuseOpening(chat, "browser-handoff"),
+    );
+  if (!draft)
+    return appendFollowUp(chat, input, handoff, { item, first: false });
+  const lifetime = captureDraftOwnerLifetime();
+  const preview =
+    draft.sentDraftId === undefined
+      ? undefined
+      : store.sentDrafts.get(draft.sentDraftId);
+  // A draft may be creating a chat in another window. Read the durable
+  // queue inside the same turn as delivery, never append to a stale render.
+  return requireAccountStorageLock(() => {
+    if (
+      !draftOwnerLifetimeCurrent(lifetime) ||
+      (stillEditing && !stillEditing())
+    )
+      return refuseOpening(chat, "press-ended");
+    if (!previewStillAccepts(preview, draft))
+      return refuseOpening(chat, "preview-ended");
+    if (signedInUserId(useAuthStore.getState()) !== draft.userId)
+      return refuseOpening(chat, "signed-out");
+    const row = refreshInitialHandoff(draft, false);
+    if (row === undefined) return refuseOpening(chat, "read-failed");
+    if (
+      !row &&
+      (handoff === draft ||
+        useInitialChatHandoffStore.getState().sentDrafts.get(handoff.key) !==
+          handoff)
+    )
+      return refuseOpening(chat, "handoff-ended");
+    const current = row ?? draft;
+    if (
+      current.clientActionId !== draft.clientActionId ||
+      current.messageId !== draft.messageId ||
+      current.hostId !== chat.hostId ||
+      current.chatId !== chat.chatId
+    )
+      return refuseOpening(chat, "destination-changed");
+    return appendFollowUp(chat, input, current, { item, first: !row });
+  }).catch(() => refuseOpening(chat, "storage-lock"));
+}
+
+function previewStillAccepts(
+  preview: InitialChatHandoff | undefined,
+  draft: InitialChatHandoff,
+) {
+  if (draft.sentDraftId && returningMessages(draft.sentDraftId)) return false;
+  return (
+    !preview ||
+    useInitialChatHandoffStore.getState().sentDrafts.get(preview.key) ===
+      preview
+  );
+}
+
+function appendFollowUp(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  handoff: InitialChatHandoff,
+  { item, first }: { item: TaskFollowUp; first: boolean },
+): boolean {
+  if (!handoff.messageId) return refuseOpening(chat, "missing-first-message");
+  const store = useInitialChatHandoffStore.getState();
+  const previous = selectUnsettledFollowUps(store, handoff);
+  const queued = [...previous, item];
+  if (first) {
+    if (!saveSentDraftQueue({ ...handoff, followUps: queued }))
+      return refuseOpening(chat, "save-queue");
+  } else if (
+    !store.attachFollowUps(handoff, chat.chatId, handoff.messageId, queued)
   )
-    return false;
-  if (!hasDraft) return true;
+    return refuseOpening(chat, "save-queue");
+  const drafts = input.restore.draftDeliveries ?? [];
+  const deliveryPolicy = item.deliveryPolicy ?? "after_turn";
+  const content = item.content ?? input.content;
+  if (drafts.length === 0) return true;
   // Main must take this exact revision before the editor can be cleared.
   // Dispatch will use the same ids and submission, even after a reload.
-  if (
+  const take = (deliveries: typeof drafts) =>
     handoff.userId !== null &&
     trackDesktopChatDraftSend(
       {
@@ -442,11 +631,11 @@ export function queueOpeningFollowUp(
         chatId: chat.chatId,
       },
       item.messageId,
-      drafts,
+      deliveries,
       {
         clientActionId: item.clientActionId,
         content,
-        settings: handoff.settings,
+        settings: item.settings ?? handoff.settings,
         accountContext: item.accountContext,
         worktreeIntent: null,
         deliveryPolicy,
@@ -454,11 +643,69 @@ export function queueOpeningFollowUp(
           ? { fallbackDeliveryPolicy: "after_turn" }
           : {}),
       },
-    )
+    );
+  if (take(drafts)) return true;
+  const fresh = currentOpeningDraft(chat, input, drafts);
+  if (fresh && take(fresh)) return true;
+  if (first) store.consume(handoff);
+  else store.attachFollowUps(handoff, chat.chatId, handoff.messageId, previous);
+  return refuseOpening(chat, "desktop-draft-take");
+}
+
+type Deliveries = NonNullable<
+  ChatComposerSubmitInput["restore"]["draftDeliveries"]
+>;
+
+/** The opening editor can leave its displayed id behind when the live
+ * editor takes over. Retry only that stale take, with the same action ids.
+ * Never take another editor's newer text or change the other draft debts. */
+function currentOpeningDraft(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  drafts: Deliveries,
+): Deliveries | null {
+  const index = drafts.findIndex(
+    (d) =>
+      d.sourceChatId === chat.chatId &&
+      d.source?.address.kind === "chat-composer" &&
+      d.target.accountId === chat.userId &&
+      d.target.hostId === chat.hostId,
+  );
+  if (
+    index < 0 ||
+    !chat.userId ||
+    signedInUserId(useAuthStore.getState()) !== chat.userId
   )
-    return true;
-  store.attachFollowUps(chat, chat.chatId, handoff.messageId, previous);
-  return false;
+    return null;
+  const current = readComposerDraftSnapshot(chat);
+  if (
+    !current.draftId ||
+    current.draftId === drafts[index].draftId ||
+    !jsonValuesEqual(current.content, input.restore.content) ||
+    current.browserAnnotations.length !== 0
+  )
+    return null;
+  const fresh = captureComposerDraftDeliveries(
+    {
+      address: chat,
+      submittedContent: input.restore.content,
+      displayedDraftId: current.draftId,
+    },
+    chat.hostId,
+  ).draftDeliveries;
+  if (
+    !fresh ||
+    fresh.length !== drafts.length ||
+    fresh[index].draftId !== current.draftId ||
+    !jsonValuesEqual(
+      fresh[index].source?.address,
+      drafts[index].source?.address,
+    ) ||
+    !jsonValuesEqual(fresh[index].target, drafts[index].target) ||
+    !drafts.every((d, i) => i === index || jsonValuesEqual(d, fresh[i]))
+  )
+    return null;
+  return fresh;
 }
 
 function draftsMatchChat(
@@ -483,6 +730,7 @@ function isBrowserOpening(handoff: InitialChatHandoff): boolean {
 async function appendBrowserFollowUp(
   handoff: InitialChatHandoff,
   item: TaskFollowUp,
+  stillEditing: (() => boolean) | null,
 ): Promise<boolean> {
   if (!supportsExclusiveDraftWrites()) return false;
   const lifetime = captureDraftOwnerLifetime();
@@ -490,6 +738,7 @@ async function appendBrowserFollowUp(
   try {
     return await requireAccountStorageLock(() => {
       if (
+        (stillEditing && !stillEditing()) ||
         !draftOwnerLifetimeCurrent(lifetime) ||
         signedInUserId(useAuthStore.getState()) !== handoff.userId
       )
@@ -522,10 +771,11 @@ async function appendBrowserFollowUp(
 }
 
 function queuedContent(
-  input: ChatComposerSubmitInput,
+  input: FollowUpInput,
   handoff: InitialChatHandoff,
+  draft: boolean,
 ): JsonContent | null {
-  if (handoff.opening === undefined) {
+  if (handoff.opening === undefined && !draft) {
     return input.attachments.length === 0 &&
       isPlainText(input.content) &&
       typedText(input.content).trim().length > 0
@@ -551,7 +801,7 @@ function queuedContent(
 /** Whether a queued follow-up would carry all of `input`. */
 function queueCarries(
   chat: OpeningChat,
-  input: ChatComposerSubmitInput,
+  input: FollowUpInput,
   settings: ChatRunSettings,
   steer: boolean,
 ): boolean {

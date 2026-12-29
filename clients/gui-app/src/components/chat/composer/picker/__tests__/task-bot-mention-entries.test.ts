@@ -406,7 +406,7 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       parentId: "bot-a",
       parentKind: "chat",
     });
-    // Its parent's kind not stated yet, so its role is not confirmed.
+    // Its parent's kind is omitted, yet its parent is a chat of the task, so it is a worker.
     const untitledUnconfirmed = chat("agent-v", "", { parentId: "bot-a" });
     const { unlisted } = entriesFor(
       [
@@ -422,7 +422,7 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       "New thread",
       "New bot",
       "Untitled worker",
-      "Untitled agent",
+      "Untitled worker",
     ]);
   });
 

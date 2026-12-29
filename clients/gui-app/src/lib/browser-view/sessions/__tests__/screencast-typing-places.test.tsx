@@ -1959,7 +1959,7 @@ describe("every edge retires the typing a place holds", () => {
           const built = mounted.sent.length;
           if (edge === "notEditable") {
             mounted.controller.noteTextFocusReady(true);
-            if (place.focusedByTap) refocusViaTap(mounted);
+            if (place.focusedByTap) refocusViaTap(mounted, 1);
           }
           const setup = typingFrames(mounted.sent.slice(built));
           place.type(mounted);

@@ -1396,7 +1396,7 @@ async function releaseInstalledLoad(session: Session): Promise<void> {
 }
 
 /** One millisecond short of the account-load fallback, then the millisecond that fires it. */
-const FALLBACK_WAIT_MS = 2_000;
+const FALLBACK_WAIT_MS = 1_000;
 
 async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -2367,7 +2367,7 @@ describe("account preferences on the desktop", () => {
     }
   });
 
-  it("a launch with no admission shows memory defaults after 2s, then installs the scanned buckets", async () => {
+  it("a launch with no admission shows memory defaults after 1s, then installs the scanned buckets", async () => {
     vi.useFakeTimers();
     seedFallbackBuckets();
     const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);

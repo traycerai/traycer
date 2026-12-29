@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { isStrictlyNewerHostVersion } from "../host-version/compare-host-versions";
 import { currentBootId } from "@traycer/protocol/config/boot-id";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
 // The READ side of this record moved to `@traycer/protocol/config`, so
@@ -335,9 +336,8 @@ export async function discardCorruptAttemptRecord(
  * The only legal mutations of the canonical record. The caller supplies an
  * intent, never a next record: under the handle lease this module re-reads
  * the canonical bytes and asks the pure transition algebra to derive the
- * exact output. That makes an A -> B replacement, a counter jump, and a
- * trigger/target rewrite structurally unrepresentable at the persistence
- * boundary.
+ * exact output. Only the executor can publish a direct parked-target change,
+ * derived from the same supersede, create and advance transitions.
  */
 export type AttemptMutationIntent =
   | { readonly kind: "create"; readonly request: AttemptClaimRequest }
@@ -377,10 +377,15 @@ type RetireParkMutationIntent = {
   readonly installGeneration: string;
   readonly nowIso: string;
 };
-type ParkStagedApplyMutationIntent = {
-  readonly kind: "park-staged-apply";
-  readonly request: AttemptClaimRequest;
-};
+type ParkStagedApplyMutationIntent =
+  | {
+      readonly kind: "park-staged-apply";
+      readonly request: AttemptClaimRequest;
+    }
+  | {
+      readonly kind: "replace-automatic-park";
+      readonly request: AttemptClaimRequest;
+    };
 type SupersedeMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "supersede" }
@@ -480,6 +485,7 @@ function isExecutorOnlyMutationIntent(
   return (
     intent.kind === "recover" ||
     intent.kind === "park-staged-apply" ||
+    intent.kind === "replace-automatic-park" ||
     intent.kind === "retire-park" ||
     (intent.kind === "advance" && intent.advance.phase === "complete") ||
     (intent.kind === "supersede" && intent.recovery !== undefined)
@@ -906,7 +912,12 @@ function normalizeMutationIntentUnchecked(
     const recovery = normalizeRecoveryRequest(dataProperty(value, "recovery"));
     return recovery === null ? null : { kind, recovery };
   }
-  if (kind === "create" || kind === "resume" || kind === "park-staged-apply") {
+  if (
+    kind === "create" ||
+    kind === "resume" ||
+    kind === "park-staged-apply" ||
+    kind === "replace-automatic-park"
+  ) {
     const request = normalizeClaimRequest(dataProperty(value, "request"));
     return request === null ? null : { kind, request };
   }
@@ -1087,7 +1098,7 @@ function encodeValidatedRecord(
 
 /**
  * Commit one transition-derived record to the handle's canonical
- * `update-attempt.json`. A parked-target change remains deliberately two
+ * `update-attempt.json`. A public parked-target change takes two
  * writes: commit `supersede`, then make a separate `create` claim over the
  * terminal evidence. A crash between them therefore cannot erase the old
  * target's durable outcome.
@@ -1562,21 +1573,62 @@ function recomputeIntent(
     return recovery.kind === "supersede" ? recovery.record : null;
   }
 
+  let current = canonical;
+  let request = intent.request;
+  if (intent.kind === "replace-automatic-park") {
+    // The previous attempt must remain resumable until the new park is
+    // durable. Derive the normal supersede and create without publishing
+    // either intermediate record.
+    if (canonical.kind !== "valid") return null;
+    const previous = canonical.value;
+    const { claim, expected, targetVersion } = request;
+    if (
+      previous.trigger !== "automatic" ||
+      previous.phase !== "waiting-for-work" ||
+      previous.continuation !== "resume-apply" ||
+      previous.claim === undefined ||
+      expected === null ||
+      !sameAttemptIdentity(attemptIdentityOf(previous), expected) ||
+      request.trigger !== "automatic" ||
+      claim === null ||
+      claim.allowDowngrade ||
+      claim.acceptStoreFormatLoss ||
+      claim.stageFingerprint === previous.claim.stageFingerprint ||
+      claim.installGeneration !== previous.claim.installGeneration ||
+      claim.installedVersion !== previous.claim.installedVersion ||
+      !isStrictlyNewerHostVersion(targetVersion, previous.targetVersion) ||
+      !isStrictlyNewerHostVersion(targetVersion, claim.installedVersion)
+    ) {
+      return null;
+    }
+    request = { ...request, expected: null };
+    const superseded = decideAttemptClaim({
+      current,
+      request,
+      holder: { kind: "held-by-self" },
+    });
+    if (superseded.kind !== "supersede") return null;
+    current = { ...canonical, value: superseded.record };
+  }
+
   const decision = decideAttemptClaim({
-    current: canonical,
-    request: intent.request,
+    current,
+    request,
     holder: { kind: "held-by-self" },
   });
-  if (intent.kind === "park-staged-apply") {
+  if (
+    intent.kind === "park-staged-apply" ||
+    intent.kind === "replace-automatic-park"
+  ) {
     if (
       decision.kind !== "create" ||
-      intent.request.action !== "start" ||
-      intent.request.trigger !== "manual" ||
-      intent.request.expected !== null ||
-      intent.request.initialPhase !== "preparing" ||
-      intent.request.initialContinuation !== null ||
-      intent.request.claim === null ||
-      intent.request.claim.stageFingerprint === null
+      request.action !== "start" ||
+      (intent.kind === "park-staged-apply" && request.trigger !== "manual") ||
+      request.expected !== null ||
+      request.initialPhase !== "preparing" ||
+      request.initialContinuation !== null ||
+      request.claim === null ||
+      request.claim.stageFingerprint === null
     )
       return null;
     const parked = advanceAttempt(

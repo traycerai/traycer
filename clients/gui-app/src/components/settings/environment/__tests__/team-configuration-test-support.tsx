@@ -1146,7 +1146,7 @@ function publishAccountTeams(
   useAuthStore.setState({ shareableTeams });
 }
 
-function negotiatedTeamSubscription(team: {
+export function negotiatedTeamSubscription(team: {
   readonly teamId: string;
   readonly slug: string;
 }): unknown {
@@ -1455,7 +1455,9 @@ export function mountTeamPageThroughBoundary(
   };
 }
 
-function teamEnvironmentList(role: TeamPageRole): EnvironmentListResponseV11 {
+export function teamEnvironmentList(
+  role: TeamPageRole,
+): EnvironmentListResponseV11 {
   return {
     environments: [
       {
