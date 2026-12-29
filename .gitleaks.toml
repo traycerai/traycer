@@ -309,3 +309,12 @@ paths = [
   '''^clients/gui-app/browser-tests/caret-input-after-focus\.spec\.ts$''',
 ]
 regexes = ['''^Shift\+ArrowLeft$''']
+
+[[rules.allowlists]]
+description = "Made-up key in the custom connector form suite: `sk-test-123456789` is what the test pastes after an address to check that the form takes a key out of the box. It counts up and opens nothing; the generic-api-key rule fires on the word `key:` before it. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`fix/custom-connector-address`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^protocol/src/environment/__tests__/custom-connector-form\.test\.ts$''',
+]
+regexes = ['''^sk-test-123456789$''']

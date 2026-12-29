@@ -571,7 +571,7 @@ describe("arms 1 and 2: the host's verdict", () => {
     const view = failed(VERDICT, false);
     expect(view.kind).toBe("failed");
     expect(view.headline).toBe("This agent could not be opened.");
-    expect(view.detail).toBe("this agent no longer exists");
+    expect(view.detail).toBe("This agent no longer exists");
     expect(view.offersHostUpdate).toBe(false);
     expect(view.offersTryAgain).toBe(true);
     expect(view.settled).toBe(true);
@@ -596,7 +596,7 @@ describe("arms 1 and 2: the host's verdict", () => {
       false,
     );
     expect(other.headline).toBe("This agent could not be opened.");
-    expect(other.detail).toBe("off");
+    expect(other.detail).toBe("Off");
   });
 
   it.each([

@@ -19,17 +19,6 @@ export const PANE = "[data-chat-pane]";
 export const LIST = '[data-testid="open-requests-list"]';
 export const CURRENT = "[data-current-request]";
 
-const utcHour = new Date().getUTCHours();
-
-/**
- * For `test.use`: a time zone in which it is between 6:00 and 18:00 now. The
- * window's messages go back 25 minutes from the moment it opens, and over
- * midnight a day line stands among them and moves every question under it.
- */
-export const DAYTIME = {
-  timezoneId: utcHour >= 6 && utcHour < 18 ? "UTC" : "Etc/GMT-12",
-};
-
 export async function openWindow(
   page: Page,
   count: 1 | 5 | 23,
@@ -46,41 +35,7 @@ export async function openWindow(
 export async function next(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Next request" }).click();
   await expect(page.locator(LIST)).toHaveCount(0);
-  await waitForLanding(page);
-}
-
-/**
- * Waits until the current card stands where its jump leaves it: centred above
- * the dock, or as near to that as the conversation scrolls. The jump gets
- * there in two steps some frames apart, and between them the card is in view
- * already: a wheel measured there lands on top of the second step.
- */
-export async function waitForLanding(page: Page): Promise<void> {
   await waitForCurrentInPane(page);
-  await page.waitForFunction(
-    () => {
-      const card = document.querySelector("[data-current-request]");
-      const scroller = document.querySelector(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      const dock = document.querySelector("[data-chat-lower-surfaces-overlay]");
-      if (card === null || scroller === null || dock === null) return false;
-      // A worker's card stands above the message box, where no jump goes.
-      if (!scroller.contains(card)) return true;
-      const box = card.getBoundingClientRect();
-      const top = scroller.getBoundingClientRect().top;
-      const off =
-        (box.top + box.bottom) / 2 -
-        (top + dock.getBoundingClientRect().top) / 2;
-      const above = scroller.scrollTop;
-      const under = scroller.scrollHeight - scroller.clientHeight - above;
-      return (
-        Math.abs(off) <= 1 || (off < 0 && above <= 1) || (off > 0 && under <= 1)
-      );
-    },
-    undefined,
-    { polling: "raf", timeout: 10_000 },
-  );
 }
 
 export async function waitForCurrentInPane(page: Page): Promise<void> {
@@ -101,6 +56,15 @@ export async function waitForCurrentInPane(page: Page): Promise<void> {
     undefined,
     { polling: "raf" },
   );
+}
+
+/** Waits until the card a jump went to has been marked and is no longer. */
+export async function jumpEnded(page: Page): Promise<void> {
+  const highlight = page.locator(
+    `${PANE} [data-navigation-highlighted="true"]`,
+  );
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toHaveCount(0);
 }
 
 export async function wheelConversation(
@@ -132,70 +96,6 @@ export async function selectRequestFromList(
     "data-block-id",
     `block-${requestId}`,
   );
-  await waitForLanding(page);
+  await waitForCurrentInPane(page);
   return page.locator(`[data-block-id="block-${requestId}"]`);
-}
-
-export interface QuestionGeometry {
-  readonly paneTop: number;
-  readonly overlayTop: number;
-  readonly numberTop: number;
-  readonly numberBottom: number;
-  readonly questionTop: number;
-}
-
-export async function questionGeometry(
-  page: Page,
-  question: number,
-  number: number,
-): Promise<QuestionGeometry> {
-  return page.evaluate(
-    ({ questionNumber, choiceNumber }) => {
-      const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
-      const tile =
-        pane?.closest<HTMLElement>("[data-hosted-tile-instance-id]") ?? pane;
-      const overlay = tile?.querySelector<HTMLElement>(
-        "[data-chat-lower-surfaces-overlay]",
-      );
-      const card = document.querySelector<HTMLElement>(
-        `[data-block-id="block-question-${String(questionNumber)}"]`,
-      );
-      const question = card?.querySelector<HTMLElement>("[data-open-question]");
-      const hint = card?.querySelector<HTMLElement>(
-        `[data-question-number="${String(choiceNumber)}"]`,
-      );
-      if (pane === null) throw new Error("chat pane is missing");
-      if (overlay === null || overlay === undefined)
-        throw new Error("chat lower surfaces are missing");
-      if (question === null || question === undefined)
-        throw new Error("question page is missing");
-      if (hint === null || hint === undefined)
-        throw new Error("question number is missing");
-      const number = hint.getBoundingClientRect();
-      return {
-        paneTop: pane.getBoundingClientRect().top,
-        overlayTop: overlay.getBoundingClientRect().top,
-        numberTop: number.top,
-        numberBottom: number.bottom,
-        questionTop: question.getBoundingClientRect().top,
-      };
-    },
-    { questionNumber: question, choiceNumber: number },
-  );
-}
-
-/** Waits until the number stands, or does not stand, between the pane's top and
- *  the dock's: being inside the window is not enough. */
-export async function expectNumberInSight(
-  page: Page,
-  question: number,
-  number: number,
-  inSight: boolean,
-): Promise<void> {
-  await expect
-    .poll(async () => {
-      const at = await questionGeometry(page, question, number);
-      return at.numberTop >= at.paneTop && at.numberBottom <= at.overlayTop;
-    })
-    .toBe(inSight);
 }

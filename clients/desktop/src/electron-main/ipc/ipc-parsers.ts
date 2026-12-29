@@ -703,6 +703,14 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
   }
   const obj = value as Record<string, unknown>;
   const request: SandboxPatchRequest = {
+    ...(obj.hideDiskWarningForStopId === undefined
+      ? {}
+      : {
+          hideDiskWarningForStopId: requireNonEmptyString(
+            obj.hideDiskWarningForStopId,
+            "patchSandbox.request.hideDiskWarningForStopId",
+          ),
+        }),
     displayName: nullOr(obj.displayName, (v) =>
       requireNonEmptyString(v, "patchSandbox.request.displayName"),
     ),

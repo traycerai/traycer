@@ -2067,7 +2067,7 @@ describe("<WindowHostModalHost />", () => {
   function watchSessions() {
     const started = vi.spyOn(RemoteSession.prototype, "start");
     const closed = vi.spyOn(RemoteSession.prototype, "close");
-    const retired = vi.spyOn(RemoteSession.prototype, "closeAfterLinger");
+    const retired = vi.spyOn(RemoteSession.prototype, "closeAfterLastReader");
     onTestFinished(() => {
       started.mockRestore();
       closed.mockRestore();
@@ -2078,7 +2078,7 @@ describe("<WindowHostModalHost />", () => {
       closes,
       startedCount: () => new Set(started.mock.contexts).size,
       async expectCloseAtLingerExpiry() {
-        // Attached relays retire via closeAfterLinger, refused ones via close.
+        // Attached relays retire via closeAfterLastReader, refused ones via close.
         // Both must close the original session exactly at the deadline.
         const sessions = [...new Set(started.mock.contexts)];
         expect(sessions).toHaveLength(1);

@@ -124,6 +124,7 @@ export function MobileNavDrawer(): ReactNode {
           size="icon-touch"
           aria-label="Close menu"
           data-testid="mobile-nav-close"
+          data-status-bar-press=""
           onClick={close}
         >
           <PanelLeft className="size-4" />

@@ -24,10 +24,10 @@ import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-stor
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   formatFullTimestamp,
+  formatMessageTime,
   hasRenderableMessageTime,
 } from "@/lib/relative-time";
 import { CourierCardRunTime } from "./courier-bubble-stamp";
-import { courierClockLabel } from "./courier-time-label";
 import { OutsideConversationContext } from "./outside-conversation-context";
 import { conversationId } from "./outside-fold-open";
 import {
@@ -199,17 +199,20 @@ function preview(group: Conversation) {
     text: previewText(first, model),
     answer: answer?.text ?? answer?.files.join(", "),
     url: partUrl(first),
-    at: first.at,
+    first,
   };
 }
 
 function ActivityClock({
-  at,
+  part,
   className,
 }: {
-  readonly at: number;
+  readonly part: OutsidePart;
   readonly className?: string;
 }): ReactNode {
+  // Keep the line on its arrival day. A delayed message can show an earlier date.
+  if (part.row.kind === "placeholder") return null;
+  const at = part.row.model.externalMessage?.occurredAt ?? part.at;
   if (!hasRenderableMessageTime(at)) return null;
   return (
     <TooltipWrapper
@@ -219,7 +222,7 @@ function ActivityClock({
       align="end"
     >
       <time className={className} dateTime={new Date(at).toISOString()}>
-        {courierClockLabel(at)}
+        {formatMessageTime(at, part.at)}
       </time>
     </TooltipWrapper>
   );
@@ -253,7 +256,7 @@ export function ConversationPreview(props: {
   readonly heading: boolean;
 }): ReactNode {
   const { group, expanded, heading, toggle } = props;
-  const { writer, text, answer, url, at } = preview(group);
+  const { writer, text, answer, url, first } = preview(group);
   const Chevron = expanded ? ChevronDown : ChevronRight;
   const openLink = useOpenLink();
   return (
@@ -293,7 +296,7 @@ export function ConversationPreview(props: {
         </span>
         <PreviewWords writer={writer} text={text} />
         <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
-          <ActivityClock at={at} />
+          <ActivityClock part={first} />
           <Chevron aria-hidden className="size-3" />
         </span>
         {answer || group.active || group.held ? (
@@ -323,10 +326,10 @@ export function ConversationPreview(props: {
 
 function CardHeading({
   group,
-  at,
+  part,
 }: {
   readonly group: Conversation;
-  readonly at: number | null;
+  readonly part: OutsidePart | null;
 }): ReactNode {
   return (
     <span className="flex min-w-0 items-center gap-2">
@@ -334,9 +337,9 @@ function CardHeading({
         <ExternalProviderMark provider={group.provider} />
       ) : null}
       <span className="truncate font-semibold">{group.name}</span>
-      {at === null ? null : (
+      {part === null ? null : (
         <ActivityClock
-          at={at}
+          part={part}
           className="relative z-10 ml-auto shrink-0 text-ui-xs text-muted-foreground"
         />
       )}
@@ -393,7 +396,19 @@ function CardMessage({
 }): ReactNode {
   const scope = useCourierChatScope();
   if (part.row.kind === "placeholder")
-    return <span className="my-1 h-3 w-2/3 rounded-sm bg-foreground/10" />;
+    // Match the avatar or heading row, plus the second line in a narrow preview.
+    return (
+      <span
+        className={cn(
+          "flex w-2/3 items-center",
+          single
+            ? "h-5.5 @max-xs/preview:col-span-full @max-xs/preview:h-[calc(1.375rem+1px+1lh)]"
+            : "h-lh @max-xs:h-[2lh]",
+        )}
+      >
+        <span className="h-3 w-full rounded-sm bg-foreground/10" />
+      </span>
+    );
   const model = part.row.model;
   const writer = writerOf(model, scope?.botName ?? "Bot");
   let text: string | undefined;
@@ -442,7 +457,7 @@ function PlaceCard({
         onClick={() => open(line, group)}
         className="flex min-w-0 flex-col gap-1.5 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-1 focus-visible:after:ring-ring"
       >
-        <CardHeading group={group} at={latest.at} />
+        <CardHeading group={group} part={latest} />
         {counts.length ? (
           <span className="text-ui-xs text-muted-foreground">
             {counts.map((count, i) => (
@@ -514,7 +529,7 @@ function ConversationCardRow({
               </span>
             ) : null}
             <ActivityClock
-              at={latest.at}
+              part={latest}
               className="shrink-0 text-right text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
             />
           </>
@@ -555,7 +570,7 @@ function ActivityCards({
       {cards.length === 1 ? (
         <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-foreground/3 px-2 pt-3 pb-2.5">
           <div className="px-1.5 pb-1.5">
-            <CardHeading group={first.group} at={null} />
+            <CardHeading group={first.group} part={null} />
           </div>
           {first.rows.map((row) => (
             <ConversationCardRow

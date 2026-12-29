@@ -252,7 +252,7 @@ function drawnIn(row: Locator, name: string): Locator {
   return row.locator("[aria-hidden]").getByText(name, { exact: true });
 }
 
-test("keeps the skill name readable above its controls beside the Settings sidebar", async ({
+test("keeps the skill name readable above its controls when the row stacks", async ({
   page,
 }) => {
   await openInWindow(page);
@@ -264,13 +264,15 @@ test("keeps the skill name readable above its controls beside the Settings sideb
   ];
   await row.hover();
   const sizes = await Promise.all(controls.map(boxOf));
-  for (const width of [390, 320]) {
+  // Below 768px the panel has the whole window. Exercise the same narrow
+  // columns the 195px rail used to leave at 390px and 320px.
+  for (const width of [390, 320, 195, 125]) {
     await page.setViewportSize({ width, height: 800 });
     await row.hover();
     await expect(name).toBeVisible();
     expect(await overflowOf(name)).toBeLessThanOrEqual(0);
     expect(await overflowOf(row)).toBeLessThanOrEqual(0);
-    await expectAllBelow(name, controls);
+    if (width < 320) await expectAllBelow(name, controls);
     for (const [index, control] of controls.entries()) {
       const box = await boxOf(control);
       expect(box.width).toBeGreaterThanOrEqual(sizes[index].width);
@@ -282,7 +284,7 @@ test("keeps the skill name readable above its controls beside the Settings sideb
 test("gives a pending update and its Edited here badge separate lines in a narrow window", async ({
   page,
 }) => {
-  await openSkills(page, { width: 320, height: 800 }, "");
+  await openSkills(page, { width: 125, height: 800 }, "");
   await page.getByRole("tab", { name: /^Needs approval/ }).click();
   const table = page.getByRole("table", { name: "Needs approval" });
   const row = rowOf(table, "zeta-gate");

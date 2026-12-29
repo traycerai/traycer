@@ -1,25 +1,22 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { nextFrames } from "./support/fixtures.ts";
+import { middayTimeZone, nextFrames } from "./support/fixtures.ts";
 import {
   CHIP,
   CURRENT,
-  DAYTIME,
   LIST,
   PANE,
-  expectNumberInSight,
   firstChoice,
+  jumpEnded,
   next,
   openWindow,
-  questionGeometry,
   selectRequestFromList,
   waitForCurrentInPane,
   wheelConversation,
-  type QuestionGeometry,
 } from "./support/need-you-window.ts";
 
 test.setTimeout(90_000);
-test.use(DAYTIME);
+test.use({ timezoneId: middayTimeZone(new Date()) });
 
 async function expectNoPickedChoice(page: Page): Promise<void> {
   await nextFrames(page, 2);
@@ -28,6 +25,54 @@ async function expectNoPickedChoice(page: Page): Promise<void> {
       .locator(`${PANE} button[aria-keyshortcuts][aria-pressed="true"]`)
       .count(),
   ).toBe(0);
+}
+
+interface QuestionGeometry {
+  readonly paneTop: number;
+  readonly overlayTop: number;
+  readonly numberTop: number;
+  readonly numberBottom: number;
+  readonly questionTop: number;
+}
+
+async function questionGeometry(
+  page: Page,
+  question: number,
+  number: number,
+): Promise<QuestionGeometry> {
+  return page.evaluate(
+    ({ questionNumber, choiceNumber }) => {
+      const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
+      const tile =
+        pane?.closest<HTMLElement>("[data-hosted-tile-instance-id]") ?? pane;
+      const overlay = tile?.querySelector<HTMLElement>(
+        "[data-chat-lower-surfaces-overlay]",
+      );
+      const card = document.querySelector<HTMLElement>(
+        `[data-block-id="block-question-${String(questionNumber)}"]`,
+      );
+      const question = card?.querySelector<HTMLElement>("[data-open-question]");
+      const hint = card?.querySelector<HTMLElement>(
+        `[data-question-number="${String(choiceNumber)}"]`,
+      );
+      if (pane === null) throw new Error("chat pane is missing");
+      if (overlay === null || overlay === undefined)
+        throw new Error("chat lower surfaces are missing");
+      if (question === null || question === undefined)
+        throw new Error("question page is missing");
+      if (hint === null || hint === undefined)
+        throw new Error("question number is missing");
+      const number = hint.getBoundingClientRect();
+      return {
+        paneTop: pane.getBoundingClientRect().top,
+        overlayTop: overlay.getBoundingClientRect().top,
+        numberTop: number.top,
+        numberBottom: number.bottom,
+        questionTop: question.getBoundingClientRect().top,
+      };
+    },
+    { questionNumber: question, choiceNumber: number },
+  );
 }
 
 async function focusPage(page: Page): Promise<void> {
@@ -60,9 +105,27 @@ async function scrollEdgeToDock(
     .toBeLessThanOrEqual(1);
 }
 
+/** Waits until the number stands, or does not stand, between the pane's top and
+ *  the dock's: being inside the window is not enough. */
+async function expectNumberInSight(
+  page: Page,
+  question: number,
+  number: number,
+  inSight: boolean,
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const at = await questionGeometry(page, question, number);
+      return at.numberTop >= at.paneTop && at.numberBottom <= at.overlayTop;
+    })
+    .toBe(inSight);
+}
+
 /** Leaves question 2 the current one, with its third number under the dock and
  *  its first in sight. */
 async function coverThirdChoice(page: Page): Promise<void> {
+  // A wheel measured before the jump's last move would carry the card away.
+  await jumpEnded(page);
   await scrollEdgeToDock(page, 2, (at) => at.numberBottom, 30);
   await expect(page.locator(CURRENT)).toHaveAttribute(
     "data-block-id",

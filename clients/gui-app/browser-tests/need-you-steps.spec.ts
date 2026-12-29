@@ -7,24 +7,22 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, middayTimeZone, nextFrames } from "./support/fixtures.ts";
 import {
   CHIP,
   CURRENT,
-  DAYTIME,
   LIST,
   PANE,
-  expectNumberInSight,
   firstChoice,
+  jumpEnded,
   next,
   openWindow,
   selectRequestFromList,
-  waitForLanding,
   wheelConversation,
 } from "./support/need-you-window.ts";
 
 test.setTimeout(90_000);
-test.use(DAYTIME);
+test.use({ timezoneId: middayTimeZone(new Date()) });
 
 declare global {
   interface Window {
@@ -174,11 +172,7 @@ async function automaticRequestJumpScroll(
   );
   await page.evaluate(() => window.__needYou.settleSent());
   const first = await firstScroll;
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
   const final = await page
     .getByTestId("chat-messages-scroll")
     .evaluate((scroller) => scroller.scrollTop);
@@ -368,11 +362,7 @@ async function holdRequestAtTheEnd(
 ): Promise<void> {
   await openWindow(page, 5, "held");
   for (let index = 1; index <= 4; index += 1) await next(page);
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
   const card = page.locator('[data-block-id="block-question-4"]');
   const before = await page.evaluate(() => ({
     scrollTop: document.querySelector<HTMLElement>(
@@ -432,11 +422,7 @@ async function leaveRequestAtTheEnd(
 ): Promise<void> {
   await openWindow(page, 5, "held");
   for (let index = 1; index <= 4; index += 1) await next(page);
-  const highlight = page.locator(
-    `${PANE} [data-navigation-highlighted="true"]`,
-  );
-  await expect(highlight).toHaveCount(1);
-  await expect(highlight).toHaveCount(0);
+  await jumpEnded(page);
 
   await page.keyboard.press(key);
 
@@ -513,7 +499,7 @@ test.describe("open request stepping on desktop", () => {
   test("a number answers the current question when a later question is also in view", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 1500 });
+    await page.setViewportSize({ width: 1440, height: 1400 });
     await openWindow(page, 5, "held");
     await next(page);
 
@@ -529,9 +515,25 @@ test.describe("open request stepping on desktop", () => {
       { timeout: 2_500 },
     );
 
-    // Question 3 could take the number as well: it is the later one.
-    await waitForLanding(page);
-    await expectNumberInSight(page, 3, 1, true);
+    await page.waitForFunction(
+      () => {
+        const pane = document.querySelector("[data-chat-pane]");
+        if (pane === null) return false;
+        return ["2", "3"].every((question) => {
+          const card = document.querySelector(
+            `[data-block-id="block-question-${question}"]`,
+          );
+          if (card === null) return false;
+          const bounds = card.getBoundingClientRect();
+          const paneBounds = pane.getBoundingClientRect();
+          return (
+            bounds.top >= paneBounds.top && bounds.bottom <= paneBounds.bottom
+          );
+        });
+      },
+      undefined,
+      { polling: "raf" },
+    );
     expect(
       await page.evaluate(
         () =>
@@ -682,6 +684,8 @@ test.describe("open request stepping on desktop", () => {
   }) => {
     await openWindow(page, 5, "held");
     await next(page);
+    // The jump puts the card in view, then moves it once more to its place.
+    await jumpEnded(page);
     await observeCurrent(page);
     const card = page.locator('[data-block-id="block-question-1"]');
     const beforeWheel = await card.evaluate(
@@ -689,12 +693,10 @@ test.describe("open request stepping on desktop", () => {
     );
     await answerQuestion(page, 1);
     await wheelConversation(page, 40);
+    const afterWheel = beforeWheel - 40;
     await expect
       .poll(() => card.evaluate((node) => node.getBoundingClientRect().top))
-      .not.toBe(beforeWheel);
-    const afterWheel = await card.evaluate(
-      (node) => node.getBoundingClientRect().top,
-    );
+      .toBe(afterWheel);
     await page.evaluate(() => window.__needYou.settleSent());
     await expectAnswerEnded(page, "4 need you");
     const afterPause = await card.evaluate(

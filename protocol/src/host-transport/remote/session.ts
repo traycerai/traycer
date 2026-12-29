@@ -1199,8 +1199,8 @@ export interface IRemoteSession<
    */
   subscribeMethodSupport(listener: () => void): () => void;
   close(): void;
-  /** Retire the pooled relay after its final reader's linger expires. */
-  closeAfterLinger?(): void;
+  /** Close a pooled relay after its final reader leaves, immediately or after linger. */
+  closeAfterLastReader?(): void;
 }
 
 type SessionPhase =
@@ -3368,18 +3368,18 @@ export class RemoteSession<
     this.finishClose(false);
   }
 
-  closeAfterLinger(): void {
+  closeAfterLastReader(): void {
     this.finishClose(true);
   }
 
-  private finishClose(afterLinger: boolean): void {
+  private finishClose(lastReaderLeft: boolean): void {
     if (this.phase === "closed") {
       return;
     }
     // A masked detach can still read ready. Only a physically attached
     // session with no work left may retire without reporting an outage.
     const idle =
-      afterLinger &&
+      lastReaderLeft &&
       this.isHostAttached() &&
       this.pendingUnary.size === 0 &&
       this.subscriptions.size === 0;
