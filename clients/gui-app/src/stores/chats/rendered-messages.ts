@@ -1,3 +1,7 @@
+import {
+  matchesRangeInterview,
+  mergeInterviewFact,
+} from "@/stores/chats/range-interview-authority";
 import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
@@ -4133,13 +4137,41 @@ function appendLiveAssistantBlocks(
   if (liveAssistant === null) return;
   const acc = turnAccumulator.get(liveAssistant.turnId);
   if (acc === undefined) return;
-  ownedTurnBlocks(acc).push(...liveAssistant.blocks);
+  appendLiveBlocks(ownedTurnBlocks(acc), liveAssistant.blocks);
   // The live record carries a monotonic version, so the streaming turn
   // re-signs in O(1) per delta instead of re-hashing its whole block list.
   acc.signatureParts.push(
     `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
   addLiveAssistantImageProjection(acc, liveAssistant);
+}
+
+// An overtaken range can show a stored question while the live turn
+// still carries its answer. Keep the stored position and use the same
+// settlement rules as the range, without changing either source.
+function appendLiveBlocks(
+  stored: OpenContentBlock[],
+  live: readonly OpenContentBlock[],
+) {
+  if (!live.some((block) => block.type === "interview")) {
+    stored.push(...live);
+    return;
+  }
+  const positions = new Map<string, number>();
+  stored.forEach((block, index) => {
+    if (block.type === "interview") positions.set(block.blockId, index);
+  });
+  for (const block of live) {
+    const index = positions.get(block.blockId);
+    if (index !== undefined && block.type === "interview") {
+      const prior = stored[index];
+      if (prior.type === "interview" && matchesRangeInterview(prior, block)) {
+        stored[index] = mergeInterviewFact(prior, block);
+        continue;
+      }
+    }
+    stored.push(block);
+  }
 }
 
 function addLiveAssistantImageProjection(
