@@ -5687,6 +5687,25 @@ export const providersStartTerminalLoginRequestSchemaV20 = lazySchema(() =>
     rows: z.number().int().positive(),
   }),
 );
+export const providersStartTerminalLoginRequestSchemaV30 = lazySchema(() =>
+  providersStartTerminalLoginRequestSchemaV20.extend({
+    profileId: z.string().min(1).nullable(),
+  }),
+);
+export type ProvidersStartTerminalLoginRequestV30 = z.infer<
+  typeof providersStartTerminalLoginRequestSchemaV30
+>;
+
+export const providersCreateKiroProfileRequestSchema = lazySchema(() =>
+  z.strictObject({ label: z.string().trim().min(1).max(64) }),
+);
+export type ProvidersCreateKiroProfileRequest = z.infer<
+  typeof providersCreateKiroProfileRequestSchema
+>;
+export const providersCreateKiroProfileResponseSchema = lazySchema(() =>
+  z.strictObject({ profileId: z.string().min(1) }),
+);
+
 export type ProvidersStartTerminalLoginRequestV20 = z.infer<
   typeof providersStartTerminalLoginRequestSchemaV20
 >;

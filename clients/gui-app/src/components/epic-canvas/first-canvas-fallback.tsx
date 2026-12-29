@@ -13,6 +13,7 @@ import { FixedPaneBar } from "./canvas/tab-group-view";
 import { SavedTabStrip } from "./canvas/tab-strip";
 import { useSavedTileLabel } from "./canvas/use-saved-tile-label";
 import {
+  MobileTileTitleText,
   TileBarFrame,
   PaneTitleButton,
   MobileTileActions,
@@ -281,22 +282,10 @@ function SavedPhone(props: {
 }) {
   const scope = use(ScopeContext);
   const epicId = scope?.epicId ?? "";
-  const {
-    title,
-    icon: smallIcon,
-    mark,
-  } = useSavedTileLabel(epicId, props.tile);
+  const saved = useSavedTileLabel(epicId, props.tile);
   const assistant = useIsAssistantTask(epicId);
-  const avatar = assistant && mark?.kind === "bot";
-  const icon = avatar ? null : smallIcon;
-  const label = (
-    <span
-      className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground"
-      data-testid="mobile-current-tile-title"
-    >
-      {title}
-    </span>
-  );
+  const avatar = assistant && saved.mark?.kind === "bot";
+  const icon = avatar ? null : saved.icon;
   const visible = usePaneVisible();
   return (
     <div
@@ -314,7 +303,7 @@ function SavedPhone(props: {
             {avatar ? (
               <span className="flex size-10 shrink-0 items-center justify-center">
                 <ResolvedTaskChatMarkIcon
-                  mark={mark}
+                  mark={saved.mark}
                   taskId={epicId}
                   className="size-3.5"
                   mascotSize="default"
@@ -323,11 +312,19 @@ function SavedPhone(props: {
               </span>
             ) : null}
             {props.pane ? (
-              <PaneTitleButton onSwitch={undefined} icon={icon} title={title} />
+              <PaneTitleButton
+                onSwitch={undefined}
+                icon={icon}
+                title={saved.title}
+                titlePending={saved.pending}
+              />
             ) : (
               <>
                 {icon}
-                {label}
+                <MobileTileTitleText
+                  title={saved.title}
+                  pending={saved.pending}
+                />
               </>
             )}
             <MobileTileActions
