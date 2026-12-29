@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -118,6 +119,80 @@ describe("fetchRegisteredHostsViaHttp", () => {
     expect(new Headers(init?.headers).get(LIST_READ_HEADER)).toBe(
       "desktop-fleet:timer",
     );
+  });
+
+  it("accounts for offline carriers on the next local line without another send", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    const close = listVolume.start("phone", "2.0.1", () => false, log);
+    try {
+      const offline = vi
+        .fn<typeof fetch>()
+        .mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", offline);
+      vi.advanceTimersByTime(120000);
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      vi.advanceTimersByTime(60000);
+      expect(log).toHaveBeenLastCalledWith(
+        expect.objectContaining({ transport: { count: 1, ms: 120000 } }),
+      );
+      vi.advanceTimersByTime(60000);
+      expect(log.mock.lastCall?.[0]).not.toHaveProperty("transport");
+      expect(offline).toHaveBeenCalledTimes(2);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs locally and attempts delivery once even when the carrier is refused", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    let active = false;
+    const close = listVolume.start("desktop", "2.0.1", () => active, log);
+    try {
+      const send = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, envelope()),
+      );
+      vi.stubGlobal("fetch", send);
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+      active = true;
+      vi.advanceTimersByTime(120000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenLastCalledWith({
+        activeMs: 60000,
+        idleMs: 0,
+        observations: [
+          { list: "hosts", accepted: 0, fallbacks: 0, ageMs: 120000 },
+        ],
+      });
+      send.mockResolvedValueOnce(jsonResponse(401, {}));
+      expect(
+        await fetchRegisteredHostsUnpinned(
+          AUTHN,
+          "jwt-abc",
+          "desktop-fleet:timer",
+        ),
+      ).toMatchObject({ kind: "unauthorized" });
+      await fetchRegisteredHostsUnpinned(
+        AUTHN,
+        "jwt-abc",
+        "desktop-fleet:timer",
+      );
+      const headers = send.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get(LIST_READ_HEADER),
+      );
+      expect(headers.slice(1)).toEqual([
+        expect.stringMatching(
+          /^desktop-fleet:timer;desktop;2\.0\.1;active;60000;60000;@\d{13}\.\d+;hosts\/1\/0\/120000$/u,
+        ),
+        "desktop-fleet:timer;desktop;2.0.1;active;0;0",
+      ]);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
   });
 
   it("reads a row with no pqPublicKey as no key, and carries a returned one through", async () => {

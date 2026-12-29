@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
   type ListRead,
@@ -112,6 +113,7 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   if (result.kind !== "ok") return result;
   const pinned = await applyHostKeyPinsDeferred(result.response.hosts);
   pinned.notify();
+  listVolume.note("hosts", "accepted");
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
 }
 
@@ -158,16 +160,19 @@ async function fetchRegisteredHostsWithSignal(
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
-    response = await fetch(hostsApiUrl(authnBaseUrl), {
-      method: "GET",
-      headers: {
-        [LIST_READ_HEADER]: read,
-        Authorization: `Bearer ${bearerToken}`,
-        Accept: "application/json",
-      },
-      redirect: "manual",
-      signal,
-    });
+    const header = listVolume.header(read, true);
+    response = await listVolume.dispatch(header, () =>
+      fetch(hostsApiUrl(authnBaseUrl), {
+        method: "GET",
+        headers: {
+          [LIST_READ_HEADER]: header,
+          Authorization: `Bearer ${bearerToken}`,
+          Accept: "application/json",
+        },
+        redirect: "manual",
+        signal,
+      }),
+    );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
     // transient and retriable.

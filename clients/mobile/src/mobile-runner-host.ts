@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { type ListRead } from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
@@ -1114,6 +1115,7 @@ export class MobileRunnerHost implements IRunnerHost {
     if (!isCurrent()) return { kind: "network-error" };
     admitted.notify();
     if (!isCurrent()) return { kind: "network-error" };
+    listVolume.note("hosts", "accepted");
     const response = { ...result.response, hosts: admitted.hosts };
     this.listingRegistryHostIds.set(
       response,

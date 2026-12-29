@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
   type ListRead,
@@ -329,7 +330,8 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
-  if (init.listRead) headers[LIST_READ_HEADER] = init.listRead;
+  if (init.listRead)
+    headers[LIST_READ_HEADER] = listVolume.header(init.listRead, true);
   if (init.candidateProof != null)
     headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
@@ -346,16 +348,18 @@ async function callWithSignal(
 ): Promise<RawCall> {
   let response: Response;
   try {
-    response = await untilAborted(
-      fetchServer(url, {
-        method: init.method,
-        headers,
-        body: init.body,
+    response = await listVolume.dispatch(headers[LIST_READ_HEADER], () =>
+      untilAborted(
+        fetchServer(url, {
+          method: init.method,
+          headers,
+          body: init.body,
+          signal,
+          // The bearer rides in a header: never follow a redirect.
+          redirect: "manual",
+        }),
         signal,
-        // The bearer rides in a header: never follow a redirect.
-        redirect: "manual",
-      }),
-      signal,
+      ),
     );
   } catch (error: unknown) {
     return neverCompleted(error);
@@ -485,6 +489,7 @@ export async function listSandboxesViaHttpWithSignal(
       detail: "the sandbox list did not match the contract",
     };
   }
+  listVolume.note("sandboxes", "accepted");
   return { kind: "ok", response: parsed.data };
 }
 

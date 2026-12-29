@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { isListRead } from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
@@ -1436,6 +1437,7 @@ export function registerAuthIpc(
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
+      listVolume.note("hosts", "accepted");
       const hosts = admitted.hosts.filter((host) =>
         isHostKeyRowAdmitted(
           host.hostId,
