@@ -1,3 +1,4 @@
+import { noteListJoin } from "@/lib/list-reads";
 import {
   matchQuery,
   MutationObserver as QueryMutationObserver,
@@ -186,19 +187,21 @@ async function readSandboxFacts(
  * the row too. `undefined`: the read failed.
  */
 export async function readListedRow(
-  auth: AuthService,
+  auth: Pick<AuthService, "listSandboxes">,
   hostId: string,
   origin: Pick<WakeOrigin, "client" | "userId" | "current">,
 ): Promise<SandboxSummary | null | undefined> {
   assertStillSignedIn(origin.current);
+  const options = sandboxListQueryOptions(
+    auth,
+    origin.userId,
+    true,
+    "sandbox-wake:mutation",
+  );
+  noteListJoin(origin.client, options.queryKey, "sandbox-wake:mutation");
   const answer = await origin.client
     .fetchQuery({
-      ...sandboxListQueryOptions(
-        auth,
-        origin.userId,
-        true,
-        "sandbox-wake:mutation",
-      ),
+      ...options,
       staleTime: 0,
       retry: false,
     })

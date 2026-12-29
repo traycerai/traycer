@@ -1,23 +1,43 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import {
   ListReadActivity,
   isListRead,
   type ListRead,
+  type ListReason,
 } from "@traycer/protocol/common/list-read";
 import { appLogger } from "@/lib/logger";
 
-export const listActivity = new ListReadActivity((counts) =>
-  appLogger.info("[list reads]", counts),
-);
+export const listActivity = new ListReadActivity((counts) => {
+  // The logger caps arrays at 20 and redacts credential-like field names.
+  const rows = Object.entries(counts).map(([counter, count]) => ({
+    counter,
+    count,
+  }));
+  for (let i = 0; i < rows.length; i += 20)
+    appLogger.info("[list reads]", { rows: rows.slice(i, i + 20) });
+});
+
+// A staleTime=0 fetchQuery joins a pending promise without calling queryFn.
+export function noteListJoin(
+  client: QueryClient,
+  key: QueryKey,
+  read: ListRead,
+) {
+  const status = client.getQueryState(key)?.fetchStatus;
+  if (status === "fetching" || status === "paused") {
+    listActivity.count(read, "trigger", 1);
+    listActivity.count(read, "join", 1);
+  }
+}
 
 // QueryClient starts refetches synchronously. Do not store a trigger on a
 // shared query: another observer can start the next fetch before this settles.
 const triggers = new WeakMap<QueryClient, ListRead>();
-export function withListTrigger(
+export function withListTrigger<T>(
   client: QueryClient,
   read: ListRead,
-  start: () => Promise<void>,
-): Promise<void> {
+  start: () => Promise<T>,
+): Promise<T> {
   const previous = triggers.get(client);
   triggers.set(client, read);
   try {
@@ -28,11 +48,46 @@ export function withListTrigger(
   }
 }
 
+// Like the focus predicate this runs synchronously before an observer fetch.
+// Keep the default true (fetch only when stale) and expire unused marks.
+const mounting = new WeakSet<object>();
+export function listOnMount(query: object): true {
+  mounting.add(query);
+  queueMicrotask(() => mounting.delete(query));
+  return true;
+}
+
 const focusing = new WeakSet<object>();
 export function listOnFocus(query: object): true {
   focusing.add(query);
   queueMicrotask(() => focusing.delete(query));
   return true;
+}
+
+function fetchTrigger(
+  query: Query | undefined,
+  explicit: ListRead | undefined,
+  source: ListRead,
+): ListRead {
+  const triggered = (reason: ListReason) => {
+    const label = `${source.split(":")[0]}:${reason}`;
+    return isListRead(label) ? label : source;
+  };
+  if (query?.state.fetchFailureCount) return triggered("retry");
+  if (explicit) return explicit;
+  if (!query) return source;
+  if (focusing.delete(query)) return triggered("focus");
+  if (mounting.delete(query)) return triggered("mount");
+  if (query.state.isInvalidated) return triggered("mutation");
+  if (source.endsWith(":timer") && !query.getObserversCount())
+    return triggered("user-action");
+  if (
+    query.state.data === undefined &&
+    query.getObserversCount() &&
+    (source.endsWith(":timer") || source.endsWith(":user-action"))
+  )
+    return triggered("cold-start");
+  return source;
 }
 
 export function listQueryRead(
@@ -47,17 +102,7 @@ export function listQueryRead(
   const query = client
     .getQueryCache()
     .get(client.defaultQueryOptions({ queryKey }).queryHash);
-  const caller = source.startsWith("registry-query:")
-    ? "registry-query"
-    : "sandbox-query";
-  const explicit = triggers.get(client);
-  let read = source;
-  if (query?.state.fetchFailureCount) read = `${caller}:retry`;
-  else if (explicit) read = explicit;
-  else if (query && focusing.has(query)) read = `${caller}:focus`;
-  else if (query?.state.isInvalidated) read = `${caller}:mutation`;
-  else if (query?.state.data === undefined && source.endsWith(":timer"))
-    read = `${caller}:cold-start`;
+  const read = fetchTrigger(query, triggers.get(client), source);
   listActivity.count(read, "trigger", 1);
   listActivity.count(
     read,

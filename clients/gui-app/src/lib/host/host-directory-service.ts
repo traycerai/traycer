@@ -96,7 +96,9 @@ export interface HostDirectoryServiceOptions {
    * a failure anything reports. A required field makes forgetting a compile
    * error.
    */
-  readonly onRegistryPollTick: ((reason: "timer" | "ring") => void) | null;
+  readonly onRegistryPollTick:
+    | ((reason: "timer" | "ring" | "focus") => void)
+    | null;
   /**
    * Identity of the auth context a refresh is being made ON BEHALF OF, read at
    * the moment it is needed. `null` disables identity scoping — correct only
@@ -173,7 +175,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readonly poolEntry: PoolHostDirectoryEntry | null;
   private readonly remoteFetcher: RemoteHostFetcher;
   private readonly onRegistryPollTick:
-    | ((reason: "timer" | "ring") => void)
+    | ((reason: "timer" | "ring" | "focus") => void)
     | null;
   private readonly authContextId: () => string | null;
   private readonly credentialGeneration: () => number;
@@ -381,7 +383,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.catchUpAppliedThrough = this.pushSkippedThrough;
-    this.applyRegistryPush();
+    this.refreshRegistry("focus");
   };
   /** The latest mark that was a skipped push: what a show catches up on. */
   private pushSkippedThrough: number | null = null;
@@ -1265,7 +1267,7 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.pushSkippedThrough = this.latestMark;
         return;
       }
-      this.applyRegistryPush();
+      this.refreshRegistry("ring");
     });
     if (subscription === null) {
       return false;
@@ -1280,15 +1282,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * What one shell push drives: the SAME two things the interval tick drives,
-   * through the same paths (see the doc above for why the pushed rows are not
-   * seeded directly).
+   * The one liveness tick, also used by pushes and visibility catch-up.
+   * Invalidate the registered-hosts query through its own credential fence.
+   * The directory only has projected rows and cannot seed that query.
    */
-  private applyRegistryPush(): void {
-    void this.refresh("registry-directory:ring");
-    if (this.onRegistryPollTick !== null) {
-      this.onRegistryPollTick("ring");
-    }
+  private refreshRegistry(reason: "timer" | "ring" | "focus"): void {
+    void this.refresh(`registry-directory:${reason}`);
+    this.onRegistryPollTick?.(reason);
   }
 
   /**
@@ -1304,29 +1304,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.stopVisiblePoll?.();
     this.stopVisiblePoll = startVisibleInterval({
-      tick: () => {
-        void this.refresh("registry-directory:timer");
-        // THE APP'S ONE LIVENESS TIMER (redesign P4.1 / F22). This tick used to
-        // have a twin: a second 60s `refetchInterval` on the registered-hosts
-        // query, against the same `GET /api/v3/hosts`, which this file's own
-        // comment already called out as not the goal. The twin is gone and the
-        // TanStack observers ride this tick instead.
-        //
-        // INVALIDATE rather than seed, and the distinction is load-bearing.
-        // This poll's fetcher returns already-projected `HostDirectoryEntry`
-        // rows, not the raw `HostListResponse` the Settings surfaces read their
-        // registry metadata from - and that query reaches the registry through
-        // `AuthService.fetchRegisteredHosts(era)`, whose issue-time credential
-        // fence exists precisely to refuse a fetch whose bearer belongs to a
-        // different era. Handing it data fetched on this path would route
-        // around that fence. Invalidating instead lets it refetch through its
-        // own, still fenced, and costs nothing when no such surface is mounted:
-        // an invalidation with no ACTIVE observer marks stale and issues no
-        // request.
-        if (this.onRegistryPollTick !== null) {
-          this.onRegistryPollTick("timer");
-        }
-      },
+      onShow: () => this.refreshRegistry("focus"),
+      tick: () => this.refreshRegistry("timer"),
       intervalMs: HOST_DIRECTORY_REFRESH_POLL_MS,
       fireOnShow: true,
     });

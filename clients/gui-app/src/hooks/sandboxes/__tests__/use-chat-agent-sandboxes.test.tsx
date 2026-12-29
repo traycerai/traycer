@@ -70,6 +70,53 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
+  it("attributes a stale mount and the real chat dock timer separately", async () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, gcTime: 0, staleTime: 60_000 },
+        },
+      });
+      const wrapper = (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      );
+      const binding = boundary.binding.current;
+      if (binding === null) throw new Error("binding not ready");
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row({ id: "mine", state: "awake" })] },
+      });
+      queryClient.setQueryData(
+        sandboxQueryKeys.list(binding.auth, "u1"),
+        {
+          sandboxes: [row({ id: "mine", state: "awake" })],
+        },
+        { updatedAt: Date.now() - 61_000 },
+      );
+      renderHook(() => useChatAgentSandboxes("epic-1", "chat-1", true, true), {
+        wrapper,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2);
+      });
+      expect(binding.auth.listSandboxes.mock.calls).toEqual([
+        ["chat-dock:mount"],
+      ]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(binding.auth.listSandboxes.mock.calls).toEqual([
+        ["chat-dock:mount"],
+        ["chat-dock:timer"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops polling when the desktop window goes off screen", async () => {
     vi.useFakeTimers();
     try {

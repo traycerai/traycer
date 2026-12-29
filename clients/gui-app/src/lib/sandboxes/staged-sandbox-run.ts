@@ -1,3 +1,4 @@
+import { noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -1117,9 +1118,15 @@ async function listProvesGone(
 ): Promise<boolean> {
   const { queryKey } = sandboxListQueryOptions(deps.auth, deps.userId, true);
   await deps.queryClient.cancelQueries({ queryKey });
+  noteListJoin(deps.queryClient, queryKey, "sandbox-destroy:reconcile");
   const response = await deps.queryClient
     .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      ...sandboxListQueryOptions(
+        deps.auth,
+        deps.userId,
+        true,
+        "sandbox-destroy:reconcile",
+      ),
       staleTime: 0,
     })
     .catch(() => undefined);

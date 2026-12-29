@@ -1,3 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { withListTrigger } from "@/lib/list-reads";
 import {
   useEffect,
   useEffectEvent,
@@ -145,6 +147,7 @@ function useRequestedSandbox(
     refreshMs === false ? "sandbox-page:user-action" : "sandbox-page:timer",
   );
   const { refetch } = list;
+  const client = useQueryClient();
   const answer = list.data ?? null;
   const answerSequence =
     answer === null ? null : sandboxListReadSequence(answer);
@@ -164,9 +167,15 @@ function useRequestedSandbox(
   if (idle && reread === null) setReread("asked");
   useEffect(() => {
     if (reread !== "asked") return;
-    void refetch().finally(() => setReread("answered"));
-  }, [reread, refetch]);
-  return { sandbox, answeredAt: list.dataUpdatedAt, refetch };
+    void withListTrigger(client, "sandbox-page:mismatch", refetch).finally(() =>
+      setReread("answered"),
+    );
+  }, [reread, refetch, client]);
+  return {
+    sandbox,
+    answeredAt: list.dataUpdatedAt,
+    refetch: () => withListTrigger(client, "sandbox-page:user-action", refetch),
+  };
 }
 
 /**

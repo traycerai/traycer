@@ -167,7 +167,9 @@ export interface AuthBoundHostDirectoryOptions {
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly localHostIdSeeder: () => Promise<string | null>;
   /** Forwarded to {@link HostDirectoryService}; see its own doc (F22). */
-  readonly onRegistryPollTick: ((reason: "timer" | "ring") => void) | null;
+  readonly onRegistryPollTick:
+    | ((reason: "timer" | "ring" | "focus") => void)
+    | null;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { noteListJoin } from "@/lib/list-reads";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -294,6 +295,8 @@ function useSandboxLifecycleRead(
       });
       void directory?.refresh();
       try {
+        if (shared === null)
+          noteListJoin(queryClient, queryKey, "chat-lifecycle:reconcile");
         await (shared ??
           queryClient.fetchQuery({
             ...sandboxListQueryOptions(

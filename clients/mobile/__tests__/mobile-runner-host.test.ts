@@ -1859,6 +1859,15 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("sends the list-read header for sandbox directory reads", async () => {
+    const { host } = await signedInOverRegistry([]);
+    await host.listSandboxes("access-token", "phone-directory:focus");
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "phone-directory:focus",
+    );
+  });
+
   it("listRegisteredHosts asks for host keys and refuses a later missing key", async () => {
     const key = pqKeyWire("mobile-held");
     const { host, setRegistry } = await signedInOverRegistry([

@@ -27,6 +27,18 @@ const callers = [
   "shared-client",
   "sandbox-tool",
   "host-wake",
+  "dashboard-devices",
+  "dashboard-sandboxes",
+  "pool-environment",
+  "pool-agent",
+  "pool-drafts",
+  "pool-task",
+  "pool-deleted",
+  "cli-config",
+  "cli-image",
+  "cli-placement",
+  "cli-task",
+  "chat-aged",
   "chat-snapshot",
   "chat-list",
   "chat-recheck",
@@ -48,6 +60,7 @@ const callers = [
   "pr-conditional",
 ] as const;
 const reasons = [
+  "mount",
   "timer",
   "focus",
   "mutation",
@@ -88,7 +101,13 @@ export class ListReadActivity {
 
   count(
     read: ListRead,
-    event: "cache" | "join" | "discard" | "trigger" | "observers",
+    event:
+      | "cache"
+      | "join"
+      | "discard"
+      | "trigger"
+      | "observers"
+      | "history-overflow",
     amount: number,
   ): void {
     if (this.closed) return;

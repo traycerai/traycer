@@ -1,4 +1,4 @@
-import { listQueryRead, listOnFocus } from "@/lib/list-reads";
+import { listQueryRead, listOnMount, listOnFocus } from "@/lib/list-reads";
 import {
   queryOptions,
   useQuery,
@@ -81,6 +81,7 @@ function registeredHostsQueryOptions(
     },
     enabled,
     refetchInterval: enabled ? pollMs : false,
+    refetchOnMount: listOnMount,
     refetchOnWindowFocus: listOnFocus,
   });
 }

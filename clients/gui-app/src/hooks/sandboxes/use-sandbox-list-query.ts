@@ -1,4 +1,10 @@
-import { listActivity, listQueryRead, listOnFocus } from "@/lib/list-reads";
+import {
+  listActivity,
+  listQueryRead,
+  noteListJoin,
+  listOnMount,
+  listOnFocus,
+} from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
@@ -268,6 +274,7 @@ export function sandboxListQueryOptions(
     enabled,
     // The response identity owns its provenance, including identical-list refetches.
     structuralSharing: false,
+    refetchOnMount: listOnMount,
     refetchOnWindowFocus: listOnFocus,
   });
 }
@@ -595,6 +602,7 @@ async function runSandboxListCatchUp(
         !listDiffersFromRow(query.state.data, current.row, current.sequence)
       )
         return;
+      noteListJoin(client, listOptions.queryKey, "sandbox-row:mismatch");
       const ok = await client
         .fetchQuery({ ...listOptions, staleTime: 0, retry: false })
         .then(
@@ -778,6 +786,7 @@ async function fallbackSandboxRowFromList(
   };
   signal.addEventListener("abort", onAbort, { once: true });
   try {
+    noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
     const response = await client.fetchQuery({
       ...listOptions,
       staleTime: 0,
