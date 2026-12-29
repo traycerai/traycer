@@ -2278,9 +2278,10 @@ describe("passage-box", () => {
    * A loaded page with a layout for the quote and the element around it, which
    * keeps what it was asked to scroll. jsdom has neither way to scroll: here the
    * element's own scroll moves the quote in it, as a browser does. The boxes are
-   * as they are on screen, `zoom` times the page's own pixels.
+   * as they are on screen, `zoom` times the page's own pixels; null for a page
+   * at 100% in a browser that doesn't tell an element's zoom.
    */
-  function passagePage(around: Box, quoted: Box, zoom: number) {
+  function passagePage(around: Box, quoted: Box, zoom: number | null) {
     const page = runCanvasPage(MARKUP);
     let inside = quoted;
     const scrolledBy: ScrollToOptions[] = [];
@@ -2299,14 +2300,14 @@ describe("passage-box", () => {
     );
     Object.defineProperties(page.window.Element.prototype, {
       getBoundingClientRect: { value: () => rect(around) },
-      currentCSSZoom: { value: zoom },
+      ...(zoom === null ? {} : { currentCSSZoom: { value: zoom } }),
       scrollBy: {
         value(options: ScrollToOptions) {
           scrolledBy.push(options);
           inside = {
             ...inside,
-            x: inside.x - Number(options.left) * zoom,
-            y: inside.y - Number(options.top) * zoom,
+            x: inside.x - Number(options.left) * (zoom ?? 1),
+            y: inside.y - Number(options.top) * (zoom ?? 1),
           };
         },
       },
@@ -2514,6 +2515,15 @@ describe("passage-box", () => {
       scroll: { top: 25, left: -87.5 },
       block: "start",
       box: { top: 50, right: 215, bottom: 950, left: 185 },
+    },
+    {
+      what: "in a browser that doesn't tell an element's zoom",
+      around: AROUND,
+      quoted: QUOTED,
+      zoom: null,
+      scroll: { top: -40, left: -175 },
+      block: "center",
+      box: { top: 140, right: 215, bottom: 160, left: 185 },
     },
   ])(
     "brings a quote $what into view by its own box",
