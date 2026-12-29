@@ -27,7 +27,9 @@ export function CourierThreadDraftMessage(props: {
   const regionRef = useRef<HTMLElement | null>(null);
   const sink = useMemo<QuoteSink>(
     () => (_chat, snapshot) => {
-      if (onQuote(snapshot)) clearBrowserSelection();
+      if (!onQuote(snapshot)) return false;
+      clearBrowserSelection();
+      return true;
     },
     [onQuote],
   );
@@ -38,7 +40,7 @@ export function CourierThreadDraftMessage(props: {
         message={message}
         className="min-h-0 flex-1 overflow-y-auto"
       />
-      <QuoteSinkContext value={sink}>
+      <QuoteSinkContext value={() => ({ label: null, place: sink })}>
         <QuoteArea
           epicId={epicId}
           chatId={draftId}

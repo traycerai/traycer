@@ -24,9 +24,9 @@ interface WaitRows {
  * The person's own chats for the wait that began in the session `beganIn`, as
  * the last read of the list answered them, and none once a read has failed. An
  * answer asked for before that session can be of a task that had this id earlier.
- * While the wait `isOn` the list is read once more after such an answer: nothing
- * else may read it before the wait ends. An answer asked for before `triedIn`, in
- * an earlier try of this wait, still gives the names.
+ * An answer asked for before `triedIn`, in an earlier try of this wait, still
+ * gives the names. While the wait `isOn` the list is read once more after either:
+ * nothing else may read it before the wait ends.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
@@ -46,10 +46,11 @@ export function useWaitRows(
     list.errorUpdateCount === read.failuresBefore;
   const isOlder = isAnswered && read.askedIn < beganIn;
   const answered = isAnswered && !isOlder ? read.chats : NO_CHATS;
+  // Read on every render: the query reports only the changes of what was read.
+  const { isFetching, refetch } = list;
   // Not before a read on its way has ended: only its answer tells which session
   // asked for it.
-  const isToRead = isOn && isOlder && !list.isFetching;
-  const { refetch } = list;
+  const isToRead = isOn && isAnswered && read.askedIn < triedIn && !isFetching;
   useEffect(() => {
     if (isToRead) void refetch({ cancelRefetch: false });
   }, [isToRead, refetch]);

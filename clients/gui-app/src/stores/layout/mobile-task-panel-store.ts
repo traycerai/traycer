@@ -8,9 +8,9 @@ interface MobileTaskPanelState {
    */
   readonly openTabId: string | null;
   /**
-   * The tile whose own header opened the drawer, where two tiles show: a pick
-   * lands in that tile. `null` while the drawer is closed, and for every other
-   * way to open it.
+   * The tile whose own header opened the drawer, or whose artifact's comments it
+   * was opened for, where two tiles show: a pick lands in that tile. `null` while
+   * the drawer is closed, and for every other way to open it.
    */
   readonly openedFrom: MobileTileSlot | null;
   /**
@@ -22,8 +22,15 @@ interface MobileTaskPanelState {
   readonly setOpen: (tabId: string, open: boolean) => void;
   /** Opens the drawer from the header of the tile in `slot`. */
   readonly openFrom: (tabId: string, slot: MobileTileSlot) => void;
-  /** Opens the drawer for the comments of this artifact. */
-  readonly openForArtifact: (tabId: string, artifactId: string) => void;
+  /**
+   * Opens the drawer for the comments of this artifact, which the tile in
+   * `slot` shows; `null` while none does, and a drawer already open stays.
+   */
+  readonly openForArtifact: (
+    tabId: string,
+    artifactId: string,
+    slot: MobileTileSlot | null,
+  ) => void;
 }
 
 export const useMobileTaskPanelStore = create<MobileTaskPanelState>()(
@@ -42,10 +49,11 @@ export const useMobileTaskPanelStore = create<MobileTaskPanelState>()(
       }),
     openFrom: (tabId, slot) =>
       set({ openTabId: tabId, openedFrom: slot, openedForArtifactId: null }),
-    openForArtifact: (tabId, artifactId) =>
+    openForArtifact: (tabId, artifactId, slot) =>
       set((state) => ({
         openTabId: tabId,
-        openedFrom: state.openTabId === tabId ? state.openedFrom : null,
+        openedFrom:
+          slot ?? (state.openTabId === tabId ? state.openedFrom : null),
         openedForArtifactId: artifactId,
       })),
   }),

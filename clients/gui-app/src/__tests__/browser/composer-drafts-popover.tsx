@@ -9,6 +9,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -43,7 +44,8 @@ import { createPageQueryClient } from "./page-query-client";
  * navigation target. The rows are start-page drafts nobody else owns, so a
  * delete is a local one with an Undo, through the real row actions.
  * `browser-tests/composer-drafts-popover.spec.ts` drives it with real input;
- * `window.__draftsProbe` reads the landing store back.
+ * `window.__draftsProbe` reads the landing store back and can raise a second
+ * toast, one that outlasts the test.
  */
 
 const ACTIVE_DRAFT_ID = "landing-active";
@@ -85,6 +87,9 @@ useLandingDraftStore.setState({
 });
 
 Reflect.set(window, "__draftsProbe", {
+  raiseToast: () => {
+    toast("Another toast", { duration: 60_000 });
+  },
   state: () => {
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
     return {

@@ -217,7 +217,10 @@ type Step =
   | "tile A closed"
   | "tile B closed"
   | "view closed"
-  | "view back with A in front";
+  | "view back with A in front"
+  | "B on a phone's second side"
+  | "another tile takes the second side"
+  | "second side closed";
 
 function run(steps: readonly Step[]): readonly Step[] {
   const shownAt: Step[] = [];
@@ -234,6 +237,8 @@ function run(steps: readonly Step[]): readonly Step[] {
     );
   };
   const canvas = () => useEpicCanvasStore.getState();
+  const second = (instanceId: string): void =>
+    canvas().setMobileSecondaryTile(VIEW, { instanceId, transient: false });
   const perform: Record<Step, () => void> = {
     ask: () => requestCommentThreadAnchorReveal(PLACE, "thread-a"),
     "ask in B": () =>
@@ -265,6 +270,12 @@ function run(steps: readonly Step[]): readonly Step[] {
       canvas().discardTabState(VIEW);
     },
     "view back with A in front": () => showTiles(VIEW, ["A", "B"], "A"),
+    "B on a phone's second side": () => second("B"),
+    "another tile takes the second side": () => {
+      showTiles(VIEW, ["A", "B", "C"], "A");
+      second("C");
+    },
+    "second side closed": () => canvas().setMobileSecondaryTile(VIEW, null),
   };
   activate("thread-a");
   for (const step of steps) {
@@ -411,6 +422,46 @@ describe("which tile shows an opened thread's place", () => {
     {
       steps: ["ask in B", "tile A closed", "B ready"],
       shownAt: ["B ready"],
+    },
+    {
+      steps: [
+        "B on a phone's second side",
+        "ask in B",
+        "second side closed",
+        "B ready",
+      ],
+      shownAt: [],
+    },
+    {
+      steps: [
+        "B on a phone's second side",
+        "ask in B",
+        "another tile takes the second side",
+        "B on a phone's second side",
+        "B ready",
+      ],
+      shownAt: [],
+    },
+    {
+      // Closing the first side brings the second to the front, then clears it.
+      steps: [
+        "B on a phone's second side",
+        "ask in B",
+        "person chooses B",
+        "second side closed",
+        "B ready",
+      ],
+      shownAt: ["B ready"],
+    },
+    {
+      steps: [
+        "B on a phone's second side",
+        "ask",
+        "another tile takes the second side",
+        "second side closed",
+        "A ready",
+      ],
+      shownAt: ["A ready"],
     },
   ])("$steps", ({ steps, shownAt }) => {
     expect(run(steps)).toEqual(shownAt);

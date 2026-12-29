@@ -965,6 +965,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** Drawn from the projected queue, including a waiting service message. */
+  queuedPrompt?: true;
   /** A service message waiting for this bot's paused queue to resume. */
   heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */

@@ -1,3 +1,8 @@
+import {
+  localSendHiddenPromptIds,
+  splitWaitingPersonSends,
+} from "../chat-queue-utils";
+import { transcriptQueue } from "../transcript-queue";
 import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
@@ -379,6 +384,7 @@ export function mountOverStore(
     const { messages, events, rowContext } = hydratedRecords(
       state.transcriptWindow,
     );
+    const queue = transcriptQueue(state, messages);
     return renderHook(() =>
       useRenderedMessages(
         {
@@ -391,6 +397,9 @@ export function mountOverStore(
           rowContext,
           skeleton: state.transcriptWindow.skeleton,
           pendingUserMessages: opened.pending,
+          queuedPromptMessageIds: localSendHiddenPromptIds(state),
+          queueItems: queue.items,
+          waitingPersonSends: splitWaitingPersonSends(queue, botView).waiting,
           withdrawnMessageId: null,
           liveAssistantMessage: state.liveAssistantMessage,
           activeTurn: state.activeTurn,
@@ -561,6 +570,9 @@ export function reply(blockId: string, message: string, timestamp: number) {
   };
 }
 export function runningBot() {
+  return runningChat(true);
+}
+export function runningChat(focused: boolean) {
   const opened = openStore(CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
   onTestFinished(() => opened.handle.dispose());
   const callbacks = opened.callbacks();
@@ -596,7 +608,10 @@ export function runningBot() {
         activeTurn,
         runStatus: activeTurn ? "running" : "idle",
         indexRevision: rev,
-        focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+        queue: get().queue,
+        ...(focused
+          ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+          : {}),
         tail: { ...f.snapshot.tail, rowIds: [...rowIds] },
       },
     });
@@ -629,7 +644,7 @@ export function runningBot() {
       restoreWorktreeIntent: null,
       hostAcknowledged: false,
     });
-  const refresh = mountOverStore(opened, true);
+  const refresh = mountOverStore(opened, focused);
   const index = (
     rowCount: number,
     indexRevision: number,

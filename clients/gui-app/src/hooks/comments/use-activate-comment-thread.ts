@@ -37,12 +37,19 @@ export function useActivateCommentThread(
 
 /** Reveal the shared comments sidebar without changing document interaction mode. */
 export function useOpenArtifactComments(
-  target: Omit<CommentThreadPlace, "tileInstanceId">,
+  target: CommentThreadPlace,
 ): () => void {
-  const { epicId, artifactId, viewTabId } = target;
+  const { epicId, artifactId, viewTabId, tileInstanceId } = target;
   const usesModal = useUsesModalTaskPanel(viewTabId);
   return useCallback(
-    () => openArtifactComments({ epicId, artifactId, viewTabId, usesModal }),
-    [epicId, artifactId, viewTabId, usesModal],
+    () =>
+      openArtifactComments({
+        epicId,
+        artifactId,
+        viewTabId,
+        tileInstanceId,
+        usesModal,
+      }),
+    [epicId, artifactId, viewTabId, tileInstanceId, usesModal],
   );
 }

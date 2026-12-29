@@ -19,9 +19,10 @@ export interface MigrationMoment {
 }
 
 /**
- * The window that leads from the first step of a migration to its lesson: the
- * wait, or the lesson it turns into. `null` while there is none, so the small
- * window shows a migration, and the lesson opens by its own rules.
+ * The big window of a migration: the wait, or the lesson it turns into. A wait
+ * without a lesson closes by itself. It is `null` while there is none: the small
+ * window then says that the migration is not allowed, or shows it while the
+ * first-launch window is open, and the lesson opens by its own rules.
  *
  * Once it shows the wait it stays through a retry, a new connection and a
  * restart of the host, until the host has settled on what comes after it.
@@ -31,9 +32,7 @@ export function migrationWindow(
 ): "wait" | "lesson" | null {
   if (moment.gone || moment.migration === "not-allowed") return null;
   if (moment.migration !== "idle") {
-    const begins =
-      moment.word === "expected" && !moment.firstLaunchWindowIsOpen;
-    return moment.waitIsOn || begins ? "wait" : null;
+    return moment.waitIsOn || !moment.firstLaunchWindowIsOpen ? "wait" : null;
   }
   return moment.waitIsOn && !moment.cannotLoad ? afterTheWait(moment) : null;
 }

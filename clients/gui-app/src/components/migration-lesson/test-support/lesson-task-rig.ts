@@ -11,6 +11,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { MigrationLessonSettingsResponse } from "@traycer/protocol/host/epic/migration-lesson";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
@@ -189,6 +190,10 @@ export interface OpenedTask {
   ) => void;
   readonly cloudListCalls: () => number;
   readonly computerChatsCalls: () => number;
+  readonly setSettingsAnswer: (
+    answer: () => MigrationLessonSettingsResponse,
+  ) => void;
+  readonly settingsCalls: () => number;
   readonly setComputerChatsAnswer: (
     answer: () => Promise<ComputerChatsResponse>,
   ) => void;
@@ -326,6 +331,12 @@ export async function openTask(
   const calls = { list: 0 };
   const cloudCalls = { list: 0 };
   const computerCalls = { list: 0 };
+  const settingsCalls = { count: 0 };
+  let settingsAnswer = (): MigrationLessonSettingsResponse => ({
+    outcome: "answered",
+    hasMigratedTask: true,
+    hideForOtherTasks: "off",
+  });
   let sendClicks = 0;
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
@@ -356,6 +367,10 @@ export async function openTask(
         return computerChatsAnswer();
       },
       "epic.closeMigrationLesson": () => closeAnswer(),
+      "epic.migrationLessonSettings": () => {
+        settingsCalls.count += 1;
+        return settingsAnswer();
+      },
       "epic.previewChatRoleChange": () => {
         roleChangeSupportCalls += 1;
         const answer = roleChangeSupportAnswer;
@@ -679,6 +694,10 @@ export async function openTask(
     },
     cloudListCalls: () => cloudCalls.list,
     computerChatsCalls: () => computerCalls.list,
+    setSettingsAnswer: (answer) => {
+      settingsAnswer = answer;
+    },
+    settingsCalls: () => settingsCalls.count,
     setComputerChatsAnswer: (answer) => {
       computerChatsAnswer = answer;
     },

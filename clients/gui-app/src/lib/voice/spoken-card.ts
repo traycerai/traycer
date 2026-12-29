@@ -362,13 +362,17 @@ function readEdit(edit: ChatFileEditApprovalState): string {
   return more === 0 ? said : `${said} and ${more} more, on screen`;
 }
 
+export function interviewCardKey(blockId: string): string {
+  return `interview:${blockId}`;
+}
+
 function interviewCard(
   blockId: string,
   questions: ReadonlyArray<InterviewQuestion>,
 ): SpokenCard {
   return questionCard({
     kind: "question",
-    key: `interview:${blockId}`,
+    key: interviewCardKey(blockId),
     fields: questions.map((question, index) => ({
       fieldId: String(index),
       label: question.question,

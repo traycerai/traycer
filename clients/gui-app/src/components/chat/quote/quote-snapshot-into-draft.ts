@@ -16,9 +16,9 @@ import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 export function quoteSnapshotIntoDraft(
   chat: QuoteSinkChat,
   snapshot: QuoteSelectionSnapshot,
-): void {
+): boolean {
   // A chat draft is kept under its task; a conversation in no task has none.
-  if (chat.epicId === null) return;
+  if (chat.epicId === null) return false;
   appendQuoteToDraft(
     { epicId: chat.epicId, chatId: chat.chatId },
     buildQuoteBlockquote({
@@ -27,6 +27,7 @@ export function quoteSnapshotIntoDraft(
     }),
   );
   clearBrowserSelection();
+  return true;
 }
 
 /** Collapses the page's selection once what it selected has been quoted. */

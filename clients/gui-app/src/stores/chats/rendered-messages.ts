@@ -1,3 +1,8 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import {
+  matchesRangeInterview,
+  mergeInterviewFact,
+} from "@/stores/chats/range-interview-authority";
 import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
@@ -3268,15 +3273,18 @@ function renderPersistedMessages(
   const userCache = userCacheForContext(input.ctx);
   const turnCache = assistantTurnCacheForContext(input.ctx);
   const turnAccumulator = new Map<string, AssistantTurnAccumulator>();
+  const positions = liveBlockPositions(input.liveAssistant);
   for (const message of input.messages) {
     if (message.role !== "assistant") continue;
+    const turnKey = assistantTurnKey(message);
     addAssistantMessageToAccumulator(
       turnAccumulator,
       message,
-      input.profileLabelsByTurnKey.get(assistantTurnKey(message)) ?? null,
+      input.profileLabelsByTurnKey.get(turnKey) ?? null,
+      input.liveAssistant?.turnId === turnKey ? positions : undefined,
     );
   }
-  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant);
+  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant, positions);
   const userMessagesById = input.userMessagesById;
   const nestedSteeredMessageIds = new Set([
     ...nestedSteeredMessageIdsFromTurns(turnAccumulator, userMessagesById),
@@ -3987,6 +3995,7 @@ function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
   profileLabel: string | null,
+  positions: LivePositions | undefined,
 ): void {
   const turnKey = assistantTurnKey(message);
   const existing = turnAccumulator.get(turnKey);
@@ -4014,6 +4023,7 @@ function addAssistantMessageToAccumulator(
         messageId: message.messageId,
         entry,
       })),
+      positions,
     );
     existing.signatureParts.push(assistantRecordSignature(message));
     // A turn split across multiple AssistantMessage records (subagent flows,
@@ -4090,6 +4100,7 @@ function addAssistantMessageToAccumulator(
       messageId: message.messageId,
       entry,
     })),
+    positions,
   );
   turnAccumulator.set(turnKey, created);
 }
@@ -4098,8 +4109,13 @@ function addAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
   resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  positions: LivePositions | undefined,
 ): void {
-  for (const block of blocks) {
+  const offset = acc.blocks.length - blocks.length;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match) match.index = match.index === undefined ? offset + i : null;
     if (block.type === "text") {
       acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
       continue;
@@ -4126,20 +4142,112 @@ function minNullable(a: number | null, b: number | null): number | null {
   return a < b ? a : b;
 }
 
+// Only look for live ids in the existing image walk. A command and its
+// approval can share an id, so only repetitions within a type are ambiguous.
+interface LivePosition {
+  // Unseen until the first match. A second match makes the position ambiguous.
+  index: number | undefined | null;
+}
+type LivePositions = Partial<
+  Record<OpenContentBlock["type"], Map<string, LivePosition>>
+>;
+
+function liveBlockPositions(
+  live: LiveAssistantMessage | null,
+): LivePositions | undefined {
+  if (!live?.blocks.length) return undefined;
+  const positions: LivePositions = {};
+  for (const { type, blockId } of live.blocks) {
+    const byId = (positions[type] ??= new Map<string, LivePosition>());
+    byId.set(blockId, { index: byId.has(blockId) ? null : undefined });
+  }
+  return positions;
+}
+
 function appendLiveAssistantBlocks(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   liveAssistant: LiveAssistantMessage | null,
+  positions: LivePositions | undefined,
 ): void {
   if (liveAssistant === null) return;
   const acc = turnAccumulator.get(liveAssistant.turnId);
   if (acc === undefined) return;
-  ownedTurnBlocks(acc).push(...liveAssistant.blocks);
+  const stored = ownedTurnBlocks(acc);
+  for (const block of liveAssistant.blocks) {
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match && typeof match.index === "number") {
+      const once = sharedDisplayBlock(stored[match.index], block);
+      // For equal or prefix-related text, the longer copy contains both
+      // inputs. An image can have different owners even for identical text.
+      if (once && (once.type !== "text" || !mayContainImage(once.text))) {
+        stored[match.index] = once;
+        continue;
+      }
+    }
+    stored.push(block);
+  }
   // The live record carries a monotonic version, so the streaming turn
   // re-signs in O(1) per delta instead of re-hashing its whole block list.
   acc.signatureParts.push(
     `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
   addLiveAssistantImageProjection(acc, liveAssistant);
+}
+
+// Inline, reference and incomplete Markdown images all start with ![.
+// The raw HTML parser also accepts <image> as an alias for <img>.
+function mayContainImage(text: string): boolean {
+  return (
+    text.includes("![") || (text.includes("<") && /<im(?:g|age)/i.test(text))
+  );
+}
+
+// Live and stored versions count different writes. Only collapse copies
+// when equality, interview settlement or append-only content proves overlap.
+function sharedDisplayBlock(
+  stored: OpenContentBlock,
+  live: OpenContentBlock,
+): OpenContentBlock | null {
+  if (
+    stored.type === "interview" &&
+    live.type === "interview" &&
+    matchesRangeInterview(stored, live)
+  )
+    return mergeInterviewFact(stored, live);
+  if (jsonValuesEqual(stored, live)) return stored;
+  if (stored.parentBlockId !== live.parentBlockId) return null;
+  if (
+    stored.type === "text" &&
+    live.type === "text" &&
+    !stored.providerNotice &&
+    !live.providerNotice &&
+    jsonValuesEqual(stored.browserSession, live.browserSession) &&
+    jsonValuesEqual(stored.answersEvent, live.answersEvent) &&
+    jsonValuesEqual(stored.externalReply, live.externalReply)
+  ) {
+    return longerContent(stored, live, stored.text, live.text);
+  }
+  if (stored.type === "reasoning" && live.type === "reasoning")
+    return longerContent(stored, live, stored.content, live.content);
+  return null;
+}
+
+function longerContent(
+  stored: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  live: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  a: string,
+  b: string,
+): OpenContentBlock | null {
+  if (!a.startsWith(b) && !b.startsWith(a)) return null;
+  const longer = a.length >= b.length ? stored : live;
+  const other = longer === stored ? live : stored;
+  return longer.status === "streaming" && other.status === "completed"
+    ? {
+        ...longer,
+        status: "completed",
+        timestamp: Math.max(longer.timestamp, other.timestamp),
+      }
+    : longer;
 }
 
 function addLiveAssistantImageProjection(
@@ -4169,6 +4277,7 @@ function addLiveAssistantImageProjection(
       : liveAssistant.imageResolutions.filter(
           (resolution) => resolution.messageId === ownerMessageId,
         ),
+    undefined,
   );
 }
 
@@ -5632,6 +5741,7 @@ function renderWaitingPersonSend(
       {
         ...row,
         persistentMessageId: null,
+        queuedPrompt: true,
         ...(item.status === "paused" ? { heldOutside: true } : {}),
       },
     ];
@@ -5654,8 +5764,15 @@ function renderWaitingPersonSend(
       : WAITING_STATUS_LABEL,
     ctx,
   );
-  if (!turnRunning || !waitsForNextTurn(item)) return [row];
-  return [{ ...row, waitingForTurn: { queueItemId: item.queueItemId } }];
+  return [
+    {
+      ...row,
+      queuedPrompt: true,
+      ...(turnRunning && waitsForNextTurn(item)
+        ? { waitingForTurn: { queueItemId: item.queueItemId } }
+        : {}),
+    },
+  ];
 }
 
 /**
