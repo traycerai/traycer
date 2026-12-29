@@ -917,6 +917,23 @@ describe("credentials store disk pressure", () => {
     });
     filesystemMock.onReserveLockBusy = firstBusy;
 
+    expect(
+      (await store.signIn({ ...CREDS, token: "second-token" }, false, null))
+        .outcome,
+    ).toBe("applied");
+    await scanReadIsHeld;
+    const held = await acquireCredentialsLock({
+      lockPath,
+      reason: "test holder",
+      waitMs: PRODUCTION_LOCK_WAIT_MS,
+      pollIntervalMs: 25,
+      signal: null,
+    });
+    if (!held.acquired) throw new Error("the test holder must get the lock");
+    testHolder = held.handle;
+
+    // Watched only from here: the sign-in above may itself have slept on a busy
+    // lock with a timer of the same length.
     const realSetTimeout = globalThis.setTimeout;
     const realClearTimeout = globalThis.clearTimeout;
     const clearedTimers: unknown[] = [];
@@ -946,23 +963,10 @@ describe("credentials store disk pressure", () => {
       clearTimeoutSpy.mockRestore();
     };
 
-    expect(
-      (await store.signIn({ ...CREDS, token: "second-token" }, false, null))
-        .outcome,
-    ).toBe("applied");
-    await scanReadIsHeld;
-    const held = await acquireCredentialsLock({
-      lockPath,
-      reason: "test holder",
-      waitMs: 0,
-      pollIntervalMs: 25,
-      signal: null,
-    });
-    if (!held.acquired) throw new Error("the test holder must get the lock");
-    testHolder = held.handle;
     releaseScanRead();
     await reserveFillContended;
     await pollSleepIsArmed;
+    expect(clearedTimers).not.toContain(pollTimer);
     return { store, holder: held.handle, pollTimer, clearedTimers };
   }
 
