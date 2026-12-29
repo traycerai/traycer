@@ -63,22 +63,27 @@ async function expectInColumn(target: Locator): Promise<void> {
       '[data-testid="courier-bubble-line"]',
     );
     const actionRight = actions?.getBoundingClientRect().right ?? around.right;
-    const list = column.querySelector<HTMLElement>("[data-chat-transcript]");
+    const scroller = column.closest<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (scroller === null) throw new Error("Missing chat scroller");
+    const scroll = scroller.getBoundingClientRect();
     return {
       pastLeft: around.left - bounds.left,
       pastRight: bounds.right - around.right,
       overflow: column.scrollWidth - column.clientWidth,
       allowedOverflow: Math.max(0, actionRight - around.right),
+      scrollerOverflow: scroller.scrollWidth - scroller.clientWidth,
       actionsInsideList:
         actions === null ||
-        list === null ||
         actions.getBoundingClientRect().right <=
-          list.getBoundingClientRect().right + 0.5,
+          scroll.left + scroller.clientLeft + scroller.clientWidth + 0.5,
     };
   });
   expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
   expect(sides.pastRight).toBeLessThanOrEqual(0.5);
   expect(sides.overflow).toBeLessThanOrEqual(sides.allowedOverflow + 0.5);
+  expect(sides.scrollerOverflow).toBe(0);
   expect(sides.actionsInsideList).toBe(true);
 }
 

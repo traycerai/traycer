@@ -414,13 +414,25 @@ for (const form of [
       // The preview deliberately truncates its writer. Measure the request
       // itself, including the raw text revealed by Show all.
       const request = column.locator("[data-user-message-display]");
-      const actions = request.getByTestId("courier-bubble-line");
-      const list = column.locator("[data-chat-transcript]");
+      await request.hover();
+      const actions = request.locator("[data-courier-line]");
+      const scroller = column.locator(
+        "xpath=ancestor::*[@data-testid='chat-messages-scroll'][1]",
+      );
+      if (form.touch) {
+        await expect(actions).toHaveCount(0);
+        expect(
+          await scroller.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          ),
+        ).toBe(0);
+        return;
+      }
       await expect(actions).toBeVisible();
       const [requestBox, actionsBox, listBox] = await Promise.all([
         boxOf(request),
         boxOf(actions),
-        boxOf(list),
+        boxOf(scroller),
       ]);
       expect(actionsBox.x).toBeGreaterThanOrEqual(
         requestBox.x + requestBox.width - 0.5,
@@ -432,10 +444,10 @@ for (const form of [
         await rightEdge(column),
       );
       expect(
-        await pastEdge(request, '[data-testid="courier-bubble-line"]'),
+        await pastEdge(request, "[data-courier-line]"),
       ).toBeLessThanOrEqual(0.5);
       expect(
-        await list.evaluate(
+        await scroller.evaluate(
           (element) => element.scrollWidth - element.clientWidth,
         ),
       ).toBe(0);
