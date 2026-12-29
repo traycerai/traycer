@@ -50,6 +50,7 @@ export interface IndexWrites extends PendingFieldWrites {
   readonly awaitingPublication: ReadonlyMap<string, number>;
   readonly deletedIds: ReadonlyMap<string, number>;
   readonly deletedFrom: ReadonlyMap<string, HeldDelete>;
+  readonly created: ReadonlyMap<string, HeldCreate>;
 
   /**
    * The artifact each write was made on, by write: a write is drawn only on
@@ -69,6 +70,12 @@ export interface IndexWrites extends PendingFieldWrites {
   readonly childDeltas: ReadonlyMap<string, number>;
 }
 
+export interface HeldCreate {
+  readonly title: string;
+  readonly parentId: string | null;
+  readonly committedSeq: number;
+}
+
 export interface HeldDelete {
   readonly parentId: string | null;
   readonly committedSeq: number;
@@ -79,6 +86,7 @@ export const NO_INDEX_WRITES: IndexWrites = {
   awaitingPublication: new Map(),
   deletedIds: new Map(),
   deletedFrom: new Map(),
+  created: new Map(),
   confirmed: new Map(),
   identities: new Map(),
   pinnedRows: new Map(),

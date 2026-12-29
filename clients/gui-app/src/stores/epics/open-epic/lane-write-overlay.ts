@@ -66,6 +66,7 @@ import type {
 import {
   drawnIndexArtifact,
   NO_INDEX_WRITES,
+  type HeldCreate,
   type HeldDelete,
   type IndexWrites,
 } from "@/stores/epics/artifact-index/index-write-overlay";
@@ -227,6 +228,15 @@ export interface LaneWriteStart {
   cancel(): void;
 }
 
+export type ArtifactWriteReceiptIntent =
+  | EpicWriteCommandIntent
+  | {
+      readonly kind: "create-artifact";
+      readonly artifactId: string;
+      readonly parentId: string | null;
+      readonly title: string;
+    };
+
 export interface LaneWriteOverlay {
   /**
    * Holds the pins the write names and takes its baseline, now. `null`
@@ -275,7 +285,7 @@ export interface LaneWriteOverlay {
   /** Keeps a durable reply in the paged display while its index catches up. */
   noteCommitted(
     commandId: string,
-    intent: EpicWriteCommandIntent,
+    intent: ArtifactWriteReceiptIntent,
     authorityEpoch: string,
     committedSeq: number,
   ): void;
@@ -456,6 +466,7 @@ export function createLaneWriteOverlay(
   /** In stamp order, which the chain rule reads. */
   const held = new Map<string, LaneWrite>();
   const deletes = new Map<string, HeldDelete>();
+  const creates = new Map<string, HeldCreate>();
   let pagedAuthority: string | null = null;
   let publishedSequence: number | null = null;
   /** Chains whose settled value the pin has shown, by chain key. */
@@ -1132,6 +1143,13 @@ export function createLaneWriteOverlay(
     );
   }
 
+  function createIsCovered(id: string, committedSeq: number): boolean {
+    return (
+      records.listedArtifact(id) !== null ||
+      artifactPublicationCovers(publishedSequence, committedSeq)
+    );
+  }
+
   function collectIndexWrites(): IndexWrites {
     const overlay = new Map<string, LaneMutation>();
     const confirmed = new Map<string, readonly PendingMetadataValue[]>();
@@ -1158,12 +1176,14 @@ export function createLaneWriteOverlay(
       const pinned = movePin(write);
       if (pinned !== null) pinnedRows.set(write.intent.artifactId, pinned);
     }
-    if (overlay.size === 0 && deletedIds.size === 0) return NO_INDEX_WRITES;
+    if (overlay.size === 0 && deletedIds.size === 0 && creates.size === 0)
+      return NO_INDEX_WRITES;
     return {
       overlay,
       awaitingPublication,
       deletedIds,
       deletedFrom: new Map(deletes),
+      created: new Map(creates),
       confirmed,
       identities,
       pinnedRows,
@@ -1179,6 +1199,7 @@ export function createLaneWriteOverlay(
       sameEntries(next.awaitingPublication, published.awaitingPublication) &&
       sameEntries(next.deletedIds, published.deletedIds) &&
       sameEntries(next.deletedFrom, published.deletedFrom) &&
+      sameEntries(next.created, published.created) &&
       sameEntries(next.confirmed, published.confirmed) &&
       sameEntries(next.identities, published.identities) &&
       sameEntries(next.pinnedRows, published.pinnedRows) &&
@@ -1425,7 +1446,11 @@ export function createLaneWriteOverlay(
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),
     noteCommitted(commandId, intent, authorityEpoch, committedSeq) {
       if (disposed || authorityEpoch !== pagedAuthority) return;
-      if (intent.kind === "delete-artifact") {
+      if (intent.kind === "create-artifact") {
+        const { artifactId, parentId, title } = intent;
+        if (!createIsCovered(artifactId, committedSeq))
+          creates.set(artifactId, { parentId, title, committedSeq });
+      } else if (intent.kind === "delete-artifact") {
         const id = intent.artifactId;
         const existing = deletes.get(id);
         const receipt = {
@@ -1458,6 +1483,8 @@ export function createLaneWriteOverlay(
           writeIsCovered(write, write.committedSeq)
         )
           releasePublished(id, write);
+      for (const [id, receipt] of creates)
+        if (createIsCovered(id, receipt.committedSeq)) creates.delete(id);
       const hidden = hiddenDeletes();
       for (const [id, receipt] of deletes)
         if (deleteIsCovered(id, receipt, hidden)) deletes.delete(id);
@@ -1469,6 +1496,7 @@ export function createLaneWriteOverlay(
       pagedAuthority = authorityEpoch;
       for (const [id, write] of held) if (write.committedSeq !== null) drop(id);
       deletes.clear();
+      creates.clear();
       republish();
     },
     writes: () => published,
@@ -1479,6 +1507,7 @@ export function createLaneWriteOverlay(
       evidence.dispose();
       for (const commandId of [...held.keys()]) drop(commandId);
       deletes.clear();
+      creates.clear();
       publishedSequence = null;
       published = NO_INDEX_WRITES;
     },

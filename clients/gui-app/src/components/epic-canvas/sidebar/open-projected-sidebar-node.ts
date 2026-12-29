@@ -35,18 +35,33 @@ export interface CreatedArtifactPublication {
   readonly committedSeq: number;
 }
 
-export function createdArtifactPublication(
+export function holdCreatedArtifact(
   handle: OpenEpicStoreHandle,
   authorityEpoch: string | null,
   committedSeq: number | null,
+  create: {
+    readonly artifactId: string;
+    readonly parentId: string | null;
+    readonly title: string;
+  },
 ): CreatedArtifactPublication | null {
   const mode = handle.store.getState().artifactRecordDisplayMode;
-  return handle.hostId === POOL_HOST_ID &&
-    mode?.pair === "state2Read1" &&
-    mode.authorityEpoch === authorityEpoch &&
-    committedSeq !== null
-    ? { authorityEpoch: mode.authorityEpoch, committedSeq }
-    : null;
+  if (
+    handle.hostId !== POOL_HOST_ID ||
+    mode?.pair !== "state2Read1" ||
+    mode.authorityEpoch !== authorityEpoch ||
+    committedSeq === null
+  )
+    return null;
+  handle.store
+    .getState()
+    .noteArtifactWriteReceipt(
+      create.artifactId,
+      { kind: "create-artifact", ...create },
+      mode.authorityEpoch,
+      committedSeq,
+    );
+  return { authorityEpoch: mode.authorityEpoch, committedSeq };
 }
 
 export interface ProjectedSidebarNodeOpenArgs {

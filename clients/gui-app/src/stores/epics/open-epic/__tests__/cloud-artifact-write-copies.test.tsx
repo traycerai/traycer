@@ -1,5 +1,5 @@
 import {
-  createdArtifactPublication,
+  holdCreatedArtifact,
   openProjectedSidebarNodeInTabWhenAvailable,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import type { ArtifactProjection } from "../types";
@@ -477,9 +477,15 @@ async function sidebar(task: Task, expandedIds: string[]) {
           row.row.artifact.kind === "ticket" ? row.row.artifact.status : null,
       };
     }).filter((row) => row !== null);
+  const waiting = () =>
+    Array.from({ length: result.current.count }, (_, index) => {
+      const row = result.current.rowAt(index);
+      return row?.kind === "pending" ? [row.depth, row.name] : null;
+    }).filter((row) => row !== null);
   return {
     window,
     rows,
+    waiting,
     row: (id: string) => rows().find((row) => row.id === id),
   };
 }
@@ -696,7 +702,11 @@ it("draws the same state1 cloud task with numbered and unnumbered receipts", asy
         number ?? undefined,
       );
     });
-    const publication = createdArtifactPublication(t.handle, EPOCH, number);
+    const publication = holdCreatedArtifact(t.handle, EPOCH, number, {
+      artifactId: "create",
+      parentId: null,
+      title: "Created",
+    });
     const opened: string[] = [];
     const cancel = openProjectedSidebarNodeInTabWhenAvailable({
       epicHandle: t.handle,
@@ -716,6 +726,7 @@ it("draws the same state1 cloud task with numbered and unnumbered receipts", asy
       shown.push(readTitles());
       expect(t.handle.store.getState().indexWrites.overlay.size).toBe(0);
       expect(t.handle.store.getState().indexWrites.deletedIds.size).toBe(0);
+      expect(t.handle.store.getState().indexWrites.created.size).toBe(0);
       return { shown, opened, publication };
     } finally {
       cancel();
@@ -734,3 +745,41 @@ it("draws the same state1 cloud task with numbered and unnumbered receipts", asy
     publication: null,
   });
 });
+
+it.each([null, "f"])(
+  "holds successive numbered creates at parent %s in press order",
+  async (parentId) => {
+    const t = task([{ id: "f" }]);
+    const s = await sidebar(t, ["f"]);
+    async function created(artifactId: string, title: string) {
+      const { artifact } = entryOf(artifactId, { parentId, title });
+      const seq = t.peer((truth) => truth.set(artifactId, artifact));
+      await t.run(() => {
+        expect(
+          holdCreatedArtifact(t.handle, EPOCH, seq, {
+            artifactId,
+            title,
+            parentId,
+          }),
+        ).toEqual({ authorityEpoch: EPOCH, committedSeq: seq });
+      });
+      return seq;
+    }
+    const depth = parentId === null ? 0 : 1;
+    const first = await created("created-first", "Zulu");
+    await created("created-second", "Alpha");
+    expect(s.waiting()).toEqual([
+      [depth, "Zulu"],
+      [depth, "Alpha"],
+    ]);
+    expect(s.row("created-first")).toBeUndefined();
+    await t.publish(first);
+    await t.settle();
+    expect(s.row("created-first")?.title).toBe("Zulu");
+    expect(s.waiting()).toEqual([[depth, "Alpha"]]);
+    await t.publish(undefined);
+    await t.settle();
+    expect(s.row("created-second")?.title).toBe("Alpha");
+    expect(s.waiting()).toEqual([]);
+  },
+);

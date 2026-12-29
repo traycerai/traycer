@@ -33,7 +33,7 @@ import {
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import {
-  createdArtifactPublication,
+  holdCreatedArtifact,
   openProjectedSidebarNodeInTabWhenAvailable,
   type CreatedArtifactPublication,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -1208,6 +1208,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
           },
           onUnavailable: () => {
             pendingProjectedOpenCancelRef.current = null;
+            if (publication !== null) return;
             startTransition(() => {
               onPendingChildChange(nodeId, null);
             });
@@ -1317,12 +1318,19 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
         },
         {
           onSuccess: (result) => {
-            onChildCreated?.(nodeId, result.artifactId);
-            const publication = createdArtifactPublication(
+            const publication = holdCreatedArtifact(
               epicHandle,
               authority,
               result.committedSeq,
+              {
+                artifactId: result.artifactId,
+                parentId: nodeId,
+                title: DEFAULT_EPIC_NODE_NAMES[type],
+              },
             );
+            if (publication === null)
+              onChildCreated?.(nodeId, result.artifactId);
+            else onPendingChildChange(nodeId, null);
             openProjectedChildInTab(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))

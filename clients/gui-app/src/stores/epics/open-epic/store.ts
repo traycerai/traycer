@@ -306,6 +306,7 @@ import {
 } from "./artifact-record";
 import {
   createLaneWriteOverlay,
+  type ArtifactWriteReceiptIntent,
   type LaneWriteOverlay,
   type LaneWriteStart,
 } from "./lane-write-overlay";
@@ -1064,7 +1065,7 @@ export interface OpenEpicState {
   /** Admits a durable artifact write receipt into the matching cloud page scope. */
   noteArtifactWriteReceipt: (
     commandId: string,
-    intent: EpicWriteCommandIntent,
+    intent: ArtifactWriteReceiptIntent,
     authorityEpoch: string | null,
     committedSeq: number | undefined,
   ) => void;

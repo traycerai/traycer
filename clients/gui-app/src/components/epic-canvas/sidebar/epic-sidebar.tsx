@@ -105,7 +105,7 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import {
-  createdArtifactPublication,
+  holdCreatedArtifact,
   openProjectedSidebarNodeInTabWhenAvailable,
   type CreatedArtifactPublication,
 } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -2174,7 +2174,8 @@ export function TreePanelActions(props: TreePanelActionsProps) {
             clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
         },
         onUnavailable: () => {
-          clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
+          if (publication === null)
+            clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
         },
         onCleanup: (cleanup) => {
           projectedOpenCancels.delete(cleanup);
@@ -2244,17 +2245,23 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         .then(
           (result) => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
-            setAcknowledgedRootCreatePending(
-              props.epicId,
-              props.panelId,
-              result.artifactId,
-              pendingName,
-            );
-            const publication = createdArtifactPublication(
+            const publication = holdCreatedArtifact(
               epicHandle,
               authority,
               result.committedSeq,
+              {
+                artifactId: result.artifactId,
+                parentId: null,
+                title: pendingName,
+              },
             );
+            if (publication === null)
+              setAcknowledgedRootCreatePending(
+                props.epicId,
+                props.panelId,
+                result.artifactId,
+                pendingName,
+              );
             openRootWhenProjected(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
