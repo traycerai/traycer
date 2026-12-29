@@ -150,15 +150,25 @@ interface PermissionDisplay {
   readonly relayedSource: RelayedChatPermission["source"] | null;
 }
 
+function isOwnListening(
+  subject: PermissionSubject,
+  relayedSource: PermissionDisplay["relayedSource"],
+): boolean {
+  return subject.kind === "listening" && relayedSource === null;
+}
+
 function permissionDisplay(
   subject: PermissionSubject,
   session: RequestSession<"permission">,
 ): PermissionDisplay {
   const relayed = session.live?.payload.relayed;
   if (relayed !== undefined) {
-    const { approval, source } = relayed;
+    const { approval, listening, source } = relayed;
     return {
-      subject: permissionApprovalSubject(approval, approval.card.approvalId),
+      subject:
+        listening === undefined
+          ? permissionApprovalSubject(approval, approval.card.approvalId)
+          : { kind: "listening", listening },
       approval,
       relayedSource: source,
     };
@@ -212,21 +222,42 @@ function PermissionCard(
   const detailed = !useCourierSkin();
   const display = permissionDisplay(props.subject, session);
   const settlement = stamp.settlement ?? session.settlement;
-  const change = stamp.change ?? session.live?.payload.change;
-  if (display.relayedSource === null && change !== undefined) {
+  const relayed = session.live?.payload.relayed;
+  const change =
+    relayed === undefined
+      ? (stamp.change ?? session.live?.payload.change)
+      : relayed.change;
+  if (change !== undefined) {
+    const { relayedSource } = display;
     return (
       <RequestChangeCard
         requestId={stamp.requestId}
         change={change}
         post={changePost(change, display.subject)}
         line={
-          props.subject.kind === "tool"
+          relayed === undefined && props.subject.kind === "tool"
             ? props.subject.segment.connectorLine
             : undefined
         }
         settlement={settlement}
         session={session}
         aside={forChildAside(forChild)}
+        confirmation={
+          relayedSource === null
+            ? undefined
+            : {
+                source: relayedSource,
+                actions:
+                  settlement === null
+                    ? openPermissionActions({
+                        ...display,
+                        requestId: stamp.requestId,
+                        session,
+                        forChild,
+                      })
+                    : null,
+              }
+        }
       />
     );
   }
@@ -274,7 +305,10 @@ function openPermissionActions({
   forChild,
   subject,
   relayedSource,
-}: OpenPermissionCardProps): ReactNode {
+}: Pick<
+  OpenPermissionCardProps,
+  "requestId" | "session" | "forChild" | "subject" | "relayedSource"
+>): ReactNode {
   const live = session.live;
   if (live === null) return null;
   if (!session.isOwner) {
@@ -285,7 +319,7 @@ function openPermissionActions({
     );
   }
   if (!session.supported) return null;
-  const forListening = subject.kind === "listening";
+  const forListening = isOwnListening(subject, relayedSource);
   return forListening || relayedSource !== null ? (
     <BinaryPermissionActions
       requestId={requestId}
@@ -361,7 +395,7 @@ function SettledPermissionCard(
   },
 ): ReactNode {
   const { subject, settlement, session, approval, relayedSource } = props;
-  const forListening = subject.kind === "listening";
+  const forListening = isOwnListening(subject, relayedSource);
   const look = forListening
     ? listeningLook(settlement)
     : permissionLook(settlement);

@@ -43,3 +43,58 @@ export function relayedPermission(command: string): RelayedPermissionRequest {
     },
   };
 }
+
+export const SENTRY_URL = "https://sentry.io/issues/42";
+
+export function relayedChange(): RelayedPermissionRequest {
+  const request = relayedPermission("npm test");
+  return {
+    ...request,
+    payload: {
+      ...request.payload,
+      relayed: {
+        ...request.payload.relayed,
+        approval: {
+          kind: "tool",
+          card: chatApprovalStateSchema.parse({
+            approvalId: "original",
+            toolName: "service",
+            description: "Generic action",
+            input: null,
+            requestedAt: 1,
+          }),
+        },
+        change: {
+          provider: "sentry",
+          question: "Resolve this issue in Sentry?",
+          subject: "Checkout error",
+          url: SENTRY_URL,
+          always: { action: "resolve", label: "Always resolve" },
+          acceptsAlways: true,
+        },
+      },
+    },
+  };
+}
+
+export function relayedListening(): RelayedPermissionRequest {
+  const request = relayedPermission("npm test");
+  return {
+    ...request,
+    payload: {
+      ...request.payload,
+      relayed: {
+        ...request.payload.relayed,
+        listening: {
+          provider: "telegram",
+          place: { id: "-1001", name: "Launch team", kind: "group" },
+          thread: null,
+          threadTitle: null,
+          level: "everything",
+          posts: { count: 42, more: false },
+          receiver: null,
+        },
+      },
+    },
+  };
+}

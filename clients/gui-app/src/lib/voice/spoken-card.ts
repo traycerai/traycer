@@ -6,7 +6,10 @@ import {
   type VoiceAnswerOutcome,
   type VoiceAnsweredField,
 } from "@traycer-clients/shared/host-client/voice-sessions";
-import { fileEditBadgeLabel } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditBadgeLabel,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import type {
   ChatApprovalState,
@@ -22,6 +25,10 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
+import {
+  listeningAsk,
+  listeningVolume,
+} from "@/components/chat/segments/request-card-text";
 import { relayedPermissionPlace } from "@/lib/chats/relayed-permission-place";
 import { wereSaid } from "@/lib/voice/said-words";
 import { canBeHeardWhole } from "@/lib/voice/spoken-length";
@@ -421,16 +428,11 @@ function requestApprovalCard(
   key: string,
 ): SpokenCard {
   const { allowScopes, relayed } = request.payload;
-  const approval = relayed?.approval ?? request.payload.approval;
-  const detail =
-    approval.kind === "tool"
-      ? deriveToolInputDetail(approval.card.toolName, approval.card.input)
-      : null;
-  if (
-    relayed !== undefined &&
-    detail?.kind === "command" &&
-    !SAYABLE_COMMAND_RE.test(detail.command.trim())
-  ) {
+  const asks = readPermission(
+    relayed ?? request.payload,
+    relayed !== undefined,
+  );
+  if (asks === null) {
     return { kind: "onScreen", key, line: APPROVAL_ON_SCREEN_LINE };
   }
   return sayableApproval({
@@ -439,16 +441,52 @@ function requestApprovalCard(
     ...(relayed === undefined
       ? {}
       : { from: relayedPermissionPlace(relayed.source) }),
-    asks:
-      approval.kind === "tool"
-        ? readCall(approval.card, detail)
-        : readEdit(approval.card),
+    asks,
     offers:
       relayed === undefined
         ? [...allowScopes.map((scope) => SCOPE_DECISIONS[scope]), "deny"]
         : ["allow", "deny"],
     settles: { kind: "permission", requestId: request.id },
   });
+}
+
+function readPermission(
+  {
+    approval,
+    change,
+    listening,
+  }: Pick<
+    Extract<ChatRequest, { kind: "permission" }>["payload"],
+    "approval" | "change" | "listening"
+  >,
+  relayed: boolean,
+): string | null {
+  if (change !== undefined) {
+    const { toolName, description } = approval.card;
+    const post =
+      change.provider === "jira" ? askedPost(toolName, description) : null;
+    return clipped(
+      oneLine(`${change.question} ${post?.sends ?? change.subject}`),
+    );
+  }
+  if (listening !== undefined) {
+    return clipped(
+      oneLine(joined([listeningAsk(listening), listeningVolume(listening)])),
+    );
+  }
+  if (approval.kind === "fileEdit") return readEdit(approval.card);
+  const detail = deriveToolInputDetail(
+    approval.card.toolName,
+    approval.card.input,
+  );
+  if (
+    relayed &&
+    detail?.kind === "command" &&
+    !SAYABLE_COMMAND_RE.test(detail.command.trim())
+  ) {
+    return null;
+  }
+  return readCall(approval.card, detail);
 }
 
 const SCOPE_DECISIONS: Readonly<

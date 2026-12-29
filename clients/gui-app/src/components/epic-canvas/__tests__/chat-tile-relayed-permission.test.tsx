@@ -14,6 +14,9 @@ import {
 } from "@/stores/chats/__tests__/request-test-support";
 import {
   relayedPermission,
+  relayedChange,
+  relayedListening,
+  SENTRY_URL,
   type RelayedPermissionRequest,
 } from "@/components/chat/__tests__/relayed-permission-fixture";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -164,4 +167,44 @@ it("shows a relayed file edit with unnamed source fallback", async () => {
     }),
   ).toBeDefined();
   expect(screen.getByText(/src\/config.ts/)).toBeDefined();
+});
+
+it("shows a relayed service change with only confirm actions", async () => {
+  await show(relayedChange());
+  const source = await screen.findByRole("button", {
+    name: "From Scout in Release",
+  });
+  const section = source.closest("section[data-request-card]");
+  if (!(section instanceof HTMLElement))
+    throw new Error("Expected request card");
+  const question = within(section).getByText("Resolve this issue in Sentry?");
+  expect(
+    source.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).not.toBe(0);
+  expect(within(section).getByText("Checkout error")).toBeDefined();
+  expect(
+    within(section).getByRole("link", { name: "Sentry" }).getAttribute("href"),
+  ).toBe(SENTRY_URL);
+  expect(within(section).getByRole("button", { name: "Allow" })).toBeDefined();
+  expect(within(section).getByRole("button", { name: "Deny" })).toBeDefined();
+  expect(
+    within(section).queryByRole("button", { name: /^(Yes|No|Always)/i }),
+  ).toBeNull();
+});
+
+it("shows relayed listening details and confirm actions on a phone", async () => {
+  layout.phone = true;
+  await show(relayedListening());
+  const source = await screen.findByRole("button", {
+    name: "From Scout in Release",
+  });
+  const section = source.closest("section[data-request-card]");
+  if (!(section instanceof HTMLElement))
+    throw new Error("Expected request card");
+  expect(
+    within(section).getByText("Hear all messages in Launch team"),
+  ).toBeDefined();
+  expect(within(section).getByText(/42 posts in 24 h/)).toBeDefined();
+  expect(within(section).getByRole("button", { name: "Allow" })).toBeDefined();
+  expect(within(section).getByRole("button", { name: "Deny" })).toBeDefined();
 });

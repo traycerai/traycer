@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { relayedPermission } from "@/components/chat/__tests__/relayed-permission-fixture";
+import {
+  relayedPermission,
+  relayedChange,
+  relayedListening,
+} from "@/components/chat/__tests__/relayed-permission-fixture";
 import {
   appendedTexts,
   cardActions,
@@ -72,3 +76,21 @@ it.each(["npm test --watch", `make ${"target ".repeat(12)}`])(
     expect(cardActions(bot())).toEqual([]);
   },
 );
+
+it("reads the relayed service question and subject before a decision", async () => {
+  await raise([relayedChange()]);
+  await soon();
+  expect(appendedTexts().at(-1)).toBe(
+    "From Scout in Release. Permission needed: Resolve this issue in Sentry? Checkout error. Allow or deny?",
+  );
+  await answer("yes", { outcome: "decision", decision: "allow" });
+  await soon();
+  expect(cardActions(bot())).toEqual([]);
+});
+
+it("reads the relayed listening place, level and count", async () => {
+  await raise([relayedListening()]);
+  expect(await hear()).toBe(
+    "From Scout in Release. Permission needed: Hear all messages in Launch team. 42 posts in 24 h. Allow or deny?",
+  );
+});
