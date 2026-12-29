@@ -54,6 +54,7 @@ export function useDashboardSandboxes(
   const { retry } = list;
   const known = taskData.membershipResolved && taskData.listAvailable;
   const view = useTaskSandboxView({
+    epicId,
     summary: list.summary,
     loading: list.loading,
     hasMore: list.paging.hasMore,

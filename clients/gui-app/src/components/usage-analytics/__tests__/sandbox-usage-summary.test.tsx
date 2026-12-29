@@ -115,6 +115,7 @@ const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
   settledAmountMc: 1250,
   awakeMinutes: 35,
   suspendedMinutes: 8,
+  label: null,
   lifetimeAwakeMinutes: 900,
   days: [],
 };
@@ -306,11 +307,37 @@ describe("SandboxUsageSummary", () => {
     expect(durations(/^Delta /)).toEqual(["35m", "3h 5m"]);
   });
 
-  it("keeps unknown metadata unavailable and does not offer selection by a guessed name", () => {
+  it("names a row by the sandbox as it is now, else by the answer's label", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    renderAccount(
+      firstPage({
+        coverage: "complete",
+        sandboxes: [
+          { ...row, label: "Earlier name" },
+          {
+            ...row,
+            sandboxId: "sandbox-b",
+            settledAmountMc: 500,
+            label: "Old box",
+          },
+        ],
+      }),
+    );
+    expect(
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((line) => within(line).getAllByRole("cell")[0].textContent),
+    ).toEqual(["Alpha", "Old box"]);
+  });
+
+  it("calls a row with no name Sandbox and does not offer selection by a guessed one", () => {
     renderAccount(firstPage({ coverage: "complete", sandboxes: [row] }));
     const cells = within(screen.getAllByRole("row")[1]).getAllByRole("cell");
     expect(cells.map((cell) => cell.textContent)).toEqual([
-      "Unavailable",
+      "Sandbox",
       "35m",
       "8m",
       "$1.25",

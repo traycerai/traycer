@@ -68,6 +68,7 @@ function chargedRow(
     settledAmountMc,
     awakeMinutes: 35,
     suspendedMinutes: 8,
+    label: null,
     lifetimeAwakeMinutes: 900,
     days: [],
   };
@@ -77,6 +78,17 @@ function completeReport(
   sandboxes: SandboxResponse["sandboxes"],
 ): SandboxResponse {
   return accountAnswer({ coverage: "complete", sandboxes });
+}
+
+/** The report with every row under this label. */
+function labelled(
+  report: SandboxResponse,
+  label: string | null,
+): SandboxResponse {
+  return {
+    ...report,
+    sandboxes: report.sandboxes.map((row) => ({ ...row, label })),
+  };
 }
 
 /** `count` sandboxes named `Box <n>`, sandbox `n` charged `n` tenths of a dollar. */
@@ -139,8 +151,6 @@ function failResourcesRead(): void {
     });
   };
 }
-
-const NAMES_FAILED = "Couldn't load some sandbox names.";
 
 function sandboxReads(): readonly string[] {
   return fixture.resourceRequests.flatMap((request) =>
@@ -736,12 +746,16 @@ describe("usage panel panes", () => {
     );
   });
 
-  it("names a destroyed sandbox from the roster and lets it be picked", async () => {
+  it("names a destroyed sandbox from the answer and lets it be picked", async () => {
     fixture.accountSandboxRows = [];
-    fixture.initialSandboxReply = destroyedSandboxReport(750);
+    fixture.initialSandboxReply = labelled(
+      destroyedSandboxReport(750),
+      "Archive",
+    );
+    // The roster's name is for the historical details alone.
     fixture.resourceReply = () => ({
       ...resourceAnswer,
-      sandboxes: [{ sandboxId: "destroyed-sandbox", label: "Archive" }],
+      sandboxes: [{ sandboxId: "destroyed-sandbox", label: "Roster name" }],
     });
     const user = userEvent.setup();
     await renderSandboxes();
@@ -749,7 +763,7 @@ describe("usage panel panes", () => {
     await user.click(await screen.findByRole("button", { name: "Archive" }));
     expect(screen.getByRole("heading", { name: "Archive" })).toBeDefined();
     expect(screen.getByTestId("historical-details").textContent).toBe(
-      "destroyed-sandbox Archive",
+      "destroyed-sandbox Roster name",
     );
     expect(screen.getByText("CPU")).toBeDefined();
     await waitFor(() => expect(sandboxReads()).toEqual(["destroyed-sandbox"]));
@@ -961,48 +975,40 @@ describe("usage panel panes", () => {
     expect(document.body.textContent).not.toContain("5.25");
   });
 
-  it("keeps an unnamed row and retries the failed roster read that would name it", async () => {
-    fixture.accountSandboxRows = [];
-    fixture.initialSandboxReply = destroyedSandboxReport(750);
-    failResourcesRead();
-    const user = userEvent.setup();
-    await renderSandboxes();
+  it.each([
+    { label: "Archive", shown: "Archive", buttons: 1 },
+    { label: null, shown: "Sandbox", buttons: 0 },
+  ])(
+    "names a destroyed sandbox $shown from the answer when the resources read fails",
+    async ({ label, shown, buttons }) => {
+      fixture.accountSandboxRows = [];
+      fixture.initialSandboxReply = labelled(
+        destroyedSandboxReport(750),
+        label,
+      );
+      failResourcesRead();
+      const { queryClient } = await renderSandboxes();
+      await findChargesTotal("$0.75");
+      await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-    expect(await screen.findByText(NAMES_FAILED)).toBeDefined();
-    expect(rowNames()).toEqual(["Unavailable"]);
-    expect(
-      within(chargesSection()).getByRole("row", { name: /Unavailable/ })
-        .textContent,
-    ).toContain("$0.75");
+      expect(rowNames()).toEqual([shown]);
+      expect(screen.queryAllByRole("button", { name: shown })).toHaveLength(
+        buttons,
+      );
+    },
+  );
 
-    fixture.resourceReply = () => ({
-      ...resourceAnswer,
-      sandboxes: [{ sandboxId: "destroyed-sandbox", label: "Archive" }],
-    });
-    await user.click(
-      screen.getByRole("button", { name: "Retry sandbox names" }),
+  it("names a renamed sandbox as it is named now, not by the answer's label", async () => {
+    fixture.initialSandboxReply = labelled(
+      completeReport([chargedRow("sandbox-a", 1250)]),
+      "Earlier name",
     );
-    expect(
-      await screen.findByRole("button", { name: "Archive" }),
-    ).toBeDefined();
-    expect(screen.queryByText(NAMES_FAILED)).toBeNull();
-    expect(
-      fixture.resourceRequests.map((request) => request.scope.kind),
-    ).toEqual(["owner", "owner"]);
-  });
-
-  it("says nothing of a failed roster read when the account list names every row", async () => {
-    failResourcesRead();
-    const user = userEvent.setup();
-    const { queryClient } = await renderSandboxes();
+    await renderSandboxes();
     await findChargesTotal("$1.25");
-    await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-    // Picking a row draws the pane again, from the failed read as it now is.
-    await user.click(screen.getByRole("button", { name: "Alpha" }));
-    expect(screen.getByRole("heading", { name: "Alpha" })).toBeDefined();
-    expect(screen.queryByText(NAMES_FAILED)).toBeNull();
+    expect(rowNames()).toEqual(["Alpha"]);
+    expect(screen.queryByText("Earlier name")).toBeNull();
   });
 
   it("dates Sandboxes from the charges read when the model read has no days", async () => {

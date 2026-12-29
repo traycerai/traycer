@@ -46,7 +46,7 @@ import {
   supportsSandboxDailyTotals,
   type SandboxDailyCostPoint,
 } from "@/lib/usage-analytics/sandbox-daily-cost-chart";
-import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
+import { resolveSandboxUsageName } from "@/lib/usage-analytics/sandbox-display-name";
 import { usageOwnerValue } from "@/lib/usage-analytics/usage-owner-scope";
 import { cn } from "@/lib/utils";
 
@@ -79,6 +79,7 @@ type OnSelectSandbox = (sandboxId: string, name: string) => void;
 
 interface TaskSandboxUsageProps extends SandboxUsageReportProps {
   readonly scope: "task";
+  readonly epicId?: string;
   readonly onSelect: OnSelectSandbox | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
@@ -189,8 +190,9 @@ function AccountSandboxUsageBody(
     "host.usage.sandboxSummary",
   );
   const supportsDailyTotals = supportsSandboxDailyTotals(negotiatedVersion);
-  // Read for its sandboxes alone, which name the destroyed ones. Its series
-  // add every sandbox together and are never drawn.
+  // Read for `not-offered` detection and `HistoricalSandboxDetails`'s verified
+  // roster lookup. Its aggregate series are never drawn, and row names come
+  // from live sandboxes and `host.usage.sandboxSummary`'s `label`.
   const roster = useSandboxResourcesQuery({
     client,
     scope: { kind: "owner", owner: resourcesOwner(owner) },
@@ -240,8 +242,6 @@ function AccountSandboxUsageBody(
 
 type SandboxResourcesRoster = Selection["roster"] & {
   readonly data: HostSandboxResourcesResponse | undefined;
-  readonly errorUpdatedAt: number;
-  readonly isFetching: boolean;
 };
 
 interface AccountReportView {
@@ -260,7 +260,6 @@ interface AccountReportView {
   readonly rowSelectable: boolean;
   readonly selected: SandboxUsageRow | undefined;
   readonly prompt: string | null;
-  readonly rosterFailed: boolean;
 }
 
 function deriveAccountSelection(input: {
@@ -302,11 +301,7 @@ function deriveAccountReportView(input: {
   readonly selectedSandboxId: string | null;
 }): AccountReportView {
   const { summary, roster, windowDays, timezone, supportsDailyTotals } = input;
-  const rows = accountSummaryRows(
-    summary,
-    input.sandboxes,
-    roster.data?.sandboxes ?? [],
-  );
+  const rows = accountSummaryRows(summary, input.sandboxes);
   const empty = isSandboxSummaryEmpty(summary);
   const partialUnready =
     summary.coverage === "partial" && summary.totals?.sandboxCount === 0;
@@ -336,7 +331,6 @@ function deriveAccountReportView(input: {
     dailyTotals: summary.totals?.days ?? [],
     dailyAvailable: hasUsableDailyTotals(summary, days, supportsDailyTotals),
     ...selection,
-    rosterFailed: roster.data === undefined && roster.errorUpdatedAt > 0,
   };
 }
 
@@ -404,11 +398,6 @@ function AccountSandboxReportBody(props: {
               ? (sandboxId) => props.onSelectSandboxId(sandboxId)
               : null
           }
-          rosterFailed={view.rosterFailed}
-          rosterRetrying={props.roster.isFetching}
-          onRetryRoster={() => {
-            void props.roster.refetch({ cancelRefetch: false });
-          }}
           prompt={view.prompt}
         />
       ) : null}
@@ -577,9 +566,6 @@ function AccountSandboxHighestChargesCard(props: {
   readonly pagingDisabled: boolean;
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
-  readonly rosterFailed: boolean;
-  readonly rosterRetrying: boolean;
-  readonly onRetryRoster: () => void;
   readonly prompt: string | null;
 }): ReactNode {
   return (
@@ -601,12 +587,6 @@ function AccountSandboxHighestChargesCard(props: {
         paging={props.paging}
         offered
         disabled={props.pagingDisabled}
-      />
-      <SandboxNamesFailed
-        rows={props.rows}
-        failed={props.rosterFailed}
-        retrying={props.rosterRetrying}
-        onRetry={props.onRetryRoster}
       />
       {props.prompt === null ? null : (
         <SelectSandboxPrompt rows={props.rows} text={props.prompt} />
@@ -896,42 +876,6 @@ function SelectedSandboxDailyCostError(props: {
   );
 }
 
-/** The way back for rows only the resources roster could have named. */
-function SandboxNamesFailed(props: {
-  readonly rows: readonly SandboxUsageRow[];
-  readonly failed: boolean;
-  readonly retrying: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  if (!props.failed || props.rows.every((row) => row.name !== undefined))
-    return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p role="alert" className="text-ui-sm text-muted-foreground">
-        Couldn&apos;t load some sandbox names.
-      </p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label="Retry sandbox names"
-        disabled={props.retrying}
-        aria-busy={props.retrying}
-        onClick={props.onRetry}
-      >
-        {props.retrying ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-        Retry
-      </Button>
-    </div>
-  );
-}
-
 function SelectSandboxPrompt(props: {
   readonly rows: readonly SandboxUsageRow[];
   readonly text: string;
@@ -1004,6 +948,7 @@ interface NamedTaskSandboxUsageProps extends TaskSandboxUsageProps {
  */
 function TaskSandboxUsage(props: NamedTaskSandboxUsageProps): ReactNode {
   const view = useTaskSandboxView({
+    epicId: props.epicId ?? null,
     summary: props.summary,
     loading: props.loading === true,
     hasMore: props.paging.hasMore,
@@ -1242,7 +1187,7 @@ function SandboxSummaryRowName(props: {
   }
   return (
     <span className="block truncate @min-[28rem]/sandbox-table:inline @min-[28rem]/sandbox-table:whitespace-normal">
-      {name ?? "Unavailable"}
+      {name ?? "Sandbox"}
     </span>
   );
 }
@@ -1338,13 +1283,13 @@ function formatSandboxCount(summary: HostSandboxUsageSummaryResponse): string {
 function accountSummaryRows(
   summary: HostSandboxUsageSummaryResponse,
   sandboxes: readonly SandboxSummary[],
-  roster: HostSandboxResourcesResponse["sandboxes"],
 ): readonly SandboxUsageRow[] {
   return summary.sandboxes.map((report) => ({
     sandboxId: report.sandboxId,
-    name:
-      sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
-        ?.displayName ?? sandboxRosterName(roster, report.sandboxId),
+    name: resolveSandboxUsageName(
+      sandboxes.find((sandbox) => sandbox.id === report.sandboxId)?.displayName,
+      report.label,
+    ),
     report,
     selectable: true,
   }));

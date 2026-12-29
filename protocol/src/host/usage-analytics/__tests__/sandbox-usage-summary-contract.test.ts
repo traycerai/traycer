@@ -127,6 +127,38 @@ describe("host.usage.sandboxSummary@2.0", () => {
     expect(contractV2.responseSchema.parse(unavailable)).toEqual(unavailable);
   });
 
+  const row = {
+    sandboxId: "sandbox-1",
+    label: "Build box",
+    settledAmountMc: -4,
+    awakeMinutes: 12,
+    suspendedMinutes: 5,
+    lifetimeAwakeMinutes: 100,
+    days: [],
+  };
+
+  it.each([
+    ["a name", "Build box"],
+    ["the longest name", "a".repeat(191)],
+    ["no name", null],
+  ])("carries a row with %s", (_case, label) => {
+    const answer = { ...response, sandboxes: [{ ...row, label }] };
+    expect(contractV2.responseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    ["no label", undefined],
+    ["an empty label", ""],
+    ["a label over 191 characters", "a".repeat(192)],
+  ])("refuses a row with %s", (_case, label) => {
+    expect(
+      contractV2.responseSchema.safeParse({
+        ...response,
+        sandboxes: [{ ...row, label }],
+      }).success,
+    ).toBe(false);
+  });
+
   it.each([
     ["no days", undefined],
     ["a malformed date", [{ date: "2026-12-1", settledAmountMc: 1 }]],
