@@ -190,7 +190,6 @@ describe.each(SURFACES)("a phone chat's name on the %s", (surface) => {
   const state = (patch: Partial<OpenEpicState>) => () =>
     act(() => handle().store.setState(patch));
   it.each([
-    ["its title", () => record("Standup", "bot"), "Standup"],
     ["an unnamed bot", () => record("", "bot"), "New bot"],
     ["an unnamed worker", () => record("", "agent"), "Untitled worker"],
     ["an unnamed chat", () => record("", undefined), "Untitled agent"],
@@ -203,6 +202,36 @@ describe.each(SURFACES)("a phone chat's name on the %s", (surface) => {
     arrive();
     expect(titleElement().textContent).toBe(shown);
   });
+
+  it("shows a projected title on the bar, never on the fallback", () => {
+    show(surface, "epic-1", chatTile("Untitled agent", "agent"));
+    expectPlaceholder();
+    record("Standup", "bot");
+    if (surface === "bar") expect(titleElement().textContent).toBe("Standup");
+    else {
+      expectPlaceholder();
+      expect(screen.queryByText("Standup")).toBeNull();
+    }
+  });
+});
+
+it("never shows another owner's namesake projected title on the fallback", () => {
+  show("fallback", "epic-1", chatTile("Untitled agent", "agent"));
+  expectPlaceholder();
+  act(() =>
+    listChatRecords(handle(), [
+      listedChatRecord({
+        chatId: "chat-1",
+        title: "Teammate's secret",
+        parentChatId: null,
+        ownerUserId: "user-2",
+        originHostId: "host-A",
+        docResident: false,
+      }),
+    ]),
+  );
+  expectPlaceholder();
+  expect(screen.queryByText("Teammate's secret")).toBeNull();
 });
 const holdForRename = () => {
   const release = markRenameInFlight("epic-1", "chat-1");

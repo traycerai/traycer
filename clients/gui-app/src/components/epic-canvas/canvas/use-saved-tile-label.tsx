@@ -40,7 +40,7 @@ export function useChatFirstPaintTitle(
         ? s.chats.byId[tile.id]
         : null;
       if (row && (row.hostId === null || row.hostId === chat?.hostId)) {
-        if (row.title.length > 0) return mode === "saved" ? row.title : title;
+        if (row.title.length > 0) return mode === "saved" ? null : title;
         return displayTitle("", chatTitleKindIn(s, tile.id));
       }
       return handle?.userId === null || isChatListSettled(s) ? title : null;
