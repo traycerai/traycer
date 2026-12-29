@@ -26,6 +26,7 @@ import {
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import { useRequestJump } from "@/components/chat/use-open-chat-requests";
+import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -158,6 +159,19 @@ function paneOf(mark: HTMLElement | null): HTMLElement | null {
 
 const LOWER_SURFACES = "[data-chat-lower-surfaces-overlay]";
 
+/**
+ * Where the conversation in `pane` ends on the screen: the top of the dock and
+ * the message box, which stand over its foot. The first chat of a new task
+ * keeps those beside its pane, in the same tile.
+ */
+export function conversationFoot(pane: Element): number {
+  const tile = pane.closest(HOSTED_TILE_RECORD_SELECTOR) ?? pane;
+  return (
+    tile.querySelector(LOWER_SURFACES)?.getBoundingClientRect().top ??
+    pane.getBoundingClientRect().bottom
+  );
+}
+
 /** The most of a card that can show while it still counts as out of view: its
  *  edge, with no line or button on it whole. */
 const CARD_EDGE_PX = 40;
@@ -170,12 +184,10 @@ function isRequestInView(pane: HTMLElement, entry: OpenRequestEntry): boolean {
     entryBlockId(entry),
   )?.getBoundingClientRect();
   if (box === undefined) return false;
-  const view = pane.getBoundingClientRect();
-  const foot =
-    pane.querySelector(LOWER_SURFACES)?.getBoundingClientRect().top ??
-    view.bottom;
+  const { top } = pane.getBoundingClientRect();
   return (
-    Math.min(box.bottom, foot) - Math.max(box.top, view.top) > CARD_EDGE_PX
+    Math.min(box.bottom, conversationFoot(pane)) - Math.max(box.top, top) >
+    CARD_EDGE_PX
   );
 }
 

@@ -141,10 +141,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
       )}
     >
-      <WindowPlaces
-        side={side}
-        lit={(isLesson ? big.visit : big.list).view.lit}
-      >
+      <WindowPlaces side={side} view={(isLesson ? big.visit : big.list).view}>
         {isLesson ? (
           <MigrationLessonContent shown={shown} lesson={big} />
         ) : (

@@ -128,6 +128,27 @@ function settingsProfileSelection(
     : { pin: { kind: "unknown" }, profile: profiles[0] };
 }
 
+function currentProfileSelection(
+  profiles: readonly ProviderProfile[],
+  removedProfiles: readonly RemovedProviderProfile[],
+  selectedProfileId: string | null,
+  edit: ProfileEditSession | null,
+): {
+  readonly pin: ProfilePinResolution;
+  readonly profile: ProviderProfile;
+} | null {
+  if (profiles.length > 0)
+    return settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+  // Keep an open editor attached to its profile while removal settles.
+  return edit === null
+    ? null
+    : { pin: { kind: "unknown" }, profile: edit.opened };
+}
+
 /**
  * One open of the profile dialog, on the row the section showed when it
  * opened. A list that drops that row never hands the dialog another one.
@@ -327,8 +348,7 @@ function ProfileScopedSectionMessages(props: {
  * row under the picker: identity, a status chip and a plan chip, then Sign in
  * when it is signed out and Manage profile. Details is not on this row.
  *
- * The card's one verb is `Add a profile`: Personal carries every profile it
- * holds to each computer running it. The page header's Refresh re-probes every
+ * The page header's Refresh re-probes every
  * profile's sign-in, and the embedded Rate limits section carries its own
  * Refresh control for the selected profile's usage limits.
  */
@@ -373,18 +393,16 @@ export function ProviderProfileScopedSection(
     selectedProfileId,
     onInitialSignInOpened,
   });
-  const offersSignIns = listOffersSignIns(providersList);
+  const offersSignIns =
+    state.providerId !== "kiro" && listOffersSignIns(providersList);
 
-  const fallbackProfile = profiles.at(0) ?? edit?.opened;
-  if (fallbackProfile === undefined) return null;
-
-  const selection: {
-    readonly pin: ProfilePinResolution;
-    readonly profile: ProviderProfile;
-  } =
-    profiles.length === 0
-      ? { pin: { kind: "unknown" }, profile: fallbackProfile }
-      : settingsProfileSelection(profiles, removedProfiles, selectedProfileId);
+  const selection = currentProfileSelection(
+    profiles,
+    removedProfiles,
+    selectedProfileId,
+    edit,
+  );
+  if (selection === null) return null;
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;

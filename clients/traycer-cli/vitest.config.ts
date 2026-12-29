@@ -1,7 +1,7 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
 import path from "node:path";
-import { vitestRunTemp } from "../../scripts/vitest-run-temp";
+import { memoryTempRoot, vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 // Standalone vitest config for the CLI workspace. Tests live under
 // `src/**/__tests__/`. vitest does not read tsconfig paths, so the workspace
@@ -9,7 +9,7 @@ import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 // mirroring the desktop/gui-app configs. `utils/*` lives outside protocol's
 // `src/`, so its alias must come before the general protocol alias.
 export default defineConfig({
-  plugins: [vitestRunTemp()],
+  plugins: [vitestRunTemp(memoryTempRoot())],
   resolve: {
     alias: [
       { find: "@traycer/cli", replacement: path.resolve(__dirname, "./src") },

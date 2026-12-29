@@ -147,6 +147,7 @@ import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-gra
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-graph-cards";
@@ -213,6 +214,7 @@ afterEach(() => {
   harness.teardown();
   cleanup();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
+  useCommGraphTimelineStore.setState({ stateByEpicId: {}, waitingEpicIds: [] });
   hovered.clear();
   tileNavigation.openTileReportingPlacement.mockReset();
   useChatTranscriptJumpStore.setState(
@@ -689,10 +691,11 @@ describe("the graph with nobody to draw", () => {
 
     it("says nobody is there until the position reaches a message that names an agent", async () => {
       const events = [strangers(1), fromWorker(2)];
-      const pausedOn = (event: CommGraphEvent) => ({
-        events,
-        position: commGraphCursorForEvent(event),
-      });
+      const pausedOn = (event: CommGraphEvent) => {
+        const position = commGraphCursorForEvent(event);
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, position);
+        return { events, position };
+      };
       const expectNobody = (): void => {
         expect(
           within(screen.getByTestId(canvasId)).getByTestId(
@@ -704,11 +707,11 @@ describe("the graph with nobody to draw", () => {
       await screen.findByTestId(canvasId);
       expectNobody();
 
-      tile.show(pausedOn(events[1]));
+      act(() => tile.show(pausedOn(events[1])));
       expect(await screen.findByTestId(agentId)).toBeDefined();
       expect(screen.queryByTestId("comm-graph-quiet-line")).toBeNull();
 
-      tile.show(pausedOn(events[0]));
+      act(() => tile.show(pausedOn(events[0])));
       expectNobody();
     });
   });

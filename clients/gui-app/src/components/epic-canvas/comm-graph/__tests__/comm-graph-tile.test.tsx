@@ -1,3 +1,4 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { numberedMessage } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 const useHostNotificationIndicatorsMock = vi.hoisted(() =>
@@ -167,7 +168,6 @@ import {
   readCommGraphTimelineEpicState,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
-import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
@@ -182,10 +182,7 @@ import {
   parseOfficeBenchSearch,
 } from "@/components/epic-canvas/comm-graph/office/office-bench";
 
-import {
-  OFFICE_VIEWS,
-  type OfficePlanInput,
-} from "@/lib/comm-graph/office/views/office-view";
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { OFFICE_VIEW_CHOICES } from "@/lib/comm-graph/office/office-view-vocabulary";
 import {
   EMPTY_GRAPH_RESUME,
@@ -233,10 +230,7 @@ import {
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type {
-  OfficeLayout,
-  OfficeRect,
-} from "@/lib/comm-graph/office/office-types";
+import type { OfficeRect } from "@/lib/comm-graph/office/office-types";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -246,7 +240,6 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
  * it - so a case that spies on `plan` to record what was drawn can still ask
  * what a plan of its own would have come to.
  */
-const BUILDING_PLAN = OFFICE_VIEWS.building.plan;
 
 const EPIC_ID = "epic-comm-graph";
 const CHAT_ID = "chat-1";
@@ -800,7 +793,7 @@ afterEach(() => {
  * restoration is a parse-time concern, and a literal would skip exactly the
  * path these cases are about.
  */
-async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
+function mountSeededOffice(view: CommGraphTileViewState): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   const store = useEpicCanvasStore.getState();
   store.openEpicTabWithId(AUTO_TAB_ID, EPIC_ID, undefined);
@@ -817,6 +810,10 @@ async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
       </TestEpicSessionWrapper>
     </QueryClientProvider>,
   );
+}
+
+async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
+  mountSeededOffice(view);
   await waitFor(() =>
     expect(Array.from(openedByHost.keys()).sort()).toEqual([HOST_A, HOST_B]),
   );
@@ -965,14 +962,6 @@ function lastCanvasCamera(spy: SpiedCalls): TileCamera | null {
   return isTileCamera(props.view) ? props.view : null;
 }
 
-/**
- * The `ready` prop most recently handed to a spied-on canvas component - the
- * fact under test, read the same way `lastCanvasCamera` reads `view`:
- * off what the canvas was actually GIVEN, not off a side effect of what it
- * did with it. Typed directly against `CommGraphOfficeCanvasProps` through
- * the spy's own `MockInstance` generic, rather than the untyped-call-args
- * shape `lastCanvasCamera` has to narrow at runtime.
- */
 function statusMapOfSync(
   spy: SpiedCalls,
 ): ReadonlyMap<string, OfficeAgentStatus> {
@@ -988,14 +977,6 @@ function statusMapOfSync(
     throw new Error("expected a status map");
   }
   return map;
-}
-
-function lastCanvasReady(
-  spy: MockInstance<typeof officeCanvasModule.CommGraphOfficeCanvas>,
-): boolean | null {
-  const props: CommGraphOfficeCanvasProps | undefined =
-    spy.mock.calls.at(-1)?.[0];
-  return props === undefined ? null : props.ready;
 }
 
 /**
@@ -1604,7 +1585,7 @@ describe("CommGraphTile", () => {
     // are gone: `resolvedViewId` is `officeView ?? settingsDefaultView`,
     // decided synchronously at render, so the office renders the resolved
     // view the instant the canvas mounts - there is no "measuring..." stage
-    // to gate on, and no feed catch-up to wait for either.
+    // to wait for before the picker knows which view it names.
     it("resolves and draws Floor - the app's default - before the tile is even intersecting or sized", async () => {
       await renderOfficeTile();
       await waitFor(() => {
@@ -1622,29 +1603,6 @@ describe("CommGraphTile", () => {
         screen.getByTestId("comm-graph-office-view-picker").textContent,
       ).toBe("Floor");
       expect(storedView()?.officeView).toBeNull();
-    });
-
-    it("draws the office before the feed has caught up - readiness never waited on Auto's measurement", async () => {
-      await renderOfficeTile();
-      await waitFor(() => {
-        expect(Array.from(openedByHost.keys()).sort()).toEqual([
-          HOST_A,
-          HOST_B,
-        ]);
-      });
-      setIntersecting(true);
-      setOfficeCanvasSize(OFFICE_CANVAS);
-
-      // No `onSnapshot` for either host - the feed is deliberately left
-      // uncaught-up - yet the canvas is already up and the picker already
-      // resolved, because `ready` is `agents.length > 0 && mode === "office"`
-      // now, independent of `initialHistoryCaughtUp`.
-      await waitFor(() => {
-        expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
-      });
-      expect(
-        screen.getByTestId("comm-graph-office-view-picker").textContent,
-      ).toBe("Floor");
     });
 
     it("resolves a hostless epic the same way - there is no host-emptiness special case left to prove (Finding 38, superseded)", async () => {
@@ -2655,159 +2613,66 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("an office planned before the feed is in", () => {
-    it("plans a restored Building before replay is ready, and names its sender once replay brings the message", async () => {
-      const sync = vi.spyOn(OfficeScene.prototype, "sync");
-      const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
-      setOfficeCanvasSize(OFFICE_CANVAS);
-      setIntersecting(true);
-      // Measurement and eligibility alone are enough for an explicit view: the
-      // feed is no input to whether it plans.
-      expect(plan).toHaveBeenCalled();
-
-      const event: CommGraphEvent = {
-        id: 1,
-        timestamp: 10,
-        hostId: HOST_A,
-        kind: "a2a_message",
-        senderAgentId: ARCHIVED_CHAT_ID,
-        receiverAgentId: CHAT_ID,
-        responseId: "request-cold-review",
-        inReplyTo: null,
-        expectReply: true,
-        messageText: "Review",
-        noticeReason: null,
-        originKind: null,
-        originChatId: null,
-        originRefId: null,
-        peerEpicId: null,
-      };
-      act(() => {
-        openedByHost.get(HOST_A)?.onSnapshot([event], 1);
-        openedByHost.get(HOST_B)?.onSnapshot([], null);
-      });
-
-      // WAIT for the sync that carries the replayed status, rather than
-      // reading whatever the last one happened to be. The snapshot lands,
-      // the tile re-renders, the probe re-reports and only then does the
-      // scene sync - several commits, and under a loaded cross-file run the
-      // read can otherwise land on the sync from before the event.
-      await waitFor(() => {
-        expect(
-          sync.mock.calls.at(-1)?.[0].statusById.get(ARCHIVED_CHAT_ID),
-        ).toBe("awaiting");
-      });
-      const last = sync.mock.calls.at(-1)?.[0];
-      if (last === undefined) throw new Error("scene never synced");
-      expect(last.statusById.get(ARCHIVED_CHAT_ID)).toBe("awaiting");
-      expect(last.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
+  it("plans the first Building from the held messages, including the newly named sender", async () => {
+    const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const row = {
+      ...numberedMessage(10),
+      senderAgentId: ARCHIVED_CHAT_ID,
+      receiverAgentId: CHAT_ID,
+      eventId: "opening-message",
+      ingestVersion: 1,
+      environmentId: null,
+      peerEnd: null,
+    };
+    const resumeCursor = { eventId: row.eventId, ingestVersion: 1 };
+    const page = { taskId: EPIC_ID, readAt: 1, chats: [] };
+    __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+      read.cursor === null
+        ? Promise.resolve({
+            page: {
+              ...page,
+              rows: [],
+              next: {
+                capturedAt: row.timestamp + 1,
+                eventId: "before-history",
+              },
+            },
+            resumeCursor,
+          })
+        : older.promise,
+    );
+    await renderSeededOffice({
+      ...DEFAULT_COMM_GRAPH_VIEW,
+      officeView: "building",
     });
-  });
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    setIntersecting(true);
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+    expect(plan).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeNull();
 
-  describe("the plan the settled feed owes", () => {
-    /**
-     * The floor an explicit view draws while the feed is behind is planned
-     * before any message names anybody, so the sender's desk does not exist
-     * yet. The agent set does not change when the message arrives, and a status
-     * flip alone never re-plans: the name is what owes the plan.
-     *
-     * Read off the planner's own calls: the last plan the view was asked for is
-     * the plan the canvas is drawing.
-     */
-    it("re-plans the rendered floor from the settled partition, so the woken agent's seat is the desk a settled plan gives it", async () => {
-      const sync = vi.spyOn(OfficeScene.prototype, "sync");
-      const planned: Array<{
-        readonly input: OfficePlanInput;
-        readonly layout: OfficeLayout;
-      }> = [];
-      const plan = vi
-        .spyOn(OFFICE_VIEWS.building, "plan")
-        .mockImplementation((input) => {
-          const layout = BUILDING_PLAN(input);
-          planned.push({ input, layout });
-          return layout;
-        });
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
+    await act(() => {
+      older.resolve({
+        page: { ...page, rows: [row], next: null },
+        resumeCursor,
       });
-      setOfficeCanvasSize(OFFICE_CANVAS);
-      setIntersecting(true);
-      // The draft: drawn, and drawn from a feed that has told nobody
-      // anything yet.
-      expect(plan).toHaveBeenCalled();
-      const draft = planned.at(-1);
-      if (draft === undefined) throw new Error("nothing was planned");
-      expect(draft.input.previous).toBeNull();
-
-      const event: CommGraphEvent = {
-        id: 1,
-        timestamp: 10,
-        hostId: HOST_A,
-        kind: "a2a_message",
-        senderAgentId: ARCHIVED_CHAT_ID,
-        receiverAgentId: CHAT_ID,
-        responseId: "request-settle-probe",
-        inReplyTo: null,
-        expectReply: true,
-        messageText: "Review",
-        noticeReason: null,
-        originKind: null,
-        originChatId: null,
-        originRefId: null,
-        peerEpicId: null,
-      };
-      act(() => {
-        openedByHost.get(HOST_A)?.onSnapshot([event], 1);
-        openedByHost.get(HOST_B)?.onSnapshot([], null);
-      });
-
-      // The same wait the case above takes, and for the same reason: the
-      // snapshot lands, the tile re-renders, the probe re-reports, and only
-      // then does the scene sync.
-      await waitFor(() => {
-        expect(
-          sync.mock.calls.at(-1)?.[0].statusById.get(ARCHIVED_CHAT_ID),
-        ).toBe("awaiting");
-      });
-      const last = sync.mock.calls.at(-1)?.[0];
-      if (last === undefined) throw new Error("scene never synced");
-      // NO SECOND WAIT for a plan. The settle is reported by the very sync
-      // whose argument the wait above just read, and a sync plans inside
-      // itself - so the last plan is already the settled one if there is
-      // going to be one at all. Waiting for a second plan would turn the
-      // defect into a five-second timeout instead of the one-line
-      // disagreement it is.
-      const rendered = planned.at(-1);
-      if (rendered === undefined) throw new Error("nothing was planned");
-
-      // The floor a scene that had waited for the feed would have drawn.
-      const settledPlan = BUILDING_PLAN({
-        agents: last.agents,
-        partition: last.partition,
-        occupancy: new Map<string, string>(),
-        needsCapacity: [],
-        placesHad: new Map(),
-        atWork: new Set(),
-        activityById: last.activityById,
-        viewport: last.viewport,
-        previous: null,
-        draft: null,
-      });
-      expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe(
-        settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,
-      );
-      expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe("desk");
-      // The rendered floor was planned from the population that names the
-      // sender.
-      expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.named,
-      ).toBe(true);
+      return older.promise;
     });
+
+    const input = plan.mock.calls[0][0];
+    const result = plan.mock.results[0];
+    expect(input.previous).toBeNull();
+    expect(input.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
+    expect(
+      result.type === "return" &&
+        result.value.desks.get(ARCHIVED_CHAT_ID)?.kind,
+    ).toBe("desk");
+    expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
   });
 
   it("hands the canvas the picture at the cursor, and every agent of the task", async () => {
@@ -2972,62 +2837,116 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {
-    it("hands the canvas ready:true and lets the real Building planner run before the feed catches up", async () => {
-      const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
+  it.each([
+    { state: "failed", notice: "Messages couldn't be loaded." },
+    { state: "unavailable", notice: "Messages can't be loaded right now." },
+    {
+      state: "unsupported",
+      notice: "This computer needs an update to show the messages.",
+    },
+  ] as const)(
+    "draws the known Building agents when the first page is $state",
+    async ({ state, notice }) => {
       const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
+      if (state === "unavailable") {
+        listedDirectory.rows = [
+          {
+            ...personComputer("unrelated-host"),
+            websocketUrl: null,
+            transportDialability: "not-dialable",
+          },
+        ];
+      }
+      const failure =
+        state === "unsupported"
+          ? new HostRpcError({
+              code: "E_HOST_UNSUPPORTED",
+              message: "method not served",
+              requestId: "first-graph-page",
+              method: "host.communicationGraph.readPage",
+              fatalDetails: null,
+            })
+          : new Error("first page is unreachable");
+      const read = vi.fn(() => Promise.reject(failure));
+      __setCommGraphCloudPageReaderForTests(read);
+      mountSeededOffice({ ...DEFAULT_COMM_GRAPH_VIEW, officeView: "building" });
+
+      await waitFor(() =>
+        expect(
+          screen
+            .getByTestId("comm-graph-notice")
+            .querySelector("[data-comm-graph-notice-line]")?.textContent,
+        ).toBe(notice),
+      );
       setIntersecting(true);
       setOfficeCanvasSize(OFFICE_CANVAS);
-      // Deliberately no `caughtUp()` here - this IS the H1 reproduction: the
-      // local server lost its database mid-sitting and the feed never
-      // caught up, and an explicit Building tile drew nothing for 25 minutes
-      // while the Graph beside it drew every node from the same snapshot.
-      // This is a standalone assertion on purpose, reachable only through
-      // the prop the canvas was actually HANDED - a suite that only checked
-      // the planner ran (below) could still be fooled by a `ready` wired to
-      // something other than what changed.
-      expect(lastCanvasReady(office)).toBe(true);
-      // And the canvas acted on it for real: the actual Building planner ran
-      // against the loaded snapshot, not merely a prop nobody consumed.
-      expect(plan).toHaveBeenCalled();
-    });
-
-    it("letters a drawn office that is still behind its feed with no status line at all", async () => {
-      // THE CHIP THIS USED TO PIN IS GONE, asked for by name:
-      // "why do we still have this Catching up label above the zoom
-      // buttons? We were supposed to remove all those labels!". The wait it
-      // described is real - the floor draws from the agent list and fills in
-      // who is BUSY as the feed replays - and the ruling is that it is not
-      // worth a sentence of chrome over a drawing that is already on screen
-      // and already settling.
-      //
-      // Kept as a case rather than deleted with the chip, from the state that
-      // WOULD have shown it (a drawn Building tile, feed still replaying): the
-      // absence is the decision, and an absence nothing asserts is an
-      // invitation to put it back.
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
-      setIntersecting(true);
-      setOfficeCanvasSize(OFFICE_CANVAS);
-
       expect(
-        screen.queryByTestId("comm-graph-office-catching-up-chip"),
-      ).toBeNull();
-      expect(screen.queryByText(/catching up/i)).toBeNull();
-      // ANTI-VACUITY: the office really mounted, so "no chip" is a fact about
-      // this tile and not about a render that never got there.
-      expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
+        screen.getByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+      ).toBeDefined();
+      expect(plan).toHaveBeenCalled();
+      expect(openRequests).toEqual([]);
+      if (state !== "unavailable") expect(read).toHaveBeenCalled();
+    },
+  );
 
-      // And it stays absent through the transition it used to be cleared by.
-      caughtUp();
-      expect(screen.queryByText(/catching up/i)).toBeNull();
+  it("shows the roster with the unavailable notice while the first replay reconnects", async () => {
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const page = { taskId: EPIC_ID, readAt: 0, rows: [], chats: [] };
+    __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+      read.cursor === null
+        ? Promise.resolve({
+            page: {
+              ...page,
+              next: { capturedAt: 10, eventId: "before-history" },
+            },
+            resumeCursor: EMPTY_GRAPH_RESUME,
+          })
+        : older.promise,
+    );
+    await renderSeededOffice({
+      ...DEFAULT_COMM_GRAPH_VIEW,
+      officeView: "building",
     });
+    setIntersecting(true);
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+
+    act(() => relayHandlers.current?.onStatus("held"));
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+    expect(
+      screen.queryByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeNull();
+
+    act(() => relayHandlers.current?.onStatus("reconnecting"));
+
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Messages can't be loaded right now.",
+    );
+    expect(
+      screen.getByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeDefined();
+
+    act(() => relayHandlers.current?.onStatus("live"));
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+
+    await act(() => {
+      // A rebuilt stream supplies its snapshot boundary before caughtUp.
+      openedByHost.get(HOST_A)?.onSnapshot([], null);
+      older.resolve({
+        page: { ...page, next: null },
+        resumeCursor: EMPTY_GRAPH_RESUME,
+      });
+      return older.promise;
+    });
+    expect(
+      screen.queryByTestId("comm-graph-notice")?.textContent ?? null,
+    ).toBeNull();
   });
 
   describe("picking a view", () => {

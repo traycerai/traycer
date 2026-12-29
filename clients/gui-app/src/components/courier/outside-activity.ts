@@ -155,10 +155,50 @@ function lineName(
     : `Sent ${formatCount(posted)} messages to ${name}`;
 }
 
-function noun(
-  kinds: ReadonlySet<OutsideArrival["category"]>,
-  count: number,
-): string {
+type CountKind = OutsideArrival["category"] | "alert";
+
+function postCountKind(provider: string, id: string): CountKind {
+  if (provider === "jira") {
+    if (id.startsWith("asked:")) return "event";
+    if (id.startsWith("issue:") || id.startsWith("assigned:")) return "issue";
+  }
+  // Descriptions and review bodies have different anchors from comments.
+  if (
+    provider === "github" &&
+    /^(?:issue-|discussion-|#\d+\/pullrequestreview-)/.test(id)
+  )
+    return "event";
+  return "comment";
+}
+
+function cardCountKind(provider: string, kind: string | undefined): CountKind {
+  if (provider === "sentry" && kind === "Alert triggered") return "alert";
+  if (provider === "jira" && kind?.startsWith("Comment ")) return "comment";
+  if (provider === "linear" && kind?.startsWith("Session ")) return "event";
+  return "issue";
+}
+
+/** Refine the count without changing the category used to track replies. */
+function countKind(part: OutsidePart, arrival: OutsideArrival): CountKind {
+  const { category, provider, conversation } = arrival;
+  // Linear's indexed issue/session thread can start with an assignment or
+  // mention. Ordinary comment threads use issue#comment.
+  if (
+    category === "comment" &&
+    provider === "linear" &&
+    conversation.includes("/")
+  )
+    return "event";
+  if (part.row.kind === "placeholder") return category;
+  const external = part.row.model.externalMessage;
+  if (category === "comment" && external?.place?.message)
+    return postCountKind(provider, external.place.message);
+  if (category === "issue")
+    return cardCountKind(provider, external?.event?.facts[0]);
+  return category;
+}
+
+function noun(kinds: ReadonlySet<CountKind>, count: number): string {
   const first = kinds.values().next().value;
   let kind = kinds.size === 1 ? first : "event";
   if (kinds.size === 2 && kinds.has("comment") && kinds.has("message"))
@@ -393,7 +433,7 @@ function recordPlace(
 function collect(parts: readonly OutsidePart[], index: Delivery) {
   const groups = new Map<string, Conversation>();
   const places = new Map<string, LinePlace>();
-  const kinds = new Set<OutsideArrival["category"]>();
+  const kinds = new Set<CountKind>();
   const incidents = new Map<string, Incident>();
   const counted = new Set<string>();
   let posted = 0;
@@ -412,7 +452,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     const delivery = arrival.deliveryId ?? arrival.messageId;
     if (counted.has(delivery)) continue;
     counted.add(delivery);
-    if (arrival.count > 0) kinds.add(arrival.category);
+    if (arrival.count > 0) kinds.add(countKind(part, arrival));
     group.count += arrival.count;
     if (part.row.kind === "hydrated" && part.row.model.heldOutside) {
       group.held = (group.held ?? 0) + arrival.count;
@@ -427,7 +467,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
 
 function activityCounts(
   conversations: readonly Conversation[],
-  kinds: ReadonlySet<OutsideArrival["category"]>,
+  kinds: ReadonlySet<CountKind>,
   complete: boolean,
 ) {
   const sum = (
@@ -568,10 +608,11 @@ export function previewConversations(line: ActivityLine): ActivityCard[] {
     .slice(0, 4)
     .map((row) => {
       const groups = places.get(row.group.place) ?? [];
-      const kinds = new Set<OutsideArrival["category"]>();
+      const kinds = new Set<CountKind>();
       for (const group of groups) {
-        for (const { arrival } of group.parts) {
-          if (arrival?.count) kinds.add(arrival.category);
+        for (const part of group.parts) {
+          const { arrival } = part;
+          if (arrival?.count) kinds.add(countKind(part, arrival));
         }
       }
       const { counts } = activityCounts(groups, kinds, line.complete);

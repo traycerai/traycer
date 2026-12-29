@@ -2273,6 +2273,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // this pair does need lives one layer up, in the TanStack mutation scope
   // `PROFILE_API_KEY_MUTATION_SCOPE` (`hooks/providers/invalidations.ts`),
   // whose note records what that reaches and what it cannot.)
+  "providers.createKiroProfile": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "providers.setProfileApiKey": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

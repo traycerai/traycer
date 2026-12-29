@@ -1930,6 +1930,9 @@ import {
   providersTouchLoginResponseSchema,
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
+  providersStartTerminalLoginRequestSchemaV30,
+  providersCreateKiroProfileRequestSchema,
+  providersCreateKiroProfileResponseSchema,
   providersStartTerminalLoginResponseSchema,
   providersEnsurePackRequestSchema,
   providersEnsurePackRequestSchemaV11,
@@ -6655,6 +6658,50 @@ export const providersStartTerminalLoginV20 = defineRpcContract({
   schemaVersion: { major: 2, minor: 0 } as const,
   requestSchema: providersStartTerminalLoginRequestSchemaV20,
   responseSchema: providersStartTerminalLoginResponseSchema,
+});
+
+export const providersCreateKiroProfileV10 = defineRpcContract({
+  method: "providers.createKiroProfile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersCreateKiroProfileRequestSchema,
+  responseSchema: providersCreateKiroProfileResponseSchema,
+});
+
+// A minor could drop the account at an older host and sign in to the wrong home.
+export const providersStartTerminalLoginV30 = defineRpcContract({
+  method: "providers.startTerminalLogin",
+  schemaVersion: { major: 3, minor: 0 } as const,
+  requestSchema: providersStartTerminalLoginRequestSchemaV30,
+  responseSchema: providersStartTerminalLoginResponseSchema,
+});
+export const providersStartTerminalLoginUpgradeV20ToV30 = defineUpgradePath<
+  typeof providersStartTerminalLoginV20,
+  typeof providersStartTerminalLoginV30
+>({
+  from: providersStartTerminalLoginV20.schemaVersion,
+  to: providersStartTerminalLoginV30.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, profileId: null }),
+  upgradeResponse: (response) => response,
+});
+
+export const providersStartTerminalLoginDowngradeV30ToV20 = defineDowngradePath<
+  typeof providersStartTerminalLoginV30,
+  typeof providersStartTerminalLoginV20
+>({
+  from: providersStartTerminalLoginV30.schemaVersion,
+  to: providersStartTerminalLoginV20.schemaVersion,
+  downgradeRequest: ({ profileId, ...request }) =>
+    profileId === null
+      ? { ok: true, value: request }
+      : {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message:
+              "Update Traycer on this computer to sign in to a separate account.",
+          },
+        },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
 });
 
 export const providersStartTerminalLoginUpgradeV10ToV20 = defineUpgradePath<
@@ -14856,6 +14903,19 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "providers.createKiroProfile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersCreateKiroProfileV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "providers.startTerminalLogin": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14879,6 +14939,38 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       },
       downgradePathsFromLatest: {
         1: providersStartTerminalLoginDowngradeV20ToV10,
+      },
+    },
+    3: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersStartTerminalLoginV30,
+          upgradeFromPreviousVersion:
+            providersStartTerminalLoginUpgradeV20ToV30,
+        },
+      },
+      downgradePathsFromLatest: {
+        2: providersStartTerminalLoginDowngradeV30ToV20,
+        1: defineDowngradePath<
+          typeof providersStartTerminalLoginV30,
+          typeof providersStartTerminalLoginV10
+        >({
+          from: providersStartTerminalLoginV30.schemaVersion,
+          to: providersStartTerminalLoginV10.schemaVersion,
+          downgradeRequest: (request) => {
+            const down =
+              providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(
+                request,
+              );
+            return down.ok
+              ? providersStartTerminalLoginDowngradeV20ToV10.downgradeRequest(
+                  down.value,
+                )
+              : down;
+          },
+          downgradeResponse: (response) => ({ ok: true, value: response }),
+        }),
       },
     },
   },

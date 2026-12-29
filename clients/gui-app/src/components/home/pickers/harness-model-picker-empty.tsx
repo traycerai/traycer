@@ -27,7 +27,10 @@ import {
   resolveProviderTerminalSetup,
   type ProviderTerminalSetup,
 } from "@/lib/providers/provider-setup-guidance";
-import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
+import {
+  isProviderSignedOutCatalogError,
+  MANAGED_KIRO_SIGN_IN,
+} from "@/lib/providers/provider-signed-out-catalog-error";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type {
   ProviderCliState,
@@ -76,6 +79,7 @@ interface ModelRowsStateProps {
   readonly activeProviderState: ProviderCliState | null;
   /** The account strip is already showing the sign-in action. */
   readonly localSignInShown?: boolean;
+  readonly managedProfile?: boolean;
   readonly rowsCount: number;
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onOpenHostUpdates: () => void;
@@ -193,6 +197,7 @@ function modelCatalogErrorState(
     ModelRowsStateProps,
     | "activeProviderState"
     | "localSignInShown"
+    | "managedProfile"
     | "onOpenHostUpdates"
     | "terminalLoginSurface"
     | "runTargetHostId"
@@ -222,7 +227,7 @@ function modelCatalogErrorState(
   // The browsed account's own state: the host's sentence names the next
   // step, the button takes it, and nothing is broken, so there is no report
   // icon.
-  const refusal = profileRefusalAction(error, props);
+  const refusal = profileRefusalAction(provider.id, error, props);
   if (refusal !== null) {
     return (
       <PickerStateRow
@@ -289,23 +294,31 @@ function modelCatalogErrorState(
 
 /**
  * The remedy for a model list refused because of the browsed account, by the
- * code a host sends this client, or by the sentence an older host sends under
- * its generic code. `null` for any other failure.
+ * code a host sends this client, or by an exact sentence under a generic
+ * code. `null` for any other failure.
  */
 function profileRefusalAction(
+  harnessId: GuiHarnessCatalogEntry["id"],
   error: CatalogModelsError,
   props: Pick<
     ModelRowsStateProps,
-    "onSignInProfile" | "onChooseAccount" | "onRetryModels"
+    "managedProfile" | "onSignInProfile" | "onChooseAccount" | "onRetryModels"
   >,
 ): {
   readonly label: string;
   readonly onClick: (() => void) | null;
 } | null {
   if (!(error instanceof HostRpcError)) return null;
+  if (
+    error.code === "signed-out-by-person" ||
+    (error.code === "RPC_ERROR" &&
+      harnessId === "kiro" &&
+      props.managedProfile &&
+      error.message.trim() === MANAGED_KIRO_SIGN_IN)
+  ) {
+    return { label: "Sign in", onClick: props.onSignInProfile };
+  }
   switch (error.code) {
-    case "signed-out-by-person":
-      return { label: "Sign in", onClick: props.onSignInProfile };
     case "removed-by-person":
     case "PROFILE_NOT_FOUND":
     case "PROFILE_DISABLED":

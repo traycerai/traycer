@@ -223,12 +223,23 @@ async function scrollSettled(page: Page): Promise<void> {
     .toBeGreaterThanOrEqual(3);
 }
 
-/** One move to the element's centre. The caller asserts where the outline lands. */
+/**
+ * Moves about the element's centre until its outline is there. Chrome gives a
+ * move to the app, not to the page in the frame, while it has not drawn that
+ * page yet, and nothing repeats the move for the page.
+ */
 async function hoverElement(page: Page, selector: string): Promise<void> {
   const center = await elementCenter(page, selector);
-  await page.mouse.move(center.x, center.y);
+  let moves = 0;
   await expect
-    .poll(() => markerDelta(page, hoverOutline(page), selector))
+    .poll(async () => {
+      const missedBy = await markerDelta(page, hoverOutline(page), selector);
+      if (missedBy > 2) {
+        await page.mouse.move(center.x + (moves % 2), center.y);
+        moves += 1;
+      }
+      return missedBy;
+    })
     .toBeLessThanOrEqual(2);
 }
 

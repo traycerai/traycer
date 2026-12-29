@@ -133,10 +133,11 @@ test("says the whole sentence in each row on a phone, where there is no room for
   ).toBeLessThanOrEqual(1);
 });
 
-test("shows the full repository name above its menu beside the Settings sidebar", async ({
+test("shows the full repository name above its menu when the row stacks", async ({
   page,
 }) => {
-  const table = await openSources(page, { width: 320, height: 800 }, "");
+  // The full-width panel needs no allowance for a 195px sidebar.
+  const table = await openSources(page, { width: 125, height: 800 }, "");
   const row = rowOf(table, HANDLE);
   const name = row.getByText(HANDLE, { exact: true }).first();
   const menu = row.getByRole("button", { name: `More for ${HANDLE}` });

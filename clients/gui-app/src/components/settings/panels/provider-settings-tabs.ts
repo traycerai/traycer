@@ -191,6 +191,15 @@ export function providerSupportsManagedProfiles(
   providerId: ProviderId,
 ): boolean {
   return (
+    providerId === "kiro" || providerSupportsPersonalProfileSignIn(providerId)
+  );
+}
+
+// Synced Personal profiles require browser OAuth. Kiro signs in locally in a terminal.
+export function providerSupportsPersonalProfileSignIn(
+  providerId: ProviderId,
+): boolean {
+  return (
     providerId === "claude-code" ||
     providerId === "codex" ||
     providerId === "grok" ||
