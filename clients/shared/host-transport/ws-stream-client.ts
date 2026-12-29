@@ -810,6 +810,7 @@ export class WsStreamClient<
             Object.hasOwn(this.options.registry, method) ? method : "unknown",
             discoveryObserver ? "discovery" : "legacy",
             () => ++this.attemptOrdinal,
+            this.options.endpoint,
           )
         : null,
       bearer: (hostId) => this.bearer(hostId, caller),
@@ -2993,7 +2994,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // that flood boot are not.
       dialPriorityForMethod(this.config.method),
     );
-    this.config.earlyExit?.begin(selected.websocketUrl);
+    this.config.earlyExit?.begin(selected.hostId, selected.websocketUrl);
     this.activeSocket = socket;
     // The instance this dial is for, observed as the socket is committed to
     // it: an instance observed later never answered this connection.
@@ -4025,16 +4026,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         const refusedHostId = this.openFrameHostId;
         this.grantReprobed = true;
         this.teardownSocket(1000, "local-grant-refused");
-        this.config.earlyExit?.finish();
         this.resetConnection(false);
+        this.config.earlyExit?.finish();
         localAuth.invalidateHost(refusedHostId, details);
         return;
       }
       if (details.code === SESSION_GRANT_REQUIRED && !this.usesSessionGrant) {
         localAuth.noteSessionGrantRequired(this.openFrameHostId);
         this.teardownSocket(1000, "session-grant-required");
-        this.config.earlyExit?.finish();
         this.resetConnection(false);
+        this.config.earlyExit?.finish();
         this.connect();
         return;
       }
@@ -4665,7 +4666,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     );
     this.teardownTimers();
     this.teardownSocket(1000, "clock-skew-park");
-    this.config.earlyExit?.finish();
     this.phase = "idle";
     // SUBSCRIBE BEFORE THE STATUS EMIT, and re-check disposal after it.
     // `transitionTo` invokes the consumer's handler SYNCHRONOUSLY, and a
@@ -4689,6 +4689,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     // No dial follows until the clock is corrected.
     this.signalBackoff();
+    this.config.earlyExit?.finish();
     return true;
   }
 
@@ -4984,8 +4985,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       owner,
       endpointUrl,
     );
-    this.config.earlyExit?.finish();
     this.resetForReconnect(null, preserveManifest);
+    this.config.earlyExit?.finish();
     // Status listeners may change the host or endpoint before the next dial.
     if (
       preserveManifest &&
@@ -5058,9 +5059,11 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.backoffTimer = null;
       this.connect();
     }, delay);
+    const armed = this.backoffTimer;
     this.config.earlyExit?.scheduled(
       Math.max(this.reconnectAttempt, this.slowClientReconnectStreak + 1),
       delay,
+      () => this.backoffTimer === armed,
     );
   }
 
@@ -5102,7 +5105,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.socketOwner = null;
     this.socketEndpointUrl = null;
     this.pendingBinaryEnvelope = null;
-    if (this.disposed) this.config.earlyExit?.finish();
     if (socket === null) {
       return;
     }
@@ -5217,6 +5219,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.status = next;
+    if (next === "closed") this.config.earlyExit?.finish();
     const handler = this.statusHandler;
     if (handler === null) {
       return;

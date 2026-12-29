@@ -3525,15 +3525,14 @@ describe("buildHostStreamClient for a local host", () => {
             hasBinaryPayload: false,
           }),
         );
-        await vi.advanceTimersByTimeAsync(0);
-        expect(FakeNativeWebSocket.instances).toHaveLength(1);
         const fields = await earlyExit.promise;
+        expect(FakeNativeWebSocket.instances).toHaveLength(1);
         expect(info).toHaveBeenCalledTimes(1);
-        expect(info).toHaveBeenCalledWith("[stream] early exit", {
+        expect(fields).toEqual({
           attempt: 1,
           lane: "legacy",
           method: "epic.subscribe",
-          endpointSame: false,
+          endpointSame: true,
           instanceChangedAtOpen: false,
           instanceChangedAtAck: false,
           ack: "accepted",
@@ -3541,7 +3540,6 @@ describe("buildHostStreamClient for a local host", () => {
           rung: 1,
           delayMs: 1_000,
         });
-        expect(fields).toEqual(info.mock.calls[0][1]);
         expect(JSON.stringify(fields)).not.toContain("token-a");
         expect(JSON.stringify(fields)).not.toContain("epic-diagnostic");
       } finally {
@@ -3561,9 +3559,10 @@ describe("buildHostStreamClient for a local host", () => {
       mockLocalHostEntry,
       null,
     );
-    const info = vi
-      .spyOn(appLogger, "info")
-      .mockImplementation(() => undefined);
+    const logged = Promise.withResolvers<void>();
+    const info = vi.spyOn(appLogger, "info").mockImplementation((name) => {
+      if (name === "[stream] local carrier early exit") logged.resolve();
+    });
     try {
       const first = nextCreatedSocket();
       client.subscribe("epic.subscribe", { epicId: "discovery" });
@@ -3584,7 +3583,7 @@ describe("buildHostStreamClient for a local host", () => {
         "stream.mux.v1",
       );
       carrier.fireClose(1006, "private peer text");
-      await vi.advanceTimersByTimeAsync(0);
+      await logged.promise;
       const reports = info.mock.calls.filter(
         ([name]) => name === "[stream] local carrier early exit",
       );

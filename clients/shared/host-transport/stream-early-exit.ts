@@ -1,3 +1,5 @@
+import type { HostEndpointProvider } from "./ws-rpc-client";
+
 // Keep this a closed set of scalars. No endpoint, process id, frame,
 // credential, exception, caller text or peer close reason enters the sink.
 export type StreamEarlyExit = {
@@ -67,10 +69,13 @@ function closeClass(reason: string): StreamEarlyExit["closeClass"] {
 }
 
 /** One record per physical attempt. Drop it on first delivery, otherwise
- * report the initially scheduled delay or zero if no wait was armed. */
+ * report the effective delay once synchronous retry decisions have settled. */
 export class EarlyExitTrace {
-  private previousEndpoint: string | null = null;
+  private dialed: { hostId: string; url: string } | null = null;
+  private readonly endpoint: HostEndpointProvider;
   private current: StreamEarlyExit | null = null;
+  private pending: { exit: StreamEarlyExit; stillArmed: () => boolean } | null =
+    null;
 
   private readonly report: (exit: StreamEarlyExit) => void;
   private readonly method: string;
@@ -82,20 +87,23 @@ export class EarlyExitTrace {
     method: string,
     lane: StreamEarlyExit["lane"],
     nextAttempt: () => number,
+    endpoint: HostEndpointProvider,
   ) {
+    this.endpoint = endpoint;
     this.report = report;
     this.method = method;
     this.lane = lane;
     this.nextAttempt = nextAttempt;
   }
 
-  begin(endpoint: string): void {
+  begin(hostId: string, url: string): void {
     this.finish();
+    this.pending = null;
     this.current = {
       attempt: this.nextAttempt(),
       lane: this.lane,
       method: this.method,
-      endpointSame: endpoint === this.previousEndpoint,
+      endpointSame: false,
       instanceChangedAtOpen: false,
       instanceChangedAtAck: false,
       ack: "none",
@@ -103,7 +111,7 @@ export class EarlyExitTrace {
       rung: 0,
       delayMs: 0,
     };
-    this.previousEndpoint = endpoint;
+    this.dialed = { hostId, url };
   }
 
   staleOpen(): void {
@@ -117,6 +125,7 @@ export class EarlyExitTrace {
   }
 
   delivered(): void {
+    this.dialed = null;
     this.current = null;
   }
 
@@ -124,17 +133,50 @@ export class EarlyExitTrace {
     if (this.current) this.current.closeClass = closeClass(reason);
   }
 
-  scheduled(rung: number, delayMs: number): void {
-    if (!this.current) return;
-    this.current.rung = rung;
-    this.current.delayMs = delayMs;
-    this.finish();
+  scheduled(rung: number, delayMs: number, stillArmed: () => boolean): void {
+    // A reconnect listener can arm a timer inside another drop, and the
+    // outer drop can then replace it. Follow the last arm for this attempt.
+    if (this.pending) {
+      this.pending.exit.rung = rung;
+      this.pending.exit.delayMs = delayMs;
+      this.pending.stillArmed = stillArmed;
+      return;
+    }
+    const exit = this.take();
+    if (!exit) return;
+    exit.rung = rung;
+    exit.delayMs = delayMs;
+    const pending = { exit, stillArmed };
+    this.pending = pending;
+    // The probe can also cancel the wait and redial in this same stack.
+    queueMicrotask(() => {
+      if (this.pending === pending) this.pending = null;
+      if (!pending.stillArmed()) exit.delayMs = 0;
+      this.publish(exit);
+    });
   }
 
   finish(): void {
+    const exit = this.take();
+    if (exit) this.publish(exit);
+  }
+
+  private take(): StreamEarlyExit | null {
     const exit = this.current;
-    this.current = null;
-    if (!exit) return;
+    const dialed = this.dialed;
+    this.delivered();
+    if (!exit || !dialed) return null;
+    try {
+      const row = this.endpoint();
+      exit.endpointSame =
+        row?.hostId === dialed.hostId && row.websocketUrl === dialed.url;
+    } catch {
+      // No readable row to confirm a match.
+    }
+    return exit;
+  }
+
+  private publish(exit: StreamEarlyExit): void {
     try {
       this.report(exit);
     } catch {

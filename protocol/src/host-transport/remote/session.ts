@@ -783,8 +783,8 @@ export interface LocalPreparedStreamOpen {
   ) => "none" | "immediate" | "backoff";
 }
 
-/** A local attach ended before its ready boundary. The delay is the
- * scheduler's own sample. A later wake can still shorten that timer. */
+/** A local attach ended before its ready boundary. The delay reflects the
+ * active timer after synchronous pulls. A later wake may still shorten it. */
 export type LocalCarrierExit = {
   attempt: number;
   closeClass:
@@ -2283,8 +2283,8 @@ export class RemoteSession<
     }
     // Queued legs were withdrawn separately. The owner is retiring a
     // started dial with a fixed first-rung wait, without advancing it.
-    this.reportLocalExit("withdrawn", 1, RECONNECT_INITIAL_BACKOFF_MS);
-    this.withholdUnadmittedLeg();
+    const opening = this.withholdUnadmittedLeg();
+    this.emitLocalExit(opening, "withdrawn", 1);
   }
 
   /**
@@ -2292,14 +2292,18 @@ export class RemoteSession<
    * the identity it was dialed for: nothing it carries reached the host's
    * session, so this is the withheld attach, with no outcome.
    */
-  private withholdUnadmittedLeg(): void {
+  private withholdUnadmittedLeg(): number | null {
     this.dropConnection(
       `withheld an attach: ${IDENTITY_WITHHELD.detail}`,
       null,
       false,
       null,
     );
+    // A close during drop has already reported. A close in the backoff
+    // listener sees a retired dial, so return its pre-arm ordinal.
+    const opening = this.localOpening();
     this.retryWithheldAttach(IDENTITY_WITHHELD.detail);
+    return opening;
   }
 
   isClosed(): boolean {
@@ -3404,7 +3408,7 @@ export class RemoteSession<
       this.pendingUnary.size === 0 &&
       this.subscriptions.size === 0;
     this.dialFailures.recordAbandoned();
-    this.reportLocalExit("closed", 0, 0);
+    const opening = this.localOpening();
     this.phase = "closed";
     this.pendingForceGeneration = null;
     this.restoredStreamIds.clear();
@@ -3432,6 +3436,7 @@ export class RemoteSession<
     );
     this.settleReadyWaiters(false, null);
     this.emitClosed();
+    this.emitLocalExit(opening, "closed", 0);
   }
 
   // ---- LogicalStreamPort ------------------------------------------------- //
@@ -8288,7 +8293,7 @@ export class RemoteSession<
     this.clockParkUnsubscribe = clock.subscribeToRecovery(() => {
       this.resumeFromClockPark();
     });
-    this.reportLocalExit("admission", 0, 0);
+    const opening = this.localOpening();
     this.finishDial();
     this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
     // Nothing redials until the clock is corrected: a wait for the streams.
@@ -8302,6 +8307,7 @@ export class RemoteSession<
     if (this.isClosed()) {
       this.clearClockPark();
     }
+    this.emitLocalExit(opening, "admission", 0);
     return true;
   }
 
@@ -8402,7 +8408,7 @@ export class RemoteSession<
     console.warn(
       `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
-    this.reportLocalExit("terminal", 0, 0);
+    const opening = this.localOpening();
     this.terminalFatalDetails = details;
     this.phase = "closed";
     // Terminal means every recorded demand dies with the loop - the field's
@@ -8439,6 +8445,7 @@ export class RemoteSession<
     // and carry this verdict - waiting cannot help a terminal session.
     this.settleReadyWaiters(false, null);
     this.emitClosed();
+    this.emitLocalExit(opening, "terminal", 0);
   }
 
   /**
@@ -8748,11 +8755,7 @@ export class RemoteSession<
   ): number {
     // Arming the timer finishes the dial. Remember only the ordinal and
     // rung on this stack, before the scheduler advances them.
-    const reporting =
-      this.dial.kind === "local" &&
-      this.dialInProgress &&
-      generation === this.connectGeneration &&
-      this.phase !== "closed";
+    const opening = this.localOpening();
     const rung = Math.max(
       0,
       this.reconnectAttempt - this.recoveryRungOffset + 1,
@@ -8775,26 +8778,28 @@ export class RemoteSession<
       this.backoffDelayMs > 0
     )
       this.notifyBackoffEntered();
-    if (reporting) this.emitLocalExit(generation, failure, rung, retryInMs);
+    if (opening === generation) this.emitLocalExit(opening, failure, rung);
     return retryInMs;
   }
 
-  private reportLocalExit(
-    closeClass: LocalCarrierExit["closeClass"],
-    rung: number,
-    delayMs: number,
-  ): void {
-    if (this.dial.kind === "local" && this.dialInProgress)
-      this.emitLocalExit(this.connectGeneration, closeClass, rung, delayMs);
+  // Snapshot eligibility before the transition retires the dial. Never
+  // invoke the observer while it could still close that same dial again.
+  private localOpening(): number | null {
+    return this.dial.kind === "local" && this.dialInProgress && !this.isClosed()
+      ? this.connectGeneration
+      : null;
   }
 
   private emitLocalExit(
-    attempt: number,
+    attempt: number | null,
     closeClass: LocalCarrierExit["closeClass"],
     rung: number,
-    delayMs: number,
   ): void {
-    if (!("localUrl" in this.options)) return;
+    if (attempt === null || !("localUrl" in this.options)) return;
+    const delayMs =
+      this.backoffTimer !== null && this.connectGeneration === attempt
+        ? this.backoffDelayMs
+        : 0;
     try {
       // Local carriers always rebuild. Only a relay can attempt a resume.
       this.options.onLocalEarlyExit?.({

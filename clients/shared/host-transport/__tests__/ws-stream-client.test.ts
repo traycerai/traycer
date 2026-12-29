@@ -7996,14 +7996,22 @@ describe("legacy early-exit diagnostics", () => {
   function diagnosticClient() {
     const { factory, sockets } = makeFactory();
     const reports: EarlyExit[] = [];
+    let endpoint: HostDirectoryEntry = mockLocalHostEntry;
     const client = makeClientWithEvidence({
       factory,
       authToken: "diagnostic-test-token",
       evidence: NO_TRANSPORT_EVIDENCE,
-      endpoint: () => mockLocalHostEntry,
+      endpoint: () => endpoint,
       onEarlyExit: (fields) => reports.push(fields),
     });
-    return { sockets, reports, client };
+    return {
+      sockets,
+      reports,
+      client,
+      moveEndpoint: (next: HostDirectoryEntry) => {
+        endpoint = next;
+      },
+    };
   }
 
   function replacementSignal(): void {
@@ -8022,7 +8030,7 @@ describe("legacy early-exit diagnostics", () => {
       attempt: 1,
       lane: "legacy",
       method: "epic.subscribe",
-      endpointSame: false,
+      endpointSame: true,
       instanceChangedAtOpen: false,
       instanceChangedAtAck: false,
       ack: "none",
@@ -8129,10 +8137,11 @@ describe("legacy early-exit diagnostics", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     sockets[0].socket.fireClose(1006, "closed", false);
-    expect(reports).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(10);
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toEqual(expected({ closeClass: "peer-close" }));
+    expect(reports[0]).toEqual(
+      expected({ endpointSame: true, closeClass: "peer-close" }),
+    );
     session.close();
     expect(reports[1]).toEqual(
       expected({
@@ -8143,6 +8152,53 @@ describe("legacy early-exit diagnostics", () => {
         delayMs: 0,
       }),
     );
+    client.close("test complete");
+  });
+
+  it("reports the live outer wait after a status listener forces a nested reconnect", async () => {
+    const { sockets, reports, client } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", { epicId: "nested" });
+    await vi.advanceTimersByTimeAsync(0);
+    let forced = false;
+    session.onStatusChange((status) => {
+      if (status === "reconnecting" && !forced) {
+        forced = true;
+        client.reconnectAll("wake-resume", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+      }
+    });
+    sockets[0].socket.fireClose(1006, "lost", false);
+    await vi.advanceTimersByTimeAsync(19);
+    expect(reports).toEqual([
+      expected({ closeClass: "peer-close", rung: 2, delayMs: 20 }),
+    ]);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+    client.close("test complete");
+  });
+
+  it("compares the dial address with the live endpoint when a later socket closes before ACK", async () => {
+    const { sockets, reports, client, moveEndpoint } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic-move",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].socket.fireClose(1006, "first close", false);
+    await vi.advanceTimersByTimeAsync(10);
+    const second = sockets[1].socket;
+    second.fireOpen();
+    moveEndpoint({
+      ...mockLocalHostEntry,
+      websocketUrl: "ws://127.0.0.1:59998/rpc",
+    });
+    second.fireClose(1006, "before ACK", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reports.at(-1)?.attempt).toBe(2);
+    expect(reports.at(-1)?.endpointSame).toBe(false);
+    session.close();
     client.close("test complete");
   });
 
