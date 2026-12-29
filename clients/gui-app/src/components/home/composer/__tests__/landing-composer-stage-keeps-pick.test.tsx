@@ -1,3 +1,12 @@
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import * as prestart from "@/lib/epics/new-chat-prestart";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
+import * as remoteSessions from "@traycer-clients/shared/host-transport/remote/index";
+import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { Editor } from "@tiptap/core";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
   teamSubscription,
   userSubscription,
@@ -94,6 +103,7 @@ interface RecordBinding extends SetupOriginBinding {
 
 type StartHarness = "codex" | "claude" | "copilot" | "traycer";
 type ListAnswer =
+  | "high"
   | "placeholder"
   | "pending"
   | "luna"
@@ -104,6 +114,9 @@ type ListAnswer =
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  delayGuestHarnesses: false,
+  environment: undefined as string | undefined,
+  priority: false,
   poolOnly: false,
   offersShapes: false,
   member: null as AuthenticatedUser | null,
@@ -122,6 +135,7 @@ const host = vi.hoisted(() => ({
   companyModels: "pending" as ListAnswer,
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
+  editorSubmit: null as ComposerBodyProps["onSubmit"] | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   authored: (() => undefined) as () => void,
   editorJSON: null as JsonContent | null,
@@ -139,6 +153,7 @@ const host = vi.hoisted(() => ({
   remoteComputer: null as "team" | "teamDirectoryOnly" | "personal" | null,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
+  admission: vi.fn<() => Promise<null> | null>(() => null),
   submittedHost: vi.fn<(hostId: string | null) => void>(),
   readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
@@ -234,7 +249,27 @@ function startModels(harness: StartHarness, slug: string, label: string) {
   return {
     slug,
     label,
-    staged: { models: [luna] },
+    staged: {
+      models: [
+        {
+          ...luna,
+          supportedServiceTiers: [
+            { id: "priority", label: "Fast", description: null },
+          ],
+        },
+      ],
+    },
+    high: {
+      models: [
+        {
+          ...luna,
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: luna.supportedReasoningEfforts.filter(
+            (x) => x.id === "high",
+          ),
+        },
+      ],
+    },
     luna: { models: [{ ...luna, label: "Guest Luna" }] },
     missing: { models: [modelOption(harness, harness + "-astra")] },
     empty: NO_MODELS,
@@ -292,7 +327,11 @@ vi.mock(
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
     useGuiHarnessesQueryForClient: () => ({
-      data: host.poolOnly ? undefined : host.harnesses,
+      data:
+        host.poolOnly ||
+        (host.delayGuestHarnesses && host.placementHostId !== null)
+          ? undefined
+          : host.harnesses,
       dataUpdatedAt: host.harnessesUpdatedAt,
     }),
     useGuiHarnessModelsQueryForClient: (
@@ -313,7 +352,7 @@ vi.mock(
         if (answer === "pending")
           return { data: undefined, isPending: true, isFetching: true };
         const unscopedCodex = host.startOnce === "codex" && !company;
-        const staged = host.placementHostId !== "guest-awake";
+        const staged = host.placementHostId === null;
         return {
           data:
             answer === "luna" && (unscopedCodex || staged)
@@ -369,6 +408,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
+      host.editorSubmit = props.onSubmit;
       host.editContent = props.onDocumentChange;
       host.authored = props.onAuthoredDocumentChange ?? (() => undefined);
       if (host.installEditorDuringRender && props.editorRef.current === null)
@@ -508,7 +548,7 @@ vi.mock(
         resolvedHostId: string | null;
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
-        admitIntroDraft: () => null,
+        admitIntroDraft: host.admission,
         beginTask: (args: LandingTaskBeginArgs) =>
           host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
@@ -726,7 +766,10 @@ const providerReads = vi.hoisted(() => ({
     vi.fn<(_client: unknown, activity: QueryActivityOptions) => unknown>(),
 }));
 let providerList:
-  | { readonly providers: ReadonlyArray<ProviderCliState> }
+  | {
+      readonly providers: ReadonlyArray<ProviderCliState>;
+      readonly profileRecordsEnvironmentId: string | undefined;
+    }
   | undefined;
 vi.mock(
   "@/hooks/providers/use-providers-list-query",
@@ -750,8 +793,14 @@ vi.mock(
         };
       }
       const status = host.providersStatus;
-      if (providerList?.providers !== host.providers)
-        providerList = { providers: host.providers };
+      if (
+        providerList?.providers !== host.providers ||
+        providerList.profileRecordsEnvironmentId !== host.environment
+      )
+        providerList = {
+          providers: host.providers,
+          profileRecordsEnvironmentId: host.environment,
+        };
       return {
         status,
         isStale: host.providersStale,
@@ -1000,6 +1049,9 @@ beforeEach(() => {
   host.editorJSON = null;
   host.installEditorDuringRender = false;
   host.claudeModelsLoaded = true;
+  host.delayGuestHarnesses = false;
+  host.environment = undefined;
+  host.priority = false;
   host.startOnce = null;
   host.localModels = "luna";
   host.companyModels = "pending";
@@ -1032,6 +1084,7 @@ beforeEach(() => {
       return null;
     },
   );
+  host.admission.mockReset();
   host.submittedHost.mockReset();
   host.submit.mockReset();
   host.clearEditor.mockReset();
@@ -2881,6 +2934,31 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
   );
 });
 
+function bindLandingActions(account: AccountHost) {
+  const useActualActions = actualActionHook.current;
+  if (useActualActions === null)
+    throw new Error("real landing composer actions were not loaded");
+  const { result: actions } = renderHook(
+    () =>
+      useActualActions({
+        resolvedHostId: account.hostId,
+        client: account.client,
+        hostLabel: "Local",
+        isPinned: false,
+        namedHostDead: false,
+      }),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={account.queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    },
+  );
+  host.realSubmit = (args) => actions.current.submit(args);
+  host.realBeginTask = (args) => actions.current.beginTask(args);
+}
+
 describe("a staged Send Again uses the press deadline", () => {
   it("settles an owner-stalled resubmit, keeps its staged work, and sends once after Retry", async ({
     signal,
@@ -3272,28 +3350,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
     });
     await flushLandingDraftProjection();
 
-    const useActualActions = actualActionHook.current;
-    if (useActualActions === null)
-      throw new Error("real landing composer actions were not loaded");
-    const { result: actions } = renderHook(
-      () =>
-        useActualActions({
-          resolvedHostId: account.hostId,
-          client: account.client,
-          hostLabel: "Local",
-          isPinned: false,
-          namedHostDead: false,
-        }),
-      {
-        wrapper: ({ children }) => (
-          <QueryClientProvider client={account.queryClient}>
-            {children}
-          </QueryClientProvider>
-        ),
-      },
-    );
-    host.realSubmit = (args) => actions.current.submit(args);
-    host.realBeginTask = (args) => actions.current.beginTask(args);
+    bindLandingActions(account);
     host.editorJSON = imageContent;
     const view = mount(draftId, draftSettings(draftId));
     act(() => {
@@ -3387,11 +3444,29 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
 
 describe("Start once hands an unsent draft to the awake sandbox", () => {
   async function handOffDraft(signal: AbortSignal, harness: StartHarness) {
+    return handOffStart(signal, harness, NEW_STAGE);
+  }
+  async function handOffStart(
+    signal: AbortSignal,
+    harness: StartHarness,
+    target: StagedSandboxTarget,
+  ) {
+    const guest = actionAccountHost?.hostId ?? "guest-awake";
+    const ready = vi.fn(() => true);
+    const capture = vi
+      .spyOn(remoteSessions, "captureReadyRemoteSession")
+      .mockImplementation(
+        (id, user) => () => id === guest && user === "user-a" && ready(),
+      );
+    onTestFinished(() => {
+      capture.mockRestore();
+    });
     const signIn = await createRealSignInBinding();
     actionSignIn = signIn;
     host.writePressBinding = signIn.binding;
-    signInUserA();
-    await openBoundLandingWindow(signal, {
+    if (actionAccountHost) actionAccountHost.signIn("user-a");
+    else signInUserA();
+    const bound = await openBoundLandingWindow(signal, {
       accountId: "user-a",
       windowId: "start-once",
       directory: null,
@@ -3404,6 +3479,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       ...PICK,
       harnessId: harness,
       model: START_MODELS[harness].slug,
+      serviceTier: host.priority ? "priority" : null,
     };
     const draft = useLandingDraftStore.getState();
     const id = draft.createDraft(settings);
@@ -3418,7 +3494,7 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       );
     draft.setDraftContent(id, TYPED, { from: 1, to: 1 });
     const stage = useStagedSandboxStore.getState();
-    stage.stage(SURFACE, NEW_STAGE);
+    stage.stage(SURFACE, target);
     stage.report(SURFACE, {
       phase: "creating",
       ownerId: id,
@@ -3453,18 +3529,20 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
           ? [providerRow("copilot", { status: "installed" })]
           : undefined;
       host.localModels = "pending";
-      host.placementHostId = "guest-awake";
+      host.placementHostId = guest;
       host.placementClient =
-        signIn.binding.hostClient.createRequesterForHostId("guest-awake");
+        actionAccountHost?.client ??
+        signIn.binding.hostClient.createRequesterForHostId(guest);
       stage.report(SURFACE, {
         phase: "handoff",
-        createdHostId: "guest-awake",
+        createdHostId: guest,
         createdSandboxId: "sandbox-awake",
         handedOffSandboxId: "sandbox-awake",
       });
     });
     redraw();
-    expect(toolbar().getState().catalog.hostId).toBe("guest-awake");
+    expect(toolbar().getState().catalog.hostId).toBe(guest);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
     const pending = read();
     expect(readSaved()).toMatchObject(saved);
     const answerProviders = (account: "company" | "signed-out") => {
@@ -3487,6 +3565,10 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       redraw();
     };
     return {
+      id,
+      view,
+      ready,
+      bound,
       before,
       pending,
       read,
@@ -3497,6 +3579,573 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       signIn,
     };
   }
+
+  function pressEditorEnter() {
+    const editor = new Editor({
+      extensions: buildComposerExtensions({
+        pickerStore: createComposerPickerStore(),
+        getPlaceholder: () => "",
+        onSubmit: {
+          current: () => {
+            host.editorSubmit?.();
+          },
+        },
+        slashProviderId: "codex",
+        getHasPastedImageBytes: () => null,
+        getIngestPastedComposerImages: () => null,
+      }),
+      content: "hello",
+    });
+    try {
+      act(() => {
+        editor.commands.keyboardShortcut("Enter");
+      });
+    } finally {
+      editor.destroy();
+    }
+  }
+
+  describe.for(["click", "Enter"] as const)("%s after handoff", (press) => {
+    it.for(["providers first", "models first"] as const)(
+      "keeps an early Send until the selected account’s list answers (%s)",
+      async (order, { signal }) => {
+        const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+        const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+        host.realBeginTask = begin;
+        if (press === "click")
+          fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        else pressEditorEnter();
+        const waiting = screen.getByRole("button", {
+          name: "Waiting for accounts. Press to cancel",
+        });
+        expect(waiting.getAttribute("aria-busy")).toBe("true");
+        expect(begin).not.toHaveBeenCalled();
+        if (order === "models first") {
+          host.localModels = "luna";
+          redraw();
+        }
+        answerProviders("company");
+        expect(begin).not.toHaveBeenCalled();
+        expect(host.submit).not.toHaveBeenCalled();
+        host.companyModels = "luna";
+        redraw();
+        await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+        expect(begin).toHaveBeenCalledTimes(1);
+        expect(begin.mock.calls[0]?.[0]).toMatchObject({
+          content: TYPED,
+          hostId: "guest-awake",
+        });
+        expect(host.submittedHost).toHaveBeenCalledWith("guest-awake");
+        expect(host.startTask).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  const waitingName = "Waiting for accounts. Press to cancel";
+  function pressSend() {
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    return screen.getByRole("button", { name: waitingName });
+  }
+
+  it.for(["click", "Enter", "Space", "assistive click"] as const)(
+    "cancels only from the waiting button by %s",
+    async (key, { signal }) => {
+      const { answerProviders, id } = await handOffDraft(signal, "codex");
+      const send = screen.getByRole("button", { name: "Send" });
+      const activate = async () => {
+        if (key === "assistive click") fireEvent.click(send, { detail: 0 });
+        else if (key === "click") await userEvent.click(send);
+        else await userEvent.keyboard(key === "Space" ? " " : "{Enter}");
+      };
+      send.focus();
+      await activate();
+      const button = screen.getByRole("button", { name: waitingName });
+      expect(document.activeElement).toBe(button);
+      pressEditorEnter();
+      expect(screen.getByRole("button", { name: waitingName })).toBe(button);
+      await activate();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Send" }),
+      );
+      host.companyModels = "luna";
+      answerProviders("company");
+      expect(host.submit).not.toHaveBeenCalled();
+      expect(draftById(id)?.content).toEqual(TYPED);
+    },
+  );
+
+  it.for(["missing", "empty", "failed"] as const)(
+    "keeps the text when Company’s model answer is %s",
+    async (result, { signal }) => {
+      const { answerProviders, redraw, id } = await handOffDraft(
+        signal,
+        "codex",
+      );
+      pressSend();
+      answerProviders("company");
+      host.companyModels = result;
+      redraw();
+      expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+      host.companyModels = "luna";
+      redraw();
+      expect(host.submit).not.toHaveBeenCalled();
+      expect(draftById(id)?.content).toEqual(TYPED);
+    },
+  );
+
+  it.for([
+    "edit",
+    "undo",
+    "pick",
+    "effort",
+    "folder",
+    "computer",
+    "disconnect",
+    "close",
+    "unmount",
+    "missing",
+    "error",
+    "signed-out",
+    "expired",
+  ] as const)(
+    "retires the press on %s even if answers come later",
+    async (step, { signal }) => {
+      const changed = vi.fn<() => void>();
+      const subscribe = vi
+        .spyOn(remoteSessions, "subscribeRemoteSessionReadiness")
+        .mockImplementation((listen) => {
+          changed.mockImplementation(listen);
+          return () => {
+            changed.mockReset();
+          };
+        });
+      onTestFinished(() => {
+        subscribe.mockRestore();
+      });
+      const { view, answerProviders, redraw, ready, id } = await handOffDraft(
+        signal,
+        "codex",
+      );
+      const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+      host.realBeginTask = begin;
+      pressSend();
+      const edit = host.editContent;
+      if (!edit) throw new Error("missing document handler");
+      act(() => {
+        switch (step) {
+          case "undo":
+          case "edit":
+            edit(
+              {
+                ...TYPED,
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "changed" }],
+                  },
+                ],
+              },
+              { from: 1, to: 1 },
+            );
+            if (step === "undo") edit(TYPED, { from: 1, to: 1 });
+            break;
+          case "pick":
+            commitSelection(toolbar(), "codex", "gpt-6-luna", null);
+            break;
+          case "effort":
+            toolbar().getState().setReasoning("high");
+            break;
+          case "folder":
+            useWorktreeIntentStagingStore.getState().setIntent(
+              { surface: "landing", hostId: "guest-awake", draftId: id },
+              {
+                entries: [
+                  {
+                    kind: "local",
+                    workspacePath: "/other",
+                    repoIdentifier: null,
+                    isPrimary: true,
+                  },
+                ],
+              },
+            );
+            break;
+          case "computer":
+            host.placementHostId = HOST_ID;
+            redraw();
+            break;
+          case "disconnect":
+            ready.mockReturnValue(false);
+            changed();
+            ready.mockReturnValue(true);
+            break;
+          case "close":
+            useLandingDraftStore.getState().closeDraft(id);
+            break;
+          case "unmount":
+            view.unmount();
+            break;
+          case "missing":
+            host.providers = [];
+            redraw();
+            break;
+          case "error":
+            host.providersStatus = "error";
+            redraw();
+            break;
+          case "signed-out":
+            answerProviders("signed-out");
+            break;
+          case "expired": {
+            const now = Date.now() + ACCOUNT_PROBE_WAIT_MS + 1;
+            const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+            onTestFinished(() => {
+              clock.mockRestore();
+            });
+            host.localModels = "luna";
+            redraw();
+            break;
+          }
+        }
+      });
+      expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+      if (step !== "unmount") {
+        host.providersStatus = "success";
+        host.placementHostId = "guest-awake";
+        host.companyModels = "luna";
+        answerProviders("company");
+      }
+      expect(begin).not.toHaveBeenCalled();
+      expect(host.submit).not.toHaveBeenCalled();
+      expect(host.startTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("withdraws a waiting press when another window delivers the draft", async ({
+    signal,
+  }) => {
+    const { id, bound, answerProviders } = await handOffDraft(signal, "codex");
+    stopHeldLandingSends = startHeldLandingSends({ clientFor: () => null });
+    await flushLandingDraftProjection();
+    const peer = bound.desktop.openWindow("other-window");
+    const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+    host.realBeginTask = begin;
+    pressSend();
+    bound.desktop.loseNextReply("other-window", "retire-draft");
+    act(() => {
+      expect(
+        peer.landingSends.call({
+          kind: "retire-draft",
+          draftId: id,
+          clearRevision: 0,
+          deleteTarget: { hostId: "guest-awake", accountId: "user-a" },
+          hostDeleted: false,
+          hostDelivered: true,
+        }).kind,
+      ).toBe("unavailable");
+    });
+    host.companyModels = "luna";
+    answerProviders("company");
+    expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+    expect(begin).not.toHaveBeenCalled();
+    expect(host.submit).not.toHaveBeenCalled();
+  });
+
+  async function recordingGuest(signal: AbortSignal) {
+    const requests: unknown[] = [];
+    const messages: unknown[] = [];
+    const ids = new Set<string>();
+    const account = createAccountHost({
+      "epic.create": (request) => {
+        if (!request.chat?.initialMessage)
+          throw new Error("missing first message");
+        const { messageId, clientActionId, ...payload } =
+          request.chat.initialMessage;
+        ids.add(messageId);
+        ids.add(clientActionId);
+        requests.push({
+          ...request,
+          chat: { ...request.chat, initialMessage: payload },
+        });
+        messages.push(payload);
+        return { roomInfo: null, task: null };
+      },
+      "epic.getTaskContexts": ({ taskIds }) => ({
+        tasks: Object.fromEntries(
+          taskIds.map((taskId) => [
+            taskId,
+            { status: "confirmed-absent" as const },
+          ]),
+        ),
+      }),
+    });
+    actionAccountHost = account;
+    recordNegotiatedHostManifest(account.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
+    });
+    const { id, view, saved, signIn, answerProviders, redraw } =
+      await handOffDraft(signal, "codex");
+    vi.spyOn(signIn.auth, "readHostOwnership").mockResolvedValue({
+      kind: "ok",
+      host: {
+        hostId: account.hostId,
+        owner: { kind: "user", id: "user-a" },
+        kind: "personal",
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+    stopHeldLandingSends = startHeldLandingSends({
+      clientFor: (hostId) =>
+        hostId === account.hostId ? account.client : null,
+    });
+    await flushLandingDraftProjection();
+    bindLandingActions(account);
+    const removed = Promise.withResolvers<void>();
+    onTestFinished(
+      useLandingDraftStore.subscribe(() => {
+        if (!draftById(id)) removed.resolve();
+      }),
+    );
+    return {
+      requests,
+      messages,
+      ids,
+      account,
+      id,
+      view,
+      saved,
+      answerProviders,
+      redraw,
+      removed,
+    };
+  }
+
+  it.for(["Send", "cancel"] as const)(
+    "acts once on held Enter starting on %s",
+    async (action, { signal }) => {
+      const { requests, answerProviders, removed, id } =
+        await recordingGuest(signal);
+      const user = userEvent.setup();
+      const send = screen.getByRole("button", { name: "Send" });
+      send.focus();
+      if (action === "cancel") await user.keyboard("{Enter}");
+      await user.keyboard("[Enter>2/]");
+      expect(
+        screen.getByRole("button", {
+          name: action === "Send" ? waitingName : "Send",
+        }),
+      ).toBe(send);
+      expect(document.activeElement).toBe(send);
+      host.companyModels = "luna";
+      answerProviders("company");
+      if (action === "Send") await removed.promise;
+      else expect(draftById(id)?.content).toEqual(TYPED);
+      expect(requests).toHaveLength(action === "Send" ? 1 : 0);
+    },
+  );
+
+  it.for([
+    ["Space", "Send"],
+    ["pointer", "Send"],
+    ["Space", "cancel"],
+    ["pointer", "cancel"],
+  ] as const)(
+    "ignores a %s release after %s changes action",
+    async ([input, action], { signal }) => {
+      const { answerProviders, requests, removed, id } =
+        await recordingGuest(signal);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const user = userEvent.setup();
+      const send = screen.getByRole("button", { name: "Send" });
+      send.focus();
+      if (action === "cancel") pressSend();
+      if (input === "Space") await user.keyboard("[Space>]");
+      else fireEvent.pointerDown(send);
+      host.companyModels = "luna";
+      if (action === "cancel") {
+        vi.setSystemTime(Date.now() + ACCOUNT_PROBE_WAIT_MS + 1);
+        answerProviders("company");
+      } else pressEditorEnter();
+      const name = action === "Send" ? waitingName : "Send";
+      expect(screen.getByRole("button", { name })).toBe(send);
+      if (input === "Space") await user.keyboard("[/Space]");
+      else fireEvent.click(send, { detail: 1 });
+      expect(document.activeElement).toBe(send);
+      expect(screen.getByRole("button", { name })).toBe(send);
+      if (action === "Send") {
+        answerProviders("company");
+        await removed.promise;
+      } else {
+        expect(host.submittedHost).not.toHaveBeenCalled();
+        expect(draftById(id)?.content).toEqual(TYPED);
+      }
+      expect(requests).toHaveLength(action === "Send" ? 1 : 0);
+    },
+  );
+
+  it("uses the ordinary admission deadline once the account is ready", async ({
+    signal,
+  }) => {
+    const { requests, answerProviders, removed, account } =
+      await recordingGuest(signal);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const admission = Promise.withResolvers<null>();
+    host.admission.mockReturnValueOnce(admission.promise);
+    pressSend();
+    vi.setSystemTime(start + ACCOUNT_PROBE_WAIT_MS - 1000);
+    host.companyModels = "luna";
+    answerProviders("company");
+    expect(host.admission).toHaveBeenCalledTimes(1);
+    expect(host.submittedHost).not.toHaveBeenCalled();
+    vi.setSystemTime(start + ACCOUNT_PROBE_WAIT_MS + 1000);
+    await act(async () => {
+      admission.resolve(null);
+      await admission.promise;
+    });
+    expect(host.submittedHost.mock.calls).toEqual([[account.hostId]]);
+    await removed.promise;
+    expect(requests).toHaveLength(1);
+    expect(host.startTask).not.toHaveBeenCalled();
+  });
+
+  it.for(["PHM", "PMH", "HPM", "HMP", "MPH", "MHP"])(
+    "matches the full ordinary create when Enter races click and lists answer %s",
+    async (order, { signal }) => {
+      host.delayGuestHarnesses = true;
+      const {
+        requests,
+        messages,
+        ids,
+        account,
+        view,
+        saved,
+        answerProviders,
+        redraw,
+        removed,
+      } = await recordingGuest(signal);
+      expect(toolbar().getState().catalog.harnesses).toBeUndefined();
+      // Hold launch identity and time constant across the two independent sends.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const launch = vi
+        .spyOn(prestart, "takeNewChatLaunchIds")
+        .mockReturnValue({
+          epicId: crypto.randomUUID(),
+          chatId: crypto.randomUUID(),
+          close: () => undefined,
+        });
+      onTestFinished(() => {
+        launch.mockRestore();
+      });
+      const atPress = buildChatRunSettings(toolbar().getState());
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send);
+      pressEditorEnter();
+      const waiting = screen.getByRole("button", { name: waitingName });
+      fireEvent.click(waiting, { detail: 1 });
+      pressEditorEnter();
+      for (const step of order) {
+        if (step === "P") answerProviders("company");
+        else {
+          if (step === "H") host.delayGuestHarnesses = false;
+          else host.companyModels = "luna";
+          redraw();
+        }
+      }
+      await removed.promise;
+      expect(host.startTask).not.toHaveBeenCalled();
+      expect(host.submittedHost.mock.calls).toEqual([[account.hostId]]);
+      expect(messages).toMatchObject([
+        { content: TYPED, settings: { ...atPress, profileId: "company" } },
+      ]);
+
+      // A fresh, ordinary press on this computer must carry exactly the same
+      // message, including its sender, account context and all run settings.
+      view.unmount();
+      const draft = useLandingDraftStore.getState();
+      const other = draft.createDraft(atPress);
+      useComposerRunSettingsStore
+        .getState()
+        .setLandingDraftRunSelection(other, { ...saved, settings: atPress });
+      draft.setDraftContent(other, TYPED, { from: 1, to: 1 });
+      await flushLandingDraftProjection();
+      const normal = mount(other, atPress);
+      act(() => {
+        host.installEditor?.();
+        host.snapshot?.();
+      });
+      normal.rerender(composer(other, atPress));
+      const done = Promise.withResolvers<void>();
+      onTestFinished(
+        useLandingDraftStore.subscribe(() => {
+          if (!draftById(other)) done.resolve();
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await done.promise;
+      expect(requests).toEqual([requests[0], requests[0]]);
+      expect(ids.size).toBe(4);
+    },
+  );
+
+  it.for(["personal", "team"] as const)(
+    "accepts a positive Local answer after an automatic %s start",
+    async (kind, { signal }) => {
+      const key =
+        kind === "team" ? JSON.stringify(["user-a", "team-1"]) : "user-a";
+      useSandboxShapeMemoryStore.getState().setAutoStart(key, true);
+      onTestFinished(() => {
+        useSandboxShapeMemoryStore.getState().setAutoStart(key, false);
+      });
+      const target: StagedSandboxTarget =
+        kind === "personal"
+          ? NEW_STAGE
+          : {
+              ...NEW_STAGE,
+              configuration: {
+                kind: "team",
+                teamId: "team-1",
+                teamName: "acme",
+              },
+            };
+      const { redraw } = await handOffStart(signal, "codex", target);
+      pressSend();
+      const local: ProvidersListResponse["providers"][number] = {
+        ...providerRow("codex", null),
+        localSignIn: { status: "signed-in", needsSignIn: false },
+      };
+      host.providers = [local];
+      host.localModels = "luna";
+      redraw();
+      await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+      expect(host.submit.mock.calls[0]?.[0].toolbar.selection).toEqual({
+        harnessId: "codex",
+        modelSlug: "gpt-6-luna",
+        profileId: null,
+      });
+      expect(host.startTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never takes Local on expiry of a pending login", async ({ signal }) => {
+    const { redraw, answerProviders, id } = await handOffDraft(signal, "codex");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    pressSend();
+    host.providers = [{ ...providerRow("codex", null), authPending: true }];
+    host.localModels = "luna";
+    redraw();
+    expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ACCOUNT_PROBE_WAIT_MS);
+    });
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(draftById(id)?.content).toEqual(TYPED);
+    host.companyModels = "luna";
+    answerProviders("company");
+    expect(host.submit).not.toHaveBeenCalled();
+  });
 
   it("drops the label when the guest returns an empty list", async ({
     signal,
@@ -3539,12 +4188,12 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       const luna = "GPT-6-Luna, Thinking Low";
       const slug = saved.settings.model;
       expect(before).toEqual({ label: luna, disabled: false, slug });
-      expect(pending).toEqual({ label: luna, disabled: true, slug });
+      expect(pending).toEqual({ label: luna, disabled: false, slug });
       if (order !== "providers first") {
         host.localModels = "luna";
         if (order === "models first") {
           redraw();
-          expect(read()).toEqual({ label: luna, disabled: true, slug });
+          expect(read()).toEqual({ label: luna, disabled: false, slug });
         }
       }
       answerProviders("company");
@@ -3688,4 +4337,181 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       await waitFor(() => expect(read().label).toBe("Select model"));
     },
   );
+
+  it.for(["permission", "effort", "environment", "tier"] as const)(
+    "cancels a changed effective %s before task admission",
+    async (change, { signal }) => {
+      host.delayGuestHarnesses = true;
+      host.priority = change === "tier";
+      const { requests, id, redraw, answerProviders } =
+        await recordingGuest(signal);
+      if (!host.realBeginTask) throw new Error("missing task admission");
+      const begin = vi.fn(host.realBeginTask);
+      host.realBeginTask = begin;
+      expect(toolbar().getState()).toMatchObject({
+        permission: "supervised",
+        reasoning: "low",
+        serviceTier: change === "tier" ? "priority" : "",
+      });
+      pressSend();
+      host.environment = "environment-a";
+      answerProviders("company");
+      expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+      if (change === "environment") host.environment = "environment-b";
+      host.companyModels = change === "effort" ? "high" : "luna";
+      redraw();
+      host.delayGuestHarnesses = false;
+      if (change === "permission") {
+        const row = {
+          id: "codex",
+          available: true,
+          enabled: true,
+          error: null,
+          supportedPermissionModes: ["full_access"],
+        };
+        host.harnesses = { harnesses: [row] };
+      }
+      redraw();
+      if (change === "permission")
+        expect(toolbar().getState().permission).toBe("full_access");
+      if (change === "tier") expect(toolbar().getState().serviceTier).toBe("");
+      if (change === "effort")
+        expect(toolbar().getState().reasoning).toBe("high");
+      expect(begin).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      expect(draftById(id)?.content).toEqual(TYPED);
+    },
+  );
+
+  it.for([true, false])(
+    "wakes on the final harness answer alone (provisional available %s)",
+    async (available, { signal }) => {
+      const { requests, redraw, answerProviders, removed } =
+        await recordingGuest(signal);
+      pressSend();
+      const row = {
+        id: "codex",
+        enabled: true,
+        available,
+        availabilityPending: true,
+        error: null,
+      };
+      host.harnesses = { harnesses: [row] };
+      answerProviders("company");
+      host.companyModels = "luna";
+      redraw();
+      expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+      expect(toolbar().getState().handoffLabel).toBeNull();
+      const ready = { ...row, available: true, availabilityPending: false };
+      host.harnesses = { harnesses: [ready] };
+      redraw();
+      expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+      await removed.promise;
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it.for(["login", "payer"] as const)(
+    "cancels a press when the %s changes before Company’s models arrive",
+    async (change, { signal }) => {
+      const { messages, id, answerProviders, redraw } =
+        await recordingGuest(signal);
+      const original = useAccountContextStore.getState().accountContext;
+      expect(original).toEqual({ type: "PERSONAL" });
+      onTestFinished(() => {
+        useAccountContextStore.setState({ accountContext: original });
+      });
+      if (!host.realBeginTask) throw new Error("missing task admission");
+      const begin = vi.fn(host.realBeginTask);
+      host.realBeginTask = begin;
+      pressSend();
+      if (change === "payer")
+        act(() =>
+          useAccountContextStore
+            .getState()
+            .setAccountContext({ type: "TEAM", teamId: "org-acme" }),
+        );
+      answerProviders("company");
+      expect(toolbar().getState().selection.profileId).toBe("company");
+      if (change === "login") {
+        expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+        const row = host.providers?.[0];
+        if (!row) throw new Error("missing Company provider");
+        const local: ProvidersListResponse["providers"][number] = {
+          ...row,
+          localSignIn: { status: "signed-in", needsSignIn: false },
+        };
+        host.providers = [local];
+        host.localModels = "luna";
+      } else host.companyModels = "luna";
+      redraw();
+      expect(toolbar().getState().selection.profileId).toBe(
+        change === "login" ? null : "company",
+      );
+      expect(begin).not.toHaveBeenCalled();
+      expect(messages).toEqual([]);
+      expect(host.submittedHost).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      expect(draftById(id)?.content).toEqual(TYPED);
+    },
+  );
+
+  it.for(["empty", "missing", "failed"] as const)(
+    "waits past a provisional %s list for Company’s model",
+    async (result, { signal }) => {
+      const { answerProviders, redraw } = await handOffDraft(signal, "codex");
+      const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+      host.realBeginTask = begin;
+      pressSend();
+      host.localModels = result;
+      redraw();
+      expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+      answerProviders("company");
+      expect(begin).not.toHaveBeenCalled();
+      host.companyModels = "luna";
+      redraw();
+      await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+      expect(begin).toHaveBeenCalledTimes(1);
+      expect(begin.mock.calls[0]?.[0].toolbar.selection).toEqual({
+        harnessId: "codex",
+        modelSlug: "gpt-6-luna",
+        profileId: "company",
+      });
+    },
+  );
+
+  it("does not offer an early press on a provisional replacement", async ({
+    signal,
+  }) => {
+    const { redraw, read } = await handOffDraft(signal, "codex");
+    host.localModels = "missing";
+    redraw();
+    expect(read().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.queryByRole("button", { name: waitingName })).toBeNull();
+  });
+
+  it("waits for the harness list even when Company and its model have answered", async ({
+    signal,
+  }) => {
+    host.delayGuestHarnesses = true;
+    onTestFinished(() => {
+      host.delayGuestHarnesses = false;
+    });
+    const { answerProviders, redraw } = await handOffDraft(signal, "codex");
+    const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+    host.realBeginTask = begin;
+    expect(toolbar().getState().catalog.harnesses).toBeUndefined();
+    pressSend();
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    expect(screen.getByRole("button", { name: waitingName })).toBeTruthy();
+    expect(begin).not.toHaveBeenCalled();
+    host.delayGuestHarnesses = false;
+    redraw();
+    await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+    expect(begin).toHaveBeenCalledTimes(1);
+  });
 });
