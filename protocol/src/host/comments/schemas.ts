@@ -9,6 +9,7 @@ import {
   commentThreadWireSchemaPreAnchor,
   commentThreadWireSchemaPreCanvasPoint,
   commentThreadWireSchemaPreNoteId,
+  commentThreadWireSchemaPreBesideQuote,
 } from "../epic/unary-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -55,6 +56,12 @@ export const commentsListThreadSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentsListThreadSchemaPreBesideQuote = lazySchema(() =>
+  commentsListThreadSchemaPreAnchor.extend({
+    thread: commentThreadWireSchemaPreBesideQuote,
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
 export const commentsListThreadSchema = lazySchema(() =>
   commentsListThreadSchemaPreAnchor.extend({ thread: commentThreadWireSchema }),
 );
@@ -87,6 +94,12 @@ export const commentsListArtifactSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentsListArtifactSchemaPreBesideQuote = lazySchema(() =>
+  commentsListArtifactSchemaPreAnchor.extend({
+    threads: z.array(commentsListThreadSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
 export const commentsListArtifactSchema = lazySchema(() =>
   commentsListArtifactSchemaPreAnchor.extend({
     threads: z.array(commentsListThreadSchema),
@@ -117,6 +130,12 @@ export const commentsListThreadsResponseSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentsListThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  commentsListThreadsResponseSchemaPreAnchor.extend({
+    artifacts: z.array(commentsListArtifactSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
 export const commentsListThreadsResponseSchema = lazySchema(() =>
   commentsListThreadsResponseSchemaPreAnchor.extend({
     artifacts: z.array(commentsListArtifactSchema),

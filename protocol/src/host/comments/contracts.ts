@@ -9,6 +9,7 @@ import {
   commentsListThreadsResponseSchemaPreCanvasPoint,
   commentsListThreadsResponseSchemaPreHtml,
   commentsListThreadsResponseSchemaPreNoteId,
+  commentsListThreadsResponseSchemaPreBesideQuote,
   commentsSetThreadStatusRequestSchema,
   commentsSetThreadStatusResponseSchema,
 } from "./schemas";
@@ -87,7 +88,7 @@ export const commentsListThreadsV14 = defineRpcContract({
   method: "comments.listThreads",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: commentsListThreadsRequestSchema,
-  responseSchema: commentsListThreadsResponseSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreBesideQuote,
 });
 export const commentsListThreadsUpgradeV13ToV14 = defineUpgradePath<
   typeof commentsListThreadsV13,
@@ -95,6 +96,23 @@ export const commentsListThreadsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: commentsListThreadsV13.schemaVersion,
   to: commentsListThreadsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const commentsListThreadsV15 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchema,
+});
+export const commentsListThreadsUpgradeV14ToV15 = defineUpgradePath<
+  typeof commentsListThreadsV14,
+  typeof commentsListThreadsV15
+>({
+  from: commentsListThreadsV14.schemaVersion,
+  to: commentsListThreadsV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
