@@ -33,12 +33,16 @@ function View(props: {
   readonly nowSlot: string | null;
   readonly showsNumbers?: boolean;
   readonly archived?: { readonly before: number; readonly now: number } | null;
+  readonly initialState?: BeforeNowState;
 }) {
-  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  const [state, setState] = useState<BeforeNowState>(
+    props.initialState ?? NOTHING_LIT_OR_OPEN,
+  );
   return (
     <BeforeNowView
       shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
+      found={null}
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}
@@ -51,7 +55,10 @@ function View(props: {
   );
 }
 
-function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
+function WaitView(props: {
+  readonly pairs: readonly BeforeNowPair[];
+  readonly showsNumbers: boolean;
+}) {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
     <BeforeNowWait
@@ -60,7 +67,7 @@ function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
       state={state}
       onStateChange={setState}
       nowSlot="You can change chats when this finishes"
-      showsNumbers={false}
+      showsNumbers={props.showsNumbers}
       archived={{ before: 0, now: 0 }}
       spoken={null}
     />
@@ -99,6 +106,19 @@ function chat(
     isNew: false,
     isArchived: false,
   };
+}
+
+function oldGroup(size: number, promoted: number): readonly BeforeNowChat[] {
+  return [
+    chat("parent", "bot", null),
+    ...Array.from({ length: size }, (_, index) => {
+      const id = `child-${String(index + 1)}`;
+      return {
+        ...chat(id, "worker", "parent"),
+        ...(index < promoted ? { isUnder: null } : {}),
+      };
+    }),
+  ];
 }
 
 /** Steps from 0 to 6, each at most one further in than the row above it. */
@@ -153,7 +173,234 @@ it("shows archived counts instead of grey shapes only while phone chat numbers a
   expect(within(after).queryByText("1 archived")).toBeNull();
 });
 
+it("shows the archived count on each completed side", () => {
+  const pairs = beforeNowPairs([chat("live bot", "bot", null)]);
+  render(
+    <View pairs={pairs} nowSlot={null} archived={{ before: 3, now: 2 }} />,
+  );
+
+  expect(screen.getByText("3 archived")).toBeTruthy();
+  expect(screen.getByText("2 archived")).toBeTruthy();
+});
+
 describe("<BeforeNowView />", () => {
+  it("keeps a known worker and unknown chats together in the wait", () => {
+    const pairs = beforeNowPairs([
+      chat("parent", "bot", null),
+      chat("known-worker", "worker", "parent"),
+      ...Array.from({ length: 59 }, (_, index) => ({
+        ...chat(`unknown-${String(index + 1)}`, "not-known", "parent"),
+      })),
+    ]);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
+
+    const before = screen.getByRole("group", { name: "Before" });
+    const after = screen.getByRole("group", { name: "After" });
+    expect(
+      within(before)
+        .getByRole("button", { name: "60 chats inside" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      within(after)
+        .getByRole("button", { name: "1 worker" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      within(after).queryByRole("button", { name: "60 chats inside" }),
+    ).toBeNull();
+
+    fireEvent.click(within(after).getByRole("button", { name: "1 worker" }));
+    expect(
+      within(before).getAllByRole("button", {
+        name: /^unknown-|known-worker$/,
+      }),
+    ).toHaveLength(10);
+    expect(
+      within(after).getAllByRole("button", { name: /^unknown-|known-worker$/ }),
+    ).toHaveLength(10);
+    expect(
+      within(after).getByRole("button", { name: "Show 50 more" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(after).getByRole("button", { name: "Show 50 more" }),
+    );
+    expect(
+      within(before).getAllByRole("button", {
+        name: /^unknown-|known-worker$/,
+      }),
+    ).toHaveLength(60);
+    expect(
+      within(after).getAllByRole("button", { name: /^unknown-|known-worker$/ }),
+    ).toHaveLength(60);
+  });
+
+  it("settles Before only after the wait gets all its chats when numbers are hidden", () => {
+    const mounted = render(
+      <WaitView pairs={beforeNowPairs(oldGroup(20, 0))} showsNumbers={false} />,
+    );
+    const before = screen.getByRole("group", { name: "Before" });
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(20);
+
+    mounted.rerender(
+      <WaitView pairs={beforeNowPairs(oldGroup(60, 0))} showsNumbers={false} />,
+    );
+    expect(
+      within(before)
+        .getByRole("button", { name: "60 chats inside" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
+  it("settles Before open from the first chats when numbers are shown", () => {
+    const mounted = render(
+      <WaitView pairs={beforeNowPairs(oldGroup(20, 0))} showsNumbers />,
+    );
+    const before = screen.getByRole("group", { name: "Before" });
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(20);
+
+    mounted.rerender(
+      <WaitView pairs={beforeNowPairs(oldGroup(60, 0))} showsNumbers />,
+    );
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(60);
+  });
+
+  it.each([
+    { old: 50, folded: false },
+    { old: 51, folded: true },
+  ])(
+    "shows Before folded only above fifty old chats ($old)",
+    ({ old, folded }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(old - 1, 0))} nowSlot={null} />,
+      );
+      const before = screen.getAllByRole("group", { name: "Before" })[0];
+      expect(
+        within(before).queryByRole("button", { name: /chats inside/i }) !==
+          null,
+      ).toBe(folded);
+    },
+  );
+
+  it.each([
+    { children: 12, more: null, place: null },
+    { children: 13, more: "Show 3 more", place: "row 1 of 13" },
+  ])(
+    "opens $children workers with the right fold and row place",
+    ({ children, more, place }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
+      );
+      const fold = screen.getByRole("button", {
+        name: `${String(children)} workers`,
+      });
+      fireEvent.click(fold);
+      expect(screen.getAllByRole("button", { name: "child-1" })).toHaveLength(
+        2,
+      );
+      expect(
+        screen
+          .queryAllByRole("button", { name: /^Show .* more$/ })
+          .map((row) => row.textContent),
+      ).toEqual(more === null ? [] : [more]);
+      const row = within(
+        screen.getAllByRole("group", { name: "Now" })[0],
+      ).getByRole("button", { name: "child-1" });
+      const descriptionId = row.getAttribute("aria-describedby");
+      const description = document.getElementById(
+        descriptionId ?? "",
+      )?.textContent;
+      if (place === null) expect(description).not.toMatch(/row \d+ of \d+/);
+      else expect(description).toContain(place);
+    },
+  );
+
+  it("opens a long old list on both sides and folds it back to ten on reopen", () => {
+    render(<View pairs={beforeNowPairs(oldGroup(331, 1))} nowSlot={null} />);
+    const beforeFold = screen.getByRole("button", { name: "331 chats inside" });
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+    expect(
+      screen.getAllByRole("button", { name: "Show 50 more" }),
+    ).toHaveLength(2);
+    expect(
+      within(screen.getAllByRole("group", { name: "Now" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(61);
+    fireEvent.click(beforeFold);
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+  });
+
+  it("offers Skip the list and 50 more while a list is long", () => {
+    const mounted = render(
+      <View
+        pairs={beforeNowPairs(oldGroup(130, 0))}
+        nowSlot={"After the list"}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "130 workers" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
+    mounted.rerender(<View pairs={EXAMPLE_PAIRS} nowSlot={"After the list"} />);
+    expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
+  });
+
+  it("keeps a changed row behind Show more on both sides", () => {
+    render(
+      <View
+        pairs={beforeNowPairs(oldGroup(55, 0))}
+        nowSlot={null}
+        initialState={{
+          ...NOTHING_LIT_OR_OPEN,
+          changed: new Set(["child-55"]),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "55 chats inside" }));
+    expect(screen.getAllByRole("button", { name: "child-55" })).toHaveLength(2);
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Show .* more$/ })
+        .map((row) => row.textContent),
+    ).toEqual(["Show 44 more", "Show 44 more"]);
+  });
   it("shows equal Before and Now groups, counts, one face per bot and the three word card", () => {
     render(<View pairs={EXAMPLE_PAIRS} nowSlot="An example task" />);
     expect(screen.getByRole("heading", { name: "Before" })).toBeTruthy();
@@ -369,6 +616,24 @@ describe("<BeforeNowView />", () => {
     expect(screen.getAllByRole("button", { name: "thread" })).toHaveLength(2);
   });
 
+  it("says under an open bot how many of its workers are archived, without a grey one", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("live", "worker", "bot"),
+      { ...chat("gone-1", "worker", "bot"), isArchived: true },
+      { ...chat("gone-2", "worker", "bot"), isArchived: true },
+      { ...chat("grey", "worker", "bot"), isArchived: true },
+      chat("under-grey", "worker", "grey"),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.queryByText(/archived$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 workers" }));
+    const now = screen.getByRole("group", { name: "Now" });
+    expect(within(now).getByRole("button", { name: "grey" })).toBeTruthy();
+    expect(within(now).getByText("2 archived")).toBeTruthy();
+    expect(screen.getAllByText(/archived$/)).toHaveLength(1);
+  });
+
   it("shows one moved line for a pair with no chats left on Now", () => {
     const pairs = beforeNowPairs([
       { ...chat("moved-worker", "worker", null), isUnder: "target-bot" },
@@ -383,7 +648,7 @@ describe("<BeforeNowView />", () => {
       { ...chat("moved-worker", "worker", null), isUnder: "worker-bot" },
       chat("worker-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will work for worker-bot")).toBeTruthy();
   });
 
@@ -396,7 +661,7 @@ describe("<BeforeNowView />", () => {
       },
       chat("thread-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will be a thread of thread-bot")).toBeTruthy();
   });
 
