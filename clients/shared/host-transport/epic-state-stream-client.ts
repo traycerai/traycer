@@ -49,10 +49,12 @@ import {
   epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV19,
   epicStateSubscribeServerFrameSchemaV20,
+  epicStateSubscribeServerFrameSchemaV21,
   epicStateSubscribeV10,
   epicStateSubscribeV20,
+  epicStateSubscribeV21,
   type EpicStateLaneCursorV20,
-  type EpicStateSubscribeServerFrameV20,
+  type EpicStateSubscribeServerFrameV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
@@ -72,6 +74,11 @@ export interface EpicStateTaskSelection {
   readonly pair: EpicArtifactPair;
   readonly authorityEpoch: string;
 }
+
+const STATE_V2_FRAMES_BY_MINOR = [
+  epicStateSubscribeServerFrameSchemaV20,
+  epicStateSubscribeServerFrameSchemaV21,
+] as const;
 
 const STATE_V1_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV10,
@@ -121,7 +128,7 @@ export interface EpicStateStreamCallbacks {
    * a snapshot would have to claim a `basis` that is not true.
    */
   readonly onTrustChanged: (frame: EpicStateTrustChangedFrame) => void;
-  readonly onV2Frame?: (frame: EpicStateSubscribeServerFrameV20) => void;
+  readonly onV2Frame?: (frame: EpicStateSubscribeServerFrameV21) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly onConnectionStatus: StatusChangeHandler;
@@ -167,7 +174,9 @@ export class EpicStateStreamClient {
         ? undefined
         : taskSelection.pair === "state1"
           ? epicStateSubscribeV10.schemaVersion
-          : epicStateSubscribeV20.schemaVersion;
+          : taskSelection.pair === "state2Read1"
+            ? epicStateSubscribeV21.schemaVersion
+            : epicStateSubscribeV20.schemaVersion;
     this.requiredMajor = required?.major;
     const readParams: StreamParamsProvider<
       HostStreamRpcRegistry,
@@ -257,9 +266,9 @@ export class EpicStateStreamClient {
     )
       return;
     if (version?.major === 2) {
-      if (version.minor !== epicStateSubscribeV20.schemaVersion.minor) return;
-      const parsed = epicStateSubscribeServerFrameSchemaV20.safeParse(envelope);
-      if (parsed.success) this.callbacks.onV2Frame?.(parsed.data);
+      const schema = STATE_V2_FRAMES_BY_MINOR[version.minor];
+      const parsed = schema?.safeParse(envelope);
+      if (parsed?.success) this.callbacks.onV2Frame?.(parsed.data);
       return;
     }
     if (version?.major !== 1) return;

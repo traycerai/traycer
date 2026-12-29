@@ -244,6 +244,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { epicMigrationLessonSchema } from "@traycer/protocol/host/epic/migration-lesson";
 import {
   epicArtifactPairSchema,
+  epicArtifactPairSchemaV17,
   type EpicArtifactPair,
 } from "@traycer/protocol/host/epic/artifact-pair";
 
@@ -1237,6 +1238,40 @@ export type EpicStatusSubscribeServerFrameV16 = z.infer<
   typeof epicStatusSubscribeServerFrameSchemaV16
 >;
 
+/** Status can name the read pair only on this minor and later. */
+export const EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR = 7;
+
+const epicStatusSubscribeSnapshotFrameSchemaV17 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV13
+    .extend({
+      artifactPair: z
+        .union([epicArtifactPairSchemaV17, z.literal("none")])
+        .nullable(),
+      conversionLoss: epicConversionLossSchema.optional(),
+      ...epicStatusLessonFields,
+    })
+    .superRefine(refineNoPairExactlyWhenDeleted),
+);
+const epicStatusSubscribeArtifactPairSelectedFrameSchemaV17 = lazySchema(() =>
+  epicStatusSubscribeArtifactPairSelectedFrameSchemaV14.extend({
+    artifactPair: epicArtifactPairSchemaV17,
+  }),
+);
+
+export const epicStatusSubscribeServerFrameSchemaV17 = lazySchema(() => {
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV13] =
+    epicStatusSubscribeServerFrameSchemaV13.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV17,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV16,
+    ...epicStatusSubscribeSharedFrameSchemasV13,
+    epicStatusSubscribeArtifactPairSelectedFrameSchemaV17,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV17 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV17
+>;
+
 function epicStatusFrameBelowLesson(
   frame: EpicStatusSubscribeServerFrameV16,
 ): EpicStatusSubscribeServerFrameV15 {
@@ -1478,5 +1513,17 @@ export const epicStatusSubscribeV16 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 6 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV16,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: the host can select the artifact read and notice pair. */
+export const epicStatusSubscribeV17 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
+  } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV17,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

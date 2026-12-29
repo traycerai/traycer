@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeStreamClient } from "../__testing__/fake-stream-client";
-import type { EpicStateSubscribeServerFrameV20 } from "@traycer/protocol/host/epic/state-subscribe";
+import type { EpicStateSubscribeServerFrameV21 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamFrameEnvelope } from "../i-stream-session";
 import {
@@ -82,13 +82,13 @@ function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
   readonly snapshots: EpicStateSnapshotFrame[];
   readonly deltas: EpicStateDeltaFrame[];
-  readonly v2Frames: EpicStateSubscribeServerFrameV20[];
+  readonly v2Frames: EpicStateSubscribeServerFrameV21[];
   readonly setVersion: (version: SchemaVersion | null) => void;
 } {
   const transport = new FakeStreamClient(true);
   const snapshots: EpicStateSnapshotFrame[] = [];
   const deltas: EpicStateDeltaFrame[] = [];
-  const v2Frames: EpicStateSubscribeServerFrameV20[] = [];
+  const v2Frames: EpicStateSubscribeServerFrameV21[] = [];
   new EpicStateStreamClient({
     wsStreamClient: transport,
     epicId: "epic-1",
@@ -145,6 +145,25 @@ describe("the epic state stream client across host minors", () => {
     client.emit(SNAPSHOT_V11);
     expect(client.snapshots).toHaveLength(1);
     expect(client.v2Frames).toEqual([v2Snapshot]);
+  });
+
+  it("decodes artifact notices only on state 2.1", () => {
+    const client = open();
+    const notice = {
+      kind: "artifactsChanged",
+      authorityEpoch: "epoch-1",
+      revision: { published: 1, edits: 0 },
+      deletedIds: ["removed-id"],
+      deletionsOverflowed: false,
+      hasBinaryPayload: false,
+    };
+    client.setVersion({ major: 2, minor: 0 });
+    client.emit(notice);
+    expect(client.v2Frames).toEqual([]);
+
+    client.setVersion({ major: 2, minor: 1 });
+    client.emit(notice);
+    expect(client.v2Frames).toEqual([notice]);
   });
 
   it("decodes a @1.1 host's snapshot and delta", () => {

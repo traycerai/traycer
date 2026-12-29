@@ -1,12 +1,16 @@
 import type { DisplacedDraftRecovery } from "./landing-send-operations";
 
 export type LandingMirrorSave = {
+  /** Present only on a write known to carry no authored change. */
+  readonly viewOnly?: true;
   readonly storeId: string;
   readonly revision: number;
   readonly scope: string;
   readonly digest: string;
   readonly outstandingDigest?: string;
   readonly editToken?: string;
+  /** Installed view. Older proofs cannot distinguish a close from a new edit. */
+  readonly closed?: boolean;
 };
 
 function mirrorSave(value: unknown): LandingMirrorSave | null {
@@ -32,10 +36,16 @@ function mirrorSave(value: unknown): LandingMirrorSave | null {
   const outstandingDigest =
     "outstandingDigest" in value ? value.outstandingDigest : null;
   return {
+    ...("viewOnly" in value && value.viewOnly === true
+      ? { viewOnly: true as const }
+      : {}),
     revision,
     storeId,
     scope,
     digest,
+    ...("closed" in value && typeof value.closed === "boolean"
+      ? { closed: value.closed }
+      : {}),
     ...("editToken" in value && typeof value.editToken === "string"
       ? { editToken: value.editToken }
       : {}),
