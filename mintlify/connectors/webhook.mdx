@@ -19,6 +19,6 @@ Use a webhook when another service can send an HTTP POST request. For example, a
 
 ## If a Request Doesn't Arrive
 
-Check that the sender uses POST, that the request fits within 1 MB, and that the key matches. If the webhook uses **The tool’s own secret**, test from the sending service. Check for **Paused** or **Refused** under **Recent requests**.
+Check that the sender uses POST, that the request fits within 1 MB, and that the key matches. If the webhook uses **The tool’s own secret**, test from the sending service. Under **Recent requests**, look for **Paused** or a reason such as **Wrong key**, **Not a POST** or **Over 1 MB**.
 
 Switch the webhook off to pause it. **Replace address** invalidates the old address, so update the sender before testing again. **Remove** stops requests to that address.

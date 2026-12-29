@@ -37,7 +37,7 @@ In **Edit bot › Channels**, choose a service. If it isn't listed yet, choose i
 Under **Who can message**, choose how the bot should handle people who write to it in this service.
 
 - **Anyone, the bot decides** lets the bot decide whom to help.
-- **Only people you said yes to** limits help to people you've approved.
+- **Only people you said yes to** tells the bot to ask in Traycer before helping someone whose approval is unknown. Linked team members count as approved unless you or your team change that decision.
 
 Both choices let messages reach the bot. To change a past decision, find the person under **People you answered about** and remove them from the list.
 
@@ -58,7 +58,7 @@ If there are more conversations than fit in the previews, choose **Show all** to
 
 ## Use Tools in a Chat
 
-In **Settings › Connectors**, open the service's **…** menu and choose **Tools**. Check which tools are available on the computer running the chat. You can turn individual tools on or off. If the connector is **Off**, turn it on first.
+In **Settings › Connectors**, open the service's **…** menu. For GitHub, choose **Agents** to control which agents can use the account. For services with **Tools**, turn the connector on if it's **Off**, then choose **Tools** to see what's available on the selected computer. Where the switches are available, you can turn individual tools on or off.
 
 Ask the bot for a specific result and give it enough context to find the right item. For example, “Find the release checklist in Notion and tell me which items are still open.” Available tools depend on the service, account permissions, and coding agent. These connections apply inside Traycer.
 
@@ -66,7 +66,7 @@ Ask the bot for a specific result and give it enough context to find the right i
 
 - In **Edit bot › Triggers**, switch the trigger off to pause it. Switch it back on to resume, or remove it if you're done.
 - To stop one bot, open the service's menu in **Edit bot › Channels**. Use the pause option where available, or remove the bot from that service. Read what will change before you confirm.
-- To end the connection, go to **Settings › Connectors**, open the service's menu and choose **Disconnect**. For a team, check the team name and affected bots before you confirm. Some services also require a separate uninstall.
+- For Telegram or a webhook, choose **Remove** on the bot's channel or trigger. For other connectors, open the service's menu in **Settings › Connectors** and choose **Disconnect**, or **Remove** for a custom server you want to delete. For a team, check the team name and affected bots before you confirm. Some services also require a separate uninstall.
 
 ## Find Your Connector
 
