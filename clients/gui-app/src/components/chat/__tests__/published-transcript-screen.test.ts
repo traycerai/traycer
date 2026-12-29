@@ -1,3 +1,9 @@
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import {
+  CONTENT,
+  userMessage,
+} from "@/stores/chats/__tests__/windowed-session-fixtures";
 import {
   editingUserActions,
   INLINE_EDIT_INITIAL_CONTENT,
@@ -536,113 +542,215 @@ describe("mounted manifest timeline", () => {
     expect(publishedReadingRecord(start, "a", "b-text", "b")).toBeNull();
   });
 
-  it("leaves a hole for the unrelated row following a completed split", () => {
-    const published = group("a", [["assistant:a", 0]]);
-    const ids = [
-      "assistant:a:part:0",
-      "steer:x",
-      "assistant:a:part:1",
-      "unrelated",
+  it("defers only runs touching either edge of a frozen row, then restores them together", () => {
+    const index = ["before", "a", "left", "more", "b", "right", "c", "after"];
+    const groups = [
+      group("a", [["a", 1]]),
+      group("b", [["b", 4]]),
+      group("c", [["c", 6]]),
     ];
-    const window = installTurnPublication(
-      {
-        ...emptyTranscriptWindow(),
-        rowCount: ids.length,
-        skeletonComplete: true,
-        skeleton: ids.map(skeletonEntry),
-        indexRevision: 1,
-      },
-      publish([published], ["t/a"]),
+    const frozen = installTurnPublication(
+      frame(groups, index),
+      publish(groups, ["t/b"]),
     );
-    const rows = draw(window, [model("assistant:a")], null);
-    expect(rows.map((row) => row.kind)).toEqual(["hydrated", "placeholder"]);
-    expect(rows[1].ordinal).toBe(3);
+    const models = ["a", "b", "c"].map(model);
+    const ordinals = (window: TranscriptWindow) =>
+      draw(window, models, null).map((row) => row.ordinal);
+    expect(ordinals(frozen)).toEqual([0, 1, 4, 6, 7]);
+    expect(
+      ordinals(installTurnPublication(frozen, publish(groups, []))),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
-  it("keeps the published rows through random deliveries of repeated steers and splits", () => {
+  type Piece = "text" | "stored" | "temporary";
+  function projectedTurn(
+    id: string,
+    start: number,
+    pieces: Piece[],
+  ): OpenMessage[] {
+    const reply = turnMessage(id, "reply");
+    if (reply.role !== "assistant") throw new Error("expected assistant");
+    const users: OpenMessage[] = [];
+    const blocks = pieces.map((kind, i) => {
+      const timestamp = start + i;
+      const blockId = id + "-" + i;
+      if (kind === "text") return { ...reply.blocks[0], blockId, timestamp };
+      const messageId = "user-" + blockId;
+      if (kind === "stored") users.push(userMessage(messageId, timestamp));
+      return {
+        type: "steer",
+        blockId,
+        status: "completed",
+        timestamp,
+        queueItemId: blockId,
+        messageId,
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      } as const;
+    });
+    return [
+      { ...reply, startedAt: start, timestamp: start + pieces.length, blocks },
+      ...users,
+    ];
+  }
+
+  function hostRows(first: Piece[], second: Piece[]) {
+    return projectTranscriptRows({
+      chatId: "c",
+      activeTurnId: "b",
+      messages: [
+        ...projectedTurn("a", 1000, first),
+        ...projectedTurn("b", 2000, second),
+      ],
+      events: [],
+    }).map(({ rowId, createdAt, source }) => {
+      if (source.kind !== "assistant-slice" && source.kind !== "steer")
+        throw new Error("unexpected row");
+      const role =
+        source.kind === "steer" ? ("user" as const) : ("assistant" as const);
+      return {
+        owner: source.turnKey,
+        entry: { ...skeletonEntry(rowId), createdAt, role },
+      };
+    });
+  }
+
+  function rebuild(window: TranscriptWindow, rowCount: number) {
+    return applyWindowedSnapshot(
+      window,
+      {
+        epoch: 1,
+        rowCount,
+        recordGeneration: 1,
+        recordIndexRevision: 1,
+        indexRevision: null,
+        tail: { fromOrdinal: rowCount, messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+  }
+
+  it("keeps newly indexed runs out of the picture on every delivery until each turn publishes", () => {
     let seed = 189;
     function random(limit: number) {
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-      return seed % limit;
+      return (seed >>> 8) % limit;
     }
-    for (let trial = 0; trial < 100; trial++) {
-      const split = ["assistant:a:part:0"];
-      const count = 3 + random(6);
-      for (let part = 1; part <= count; part++) {
-        const steers = 1 + random(3);
-        for (let i = 0; i < steers; i++) {
-          const prefix = random(2) === 0 ? "steer:" : "user-";
-          split.push(prefix + part + "-" + i);
-        }
-        split.push("assistant:a:part:" + part);
-      }
-      const old =
-        trial % 2 === 0
-          ? ["assistant:a"]
-          : split.slice(0, split.indexOf("assistant:a:part:1") + 1);
-      const tail = trial % 3 === 0 ? [] : ["assistant:b"];
-      const start = [...old, ...tail];
-      const index = [...split, ...tail];
-      function selections(rows: string[]) {
-        const result = [
-          group(
-            "a",
-            rows.map((id, i) => [id, i]),
+    function steers(): Piece[] {
+      return Array.from({ length: 1 + random(3) }, () =>
+        random(2) ? "stored" : "temporary",
+      );
+    }
+    function parts(): Piece[] {
+      const pieces: Piece[] = random(2) ? steers() : [];
+      pieces.push("text");
+      for (let n = 1 + random(4); n > 0; n--) pieces.push(...steers(), "text");
+      if (random(2)) pieces.push(...steers());
+      return pieces;
+    }
+    for (let trial = 0; trial < 200; trial++) {
+      const owners = ["a", "b"];
+      const prefix: Piece[] = trial % 2 === 0 ? [] : ["text", "stored", "text"];
+      const old = hostRows(prefix.length ? prefix : ["text"], ["text"]);
+      const index = hostRows([...prefix, ...parts()], parts());
+      const ids = old.map((row) => row.entry.rowId);
+      function selection(id: string, rows: typeof old) {
+        return group(
+          id,
+          rows.flatMap(({ owner, entry }, at) =>
+            owner === id ? [[entry.rowId, at]] : [],
           ),
-        ];
-        if (tail.length)
-          result.push(group("b", [["assistant:b", rows.length]]));
-        return result;
+        );
       }
-      const groups = selections(old);
-      const frozen = installTurnPublication(
-        frame(groups, start),
-        publish(groups, ["t/a"]),
+      const groups = owners.map((id) => selection(id, old));
+      const pending = random(2) ? [0, 1] : [1, 0];
+      const publication = () =>
+        publish(
+          groups,
+          pending.map((i) => "t/" + owners[i]),
+        );
+      let window = rebuild(
+        installTurnPublication(frame(groups, ids), publication()),
+        index.length,
       );
-      let window = applyWindowedSnapshot(
-        frozen,
-        {
-          epoch: 1,
-          rowCount: index.length,
-          recordGeneration: 1,
-          recordIndexRevision: 1,
-          indexRevision: null,
-          tail: { fromOrdinal: index.length, messages: [], events: [] },
-        },
-        null,
-        null,
+      function check() {
+        const shown = groups.flatMap((g) =>
+          g.manifest.placement.rows.map((row) => row.rowId),
+        );
+        const rows = draw(window, shown.map(model), null);
+        expect(rows.every((row) => row.kind === "hydrated")).toBe(true);
+        expect(rows.map((row) => row.key)).toEqual(shown);
+      }
+      let from = 0;
+      while (from < index.length || pending.length) {
+        if (pending.length && (from === index.length || random(6) === 0)) {
+          const i = pending.shift();
+          if (i === undefined) throw new Error("missing turn");
+          const next = selection(owners[i], index);
+          next.manifest.placement.epoch = 1;
+          next.manifest.placement.indexRevision = 1;
+          groups[i] = next;
+          window = installTurnPublication(window, publication());
+        } else {
+          const end = Math.min(from + 1 + random(4), index.length);
+          window = applySkeletonChunk(window, {
+            epoch: 1,
+            recordIndexRevision: 1,
+            fromOrdinal: from,
+            isFinal: end === index.length,
+            entries: index.slice(from, end).map((row) => row.entry),
+          });
+          from = end;
+        }
+        check();
+      }
+      expect(window.turnLayout?.rows.map((row) => row.rowId)).toEqual(
+        index.map((row) => row.entry.rowId),
       );
-      for (let from = 0; from < index.length;) {
-        const end = Math.min(from + 1 + random(4), index.length);
+    }
+  });
+
+  it.each([true, false])(
+    "holds both edges through leading and trailing steers with courierSkin=%s",
+    async (courierSkin) => {
+      const ids = ["assistant:a", "assistant:b"];
+      const messages = ids.map((id, i) => ({
+        ...(courierSkin ? bubbleRow : proseRow)(i, "reply", 1000 + i, false),
+        id,
+      }));
+      const groups = [group("a", [[ids[0], 0]]), group("b", [[ids[1], 1]])];
+      const start = frame(groups, ids);
+      const mounted = mountChat(
+        { ...scene(null, messages), courierSkin, transcriptWindow: start },
+        "agent",
+      );
+      await tick();
+      const before = positions();
+      expect(before.map(([key]) => key)).toEqual(ids);
+      const index = hostRows(
+        ["temporary", "text"],
+        ["stored", "text", "stored", "stored"],
+      );
+      let window = rebuild(
+        installTurnPublication(start, publish(groups, ["t/a", "t/b"])),
+        index.length,
+      );
+      for (const [fromOrdinal, { entry }] of index.entries()) {
         window = applySkeletonChunk(window, {
           epoch: 1,
           recordIndexRevision: 1,
-          fromOrdinal: from,
-          isFinal: end === index.length,
-          entries: index
-            .slice(from, end)
-            .map((id) =>
-              id.startsWith("user-")
-                ? { ...skeletonEntry(id), role: "user" as const }
-                : skeletonEntry(id),
-            ),
+          fromOrdinal,
+          isFinal: fromOrdinal === index.length - 1,
+          entries: [entry],
         });
-        expect(
-          draw(window, start.map(model), null).map((row) => row.key),
-        ).toEqual(start);
-        from = end;
+        mounted.update({ transcriptWindow: window });
+        await tick();
+        expect(positions()).toEqual(before);
       }
-      const next = selections(split);
-      for (const selection of next) {
-        selection.manifest.placement.epoch = 1;
-        selection.manifest.placement.indexRevision = 1;
-      }
-      window = installTurnPublication(window, publish(next, []));
-      expect(
-        draw(window, index.map(model), null).map((row) => row.key),
-      ).toEqual(index);
-    }
-  });
+    },
+  );
 
   it.each([
     [true, true],
@@ -846,6 +954,80 @@ describe("mounted manifest timeline", () => {
       expect(onEdit).toHaveBeenCalledOnce();
     },
   );
+
+  it("holds the reader when a hidden run above it publishes and jumps to the new end", async () => {
+    const messages = Array.from({ length: 24 }, (_, i) =>
+      proseRow(i, "reply " + i, 1000 + i * 10, false),
+    );
+    const ids = messages.map((m) => m.id);
+    const groups = ids.map((id, i) => group(id, [[id, i]]));
+    const start = frame(groups, ids);
+    const height = (window: TranscriptWindow, models: ChatMessage[]) =>
+      draw(window, models, null).length * ITEM_HEIGHT_PX + 80;
+    setLegendListScrollContainerScrollHeightOverride(height(start, messages));
+    const mounted = mountChat(
+      { ...scene(null, messages), courierSkin: false, transcriptWindow: start },
+      "agent",
+    );
+    await tick();
+    const node = screen.getByTestId("chat-messages-scroll");
+    await act(async () => {
+      fireEvent.wheel(node, { deltaY: -300 });
+      node.scrollTop -= 300;
+      fireEvent.scroll(node);
+      await advanceLegendListTime(150);
+    });
+    await tick();
+    const readTop = () => rowOf(ids[16])?.getBoundingClientRect().top;
+    const before = readTop();
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(node.clientHeight);
+    const oldHeight = node.scrollHeight;
+    const oldOffset = node.scrollTop;
+    const added = [
+      userRow(30, "new message", 1091),
+      userRow(31, "second message", 1092),
+    ];
+    const next = messages.toSpliced(10, 0, ...added);
+    const frozen = installTurnPublication(
+      start,
+      publish(groups, ["t/" + ids[9]]),
+    );
+    const indexed = applySkeletonChunk(rebuild(frozen, next.length), {
+      epoch: 1,
+      recordIndexRevision: 1,
+      fromOrdinal: 0,
+      isFinal: true,
+      entries: next.map((m) => skeletonEntry(m.id)),
+    });
+    setLegendListScrollContainerScrollHeightOverride(height(indexed, messages));
+    mounted.update({ transcriptWindow: indexed });
+    await tick();
+    expect(node.scrollHeight).toBe(oldHeight);
+    expect(node.scrollTop).toBe(oldOffset);
+    expect(readTop()).toBe(before);
+    const ready = next.map(({ id }, i) => {
+      const g = group(id, [[id, i]]);
+      g.manifest.placement.epoch = 1;
+      g.manifest.placement.indexRevision = 1;
+      return g;
+    });
+    const published = installTurnPublication(indexed, publish(ready, []));
+    setLegendListScrollContainerScrollHeightOverride(height(published, next));
+    mounted.update({ transcriptWindow: published, messages: next });
+    await tick();
+    expect(node.scrollHeight - oldHeight).toBe(added.length * ITEM_HEIGHT_PX);
+    expect(readTop()).toBe(before);
+    expect(node.scrollTop - oldOffset).toBe(added.length * ITEM_HEIGHT_PX);
+    expect(node.dataset.scrollMode).toBe("free-scrolling");
+    fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+    await tick();
+    expect(node.dataset.scrollMode).toBe("following-end");
+    expect(node.scrollTop).toBe(node.scrollHeight - node.clientHeight);
+    expect(rowOf(ids[23])?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      node.clientHeight,
+    );
+  });
 
   it.each([true, false])(
     "preserves the row top through a repair with follow=%s",

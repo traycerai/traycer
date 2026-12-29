@@ -1871,79 +1871,6 @@ function foldedTurnKey(
   return turn;
 }
 
-// The next index can split a reply again before its replacement is ready.
-// Keep the old published rows and skip the new slices and steers as a unit.
-const splitEndsBySeats = new WeakMap<
-  NonNullable<TranscriptWindow["turnLayout"]>["rows"],
-  ReadonlyMap<number, number>
->();
-function frozenSplitEnds(
-  window: TranscriptWindow,
-  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
-): ReadonlyMap<number, number> {
-  const previous = splitEndsBySeats.get(seats);
-  if (previous) return previous;
-  const ends = new Map<number, number>();
-  splitEndsBySeats.set(seats, ends);
-  const turns = window.turns;
-  if (!turns?.frozen.size) return ends;
-  const index = skeletonOrdinalByRowId(window.skeleton);
-  const through = currentIndexEnd(window);
-  const position = (id: string) => {
-    const at = index.get(id);
-    return at !== undefined && at < through ? at : undefined;
-  };
-  for (const id of turns.frozen) {
-    const rows = turns.published.get(id)?.manifest.placement.rows;
-    if (!rows) continue;
-    for (const { rowId } of rows) {
-      const key = assistantRowTurnKey(rowId);
-      if (key === null) continue;
-      const start = position(assistantSliceRowId(key, 0, true));
-      if (start === undefined || ends.has(start)) continue;
-      let end = start;
-      for (let part = 1; ; part++) {
-        const at = position(assistantSliceRowId(key, part, true));
-        if (at === undefined || at <= end) break;
-        end = at;
-      }
-      ends.set(start, afterFrozenSplit(window, end + 1, through));
-    }
-  }
-  return ends;
-}
-
-// A delivery can stop between any two slices, even midway through
-// consecutive steers. Persisted steers carry ordinary user message IDs.
-// Defer an ambiguous suffix only until the next part tells us what follows.
-function afterFrozenSplit(
-  window: TranscriptWindow,
-  from: number,
-  through: number,
-): number {
-  let end = from;
-  while (
-    end < through &&
-    window.skeleton[end]?.rowId.startsWith(queueSteerRowId(""))
-  )
-    end++;
-  if (window.skeletonComplete) return end;
-  for (let at = end; at < through; at++) {
-    const entry = window.skeleton[at];
-    if (entry?.role !== "user" && !entry?.rowId.startsWith(queueSteerRowId("")))
-      return end;
-  }
-  // The unverified suffix may still belong to the turn even when all
-  // previously published slices already have ordinals.
-  return window.rowCount;
-}
-
-function currentIndexEnd(window: TranscriptWindow) {
-  return window.skeletonComplete
-    ? window.rowCount
-    : window.skeletonStreamCoveredThrough;
-}
-
 // A published row still awaiting its new ordinal is already on screen.
 // Draw holes in the verified prefix and leave the suffix in published order.
 function placeholderLimit(
@@ -1954,6 +1881,40 @@ function placeholderLimit(
   return seats.some((row) => row.ordinal === null)
     ? window.skeletonStreamCoveredThrough
     : window.rowCount;
+}
+
+// A gap takes space only when neither of its neighbours is frozen.
+// A retained row without a current ordinal keeps its place on screen
+// but cannot divide a run in the replacement index.
+function publishedRowGaps(
+  window: TranscriptWindow,
+  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+  rows: TranscriptListRow[],
+) {
+  const names = publishedRowOwners(seats);
+  const placeholderAt = placeholderRowsFor(window, (id) => names.has(id));
+  const greetingEnd = courierGreetingEndRowId(window);
+  const limit = placeholderLimit(window, seats);
+  const frozen = window.turns?.frozen;
+  let frozenBefore = false;
+  let next = 0;
+  return (end: number | null, turnId: string | null) => {
+    const frozenAfter = turnId !== null && frozen?.has(turnId) === true;
+    if (end === null) {
+      frozenBefore ||= frozenAfter;
+      return;
+    }
+    if (!frozenBefore && !frozenAfter) {
+      for (let ordinal = next; ordinal < end && ordinal < limit; ordinal++) {
+        const indexed = window.skeleton[ordinal]?.rowId;
+        if (indexed !== undefined && names.has(indexed)) continue;
+        if (!omitsReactionPlaceholder(window, ordinal, greetingEnd))
+          rows.push(placeholderAt(ordinal));
+      }
+    }
+    next = end + 1;
+    frozenBefore = frozenAfter;
+  };
 }
 
 // The published manifest already names every slice of the turn and every
@@ -1967,9 +1928,6 @@ function publishedTranscriptRows(
 ): readonly TranscriptListRow[] {
   const models = new Map(rendered.map((model) => [model.id, model]));
   const names = publishedRowOwners(seats);
-  const splits = frozenSplitEnds(window, seats);
-  const placeholderAt = placeholderRowsFor(window, (id) => names.has(id));
-  const greetingEnd = courierGreetingEndRowId(window);
   const rows: TranscriptListRow[] = [];
   const append = (model: ChatMessageModel, ordinal: number | null) => {
     rows.push({ kind: "hydrated", key: model.id, model, ordinal, part: null });
@@ -1986,32 +1944,15 @@ function publishedTranscriptRows(
     } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
       pending.push(model);
   }
-  const limit = placeholderLimit(window, seats);
-  let next = 0;
-  const fill = (end: number) => {
-    while (next < end && next < limit) {
-      const ordinal = next++;
-      const afterSplit = splits.get(ordinal);
-      if (afterSplit !== undefined) {
-        next = afterSplit;
-        continue;
-      }
-      const indexed = window.skeleton[ordinal]?.rowId;
-      if (indexed !== undefined && names.has(indexed)) continue;
-      if (!omitsReactionPlaceholder(window, ordinal, greetingEnd))
-        rows.push(placeholderAt(ordinal));
-    }
-  };
-  for (const { at, rowId, ordinal, hidden } of seats) {
-    fill(at);
-    if (ordinal !== null)
-      next = Math.max(next, splits.get(ordinal) ?? ordinal + 1);
+  const fillBefore = publishedRowGaps(window, seats, rows);
+  for (const { rowId, ordinal, hidden, turnId } of seats) {
+    fillBefore(ordinal, turnId);
     if (hidden) continue;
     const model = models.get(rowId);
     if (model) append(model, ordinal);
     for (const extra of dependents.get(rowId) ?? []) append(extra, null);
   }
-  fill(window.rowCount);
+  fillBefore(window.rowCount, null);
   for (const model of pending) append(model, null);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
