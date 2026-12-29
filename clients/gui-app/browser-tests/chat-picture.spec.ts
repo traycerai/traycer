@@ -202,5 +202,28 @@ for (const view of ["bots", "detailed", "worker"]) {
         },
       );
     }
+    for (const width of [96, 1600]) {
+      test(
+        "holds its neighbours while loading " + width + "px",
+        async ({ page }) => {
+          await draw(page, "red", width, false);
+          await observe(page);
+          await release(page);
+          const frames = await page.evaluate(() => window.picturePaints);
+          expect(frames[0]).toMatchObject({
+            before: expect.any(Number),
+            after: expect.any(Number),
+            pixels: [],
+          });
+          expect(frames.at(-1)?.pixels).toEqual(["255,0,0,255"]);
+          expect(
+            frames.find(
+              (f) =>
+                f.after !== frames[0].after || f.before !== frames[0].before,
+            ),
+          ).toBeUndefined();
+        },
+      );
+    }
   });
 }

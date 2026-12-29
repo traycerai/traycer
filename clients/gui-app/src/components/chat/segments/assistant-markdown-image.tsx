@@ -412,8 +412,8 @@ function renderImageResolution(
         hash={resolution.entry.attachmentHash}
         mediaType={resolution.entry.mediaType}
         suggestedName={null}
-        width={null}
-        height={null}
+        width={resolution.entry.width}
+        height={resolution.entry.height}
       />
     );
     if (context.sourceBlockId === undefined) return image;

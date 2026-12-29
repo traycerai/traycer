@@ -22,7 +22,7 @@ export function AttachmentImageLoading(props: {
       data-chat-image-unreserved={unreservedImageMarker(frame)}
       className={cn(
         "flex w-[var(--image-width)] aspect-[var(--image-aspect)] animate-pulse items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground",
-        !props.fullWidth && "max-w-[var(--image-max-edge)]",
+        !props.fullWidth && "max-w-[min(100%,var(--image-max-edge))]",
         frame !== null && "my-3 rounded-lg border border-border/70",
       )}
       style={
@@ -50,7 +50,9 @@ function imageFrameWidth(
   frame: RecordedImageFrame | null,
 ): string {
   if (fullWidth || frame === null) return "100%";
-  return `min(100%, ${frame.width}px, ${CHAT_IMAGE_MAX_EDGE}, calc(${CHAT_IMAGE_MAX_EDGE} * ${frame.aspectRatio}))`;
+  // Focused bubbles size themselves to their content. A percentage here
+  // makes the loading label determine their intrinsic width. Clamp in CSS.
+  return `min(${frame.width}px, ${CHAT_IMAGE_MAX_EDGE}, calc(${CHAT_IMAGE_MAX_EDGE} * ${frame.aspectRatio}))`;
 }
 
 function readyFrameWidthClass(
@@ -59,7 +61,7 @@ function readyFrameWidthClass(
 ): string {
   if (fullWidth) return "w-full";
   if (frame !== null)
-    return "w-[var(--image-width)] max-w-[var(--image-max-edge)]";
+    return "w-[var(--image-width)] max-w-[min(100%,var(--image-max-edge))]";
   return "w-fit max-w-[min(100%,var(--image-max-edge))]";
 }
 
