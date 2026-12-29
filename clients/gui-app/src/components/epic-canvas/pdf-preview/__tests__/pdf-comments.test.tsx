@@ -16,6 +16,7 @@ import {
 import {
   personChoosesTile,
   putTileInFront,
+  registerShownSurface,
   showTiles,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
 import {
@@ -112,11 +113,14 @@ function Surface(props: SurfaceProps) {
   );
 }
 
-/** A thread opened from the list, for the view's front tile to show. */
+/** A thread opened from the list, for the first PDF tile to show. */
 function openThreadPlace(threadId: string): void {
   act(() => {
     useCommentThreadsStore.getState().setActiveThread(scope.epicId, threadId);
-    requestCommentThreadAnchorReveal(scope, threadId);
+    requestCommentThreadAnchorReveal(
+      { ...scope, tileInstanceId: scope.tileId },
+      threadId,
+    );
   });
 }
 
@@ -331,11 +335,9 @@ it.each(["pdf-tile", "pdf-tile-second"])(
       container.scrollBy = scroll;
       return { tileId, page, scroll };
     });
-    // The press makes its pane the active one, as it does in the app.
-    act(() => {
-      activateTile(pressed, scope.artifactId);
-      putTileInFront(scope.viewTabId, pressed);
-    });
+    // The first stays in front, as on a phone that shows two tiles.
+    showTiles(scope.viewTabId, ["pdf-tile", "pdf-tile-second"], "pdf-tile");
+    act(() => activateTile(pressed, scope.artifactId));
 
     for (const { tileId, page } of panes)
       if (tileId === pressed)
@@ -348,6 +350,36 @@ it.each(["pdf-tile", "pdf-tile-second"])(
     expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
       panes.map(({ tileId }) => tileId === pressed),
     );
+  },
+);
+
+it.each([
+  { holds: "another artifact", artifactInA: "another-artifact" },
+  { holds: "the same artifact", artifactInA: scope.artifactId },
+])(
+  "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+  ({ artifactInA }) => {
+    feed.threads = [savedThread];
+    showTiles(scope.viewTabId, ["A", "B"], "A");
+    const inA = vi.fn(() => true);
+    registerShownSurface(
+      { epicId: scope.epicId, artifactId: artifactInA, tileInstanceId: "A" },
+      inA,
+    );
+    const page = openCommentsIn("B");
+    const container = page.parentElement;
+    if (container === null) throw new Error("Missing viewer container");
+    const scroll = vi.fn();
+    container.scrollBy = scroll;
+
+    fireEvent.click(
+      within(page).getByRole("button", {
+        name: "Show comment on Page 1 · Forecast",
+      }),
+    );
+
+    expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
+    expect(inA).not.toHaveBeenCalled();
   },
 );
 
@@ -377,7 +409,10 @@ it.each<{ readonly order: readonly Arrival[] }>([
     for (const arrival of order) {
       act(() => {
         if (arrival === "request") {
-          requestCommentThreadAnchorReveal(scope, savedThread.threadId);
+          requestCommentThreadAnchorReveal(
+            { ...scope, tileInstanceId: scope.tileId },
+            savedThread.threadId,
+          );
           return;
         }
         if (arrival === "page count") pageCount = 1;
@@ -395,7 +430,7 @@ it.each([
   { what: "stays in the first", goesToSecond: false, scrolls: [1, 0] },
   { what: "goes to the second", goesToSecond: true, scrolls: [0, 0] },
 ])(
-  "leaves a thread's place to the front tile while its pages load, and the person $what",
+  "leaves a thread's place to the named tile while its pages load, and the person $what",
   ({ goesToSecond, scrolls }) => {
     feed.threads = [savedThread];
     const tiles = ["pdf-tile", "pdf-tile-second"];

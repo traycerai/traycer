@@ -39,6 +39,7 @@ function activate(fullscreen: HTMLElement | null): void {
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
         viewTabId: TAB_ID,
+        tileInstanceId: "tile-1",
       }),
     {
       wrapper: ({ children }) => (
@@ -134,7 +135,7 @@ describe("useActivateCommentThread", () => {
     );
   });
 
-  describe("with a surface in the tile in front", () => {
+  describe("with a surface in the named tile", () => {
     function activateAndReveal(
       fullscreen: HTMLElement | null,
     ): Mock<(threadId: string) => boolean> {

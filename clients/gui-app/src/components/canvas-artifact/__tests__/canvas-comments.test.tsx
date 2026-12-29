@@ -58,7 +58,11 @@ import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
-import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import {
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   CONTENT,
@@ -171,9 +175,10 @@ const PLACE = {
   epicId: EPIC_ID,
   artifactId: ARTIFACT_ID,
   viewTabId: "tab-1",
+  tileInstanceId: "tile-1",
 };
 
-/** A thread opened from a pin or the list, for the view's front tile to show. */
+/** A thread opened from a pin or the list, for tile-1 to show. */
 function openPlace(threadId: string): void {
   act(() => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
@@ -545,6 +550,52 @@ describe("<CanvasCommentPointPins />", () => {
       "point-1",
     );
   });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: ARTIFACT_ID },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    ({ artifactInA }) => {
+      mocks.threads = [POINT_THREAD];
+      showTiles("tab-1", ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      registerShownSurface(
+        { epicId: EPIC_ID, artifactId: artifactInA, tileInstanceId: "A" },
+        inA,
+      );
+      const revealCanvasPin = vi.fn<CanvasCommentView["revealCanvasPin"]>(
+        () => true,
+      );
+      act(() =>
+        registry.setView(viewOf(() => true, false, { revealCanvasPin })),
+      );
+      render(
+        inTile(
+          "B",
+          <>
+            {wrap(
+              <CanvasCommentIndex
+                scope={scope}
+                registry={registry}
+                draftOwner={{ tileId: "B" }}
+              />,
+            )}
+            {pinsTree("flow")}
+          </>,
+        ),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open comment/ }));
+
+      expect(revealCanvasPin).toHaveBeenCalledExactlyOnceWith(
+        "flow",
+        expect.objectContaining({ box: { x: 100, y: 50 } }),
+        null,
+      );
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /** A comment on the spot (20, 30) of `BOARD`, clicked at (100, 50). */

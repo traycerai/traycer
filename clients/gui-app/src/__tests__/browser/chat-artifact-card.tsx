@@ -468,7 +468,12 @@ window.__chatCardProbe = {
     publishThreads();
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
     requestCommentThreadAnchorReveal(
-      { epicId: EPIC_ID, artifactId, viewTabId: VIEW_TAB_ID },
+      {
+        epicId: EPIC_ID,
+        artifactId,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: INSTANCE_ID,
+      },
       threadId,
     );
   },

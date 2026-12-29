@@ -15,7 +15,15 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -176,6 +184,7 @@ type CanvasStoreSlice = Pick<
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
   | "canvasByTabId"
+  | "mobileSecondaryTileByTabId"
   | "tabsById"
 >;
 
@@ -347,6 +356,7 @@ const testState = vi.hoisted<TestState>(() => ({
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
     canvasByTabId: {},
+    mobileSecondaryTileByTabId: {},
     tabsById: {},
   },
   openEpicState: {
@@ -1868,7 +1878,11 @@ describe("useEpicRouteSynchronization", () => {
       testState.activeArtifactId = "artifact-1";
       testState.records = [{ id: "artifact-1", type }];
       Object.assign(testState.canvasStore, {
-        canvasByTabId: { [TAB_ID]: canvasOfTiles(["tile-1"], "tile-1") },
+        canvasByTabId: {
+          [TAB_ID]: canvasWithSingleTile(
+            specTile("artifact-1", "tile-1", "Page"),
+          ),
+        },
       });
       renderHook(
         (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
@@ -1897,6 +1911,70 @@ describe("useEpicRouteSynchronization", () => {
 
       expect(reveal).toHaveBeenCalledTimes(2);
       expect(reveal).toHaveBeenLastCalledWith("thread-1");
+    },
+  );
+
+  it.each([
+    {
+      where: "no pane is marked active on a phone",
+      width: 390,
+      canvas: {
+        ...canvasWithSingleTile(specTile("artifact-1", "tile-1", "Spec")),
+        activePaneId: null,
+      },
+    },
+    {
+      where: "a second tile has the artifact too",
+      width: 1280,
+      canvas: {
+        ...canvasOfTiles(["tile-2", "tile-1"], "tile-1"),
+        tilesByInstanceId: {
+          "tile-2": specTile("artifact-1", "tile-2", "Spec"),
+          "tile-1": specTile("artifact-1", "tile-1", "Spec"),
+        },
+      },
+    },
+  ])(
+    "shows a deep-linked thread's place in the tile shown, when $where",
+    async ({ width, canvas }) => {
+      const originalWidth = window.innerWidth;
+      window.innerWidth = width;
+      onTestFinished(() => {
+        window.innerWidth = originalWidth;
+      });
+      testState.autoOpenTarget = null;
+      testState.activeArtifactId = "artifact-1";
+      testState.records = [{ id: "artifact-1", type: "spec" }];
+      Object.assign(testState.canvasStore, {
+        canvasByTabId: { [TAB_ID]: canvas },
+      });
+      const other = vi.fn(() => true);
+      const shown = vi.fn(() => true);
+      // The other tile's surface is asked first, if it is asked at all.
+      for (const [tileInstanceId, reveal] of [
+        ["tile-2", other],
+        ["tile-1", shown],
+      ] as const)
+        onTestFinished(
+          registerCommentEditor({
+            epicId: EPIC_ID,
+            artifactId: "artifact-1",
+            tileInstanceId,
+            isActive: true,
+            isOnScreen: true,
+            reveal,
+          }),
+        );
+
+      renderHook(
+        (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+        { initialProps: THREAD_FOCUS_INTENT },
+      );
+
+      await waitFor(() => {
+        expect(shown).toHaveBeenCalledExactlyOnceWith("thread-1");
+      });
+      expect(other).not.toHaveBeenCalled();
     },
   );
 

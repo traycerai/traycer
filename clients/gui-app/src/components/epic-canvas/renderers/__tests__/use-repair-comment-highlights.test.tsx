@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -23,7 +24,10 @@ import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
-import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
+import {
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
@@ -64,7 +68,14 @@ type BodyStoreState = Pick<
   | "isArtifactBodyReconnecting"
   | "tree"
   | "indexWrites"
->;
+> &
+  // What a press on a mark asks of the task before it opens the thread.
+  Partial<
+    Pick<
+      OpenEpicState,
+      "hostTransportStatus" | "permissionRole" | "getArtifactBodyAvailability"
+    >
+  >;
 
 function createBodyStore() {
   return createStore<BodyStoreState>(() => ({
@@ -201,10 +212,12 @@ vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
     useEpicCommentThreadsForClient: () => bodyFixture.query,
   };
 });
-vi.mock("@/components/comments", () => ({
-  FloatingDraftPopover: () => null,
-  ThreadAnchorHoverPopover: () => null,
-}));
+// The hover popover is real: it hears a press on a mark in the text.
+vi.mock("@/components/comments", async () => {
+  const { ThreadAnchorHoverPopover } =
+    await import("@/components/comments/thread-anchor-hover-popover");
+  return { FloatingDraftPopover: () => null, ThreadAnchorHoverPopover };
+});
 vi.mock("@/components/layout/shell/mobile-drawer-history-gate", () => ({
   MobileDrawerVisibleTilePaintReporter: () => null,
 }));
@@ -278,9 +291,6 @@ vi.mock("@/lib/comments/comment-editor-registry", async (importOriginal) => {
 });
 vi.mock("@/lib/comments/start-comment-draft", () => ({
   startCommentDraft: () => ({ started: false }),
-}));
-vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
-  useActivateCommentThread: () => () => undefined,
 }));
 vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
@@ -2048,7 +2058,7 @@ describe("saved comment highlights while the thread list loads", () => {
 });
 
 describe("an opened thread's place in two Markdown tiles", () => {
-  it("is left to the front tile until that tile's editor is there", async () => {
+  it("is left to the named tile until that tile's editor is there", async () => {
     const collaboration = makeDocument([`before ${QUOTE} after`]);
     seedThreadAnchor(collaboration, "thread-two-tiles", 1, 7);
     bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
@@ -2082,6 +2092,7 @@ describe("an opened thread's place in two Markdown tiles", () => {
             epicId: EPIC_ID,
             artifactId: ARTIFACT_ID,
             viewTabId: "view-two-tiles",
+            tileInstanceId: "tile-front",
           },
           "thread-two-tiles",
         );
@@ -2110,4 +2121,89 @@ describe("an opened thread's place in two Markdown tiles", () => {
       bodyFixture.editor = null;
     }
   });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: ARTIFACT_ID },
+  ])(
+    "shows a pressed mark's place in its own tile, with $holds in the tile in front",
+    ({ artifactInA }) => {
+      const collaboration = makeDocument([`before ${QUOTE} after`]);
+      seedThreadAnchor(collaboration, "thread-two-tiles", 1, 7);
+      bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+      bodyFixture.awareness = collaboration.awareness;
+      bodyFixture.threads = [thread(QUOTE, false, "thread-two-tiles")];
+      bodyFixture.store = createBodyStore();
+      bodyFixture.store.setState({
+        hostTransportStatus: "open",
+        permissionRole: "owner",
+        getArtifactBodyAvailability: () => "ready",
+        artifacts: {
+          byId: {
+            [ARTIFACT_ID]: {
+              id: ARTIFACT_ID,
+              kind: "spec",
+              title: "Spec",
+              folderName: "spec",
+              parentId: null,
+              artifactRoomId: null,
+              createdAt: 0,
+              updatedAt: 0,
+              status: null,
+              createdManually: true,
+            },
+          },
+          allIds: [ARTIFACT_ID],
+        },
+      });
+      const scroll = vi
+        .spyOn(HTMLElement.prototype, "scrollIntoView")
+        .mockImplementation(() => undefined);
+      try {
+        showTiles("view-two-tiles", ["A", "B"], "A");
+        const inA = vi.fn(() => true);
+        registerShownSurface(
+          { epicId: EPIC_ID, artifactId: artifactInA, tileInstanceId: "A" },
+          inA,
+        );
+        const pressed = render(
+          <CollabTileBody
+            node={{ ...NODE, instanceId: "B" }}
+            viewTabId="view-two-tiles"
+            tileId="B"
+            isActive
+            testId="B"
+          />,
+        );
+        const mark = pressed.container.querySelector(
+          '[data-thread-id="thread-two-tiles"]',
+        );
+        if (mark === null) throw new Error("no mark in the text");
+        scroll.mockClear();
+
+        fireEvent.pointerDown(mark, { pointerType: "touch" });
+        fireEvent.click(mark);
+
+        expect(
+          scroll.mock.contexts.map(
+            (element) =>
+              element instanceof Node && pressed.container.contains(element),
+          ),
+        ).toEqual([true]);
+        expect(inA).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+        clearCommentEditorRegistryForTests();
+        useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
+        scroll.mockRestore();
+        collaboration.awareness.destroy();
+        collaboration.doc.destroy();
+        bodyFixture.fragment = null;
+        bodyFixture.awareness = null;
+        bodyFixture.threads = null;
+        bodyFixture.store = null;
+        bodyFixture.editor = null;
+      }
+    },
+  );
 });

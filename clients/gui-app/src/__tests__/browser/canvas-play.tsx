@@ -80,6 +80,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -1285,6 +1286,8 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   ) : null;
 }
 
+const selectFrontTile = makeSelectActiveTileRef(VIEW_TAB_ID);
+
 /**
  * The rail comments panel, as the app's left panel mounts it: a sibling of
  * the canvas tile, shown while the left-panel store has Comments selected
@@ -1297,6 +1300,7 @@ function RailCommentsSidebar(): ReactNode {
   const selected = useLeftPanelStore(
     (s) => s.getActivePanelId(VIEW_TAB_ID) === "comments",
   );
+  const front = useEpicCanvasStore(selectFrontTile);
   if (!selected) return null;
   return (
     <aside
@@ -1306,6 +1310,7 @@ function RailCommentsSidebar(): ReactNode {
       <CommentSidebarPanel
         epicId={EPIC_ID}
         viewTabId={VIEW_TAB_ID}
+        tileInstanceId={front?.instanceId ?? "play-tile"}
         activeArtifactId={ARTIFACT_ID}
         activeArtifactType="canvas"
       />

@@ -118,6 +118,7 @@ async function openThread(): Promise<void> {
           <CommentSidebarPanel
             epicId={EPIC_ID}
             viewTabId={TAB_ID}
+            tileInstanceId="doc-tile"
             activeArtifactId="doc"
             activeArtifactType="ticket"
           />

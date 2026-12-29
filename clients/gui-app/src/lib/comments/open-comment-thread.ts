@@ -6,7 +6,10 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 
-export interface CommentsTarget extends CommentThreadPlace {
+export interface CommentsTarget extends Omit<
+  CommentThreadPlace,
+  "tileInstanceId"
+> {
   /** Whether that tab's task panel is a drawer in front of the task. */
   readonly usesModal: boolean;
 }
@@ -35,7 +38,7 @@ export function openArtifactComments(target: CommentsTarget): void {
  * there shows a number, not the comment.
  */
 export function openCommentThread(
-  target: CommentsTarget,
+  target: CommentsTarget & CommentThreadPlace,
   threadId: string,
 ): void {
   const { epicId } = target;

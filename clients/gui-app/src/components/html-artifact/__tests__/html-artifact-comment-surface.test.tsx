@@ -29,9 +29,16 @@ import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
-import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import {
+  canvasOfTiles,
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { Toaster } from "@/components/ui/sonner";
@@ -126,12 +133,17 @@ function inTile(tileInstanceId: string, surface: ReactNode) {
   );
 }
 
-/** A thread opened from the list, for the view's front tile to show. */
+/** A thread opened from the list, for the page's tile to show. */
 function openPlace(threadId: string): void {
   act(() => {
     useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
     requestCommentThreadAnchorReveal(
-      { epicId: "epic-1", artifactId: "html-1", viewTabId: "tab-1" },
+      {
+        epicId: "epic-1",
+        artifactId: "html-1",
+        viewTabId: "tab-1",
+        tileInstanceId: "html-tile",
+      },
       threadId,
     );
   });
@@ -808,8 +820,29 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
       height: 20,
     });
     addFailedComment();
+    showPageInItsTile();
     render(<Toaster />);
   });
+
+  /** The canvas as the app has it: the page's tile shows this artifact. */
+  function showPageInItsTile(): void {
+    const page = makeOpenableNodeRef({
+      id: "html-1",
+      instanceId: "html-tile",
+      type: "html",
+      name: "Page",
+      hostId: "host-test",
+    });
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        "tab-1": {
+          ...canvasOfTiles(["html-tile"], "html-tile"),
+          tilesByInstanceId: { "html-tile": page },
+        },
+      },
+    }));
+  }
 
   afterEach(() => {
     cleanup();
@@ -951,6 +984,37 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
     expect(pins()).toHaveLength(1);
     expect(toasts()).toEqual([]);
   });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: "html-1" },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    async ({ artifactInA }) => {
+      showTiles("tab-1", ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      const inB = vi.fn(() => true);
+      registerShownSurface(
+        { epicId: "epic-1", artifactId: artifactInA, tileInstanceId: "A" },
+        inA,
+      );
+      // Ahead of the page's own surface, so it is the one asked first.
+      registerShownSurface(
+        { epicId: "epic-1", artifactId: "html-1", tileInstanceId: "B" },
+        inB,
+      );
+      render(surfacesTree([{ id: "B", card: false }]));
+      markReady();
+      toggleComments();
+      await wait(RAISED_MS);
+      expect(pins()).toHaveLength(1);
+
+      fireEvent.click(pins()[0]);
+
+      expect(inB).toHaveBeenCalledExactlyOnceWith("thread-failed");
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
 
   it("has a toast as a chat card, which shows no pins inline", async () => {
     render(surfacesTree([card("card-1")]));

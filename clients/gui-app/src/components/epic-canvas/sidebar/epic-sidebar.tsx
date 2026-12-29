@@ -1801,6 +1801,7 @@ function CommentsPanelBodyLive(props: {
     <CommentSidebarPanel
       epicId={epicId}
       viewTabId={tabId}
+      tileInstanceId={artifact.instanceId}
       activeArtifactId={artifact.id}
       activeArtifactType={artifact.type}
     />

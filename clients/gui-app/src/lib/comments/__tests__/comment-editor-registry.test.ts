@@ -36,7 +36,12 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 const EPIC = "epic-a";
 const ARTIFACT = "html-a";
 const VIEW = "view-a";
-const PLACE = { epicId: EPIC, artifactId: ARTIFACT, viewTabId: VIEW };
+const PLACE = {
+  epicId: EPIC,
+  artifactId: ARTIFACT,
+  viewTabId: VIEW,
+  tileInstanceId: "A",
+};
 
 const editors: Editor[] = [];
 const documents: Array<{ readonly doc: Y.Doc; readonly awareness: Awareness }> =
@@ -189,9 +194,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Tiles A and B show one artifact; A is in front as the thread is opened. */
+/**
+ * Tiles A and B show one artifact; A is in front as the thread is opened, and
+ * "ask" names it.
+ */
 type Step =
   | "ask"
+  | "ask in B"
   | "A ready"
   | "B ready"
   | "A ready off screen"
@@ -227,6 +236,11 @@ function run(steps: readonly Step[]): readonly Step[] {
   const canvas = () => useEpicCanvasStore.getState();
   const perform: Record<Step, () => void> = {
     ask: () => requestCommentThreadAnchorReveal(PLACE, "thread-a"),
+    "ask in B": () =>
+      requestCommentThreadAnchorReveal(
+        { ...PLACE, tileInstanceId: "B" },
+        "thread-a",
+      ),
     "A ready": () => ready("A", true),
     "B ready": () => ready("B", true),
     "A ready off screen": () => ready("A", false),
@@ -369,6 +383,35 @@ describe("which tile shows an opened thread's place", () => {
       steps: ["ask", "B ready", "A ready", "ask"],
       shownAt: ["A ready", "ask"],
     },
+    {
+      steps: ["another thread opened", "ask", "A ready"],
+      shownAt: [],
+    },
+    {
+      steps: ["ask in B", "A ready", "B ready"],
+      shownAt: ["B ready"],
+    },
+    {
+      steps: ["ask in B", "person chooses B", "B ready"],
+      shownAt: ["B ready"],
+    },
+    {
+      steps: ["ask in B", "person chooses A", "B ready"],
+      shownAt: [],
+    },
+    {
+      steps: [
+        "ask in B",
+        "tile B closed",
+        "view back with A in front",
+        "B ready",
+      ],
+      shownAt: [],
+    },
+    {
+      steps: ["ask in B", "tile A closed", "B ready"],
+      shownAt: ["B ready"],
+    },
   ])("$steps", ({ steps, shownAt }) => {
     expect(run(steps)).toEqual(shownAt);
   });
@@ -447,7 +490,7 @@ describe("an open by a chat's address, while a place is waited for", () => {
 });
 
 describe("requestCommentThreadAnchorReveal", () => {
-  it("scrolls the Markdown editor in the front tile, without selecting its anchor", () => {
+  it("scrolls the Markdown editor in the named tile, without selecting its anchor", () => {
     const behind = makeEditor("hello behind");
     const front = makeEditor("hello front");
     addThreadAnchor(behind, "thread-a");
@@ -471,7 +514,7 @@ describe("requestCommentThreadAnchorReveal", () => {
     expect(front.state.selection.to).toBe(7);
   });
 
-  it("keeps waiting while the front tile's editor has no such anchor", () => {
+  it("keeps waiting while the named tile's editor has no such anchor", () => {
     const editor = makeEditor("hello world");
     const scroll = vi
       .spyOn(HTMLElement.prototype, "scrollIntoView")

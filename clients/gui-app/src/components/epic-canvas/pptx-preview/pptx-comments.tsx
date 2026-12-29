@@ -154,7 +154,10 @@ export function CommentablePresentation({
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
-  const activate = useActivateCommentThread(scope);
+  const activate = useActivateCommentThread({
+    ...scope,
+    tileInstanceId: tileId,
+  });
   const openComments = useOpenArtifactComments(scope);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);

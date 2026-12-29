@@ -1,4 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { navigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
@@ -56,6 +57,23 @@ export function putTileInFront(
   tileInstanceId: string,
 ): void {
   showTiles(viewTabId, [tileInstanceId], tileInstanceId);
+}
+
+/** A surface of an artifact, on screen in a tile, whose places `reveal` shows. */
+export function registerShownSurface(
+  place: {
+    readonly epicId: string;
+    readonly artifactId: string;
+    readonly tileInstanceId: string;
+  },
+  reveal: (threadId: string) => boolean,
+): void {
+  registerCommentEditor({
+    ...place,
+    isActive: true,
+    isOnScreen: true,
+    reveal,
+  });
 }
 
 /** The person goes to a tile of {@link showTiles}'s pane, as a click does. */

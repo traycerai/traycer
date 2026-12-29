@@ -400,7 +400,12 @@ probeWindow.__commentModeProbe = {
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
     requestCommentThreadAnchorReveal(
-      { epicId: EPIC_ID, artifactId: ARTIFACT_ID, viewTabId: VIEW_TAB_ID },
+      {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: SURFACE_TILE.tileInstanceId,
+      },
       threadId,
     );
   },

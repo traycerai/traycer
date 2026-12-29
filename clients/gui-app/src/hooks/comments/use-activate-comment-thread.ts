@@ -1,21 +1,15 @@
 import { useCallback } from "react";
+import type { CommentThreadPlace } from "@/lib/comments/comment-editor-registry";
 import {
   openArtifactComments,
   openCommentThread,
 } from "@/lib/comments/open-comment-thread";
 import { useUsesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 
-export interface ActivateCommentThreadTarget {
-  readonly epicId: string;
-  /** The artifact the anchor lives in - the scope threads are keyed by. */
-  readonly artifactId: string;
-  /** The epic view tab whose comments surface should come forward. */
-  readonly viewTabId: string;
-}
-
 /**
- * "Bring this thread forward": select it, ping its anchor in the document, and
- * put the comments surface on screen.
+ * "Bring this thread forward", for a pin or a mark in the tile that `target`
+ * names: select it, ping its anchor in the document, and put the comments
+ * surface on screen.
  *
  * Which surface that is depends on the viewport, because the two mount the
  * comments panel in different places. A desktop viewport has the left sidebar
@@ -27,20 +21,23 @@ export interface ActivateCommentThreadTarget {
  * store the drawer reads its tab from, so there is one selection either way.
  */
 export function useActivateCommentThread(
-  target: ActivateCommentThreadTarget,
+  target: CommentThreadPlace,
 ): (threadId: string) => void {
-  const { epicId, artifactId, viewTabId } = target;
+  const { epicId, artifactId, viewTabId, tileInstanceId } = target;
   const usesModal = useUsesModalTaskPanel(viewTabId);
   return useCallback(
     (threadId: string) =>
-      openCommentThread({ epicId, artifactId, viewTabId, usesModal }, threadId),
-    [epicId, artifactId, viewTabId, usesModal],
+      openCommentThread(
+        { epicId, artifactId, viewTabId, tileInstanceId, usesModal },
+        threadId,
+      ),
+    [epicId, artifactId, viewTabId, tileInstanceId, usesModal],
   );
 }
 
 /** Reveal the shared comments sidebar without changing document interaction mode. */
 export function useOpenArtifactComments(
-  target: ActivateCommentThreadTarget,
+  target: Omit<CommentThreadPlace, "tileInstanceId">,
 ): () => void {
   const { epicId, artifactId, viewTabId } = target;
   const usesModal = useUsesModalTaskPanel(viewTabId);

@@ -195,6 +195,7 @@ function tree(panel: boolean) {
             <CommentSidebarPanel
               epicId={EPIC_ID}
               viewTabId={TAB_ID}
+              tileInstanceId="tile-front"
               activeArtifactId="doc"
               activeArtifactType="ticket"
             />
@@ -801,7 +802,7 @@ describe("the comments panel while the task's index is held", () => {
     },
   );
 
-  it("opens a thread's anchor during a hold in the view's front tile, sending nothing and opening no tile", async () => {
+  it("opens a thread's anchor during a hold in the panel's tile, sending nothing and opening no tile", async () => {
     await openThread();
     showTiles(TAB_ID, ["tile-behind", "tile-front"], "tile-front");
     const surface = (tileInstanceId: string) => {

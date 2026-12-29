@@ -669,7 +669,12 @@ describe("a comment on an item drawn on the canvas", () => {
         putTileInFront("tab-1", "canvas-tile");
         useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
         requestCommentThreadAnchorReveal(
-          { epicId: "epic-1", artifactId: ARTIFACT_ID, viewTabId: "tab-1" },
+          {
+            epicId: "epic-1",
+            artifactId: ARTIFACT_ID,
+            viewTabId: "tab-1",
+            tileInstanceId: "canvas-tile",
+          },
           threadId,
         );
       });

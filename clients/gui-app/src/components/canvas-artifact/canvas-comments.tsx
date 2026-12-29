@@ -236,7 +236,8 @@ export function CanvasCommentPins(props: {
     props.scope.artifactId,
     props.scope.artifactType,
   );
-  const activate = useActivateCommentThread(props.scope);
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const activate = useActivateCommentThread({ ...props.scope, tileInstanceId });
   const shown = useSyncExternalStore(props.registry.subscribe, () =>
     boardPinsShown(props.registry.view, props.boardPath),
   );
@@ -255,7 +256,6 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
-  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const source = useMemo(
     () => (text === null ? null : registry.parsedText(boardPath, text)),
     [registry, boardPath, text],
@@ -471,7 +471,8 @@ export function CanvasCommentPointPins(props: {
     scope.artifactId,
     "canvas",
   );
-  const activate = useActivateCommentThread(scope);
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const activate = useActivateCommentThread({ ...scope, tileInstanceId });
   const activeThreadId = useActiveThreadId(scope.epicId);
   const pendingStatuses = usePendingCommentStatuses(
     scope.epicId,

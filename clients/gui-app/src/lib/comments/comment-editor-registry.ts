@@ -2,6 +2,10 @@ import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
   ownsAnchoredDraft,
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
@@ -12,7 +16,6 @@ import {
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
@@ -26,17 +29,23 @@ interface RegisteredCommentEditor {
 
 const editorsByArtifact = new Map<string, Set<RegisteredCommentEditor>>();
 
-/** An artifact in one view of its task. */
+/** Where an opened thread's place in the artifact is to be shown. */
 export interface CommentThreadPlace {
   readonly epicId: string;
   readonly artifactId: string;
   readonly viewTabId: string;
+  /**
+   * The tile that shows it: the one whose pin or mark was pressed, or
+   * {@link tileShowing} for a thread opened from elsewhere. `null` outside every
+   * tile, where nothing is shown.
+   */
+  readonly tileInstanceId: string | null;
 }
 
 /**
  * An opened thread whose place in the artifact is still to be shown. One tile
- * owes it: the one that was in front as the thread was opened. It waits for
- * that tile to be on screen and ready, and ends once shown or {@link isOver}.
+ * owes it, named as the thread was opened. It waits for that tile to be on
+ * screen and ready, and ends once shown or {@link isOver}.
  */
 interface PendingReveal extends CommentThreadPlace {
   readonly threadId: string;
@@ -59,9 +68,27 @@ function surfacesChanged(): void {
   for (const listener of surfaceListeners) listener();
 }
 
-function tileInFront(viewTabId: string): string | null {
-  const select = makeSelectActiveTileRef(viewTabId);
-  return select(useEpicCanvasStore.getState())?.instanceId ?? null;
+/**
+ * The tile that shows the artifact in that view: the one in front, or else the
+ * second of a phone that shows two, which stays there when its artifact is
+ * opened again. In a view with no active pane, the first pane's is in front.
+ */
+export function tileShowing(
+  viewTabId: string,
+  artifactId: string,
+): string | null {
+  const { canvasByTabId, mobileSecondaryTileByTabId } =
+    useEpicCanvasStore.getState();
+  const canvas = canvasByTabId[viewTabId];
+  if (canvas === undefined) return null;
+  const front = selectMobileTile(canvas);
+  const second = selectMobileSecondaryTile(
+    canvas,
+    mobileSecondaryTileByTabId[viewTabId],
+    front,
+  );
+  const shown = [front, second].find((tile) => tile?.ref.id === artifactId);
+  return shown?.ref.instanceId ?? null;
 }
 
 function isInView(viewTabId: string, tileInstanceId: string): boolean {
@@ -140,15 +167,14 @@ function tryPendingReveal(
 }
 
 /**
- * Shows the place of the task's active thread in the tile in front, once that
- * tile can: a link can come before its threads, its pages or its frame.
+ * Shows the place of the task's active thread in that tile, once the tile can:
+ * a link can come before its threads, its pages or its frame.
  */
 export function requestCommentThreadAnchorReveal(
   place: CommentThreadPlace,
   threadId: string,
 ): void {
-  const { epicId, artifactId, viewTabId } = place;
-  const tileInstanceId = tileInFront(viewTabId);
+  const { epicId, artifactId, viewTabId, tileInstanceId } = place;
   if (tileInstanceId === null) {
     retirePending(epicId);
     return;
@@ -165,6 +191,8 @@ export function requestCommentThreadAnchorReveal(
   for (const editor of editorsByArtifact.get(registryKey(epicId, artifactId)) ??
     [])
     tryPendingReveal(place, editor);
+  // Edit on a closed card asks too, and nothing waits for a thread not open.
+  retireOver();
 }
 
 function registryKey(epicId: string, artifactId: string): string {

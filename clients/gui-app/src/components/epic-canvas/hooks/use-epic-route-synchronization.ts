@@ -202,6 +202,7 @@ import {
   useLandingIndexArtifacts,
 } from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
 import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
+import { tileShowing } from "@/lib/comments/comment-editor-registry";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { getHistoryController } from "@/lib/persistent-history";
 import { applyRouteBookkeeping } from "@/lib/tab-navigation/route-bookkeeping";
@@ -1054,6 +1055,7 @@ export function useEpicRouteSynchronization(
         epicId,
         artifactId: focusArtifactId,
         viewTabId: tabId,
+        tileInstanceId: tileShowing(tabId, focusArtifactId),
         usesModal: usesModalTaskPanel(tabId),
       },
       focusThreadId,

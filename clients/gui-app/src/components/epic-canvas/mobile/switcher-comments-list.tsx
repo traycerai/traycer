@@ -63,6 +63,7 @@ export function SwitcherCommentsList(props: SwitcherCommentsListProps) {
       <CommentSidebarPanel
         epicId={epicId}
         viewTabId={tabId}
+        tileInstanceId={artifact.instanceId}
         activeArtifactId={artifact.id}
         activeArtifactType={artifact.type}
       />

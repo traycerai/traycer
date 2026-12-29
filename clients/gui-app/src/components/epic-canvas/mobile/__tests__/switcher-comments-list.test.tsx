@@ -16,6 +16,8 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import type { EpicCommentRoomAvailability } from "@/lib/epic-selectors";
+import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
+import { registerShownSurface } from "@/lib/comments/__tests__/comment-tile-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -209,6 +211,7 @@ beforeEach(() => {
 afterEach(() => {
   useAuthStore.getState().setSignedOut();
   cleanup();
+  clearCommentEditorRegistryForTests();
   queryClient.clear();
   hostClientRef.current = null;
   usePendingThreadChangeStore.getState().clear();
@@ -308,5 +311,69 @@ describe("<SwitcherCommentsList />", () => {
 
     expect(await screen.findByText(QUOTED_TEXT)).not.toBeNull();
     expect(screen.queryByText(NO_ARTIFACT_MESSAGE)).toBeNull();
+  });
+
+  it("shows a pressed card's place in the tile shown, with no pane marked active", async () => {
+    threads = [threadFixture()];
+    seedShownTile(artifactRef(), null);
+    const reveal = vi.fn(() => true);
+    registerShownSurface(
+      { epicId: EPIC_ID, artifactId: ARTIFACT_ID, tileInstanceId: "inst-1" },
+      reveal,
+    );
+    const user = userEvent.setup();
+    renderList();
+    await screen.findByText(QUOTED_TEXT);
+
+    await user.click(screen.getByRole("button", { name: /1 comment/ }));
+
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("thread-1");
+  });
+
+  it("shows a pressed card's place in the tile shown, not in another of the artifact", async () => {
+    threads = [threadFixture()];
+    const shown = artifactRef();
+    seedShownTile(shown, "pane-A");
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [TAB_ID]: {
+          root: {
+            kind: "pane",
+            id: "pane-A",
+            tabInstanceIds: ["inst-1", "inst-3"],
+            activeTabId: "inst-1",
+            previewTabId: null,
+            activationHistory: [],
+          },
+          activePaneId: "pane-A",
+          tilesByInstanceId: {
+            "inst-1": shown,
+            "inst-3": { ...shown, instanceId: "inst-3" },
+          },
+          sizesByGroupId: {},
+        },
+      },
+    }));
+    const behind = vi.fn(() => true);
+    const front = vi.fn(() => true);
+    // Registered first and active: the one a press would reach were it not
+    // for the tile it names.
+    registerShownSurface(
+      { epicId: EPIC_ID, artifactId: ARTIFACT_ID, tileInstanceId: "inst-3" },
+      behind,
+    );
+    registerShownSurface(
+      { epicId: EPIC_ID, artifactId: ARTIFACT_ID, tileInstanceId: "inst-1" },
+      front,
+    );
+    const user = userEvent.setup();
+    renderList();
+    await screen.findByText(QUOTED_TEXT);
+
+    await user.click(screen.getByRole("button", { name: /1 comment/ }));
+
+    expect(front).toHaveBeenCalledExactlyOnceWith("thread-1");
+    expect(behind).not.toHaveBeenCalled();
   });
 });

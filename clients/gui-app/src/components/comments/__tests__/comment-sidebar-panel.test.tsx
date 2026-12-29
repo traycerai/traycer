@@ -95,6 +95,7 @@ describe("<CommentSidebarPanel />", () => {
         <CommentSidebarPanel
           epicId="epic-1"
           viewTabId="tab-1"
+          tileInstanceId="tile-1"
           activeArtifactId="a1"
           activeArtifactType="spec"
         />,
@@ -114,6 +115,7 @@ describe("<CommentSidebarPanel />", () => {
         <CommentSidebarPanel
           epicId="epic-1"
           viewTabId="tab-1"
+          tileInstanceId="tile-1"
           activeArtifactId="a1"
           activeArtifactType="spec"
         />,
@@ -132,6 +134,7 @@ describe("<CommentSidebarPanel />", () => {
       <CommentSidebarPanel
         epicId="epic-1"
         viewTabId="tab-1"
+        tileInstanceId="tile-1"
         activeArtifactId="a1"
         activeArtifactType="spec"
       />,
@@ -155,6 +158,7 @@ describe("<CommentSidebarPanel />", () => {
         <CommentSidebarPanel
           epicId="epic-1"
           viewTabId="tab-1"
+          tileInstanceId="tile-1"
           activeArtifactId="a1"
           activeArtifactType="spec"
         />,
@@ -167,6 +171,7 @@ describe("<CommentSidebarPanel />", () => {
         epicId: "epic-1",
         artifactId: "a1",
         viewTabId: "tab-1",
+        tileInstanceId: "tile-1",
       };
       expect(vi.mocked(requestCommentThreadAnchorReveal).mock.calls).toEqual(
         asked ? [[place, "thread-1"]] : [],

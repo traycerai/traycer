@@ -2170,6 +2170,7 @@ function openTaskAs(permissionRole: LanePermissionRole): void {
           <CommentSidebarPanel
             epicId={EPIC_ID}
             viewTabId="tab-1"
+            tileInstanceId="tile-1"
             activeArtifactId={ARTIFACT_ID}
             activeArtifactType="spec"
           />
@@ -2317,6 +2318,27 @@ describe("<CommentSidebar /> filter on an opened comment", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
     expect(scroll).toHaveBeenCalledTimes(3);
+    scroll.mockRestore();
+  });
+
+  it("leaves the open card where it is when another thread is only flashed", () => {
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    render(threadList([open], () => undefined));
+    openThread(open.threadId);
+    scroll.mockClear();
+
+    // What Edit on a closed card does.
+    act(() => {
+      useCommentThreadsStore
+        .getState()
+        .setFlashThread(EPIC_ID, settled.threadId);
+    });
+    expect(scroll).not.toHaveBeenCalled();
+
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(1);
     scroll.mockRestore();
   });
 

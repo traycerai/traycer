@@ -1,7 +1,9 @@
 /**
  * The task drawer opened for a comment thread, over the real canvas and tabs
  * stores. On a phone: the empty pane's drawer while the task shows no tile, the
- * tile's own drawer once it does. In a side-by-side view: its one drawer.
+ * tile's own drawer once it does. In a side-by-side view: its one drawer. The
+ * phone's window is narrow; the side-by-side view's is wide, its task in a
+ * split.
  */
 import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -13,6 +15,7 @@ import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-se
 import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -28,8 +31,10 @@ import {
   emptyTabStripLayout,
   flattenLayoutRefs,
   tabItemId,
+  type StripItem,
 } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -56,12 +61,14 @@ const Z = tileOf("artifact-z", "tile-z", "spec");
 
 let tabId = "";
 
-function focusTask(viewTabId: string): void {
-  const ref = { kind: "epic" as const, id: viewTabId };
+function showStripItem(
+  item: StripItem,
+  ref: { readonly kind: "epic"; readonly id: string },
+): void {
   const layout = {
     ...emptyTabStripLayout(),
-    items: [{ kind: "tab" as const, id: tabItemId(ref), ref }],
-    activeItemId: tabItemId(ref),
+    items: [item],
+    activeItemId: item.id,
     activationHistory: [ref],
   };
   act(() => {
@@ -69,6 +76,35 @@ function focusTask(viewTabId: string): void {
       ...layout,
       stripOrder: flattenLayoutRefs(layout),
     });
+  });
+}
+
+function focusTask(viewTabId: string): void {
+  const ref = { kind: "epic" as const, id: viewTabId };
+  showStripItem({ kind: "tab", id: tabItemId(ref), ref }, ref);
+}
+
+/** The task in front, beside another task in a side-by-side view. */
+function splitTask(): void {
+  const ref = { kind: "epic" as const, id: tabId };
+  showStripItem(
+    {
+      kind: "split",
+      id: "split-1",
+      left: { kind: "tab", ref },
+      right: { kind: "tab", ref: { kind: "epic", id: "another-task-tab" } },
+      focusedSide: "left",
+      routeBackingSide: "left",
+      leftRatio: 0.5,
+    },
+    ref,
+  );
+}
+
+function resizeWindow(width: number): void {
+  act(() => {
+    window.innerWidth = width;
+    window.dispatchEvent(new Event("resize"));
   });
 }
 
@@ -110,7 +146,13 @@ function showSecondTileOf(first: EpicCanvasTileRef, instanceId: string): void {
 
 function openThreadOf(tile: EpicCanvasTileRef): void {
   openCommentThread(
-    { epicId: EPIC_ID, artifactId: tile.id, viewTabId: tabId, usesModal: true },
+    {
+      epicId: EPIC_ID,
+      artifactId: tile.id,
+      viewTabId: tabId,
+      tileInstanceId: tile.instanceId,
+      usesModal: true,
+    },
     "thread-1",
   );
 }
@@ -182,7 +224,20 @@ function SideBySide(props: { readonly shown: boolean }): ReactNode {
   );
 }
 
+/** The phone's view, drawn only while the window is narrow, as the app does. */
+function PhoneApp(): ReactNode {
+  const mobile = useIsMobileViewport();
+  return <Providers>{mobile ? <TaskView /> : null}</Providers>;
+}
+
+/** The side-by-side view's drawer, drawn only while the task is in a split. */
+function SplitApp(): ReactNode {
+  return <SideBySide shown={useEpicTabInTopLevelSplit(tabId)} />;
+}
+
 const drawer = () => screen.queryByTestId("mobile-task-panel-drawer");
+
+const originalWidth = window.innerWidth;
 
 beforeEach(() => {
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
@@ -191,6 +246,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.innerWidth = originalWidth;
   clearCommentEditorRegistryForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -206,6 +262,10 @@ afterEach(() => {
 });
 
 describe("the phone's drawer for a comment thread", () => {
+  beforeEach(() => {
+    window.innerWidth = 390;
+  });
+
   it.each(["html", "canvas", "spec", "file"] as const)(
     "stays open when the %s tile comes and the link then opens it, in Strict Mode",
     (kind) => {
@@ -291,6 +351,19 @@ describe("the phone's drawer for a comment thread", () => {
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 
+  it("stays closed when the window is widened and narrow again", () => {
+    show(X);
+    render(<PhoneApp />);
+    act(() => openThreadOf(X));
+    expect(drawer()).not.toBeNull();
+
+    resizeWindow(1280);
+    expect(drawer()).toBeNull();
+    resizeWindow(390);
+
+    expect(drawer()).toBeNull();
+  });
+
   it("closes over a tile that comes when it was opened for no thread", () => {
     render(<Task>{null}</Task>);
     act(() => useMobileTaskPanelStore.getState().setOpen(tabId, true));
@@ -303,7 +376,25 @@ describe("the phone's drawer for a comment thread", () => {
 });
 
 describe("a side-by-side view's drawer for a comment thread", () => {
-  it("stays closed when the task, still in front, rejoins the view", () => {
+  beforeEach(() => {
+    window.innerWidth = 1280;
+    splitTask();
+  });
+
+  it("stays closed when the task, still in front, leaves the split and joins it again", () => {
+    show(X);
+    render(<SplitApp />);
+    act(() => openThreadOf(X));
+    expect(drawer()).not.toBeNull();
+
+    focusTask(tabId);
+    expect(drawer()).toBeNull();
+    splitTask();
+
+    expect(drawer()).toBeNull();
+  });
+
+  it("stays open when it is drawn again while the task stays in the split", () => {
     show(X);
     const view = render(<SideBySide shown />);
     act(() => openThreadOf(X));
@@ -312,6 +403,34 @@ describe("a side-by-side view's drawer for a comment thread", () => {
     view.rerender(<SideBySide shown={false} />);
     view.rerender(<SideBySide shown />);
 
-    expect(drawer()).toBeNull();
+    expect(drawer()).not.toBeNull();
+  });
+});
+
+describe("a drawer first drawn with a link's thread already open, in Strict Mode", () => {
+  it.each([
+    {
+      drawnAs: "a phone's tile drawer",
+      arrange: () => {
+        window.innerWidth = 390;
+      },
+      view: () => <Task>{null}</Task>,
+    },
+    {
+      drawnAs: "a side-by-side view's drawer",
+      arrange: () => {
+        window.innerWidth = 1280;
+        splitTask();
+      },
+      view: () => <SideBySide shown />,
+    },
+  ])("is open as $drawnAs", ({ arrange, view }) => {
+    arrange();
+    show(X);
+    act(() => openThreadOf(X));
+
+    render(<StrictMode>{view()}</StrictMode>);
+
+    expect(drawer()).not.toBeNull();
   });
 });

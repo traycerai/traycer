@@ -45,6 +45,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   drawerPanelForTaskPanelView,
@@ -141,20 +142,18 @@ function PresentedTaskPanelDrawer(
   );
   // Drawn only while its task is on screen, so leaving the task closes it
   // rather than leaving it to open over the next visit; so does its tile
-  // leaving the screen. A tile that replaces an empty pane brings a drawer of
-  // its own, which takes over one opened for that tile. A side-by-side view has
-  // one drawer for all its tiles, which goes only with the view.
-  const inRegion = region !== undefined;
+  // leaving the screen. Another drawer of the task can follow at once, as when a
+  // tile replaces an empty pane, and takes over one opened for its tile.
   useEffect(
     () => () => {
       if (
-        inRegion ||
+        !usesModalTaskPanel(tabId) ||
         !isTaskInFront(tabId) ||
         !isOpenedFor(artifactOnScreen(tabId, slot))
       )
         close();
     },
-    [close, inRegion, slot, tabId],
+    [close, slot, tabId],
   );
   useCloseOnFrontTileChange(props, close);
   useApplyPendingView(epicId, tabId);

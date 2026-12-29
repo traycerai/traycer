@@ -27,6 +27,8 @@ export interface CommentSidebarPanelProps {
   readonly epicId: string;
   /** The view of the task whose artifact it is. */
   readonly viewTabId: string;
+  /** The tile that shows it, and the place of a thread opened from the list. */
+  readonly tileInstanceId: string;
   readonly activeArtifactId: string;
   /** The active tile ref's type: only an artifact's threads are listed. */
   readonly activeArtifactType: string;
@@ -41,7 +43,7 @@ export interface CommentSidebarPanelProps {
  * host scope rather than two wirings that can drift.
  */
 export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
-  const { epicId, viewTabId, activeArtifactId } = props;
+  const { epicId, viewTabId, tileInstanceId, activeArtifactId } = props;
   const artifact = useArtifactCommentTarget(
     activeArtifactId,
     props.activeArtifactType,
@@ -103,7 +105,12 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
           if (!isOpen && (artifactKind === "canvas" || artifactKind === "file"))
             return;
           requestCommentThreadAnchorReveal(
-            { epicId, artifactId: activeArtifactId, viewTabId },
+            {
+              epicId,
+              artifactId: activeArtifactId,
+              viewTabId,
+              tileInstanceId,
+            },
             threadId,
           );
         }}

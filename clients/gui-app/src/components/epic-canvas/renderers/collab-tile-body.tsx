@@ -1353,6 +1353,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     epicId,
     artifactId: node.id,
     viewTabId,
+    tileInstanceId: node.instanceId,
   });
   const onActivateThread = useCallback(
     (threadId: string) => {

@@ -305,19 +305,25 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
 
   // A pin click (or any other activation) expands the card from outside the
   // sidebar's own scroll, so the list scrolls to the thread it just opened,
-  // again for one that is open already. Starts closed so a card that MOUNTS
-  // expanded scrolls too - a pin tap that opens a closed panel selects the
-  // thread before its card exists.
+  // again for one that is open already, and not when another thread is opened.
+  // Starts closed so a card that MOUNTS expanded scrolls too - a pin tap that
+  // opens a closed panel selects the thread before its card exists.
   const openedNonce = useOpenedNonce(epicId, thread.threadId);
-  const opening = isExpanded ? openedNonce : "closed";
-  const lastOpening = useRef<typeof opening>("closed");
+  const drawn = useRef<{
+    readonly isExpanded: boolean;
+    readonly openedNonce: number | null;
+  }>({ isExpanded: false, openedNonce: null });
   const scrollOnOpening = useCallback(
     (node: HTMLElement | null): void => {
-      const isNew = opening !== "closed" && opening !== lastOpening.current;
-      lastOpening.current = opening;
-      if (isNew) node?.scrollIntoView({ block: "nearest" });
+      const before = drawn.current;
+      drawn.current = { isExpanded, openedNonce };
+      if (!isExpanded) return;
+      const openedAgain =
+        openedNonce !== null && openedNonce !== before.openedNonce;
+      if (!before.isExpanded || openedAgain)
+        node?.scrollIntoView({ block: "nearest" });
     },
-    [opening],
+    [isExpanded, openedNonce],
   );
 
   return (
