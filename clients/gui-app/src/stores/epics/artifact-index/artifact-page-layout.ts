@@ -30,6 +30,7 @@ import {
   type ArtifactPageWindow,
   type HeldArtifactLevel,
 } from "./artifact-page-cache";
+import type { ArtifactPageViewportDemand } from "./artifact-page-session";
 import type { IndexLevelWindow } from "./artifact-index-session";
 
 type PagePoint = NonNullable<ArtifactPageWindow["points"]>[number];
@@ -365,7 +366,7 @@ export function planArtifactPageWindows(
     readonly after: number;
     readonly rows: number;
   },
-): ArtifactPageWindow[] {
+): Pick<ArtifactPageViewportDemand, "windows" | "withoutReadAhead"> {
   const plans = levelPlans(input);
   const windows: ArtifactPageWindow[] = [];
   const additional: ArtifactPageWindow[] = [];
@@ -375,14 +376,16 @@ export function planArtifactPageWindows(
         ? [{ start: 0, count: 0 }]
         : planIndexLevelPages(required.map(withoutLead), total, input.rows);
     if (windows.length + ranges.length > EPIC_INDEX_MAX_RANGES) continue;
-    for (const [index, { start, count }] of ranges.entries()) {
-      windows.push({
-        ...key,
-        offset: start,
-        limit: count,
-        ...(index === 0 && points.length > 0 ? { points } : {}),
-      });
-    }
+    const toWindow = (
+      { start, count }: { start: number; count: number },
+      index: number,
+    ) => ({
+      ...key,
+      offset: start,
+      limit: count,
+      ...(index === 0 && points.length > 0 ? { points } : {}),
+    });
+    windows.push(...ranges.map(toWindow));
     if (lead === null) continue;
     const extras = planIndexLevelPages(
       [{ window: lead, before: input.before, after: input.after }],
@@ -395,8 +398,11 @@ export function planArtifactPageWindows(
     ))
       additional.push({ ...key, offset: start, limit: count });
   }
-  return [
-    ...windows,
-    ...additional.slice(0, EPIC_INDEX_MAX_RANGES - windows.length),
-  ];
+  return {
+    windows: [
+      ...windows,
+      ...additional.slice(0, EPIC_INDEX_MAX_RANGES - windows.length),
+    ],
+    withoutReadAhead: windows,
+  };
 }
