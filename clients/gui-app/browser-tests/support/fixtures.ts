@@ -1,4 +1,9 @@
-import type { LaunchOptions, Locator, Page } from "@playwright/test";
+import type {
+  FrameLocator,
+  LaunchOptions,
+  Locator,
+  Page,
+} from "@playwright/test";
 
 declare global {
   interface Window {
@@ -62,6 +67,24 @@ export async function centreOf(locator: Locator): Promise<Point> {
     x: Math.round(box.x + box.width / 2),
     y: Math.round(box.y + box.height / 2),
   };
+}
+
+/**
+ * Resolves once the page in a frame has been drawn. Until then Chrome drops a
+ * click sent to its place on the screen, or gives it to the page before it.
+ * The page's elements and its script can be there well before that.
+ */
+export async function pageDrawn(framed: FrameLocator): Promise<void> {
+  await framed.locator("html").evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const observer = new PerformanceObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe({ type: "paint", buffered: true });
+      }),
+  );
 }
 
 /** Whether the element owns the input point a centre tap would hit. */
