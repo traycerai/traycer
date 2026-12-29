@@ -1,9 +1,6 @@
 import {
   chatListWaitingRequestsV10,
-  chatSettleWaitingRequestDowngradeV20ToV10,
-  chatSettleWaitingRequestUpgradeV10ToV20,
   chatSettleWaitingRequestV10,
-  chatSettleWaitingRequestV20,
 } from "./chat-waiting-requests";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -9330,18 +9327,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatSettleWaitingRequestV20,
-          upgradeFromPreviousVersion: chatSettleWaitingRequestUpgradeV10ToV20,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: chatSettleWaitingRequestDowngradeV20ToV10,
-      },
     },
   },
   // Older hosts leave the app counting the replies in its loaded rows.
