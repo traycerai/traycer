@@ -291,3 +291,114 @@ describe("ordered turn publication", () => {
     }
   });
 });
+
+describe("retained owners and charges", () => {
+  it.each(["whole", "staged delta"])(
+    "links a block introduced by a %s before exposing its new owner",
+    (mode) => {
+      const reducer = createTurnReducer();
+      const z = message("z", "z10");
+      const waiting = mode === "staged delta";
+      reducer.apply(turn([manifest("a", x)], x));
+      const opening = reducer.apply({
+        kind: "snapshot",
+        turns: [manifest("b", y, ...(waiting ? [z] : []))],
+        liveTurnIds: ["b"],
+        bodies: bodies(y),
+      });
+      const frame = delta("b", y, y11.tag, "x10");
+      if (waiting) {
+        frame.change = {
+          op: "delta",
+          event: {
+            type: "text.delta",
+            blockId: "x-text",
+            timestamp: 5,
+            delta: "x10",
+          },
+        };
+      } else {
+        const value = turnMessage("y", "y10");
+        const old = turnMessage("x", "x10");
+        if (value.role !== "assistant" || old.role !== "assistant")
+          throw new Error("Expected assistants");
+        value.blocks.push(...old.blocks);
+        frame.change = { op: "whole", body: { kind: "message", value } };
+      }
+      const edited = reducer.apply(frame);
+      expect(edited.publication.linked.get("b")).toEqual(new Set(["a", "b"]));
+      expect(edited.publication.changed).toBeUndefined();
+      expect(edited.publication.stagedChange).toBeUndefined();
+      const ready = waiting
+        ? reducer.apply({ kind: "offer", bodies: bodies(z) })
+        : edited;
+      expect(drawn(ready)).toEqual(drawn(opening));
+      const complete = reducer.apply(turn([manifest("a")]));
+      expect(complete.publication.frozen.size).toBe(0);
+      expect(complete.publication.published.get("b")?.get(y)?.tag).toBe(
+        y11.tag,
+      );
+    },
+  );
+
+  it.each(["retag", "move"])(
+    "keeps the bytes of the frozen body after a %s and a staged edit",
+    (mode) => {
+      const reducer = createTurnReducer();
+      reducer.apply(turn([manifest("a", x, y)], x, y));
+      const moved = mode === "move";
+      if (moved) reducer.apply(turn([manifest("a", x11), manifest("b", y)]));
+      else {
+        reducer.apply(turn([manifest("a", x11, y)]));
+        reducer.apply({
+          ...delta("a", y, y11.tag, ""),
+          change: { op: "retag" },
+        });
+      }
+      const owner = moved ? "b" : "a";
+      const edit = reducer.apply(delta(owner, moved ? y : y11, "y12", "!"));
+      const hint = edit.publication.stagedChange;
+      expect(hint?.after?.tag).toBe("y12");
+      expect(hint?.before).toBeUndefined();
+      expect(drawn(edit)).toEqual([
+        ["a", "x10"],
+        ["a", "y10"],
+      ]);
+      const again = reducer.apply(
+        delta(owner, message("y", "y12"), "y13", "!"),
+      );
+      expect(again.publication.stagedChange?.before).toBe(hint?.after);
+    },
+  );
+
+  it("does not charge a consumed offer again as a new body", () => {
+    const reducer = createTurnReducer();
+    reducer.apply(turn([manifest("a", x)], x));
+    const offered = reducer.apply({ kind: "offer", bodies: bodies(x11) });
+    const changed = reducer.apply({
+      ...delta("a", x, x11.tag, ""),
+      change: { op: "notice" },
+    });
+    expect(changed.publication.changed).toBeUndefined();
+    expect(changed.publication.published.get("a")?.get(x)).toBe(
+      [...offered.publication.staged][0],
+    );
+    expect([...changed.publication.staged]).toEqual([]);
+  });
+
+  it("evicts both selections and their pins while keeping unrelated owners", () => {
+    const reducer = createTurnReducer();
+    reducer.apply(
+      turn([manifest("a", x, y), manifest("b", event)], x, y, event),
+    );
+    reducer.apply(turn([manifest("a", x11, y11)], y11));
+    reducer.apply({ kind: "offer", bodies: bodies(message("x", "x12")) });
+    const gone = reducer.apply({ kind: "evict", turnIds: ["a"] });
+    expect(drawn(gone)).toEqual([["b", "event1"]]);
+    expect(gone.targets.has("a")).toBe(false);
+    expect(gone.publication.frozen.size).toBe(0);
+    expect([...gone.publication.staged]).toEqual([]);
+    const returned = reducer.apply(turn([manifest("other", x, y11)]));
+    expect(returned.targets.get("other")?.missing).toEqual([x, y11]);
+  });
+});

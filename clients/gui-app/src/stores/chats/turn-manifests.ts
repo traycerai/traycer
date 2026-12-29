@@ -67,6 +67,7 @@ function* ordered(node: Slots | null): Iterable<Slot> {
 
 class Target implements TurnTarget {
   readonly manifest: TurnManifest;
+  private missingRefs: readonly RecordRef[] | undefined;
   constructor(
     private readonly structure: Omit<TurnManifest, "order">,
     private readonly indices: ReadonlyMap<string, number>,
@@ -122,19 +123,25 @@ class Target implements TurnTarget {
       this.missingCount +
       Number(!slot.entry) -
       Number(!at(this.slots, index).entry);
-    return new Target(
+    const next = new Target(
       this.structure,
       this.indices,
       replace(this.slots, index, slot),
       missing,
     );
+    // Editing a held sibling leaves the missing set (including its tags) intact.
+    if (slot.entry && missing === this.missingCount)
+      next.missingRefs = this.missingRefs;
+    return next;
   }
 
   get missing(): readonly RecordRef[] {
     if (!this.missingCount) return [];
+    if (this.missingRefs) return this.missingRefs;
     const refs: RecordRef[] = [];
     for (const { ref, entry } of ordered(this.slots))
       if (!entry) refs.push(ref);
+    this.missingRefs = refs;
     return refs;
   }
 
@@ -301,7 +308,8 @@ export function createTurnReducer(): TurnReducer {
     if (!retainedBlocks.size) return;
     for (const key of blockKeys(entry))
       for (const owner of retainedBlocks.get(key) ?? [])
-        if (owner !== id && frozen.has(owner)) link([id, owner]);
+        if (owner !== id && frozen.has(owner) && !linked.get(id)?.has(owner))
+          link([id, owner]);
   }
 
   function retire(id: string) {
@@ -438,12 +446,19 @@ export function createTurnReducer(): TurnReducer {
     }
   }
 
-  function stagedDelta(frame: RecordFrame, next: Target): boolean {
-    return (
-      frame.change.op === "delta" &&
-      next.missingCount > 0 &&
-      frozen.has(frame.turnId)
-    );
+  // Another owner may still draw the same body, even under a different
+  // tag after a retag. Only subtract bytes that actually leave the window.
+  function unpinned(
+    ref: RecordRef,
+    previous: TaggedLedgerEntry | undefined,
+  ): TaggedLedgerEntry | undefined {
+    const owner = drawnOwners.get(keyOf(ref));
+    if (
+      owner !== undefined &&
+      published.get(owner)?.get(ref)?.record === previous?.record
+    )
+      return undefined;
+    return previous;
   }
 
   function record(
@@ -466,17 +481,31 @@ export function createTurnReducer(): TurnReducer {
     const entry = updated ?? take(ref);
     const next = target.withSlot({ ref, entry });
     targets.set(id, next);
-    if (entry && published.get(id) === target && !frozen.has(id)) {
+    const group = linked.get(id);
+    if (entry) linkBlocks(id, entry);
+    // Taking an offer changes two pins. A new ownership edge changes which
+    // groups can publish together. Neither is a single-slot publication.
+    if (!updated || group !== linked.get(id) || offers.has(keyOf(ref))) {
+      touched.add(id);
+      return {};
+    }
+    if (!frozen.has(id)) {
       published.set(id, next);
       return { changed: { turnId: id, ref } };
     }
-    touched.add(id);
-    if (updated && stagedDelta(frame, next)) {
-      const before =
-        slot.entry === published.get(id)?.get(ref) ? undefined : slot.entry;
-      return { stagedChange: { turnId: id, ref, before, after: entry } };
+    // A folded delta replaces an existing base, so it cannot unblock
+    // either this group or a linked owner still awaiting another body.
+    if (frame.change.op === "delta") {
+      return {
+        stagedChange: {
+          turnId: id,
+          ref,
+          before: unpinned(ref, slot.entry),
+          after: updated,
+        },
+      };
     }
-    if (entry) linkBlocks(id, entry);
+    touched.add(id);
     return {};
   }
 
@@ -565,10 +594,17 @@ export function createTurnReducer(): TurnReducer {
     const visible = new Map(published);
     const waiting = new Set(frozen);
     const extra = (offerSnapshot ??= new Map(offers));
+    // The window can evict an unplaced target without dropping unrelated
+    // offers. Both views must be replayable across budget passes.
+    const retained = {
+      targets: current,
+      offers: { [Symbol.iterator]: () => extra.values() },
+    };
     return {
       targets: current,
       check: new Set(check),
       publication: {
+        ...retained,
         published: visible,
         frozen: waiting,
         linked: new Map(linked),
