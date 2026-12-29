@@ -21,6 +21,7 @@ import * as floatingUi from "@floating-ui/dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { useLayoutEffect, useState } from "react";
+import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { artifactDocumentBundle } from "@/editor-core";
 import { artifactLinkExtension } from "@/editor-core/artifact-document-bundle";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -59,6 +60,7 @@ function makeEditor(content: Content): Editor {
       extensions: [
         StarterKit.configure({ link: false }),
         artifactLinkExtension,
+        ThreadAnchor,
       ],
       content,
     }),
@@ -339,6 +341,32 @@ describe("ArtifactLinkPopover", () => {
       "https://traycer.ai",
     );
     expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
+  });
+
+  it("keeps marks shared by the old link label when replacing its text", async () => {
+    const editor = makeEditor(
+      '<p><a href="https://example.com"><strong><span data-thread-id="thread-1"><span data-thread-id="partial">Ex</span>ample</span></strong></a></p>',
+    );
+    expect(
+      editor.state.doc
+        .nodeAt(1)
+        ?.marks.filter((m) => m.type.name === "threadAnchor"),
+    ).toHaveLength(2);
+    const marks = editor.state.doc.nodeAt(4)?.marks;
+    expect(marks?.map((mark) => mark.type.name)).toEqual(
+      expect.arrayContaining(["link", "bold", "threadAnchor"]),
+    );
+    setCaretAndRender(editor, true);
+    await screen.findByRole("dialog", { name: "Link preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const displayText = await screen.findByRole("textbox", {
+      name: "Link display text",
+    });
+    fireEvent.change(displayText, { target: { value: "Renamed" } });
+    fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
+
+    expect(editor.getText()).toBe("Renamed");
+    expect(editor.state.doc.nodeAt(1)?.marks).toEqual(marks);
   });
 
   it("does not overwrite a peer prefix when saving dirty link display text", async () => {

@@ -41,6 +41,7 @@ import {
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { Doc } from "yjs";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -1575,6 +1576,45 @@ describe("<CommentSidebar /> read failures", () => {
     expect(await screen.findByText(/No open comments/)).not.toBeNull();
     expect(unavailablePanel()).toBeNull();
     expect(emptyPanel()).not.toBeNull();
+  });
+
+  it("shows the empty-state hint without offering to discard a floating draft", async () => {
+    const bodyDoc = new Doc();
+    const draft = {
+      draftId: "dirty-draft",
+      tileId: "tile-1",
+      artifactId: ARTIFACT_ID,
+      bodyDoc,
+      composer: {
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Unsaved comment" }],
+            },
+          ],
+        },
+        dirty: true,
+        pending: false,
+      },
+      from: 0,
+      to: 1,
+      quotedText: "selected text",
+    };
+    try {
+      useCommentThreadsStore.getState().setDraft(EPIC_ID, draft);
+      renderSidebar(defaultEpicHandle, []);
+      await screen.findByText(/No open comments. Select text in the editor/);
+      expect(screen.queryByRole("button", { name: "Got it" })).toBeNull();
+
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]?.composer
+          ?.content,
+      ).toEqual(draft.composer.content);
+    } finally {
+      bodyDoc.destroy();
+    }
   });
 
   it("keeps the last successful threads on screen when a REFETCH fails", async () => {

@@ -1429,12 +1429,21 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         );
       }
     } else {
-      const marks = nextHref.length === 0 ? [] : [linkType.create(nextAttrs)];
-      transaction.replaceWith(
-        current.range.from,
-        current.range.to,
-        editor.schema.text(text, marks),
-      );
+      // Only marks covering the entire old label can follow its replacement.
+      // Multiple thread anchors can share a mark type but have different IDs.
+      const { from, to } = current.range;
+      let marks: Mark[] | undefined;
+      transaction.doc.nodesBetween(from, to, (node) => {
+        if (!node.isInline) return;
+        marks =
+          marks === undefined
+            ? node.marks.filter((mark) => mark.type !== linkType)
+            : marks.filter((mark) => mark.isInSet(node.marks));
+        return false;
+      });
+      const shared = marks ?? [];
+      if (nextHref.length > 0) shared.push(linkType.create(nextAttrs));
+      transaction.replaceWith(from, to, editor.schema.text(text, shared));
     }
     transaction.setSelection(
       TextSelection.create(transaction.doc, current.range.from + text.length),
