@@ -11,7 +11,6 @@ import {
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
 import type { ItemsPage } from "@/hooks/environment/use-environment-items-query";
 import { noteItemSaved } from "@/lib/environment/revision-reads";
-import { environmentMutationKeys } from "@/lib/query-keys";
 
 const PAGE: ItemsPage = { name: "approval-policy", kinds: ["auto_policy"] };
 
@@ -32,11 +31,13 @@ export function useConfigurationPolicyQuery() {
   );
 }
 
-export function useConfigurationPolicyMutation() {
+export function useConfigurationPolicyMutation(
+  mutationKey: readonly unknown[],
+) {
   const queries = useQueryClient();
   return useEnvironmentCloudMutation({
     method: "environment.configuration.policy.put",
-    mutationKey: environmentMutationKeys.configurationPolicyPut(),
+    mutationKey,
     errorMessage: "Couldn't save the approval policy.",
     invalidateMethods: [],
     onSuccess: ({ outcome, policyRevision }, request) => {
