@@ -3,6 +3,7 @@ import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   resetTabsStoreForTest,
@@ -36,7 +37,11 @@ import { SurfacePresentationBoundary } from "@/components/layout/surface-present
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
 import {
   composerEditorAt,
   typeIntoEditor,
@@ -179,25 +184,30 @@ function EditorInProvider() {
   );
 }
 
-function tree(draftOwner: string): ReactNode {
+/** The canvas as the tile `tileInstanceId` draws it. */
+function tree(tileInstanceId: string): ReactNode {
   return (
-    <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider>
-        <SurfacePresentationBoundary visible focused>
-          <CanvasSelectionProvider
-            draftOwner={draftOwner}
-            epicId="epic-1"
-            artifactId={ARTIFACT_ID}
-            artifactTitle="Canvas"
-            artifactType="canvas"
-            hostId="host-1"
-            viewTabId="tab-1"
-          >
-            <EditorInProvider />
-          </CanvasSelectionProvider>
-        </SurfacePresentationBoundary>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <TileFindContext
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <SurfacePresentationBoundary visible focused>
+            <CanvasSelectionProvider
+              draftOwner={tileInstanceId}
+              epicId="epic-1"
+              artifactId={ARTIFACT_ID}
+              artifactTitle="Canvas"
+              artifactType="canvas"
+              hostId="host-1"
+              viewTabId="tab-1"
+            >
+              <EditorInProvider />
+            </CanvasSelectionProvider>
+          </SurfacePresentationBoundary>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </TileFindContext>
   );
 }
 
@@ -217,6 +227,8 @@ afterEach(() => {
   projections.layout = null;
   listed.threads = [];
   leaveEveryTile();
+  clearCommentEditorRegistryForTests();
+  useCommentThreadsStore.setState({ activeByEpicId: {} });
 });
 
 /** The canvas in two tiles of a split task, which draw the same document. */
@@ -225,13 +237,7 @@ function renderInTwoTiles(
 ): readonly [HTMLElement, HTMLElement] {
   projections.layout = layout;
   const inTile = (tileInstanceId: string): HTMLElement =>
-    render(
-      <TileFindContext
-        value={{ tileInstanceId, registerAdapter: () => () => undefined }}
-      >
-        {tree(tileInstanceId)}
-      </TileFindContext>,
-    ).container;
+    render(tree(tileInstanceId)).container;
   return [inTile("tile-first"), inTile("tile-second")];
 }
 
@@ -660,8 +666,16 @@ describe("a comment on an item drawn on the canvas", () => {
 
     function openThread(threadId: string): void {
       act(() => {
-        expect(revealCommentThreadAnchor("epic-1", ARTIFACT_ID, threadId)).toBe(
-          true,
+        putTileInFront("tab-1", "canvas-tile");
+        useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
+        requestCommentThreadAnchorReveal(
+          {
+            epicId: "epic-1",
+            artifactId: ARTIFACT_ID,
+            viewTabId: "tab-1",
+            tileInstanceId: "canvas-tile",
+          },
+          threadId,
         );
       });
       act(() => {
@@ -714,6 +728,179 @@ describe("a comment on an item drawn on the canvas", () => {
 
       expectSpotAt("on-away", 400, 300);
     });
+
+    /** A board on the second page, which someone else is dragging elsewhere. */
+    function openWhileBoardIsDragged(): void {
+      sizeCanvases();
+      const layout = storeFromFixture({
+        pages: [
+          { id: "page-1", name: "Flow" },
+          { id: "page-2", name: "Details" },
+        ],
+        boards: {
+          "boards/home.html": {
+            page: "page-2",
+            x: 1000,
+            y: 500,
+            w: 300,
+            h: 200,
+          },
+        },
+        notes: {},
+        order: ["boards/home.html"],
+      });
+      projections.layout = layout;
+      render(tree("canvas-tile"));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      act(() =>
+        layout.peer.last.drag({
+          page: "page-2",
+          user: { name: "Grace", color: "#445566" },
+          items: [{ kind: "board", id: "boards/home.html", x: 3000, y: 2000 }],
+        }),
+      );
+    }
+
+    it("centers a spot of a board where someone else is dragging the board", () => {
+      listed.threads = [
+        {
+          ...threadOn("away"),
+          threadId: "on-spot",
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "canvas-point",
+            page: "page-2",
+            x: 0,
+            y: 0,
+            board: "boards/home.html",
+            boardX: 40,
+            boardY: 30,
+          },
+        },
+      ];
+      openWhileBoardIsDragged();
+
+      openThread("on-spot");
+
+      expectSpotAt("on-spot", 400, 300);
+    });
+
+    it("fits the view to where someone else is dragging the board of a commented element", () => {
+      listed.threads = [
+        {
+          ...threadOn("away"),
+          threadId: "on-element",
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "element",
+            artboard: "boards/home.html",
+            elementId: "hero",
+            quotedText: "Hero heading",
+          },
+        },
+      ];
+      openWhileBoardIsDragged();
+
+      openThread("on-element");
+
+      const camera =
+        /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\) scale\((-?[\d.]+)\)/.exec(
+          document.querySelector<HTMLElement>(".react-flow__viewport")?.style
+            .transform ?? "",
+        );
+      if (camera === null) throw new Error("no camera");
+      const [x, y, zoom] = camera.slice(1).map(Number);
+      // The middle of the 300x200 board at (3000, 2000) is the middle of the pane.
+      expect(x + 3150 * zoom).toBeCloseTo(400, 6);
+      expect(y + 2100 * zoom).toBeCloseTo(300, 6);
+    });
+
+    it.each([
+      {
+        when: "plays in place",
+        press: ["Play Home on canvas"],
+        commenting: "true",
+      },
+      {
+        when: "plays in place behind another in full screen",
+        press: ["Play Home on canvas", "Play Other fullscreen"],
+        commenting: "true",
+      },
+      {
+        when: "rests while another plays in place",
+        press: ["Play Other on canvas"],
+        commenting: "false",
+      },
+    ])(
+      "shows the pin of a spot on a board that $when",
+      ({ press, commenting }) => {
+        listed.threads = [
+          {
+            ...threadOn("away"),
+            threadId: "on-spot",
+            data: {
+              createdByUserId: "user-1",
+              anchorKind: "canvas-point",
+              page: "page-1",
+              x: 0,
+              y: 0,
+              board: "boards/home.html",
+              boardX: 40,
+              boardY: 30,
+            },
+          },
+        ];
+        sizeCanvases();
+        // The editor measures its stage by the client size, and centers a pin
+        // by that when it leaves full screen.
+        for (const [size, pixels] of [
+          ["clientWidth", 800],
+          ["clientHeight", 600],
+        ] as const)
+          vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(pixels);
+        projections.layout = storeFromFixture({
+          pages: [{ id: "page-1", name: "Flow" }],
+          boards: {
+            "boards/home.html": {
+              x: 0,
+              y: 0,
+              w: 300,
+              h: 200,
+              title: "Home",
+            },
+            "boards/other.html": {
+              x: 400,
+              y: 0,
+              w: 300,
+              h: 200,
+              title: "Other",
+            },
+          },
+          notes: {},
+          order: ["boards/home.html", "boards/other.html"],
+        });
+        render(tree("canvas-tile"));
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        for (const name of press)
+          fireEvent.click(screen.getByRole("button", { name }));
+
+        openThread("on-spot");
+
+        expectSpotAt("on-spot", 400, 300);
+        expect(
+          screen.queryByRole("button", { name: "Back to canvas" }),
+        ).toBeNull();
+        expect(
+          screen
+            .getByRole("button", { name: "Comments" })
+            .getAttribute("aria-pressed"),
+        ).toBe(commenting);
+      },
+    );
 
     // Pins at one place stack whatever they are on, so the opened one can hang
     // below a pin of something else.
@@ -798,7 +985,10 @@ describe("a comment on an item drawn on the canvas", () => {
       const [firstSpot, secondSpot] = spots();
       expect(secondSpot).toEqual(firstSpot);
       // The press makes its pane the active one, as it does in the app.
-      act(() => activateTile("tile-second", ARTIFACT_ID));
+      act(() => {
+        activateTile("tile-second", ARTIFACT_ID);
+        putTileInFront("tab-1", "tile-second");
+      });
 
       fireEvent.click(pinIn(panes[1]));
       act(() => {

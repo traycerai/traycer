@@ -65,6 +65,7 @@ import {
   type CanvasTool,
   type CommentedNote,
   type PlacedBoard,
+  type PlacedCanvasItems,
   type PlacedNote,
 } from "./canvas-model";
 import {
@@ -1442,7 +1443,7 @@ function CanvasEditorSurface({
     });
   }, [playingBoard]);
   const revealCanvasPin = useCallback(
-    (pageId: string, pin: StackedPin): boolean => {
+    (pageId: string, pin: StackedPin, board: string | null): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
       // relocation to another page. A canvas without pages is drawn as "".
       const isDrawn =
@@ -1455,6 +1456,9 @@ function CanvasEditorSurface({
       pageViews.moveTo(pageId, current);
       // A page switch stops play, here as everywhere.
       if (pageId !== page) stopPlay();
+      // The pins of a board being tried out wait for comment mode, and someone
+      // who asked to see a comment on it is no longer trying it out.
+      if (board !== null && board === playingBoard) setCommenting(true);
       // A fullscreen board shows no point pin: leave fullscreen before
       // revealing the spot.
       setChosenPage(pageId);
@@ -1485,6 +1489,7 @@ function CanvasEditorSurface({
       page,
       pageViews,
       stopPlay,
+      playingBoard,
       cancelWheelSettlement,
       startReveal,
       size,
@@ -1501,14 +1506,15 @@ function CanvasEditorSurface({
       ]),
     );
   }, [snapshot]);
-  const placedNotesOn = useCallback(
-    (pageId: string): ReadonlyMap<string, PlacedNote> => {
+  const placedOn = useCallback(
+    (pageId: string): PlacedCanvasItems => {
       const { drags } = store.presence.getSnapshot();
-      return placeNotes(
-        canvasPageItems(snapshot, pageId, null).notes,
-        {},
-        remoteDragsOn(pageId, drags).remoteNoteDrags,
-      );
+      const { notes, boards } = canvasPageItems(snapshot, pageId, null);
+      const remote = remoteDragsOn(pageId, drags);
+      return {
+        notes: placeNotes(notes, {}, remote.remoteNoteDrags),
+        boards: placeBoards(pageId, boards, {}, remote.remoteBoardDrags),
+      };
     },
     [snapshot, store.presence],
   );
@@ -1543,7 +1549,9 @@ function CanvasEditorSurface({
       // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
-      const frame = boardFrame(board);
+      // Where it is now, someone else's drag included.
+      const frame =
+        placedOn(boardPage).boards.get(path)?.frame ?? boardFrame(board);
       startReveal({
         kind: "area",
         bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
@@ -1558,6 +1566,7 @@ function CanvasEditorSurface({
       stopPlay,
       cancelWheelSettlement,
       startReveal,
+      placedOn,
       flow,
       rememberBoard,
       activeFullscreen,
@@ -1573,7 +1582,8 @@ function CanvasEditorSurface({
     seen: seenViewport,
     fullscreenBoard: activeFullscreen,
     revealBoard: revealCommentBoard,
-    revealPoint: revealCanvasPin,
+    // A draft's box shows on a board being tried out too: no comment mode.
+    revealPoint: (pageId, pin) => void revealCanvasPin(pageId, pin, null),
     inPage: frameEvents?.commentedInPage ?? NO_COMMENTED_PAGES,
   });
   const commentSurfaces = canvasCommentSurfaces({
@@ -1647,7 +1657,7 @@ function CanvasEditorSurface({
       sourceForBoard,
       revealBoard: revealCommentBoard,
       notePages,
-      placedNotesOn,
+      placedOn,
       placedBoards: restingBoards,
       revealCanvasPin,
       clearNodeSelection,
@@ -1665,7 +1675,7 @@ function CanvasEditorSurface({
     sourceForBoard,
     revealCommentBoard,
     notePages,
-    placedNotesOn,
+    placedOn,
     restingBoards,
     revealCanvasPin,
     clearNodeSelection,

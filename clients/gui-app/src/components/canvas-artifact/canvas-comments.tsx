@@ -10,7 +10,6 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
-  useId,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -28,6 +27,7 @@ import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   getActiveTileOwner,
@@ -82,7 +82,12 @@ import {
 } from "./canvas-frame-registry";
 import { notePinSpot } from "./canvas-geometry";
 import { useTitleWidths, type TitleWidths } from "./canvas-title-fit";
-import type { CanvasPoint, PlacedBoard, PlacedNote } from "./canvas-model";
+import type {
+  CanvasPoint,
+  PlacedBoard,
+  PlacedCanvasItems,
+  PlacedNote,
+} from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -231,7 +236,8 @@ export function CanvasCommentPins(props: {
     props.scope.artifactId,
     props.scope.artifactType,
   );
-  const activate = useActivateCommentThread(props.scope);
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const activate = useActivateCommentThread({ ...props.scope, tileInstanceId });
   const shown = useSyncExternalStore(props.registry.subscribe, () =>
     boardPinsShown(props.registry.view, props.boardPath),
   );
@@ -250,7 +256,6 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
-  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const source = useMemo(
     () => (text === null ? null : registry.parsedText(boardPath, text)),
     [registry, boardPath, text],
@@ -385,10 +390,8 @@ export function CanvasCommentPins(props: {
   );
 }
 
-interface CanvasPinPage {
+interface CanvasPinPage extends PlacedCanvasItems {
   readonly page: string;
-  readonly notes: ReadonlyMap<string, PlacedNote>;
-  readonly boards: ReadonlyMap<string, PlacedBoard>;
   readonly widths: TitleWidths | undefined;
 }
 
@@ -468,10 +471,8 @@ export function CanvasCommentPointPins(props: {
     scope.artifactId,
     "canvas",
   );
-  const activate = useActivateCommentThread({
-    ...scope,
-    artifactType: "canvas",
-  });
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const activate = useActivateCommentThread({ ...scope, tileInstanceId });
   const activeThreadId = useActiveThreadId(scope.epicId);
   const pendingStatuses = usePendingCommentStatuses(
     scope.epicId,
@@ -605,16 +606,10 @@ function revealCanvasPoint(
   if (page === undefined) return false;
   const pin = canvasPins(orderFrameThreads(threads), threadId, {
     page,
-    notes: view.placedNotesOn(page),
-    boards: view.placedBoards,
+    ...view.placedOn(page),
     widths: undefined,
   }).find((candidate) => candidate.threadId === threadId);
-  if (pin === undefined || !view.revealCanvasPin(page, pin)) return false;
-  // The pins of a board being tried out wait for comment mode, and someone who
-  // asked to see a comment on it is no longer trying it out.
-  if (board !== undefined && view.playedBoard === board)
-    view.setCommenting(true);
-  return true;
+  return pin !== undefined && view.revealCanvasPin(page, pin, board ?? null);
 }
 
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
@@ -624,7 +619,6 @@ export function CanvasCommentIndex(props: {
   readonly draftOwner: AnchoredDraftOwner;
 }) {
   const { scope, registry, draftOwner } = props;
-  const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const adoptedTexts = useSyncExternalStore(
     registry.subscribe,
@@ -636,9 +630,9 @@ export function CanvasCommentIndex(props: {
     scope.artifactType,
   );
   const focused = usePaneFocused();
-  const inActiveTile = useIsActiveTileOwner(
-    useContext(TileFindContext)?.tileInstanceId ?? null,
-  );
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
+  const inActiveTile = useIsActiveTileOwner(tileInstanceId);
+  const isOnScreen = useTileBodyVisible();
   const paths = view?.order ?? [];
   const sources = paths.map((path) => view?.sourceForBoard(path) ?? null);
   // Every board of a view is read through one reader.
@@ -704,13 +698,11 @@ export function CanvasCommentIndex(props: {
     return registerCommentEditor({
       epicId: scope.epicId,
       artifactId: scope.artifactId,
-      tileId: editorId,
+      tileInstanceId,
       draftOwner,
-      // An opened thread moves the view it was opened in, of the several that
-      // the panes of a split task can show.
       isActive: focused && inActiveTile,
+      isOnScreen,
       reveal: (threadId) => {
-        if (!focused) return false;
         const thread = threads?.find(
           (candidate) => candidate.threadId === threadId,
         );
@@ -741,10 +733,11 @@ export function CanvasCommentIndex(props: {
   }, [
     scope.epicId,
     scope.artifactId,
-    editorId,
+    tileInstanceId,
     draftOwner,
     focused,
     inActiveTile,
+    isOnScreen,
     threads,
     view,
   ]);
