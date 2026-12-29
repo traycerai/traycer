@@ -766,12 +766,13 @@ function useWindowPaging(
     top,
     bottom,
   }: { readonly top: string | null; readonly bottom: string | null },
-): (towardNewest: boolean | null) => void {
+): (towardNewest: boolean | null, readerGesture: boolean) => void {
   const first = conversation.rows.at(0)?.id ?? null;
   const last = conversation.rows.at(-1)?.id ?? null;
   const { before = null, newer = null } = window?.rows ?? {};
   const turn = window?.turn;
   const direction = useRef<boolean | null>(null);
+  const waitingForDirection = useRef(false);
   function ask(towardNewest: boolean | null): void {
     if (!visible || !window?.showing) return;
     if (first === null) {
@@ -788,8 +789,14 @@ function useWindowPaging(
   useEffect(() => {
     askAtEdge();
   }, [before, bottom, first, last, newer, top, turn, visible]);
-  return (towardNewest) => {
+  return (towardNewest, readerGesture) => {
     direction.current = towardNewest;
+    if (readerGesture) waitingForDirection.current = true;
+    // A thumb gesture may not have a direction until the viewport moves.
+    if (towardNewest !== null && waitingForDirection.current) {
+      waitingForDirection.current = false;
+      window?.retryOnScroll(towardNewest ? "newer" : "before");
+    }
     ask(towardNewest);
   };
 }

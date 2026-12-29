@@ -403,7 +403,16 @@ function linkedPairPage(
   const before =
     request.before === null ? null : Number(request.before.eventId.slice(-12));
   const page = linkedPage(look ?? null, before);
-  if (live) return linkedNewerPage(page);
+  return live ? linkedNewerPage(page) : linkedHistoryPage(page, look, before);
+}
+
+function linkedHistoryPage(
+  page: Extract<PairResponse, { result: "page" }>,
+  look: PairRequest["around"],
+  before: number | null,
+): PairResponse | Promise<PairResponse> {
+  if (before === 10 && PARAMS.has("fail-older-edge"))
+    return Promise.reject(new Error("The fixture's older edge read failed"));
   const heldHead = holdLinkedHead && !look && before === null;
   const heldOlder = before === 60 && PARAMS.has("hold-older");
   const heldRestore = look?.kind === "position" && PARAMS.has("hold-restore");

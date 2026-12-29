@@ -758,6 +758,8 @@ it("keeps the stretch across a failed edge and a hidden reader (1)", async () =>
   });
   expect(before).toEqual([pairPosition(20)]);
   expect(result.current.loadingOlder).toBe(false);
+  act(() => result.current.older());
+  expect(before).toHaveLength(1);
   act(() => controller.abort());
   rerender({ current: { id: null, read, client: null } });
   expect(result.current.rows?.events.map(({ eventId }) => eventId)).toEqual([

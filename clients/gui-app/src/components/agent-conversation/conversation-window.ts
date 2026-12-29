@@ -243,6 +243,7 @@ export interface ConversationWindowView {
   readonly turn: object | null;
   readonly older: () => void;
   readonly newer: () => void;
+  readonly retryOnScroll: (edge: Edge) => void;
   readonly drop: () => void;
 }
 
@@ -409,6 +410,9 @@ export function useConversationWindow(args: {
     pause: reading || window !== null,
     older: () => page("before"),
     newer: () => page("newer"),
+    retryOnScroll: (edge) => {
+      if (edges.current.get(edge)?.failed) edges.current.delete(edge);
+    },
     drop,
   };
 }
@@ -683,6 +687,23 @@ interface EdgeFlight {
   readonly index: number;
   readonly bound: PairPosition;
   readonly signal: AbortSignal;
+  readonly turn: object | null;
+  failed: boolean;
+}
+
+function canAskEdge(
+  previous: EdgeFlight | undefined,
+  bound: PairPosition,
+  turn: object | null,
+  index: number,
+): boolean {
+  if (!previous || previous.signal.aborted) return true;
+  return (
+    previous.failed &&
+    (previous.bound !== bound ||
+      previous.turn !== turn ||
+      previous.index !== index)
+  );
 }
 
 function requestWindowEdge(
@@ -706,8 +727,7 @@ function requestWindowEdge(
     owner.controller.signal,
     ...readerSignals([reader]),
   ]);
-  if (signal.aborted || edges.current.get(edge)?.signal.aborted === false)
-    return;
+  if (signal.aborted) return;
   const part =
     edge === "before"
       ? pairReachHolding(window.parts)
@@ -715,15 +735,25 @@ function requestWindowEdge(
   const bound = part?.[edge];
   if (!bound) return;
   const index = window.parts.indexOf(part);
+  const turn = reader.turn ?? reader.ended ?? null;
+  if (!canAskEdge(edges.current.get(edge), bound, turn, index)) return;
   const { sides } = reader.read.reads[index];
   if (!sides) return;
 
-  const flight = { edge, index, bound, signal };
+  const flight: EdgeFlight = {
+    edge,
+    index,
+    bound,
+    signal,
+    turn,
+    failed: false,
+  };
   edges.current.set(edge, flight);
   if (edge === "before") setOlderFlight(flight);
   const release = () => {
     if (edges.current.get(edge) !== flight) return;
-    edges.current.delete(edge);
+    // Keep the failed bound so layout changes alone cannot retry it.
+    if (!flight.failed || signal.aborted) edges.current.delete(edge);
     if (edge === "before") setOlderFlight(null);
   };
   signal.addEventListener("abort", release, { once: true });
@@ -737,7 +767,8 @@ function requestWindowEdge(
         if (signal.aborted) return;
         const change = readEdge(reader.read, flight, page);
         if (change === "end") update(owner, leaveWindow);
-        else if (change !== null)
+        else if (change === null) flight.failed = true;
+        else
           update(owner, (current) => applyWindowPage(current, flight, change));
       },
       (error: unknown) => {
@@ -757,7 +788,7 @@ function requestWindowEdge(
             error.code === "DOWNGRADE_UNSUPPORTED")
         ) {
           update(owner, leaveWindow);
-        }
+        } else flight.failed = true;
       },
     )
     .finally(() => {

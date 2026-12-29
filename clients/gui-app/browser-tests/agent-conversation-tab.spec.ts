@@ -1,6 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { HostCommunicationGraphPairPageRequestV21 } from "@traycer/protocol/host/epic/communication-graph";
-import { chromeLaunchOptions, fixture } from "./support/fixtures.ts";
+import {
+  chromeLaunchOptions,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { waitForStableBox } from "./support/layout-editor/waits.ts";
 
 declare global {
@@ -52,6 +56,18 @@ async function pagesAsked(page: Page, count: number): Promise<void> {
 
 function scrollHeightOf(scroller: Locator): Promise<number> {
   return scroller.evaluate((element) => element.scrollHeight);
+}
+
+function lastVisibleRow(scroller: Locator): Promise<string | null | undefined> {
+  return scroller.evaluate((element) => {
+    const viewport = element.getBoundingClientRect();
+    return Array.from(element.querySelectorAll("[data-row-key]"))
+      .findLast((row) => {
+        const box = row.getBoundingClientRect();
+        return box.top < viewport.bottom && box.bottom > viewport.top;
+      })
+      ?.getAttribute("data-row-key");
+  });
 }
 
 async function askForNewest(
@@ -111,6 +127,7 @@ test.describe("read-only agent conversation tab paging", () => {
       .getByRole("button", { name: "Open another old message" })
       .click();
     await expect(target).toBeInViewport();
+    await atRest(page, await rowSelectorOf(target));
     expect(
       await page.evaluate(
         () =>
@@ -140,6 +157,7 @@ test.describe("read-only agent conversation tab paging", () => {
       .getByRole("button", { name: "Open another old message" })
       .click();
     await expect(target).toBeInViewport();
+    await atRest(page, await rowSelectorOf(target));
     expect(await linkedHeadReads(page)).toBe(1);
   });
 
@@ -224,31 +242,59 @@ test.describe("read-only agent conversation tab paging", () => {
     expect((await edge.boundingBox())?.y).toBeCloseTo(oldY, 0);
   });
 
-  test("retries a failed edge only after another scroll toward it", async ({
-    page,
-  }) => {
-    await page.clock.install();
-    await page.goto(`${fixture("agent-conversation-tab")}?link&fail-edge`);
-    await page
-      .getByRole("button", { name: "Read these messages" })
-      .press("Enter");
-    const edge = page.getByText("Pair browser row 59", { exact: true });
-    const requests = () =>
-      page.evaluate(
-        () => window.__linkedPairRequests?.filter((read) => read.after).length,
-      );
-    const row = page.getByText("Pair browser row 32", { exact: true });
-    await expect(row).toBeInViewport();
-    const scroller = page.getByTestId("chat-messages-scroll");
-    await scroller.hover();
-    await page.mouse.wheel(0, 12_000);
-    await expect(edge).toBeInViewport();
-    await expect.poll(requests).toBe(1);
-    await page.clock.runFor(6_000);
-    expect(await requests()).toBe(1);
-    await page.mouse.wheel(0, 1_000);
-    await expect.poll(requests).toBe(2);
-  });
+  for (const direction of ["older", "newer"] as const) {
+    test(`resizing does not retry a failed ${direction} edge`, async ({
+      page,
+    }) => {
+      await page.clock.install();
+      const older = direction === "older";
+      const mode = older ? "fail-older-edge" : "fail-edge";
+      await page.goto(`${fixture("agent-conversation-tab")}?link&${mode}`);
+      await page
+        .getByRole("button", { name: "Read these messages" })
+        .press("Enter");
+      const edge = page.getByText(`Pair browser row ${older ? 10 : 59}`, {
+        exact: true,
+      });
+      const requests = () =>
+        page.evaluate(
+          (before) =>
+            window.__linkedPairRequests?.filter((read) =>
+              before
+                ? read.before?.eventId.endsWith("000000000010")
+                : read.after,
+            ).length,
+          older,
+        );
+      await expect(
+        page.getByText("Pair browser row 32", { exact: true }),
+      ).toBeInViewport();
+      const scroller = page.getByTestId("chat-messages-scroll");
+      await scroller.hover();
+      await page.mouse.wheel(0, older ? -12_000 : 12_000);
+      await expect(edge).toBeInViewport();
+      await expect.poll(requests).toBe(1);
+      await page.clock.runFor(6_000);
+      expect(await requests()).toBe(1);
+
+      const bottom = await lastVisibleRow(scroller);
+      expect(bottom).toBeTruthy();
+      await page.setViewportSize({ width: 1280, height: 550 });
+      await expect.poll(() => lastVisibleRow(scroller)).not.toBe(bottom);
+      await nextFrames(page, 8);
+      await page.setViewportSize({ width: 1280, height: 790 });
+      await expect(edge).toBeInViewport();
+      await expect.poll(() => lastVisibleRow(scroller)).toBe(bottom);
+      await nextFrames(page, 8);
+      expect(await requests()).toBe(1);
+
+      await scroller.hover();
+      await page.mouse.wheel(0, older ? -1_000 : 1_000);
+      await expect.poll(requests).toBe(2);
+      await nextFrames(page, 4);
+      expect(await requests()).toBe(2);
+    });
+  }
 
   test("abandons an unstarted saved place when the reader scrolls", async ({
     page,
@@ -277,6 +323,7 @@ test.describe("read-only agent conversation tab paging", () => {
       )
       .toBeGreaterThan(50);
     await page.evaluate(() => window.__resumeLinkedDirectory?.());
+    await nextFrames(page, 8);
     await expect(
       page.getByRole("button", { name: "Jump to latest" }),
     ).toBeVisible();
@@ -362,9 +409,9 @@ test.describe("read-only agent conversation tab paging", () => {
       await expect(head).toBeInViewport();
       await atRest(page, await rowSelectorOf(head));
       await page.evaluate(() => window.__resumeLinkedDirectory?.());
-      await page.clock.runFor(300);
+      await nextFrames(page, 8);
       await page.evaluate(() => window.__releaseLinkedRestore?.());
-      await page.clock.runFor(300);
+      await nextFrames(page, 8);
       await expect(head).toBeInViewport();
       expect(
         await page.evaluate(() =>

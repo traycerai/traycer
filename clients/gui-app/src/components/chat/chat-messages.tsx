@@ -498,7 +498,10 @@ interface ChatMessagesProps {
   /** Read-only conversations can end at a page boundary before the live end. */
   conversationViewport?: {
     readonly onBottomMessageChange: (messageId: string | null) => void;
-    readonly onScrollDirection: (towardNewest: boolean | null) => void;
+    readonly onScrollDirection: (
+      towardNewest: boolean | null,
+      readerGesture: boolean,
+    ) => void;
     readonly onSnapshot?: (snapshot: SavedChatTabScrollState) => void;
     /** The last drawn row is before the conversation's newest message. */
     readonly endOutsideRows: boolean;
@@ -1479,6 +1482,7 @@ function reportConversationScrollDirection(
 ): void {
   viewport?.onScrollDirection(
     direction === "indeterminate" ? null : direction === "toward-end",
+    true,
   );
 }
 
@@ -7053,7 +7057,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         timelineScrollModeRef.current === "free-scrolling" &&
         pendingScrollRequestLandingRef.current === null
       )
-        viewport.onScrollDirection(scrollNode.scrollTop > oldTop);
+        viewport.onScrollDirection(scrollNode.scrollTop > oldTop, false);
       lastVisibleScrollTopRef.current = scrollNode.scrollTop;
     }
     scheduleActiveViewportUpdate(
