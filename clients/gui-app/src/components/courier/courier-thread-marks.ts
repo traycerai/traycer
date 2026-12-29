@@ -69,6 +69,11 @@ export interface CourierThreadMarks {
    * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
+  /**
+   * Whether the bot's runs show its face: in a group chat, except a person's
+   * own one, where only a connected service brought another person's message.
+   */
+  readonly botFace: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
   /**
@@ -117,6 +122,7 @@ const MARK_UNCHANGED: {
     sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
   afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
   group: (a, b) => a.group === b.group,
+  botFace: (a, b) => a.botFace === b.botFace,
   authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => sameBubbleTimes(a.cardRunTime, b.cardRunTime),
@@ -223,6 +229,7 @@ interface MutableMarks {
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, CourierBubbleTime>;
   readonly group: boolean;
+  readonly botFace: boolean;
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
@@ -536,7 +543,7 @@ function walkTurn(
   ) {
     closeRun(walk.run, marks, walk.now);
     walk.run = openRun(side, rowKey, floor, message.id);
-    if (marks.group) marks.authorStart.add(rowKey);
+    if (marks.botFace) marks.authorStart.add(rowKey);
   }
   const run = walk.run;
   for (const segment of message.segments) {
@@ -766,13 +773,15 @@ export function courierThreadMarks(
     ownerUserId: context.ownerUserId,
     settlements: rowSettlements(rows),
   };
+  const group = isGroupChat(rows, context, authorship);
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
-    group: isGroupChat(rows, context, authorship),
+    group,
+    botFace: group && (context.authors !== null || context.teamChat),
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -835,6 +844,7 @@ export function courierThreadMarks(
     personBubbleTime: marks.personBubbleTime,
     afterRunEnd: rowsAfter(rows, marks.runEnd),
     group: marks.group,
+    botFace: marks.botFace,
     authorStart: marks.authorStart,
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
