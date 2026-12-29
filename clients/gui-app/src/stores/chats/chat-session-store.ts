@@ -2739,6 +2739,8 @@ export interface ChatSessionState {
    * Only the matching press on this connection may use this acknowledgement. */
   readonly lastAcceptedStopId?: string | null;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
+  /** Accepted echoes waiting only for this view's record. Never used for sending or recovery. */
+  readonly drainingUserMessages?: readonly PendingUserMessage[];
   readonly errorNotices: ReadonlyArray<ChatErrorNotice>;
   /** Last evicted-send refusal, independent of the prompt restoration slot. */
   readonly evictedSendRefusal: { readonly clientActionId: string } | null;

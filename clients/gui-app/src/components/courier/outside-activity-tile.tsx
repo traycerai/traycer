@@ -2,6 +2,8 @@ import {
   type TranscriptQueueState,
   heldPromptActions,
   transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
 } from "@/components/chat/transcript-queue";
 import {
   isWaitingServiceMessage,
@@ -150,14 +152,13 @@ function selectTranscript(
   s: ChatSessionState,
 ): Omit<
   RenderedMessagesInput,
-  "epicId" | "ownerId" | "ownerKind" | "viewTabId"
+  "epicId" | "ownerId" | "ownerKind" | "viewTabId" | "pendingUserMessages"
 > {
   return {
     messages: s.messages,
     events: s.events,
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
-    pendingUserMessages: s.pendingUserMessages,
     pendingTurn: s.pendingTurn ?? null,
     withdrawnMessageId: withdrawnMessageDeliveryId(s.messageDelivery),
     liveAssistantMessage: s.liveAssistantMessage,
@@ -244,8 +245,9 @@ function ActivitySession(
   const hostLetsAct = useStore(handle.store, (s) =>
     sessionLetsAct(s, servingHostId),
   );
+  const records = useStore(store, (s) => !!s.transcriptWindow.turns);
   const queueState = useStore(
-    handle.store,
+    transcriptSendSource(handle.store, store, records),
     useShallow((s) => ({
       queue: s.queue,
       drainingQueueItems: s.drainingQueueItems,
@@ -398,6 +400,10 @@ function RestoredActivity({
     isWindowedTranscript(s) ? s.transcriptWindow : null,
   );
   const input = useStore(store, useShallow(selectTranscript));
+  const pendingUserMessages = useStore(
+    store,
+    useShallow(transcriptPendingRows),
+  );
   const liveAssistantMessage = useFocusedLiveMessage(
     input.liveAssistantMessage,
     courier,
@@ -412,6 +418,7 @@ function RestoredActivity({
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      pendingUserMessages,
       ...recordProjection(window, courier),
       waitingPersonSends,
       liveAssistantMessage,

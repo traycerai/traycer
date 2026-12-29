@@ -2,7 +2,11 @@ import {
   localSendHiddenPromptIds,
   splitWaitingPersonSends,
 } from "../chat-queue-utils";
-import { transcriptQueue } from "../transcript-queue";
+import {
+  transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
+} from "../transcript-queue";
 import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
@@ -377,6 +381,7 @@ export function skeletonChunk(
 /** A chat view over the store: the list reports to it and is fed from it. */
 export function mountOverStore(
   opened: Pick<Opened, "pending"> & {
+    readonly primary?: Pick<ChatSessionStoreHandle["store"], "getState">;
     readonly handle: {
       readonly store: Pick<
         ChatSessionStoreHandle["store"],
@@ -392,7 +397,13 @@ export function mountOverStore(
     const { messages, events, rowContext } = hydratedRecords(
       state.transcriptWindow,
     );
-    const queue = transcriptQueue(state, messages);
+    const primary = opened.primary?.getState() ?? state;
+    const sends = transcriptSendSource(
+      primary,
+      state,
+      !!state.transcriptWindow.turns,
+    );
+    const queue = transcriptQueue(sends, sends.messages);
     return renderHook(() =>
       useRenderedMessages(
         {
@@ -405,8 +416,10 @@ export function mountOverStore(
           rowContext,
           ...recordProjection(state.transcriptWindow, botView),
           skeleton: state.transcriptWindow.skeleton,
-          pendingUserMessages: opened.pending,
-          queuedPromptMessageIds: localSendHiddenPromptIds(state),
+          pendingUserMessages: state.transcriptWindow.turns
+            ? transcriptPendingRows(sends)
+            : opened.pending,
+          queuedPromptMessageIds: localSendHiddenPromptIds(sends),
           queueItems: queue.items,
           waitingPersonSends: splitWaitingPersonSends(queue, botView).waiting,
           withdrawnMessageId: null,

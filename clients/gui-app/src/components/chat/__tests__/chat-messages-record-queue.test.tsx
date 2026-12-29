@@ -74,48 +74,55 @@ const turn: TurnFrame = {
   },
 };
 
+function openBoth(first: "focused" | "detailed") {
+  const harness = createHarness(first, true);
+
+  const views = viewsOf(harness);
+  const second = other(first);
+  function open(index: typeof first) {
+    if (index !== first) views.open(index);
+    const stream = streamAt(
+      index === first ? harness.session : harness.beside,
+      0,
+    );
+    connect(stream);
+    const frame = inIndex(index, oneRow("first", 1));
+    const parsed = openChatSubscribeWindowedServerFrameSchemaV182.parse({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        liveTurnIds: [],
+        turns: [group("first", 0)],
+        tail: {
+          ...frame.snapshot.tail,
+          recordTags: { messages: { first: "v" }, events: {} },
+        },
+      },
+    });
+    if (parsed.kind !== "snapshot") throw new Error("expected snapshot");
+    stream.callbacks.onRecordFrame?.(parsed);
+    return stream.callbacks;
+  }
+  const main = open(first),
+    side = open(second);
+  const focused = views.storeOf("focused"),
+    detailed = views.storeOf("detailed");
+  expect(focused).not.toBe(detailed);
+  return { harness, main, side, views, first, second, focused, detailed };
+}
 it.each(["detailed", "focused"] as const)(
   "keeps the queue handoff local to each view when %s receives the owner first",
   async (first) => {
-    const harness = createHarness(first, true);
+    const { harness, main, side, views, second, focused, detailed } =
+      openBoth(first);
     try {
-      const views = viewsOf(harness);
-      const second = other(first);
-      function open(index: typeof first) {
-        if (index !== first) views.open(index);
-        const stream = streamAt(
-          index === first ? harness.session : harness.beside,
-          0,
-        );
-        connect(stream);
-        const frame = inIndex(index, oneRow("first", 1));
-        const parsed = openChatSubscribeWindowedServerFrameSchemaV182.parse({
-          ...frame,
-          snapshot: {
-            ...frame.snapshot,
-            chatRole: { kind: "bot" },
-            accessVerdict: { kind: "allowed" },
-            publication: { kind: "published" },
-            liveTurnIds: [],
-            turns: [group("first", 0)],
-            tail: {
-              ...frame.snapshot.tail,
-              recordTags: { messages: { first: "v" }, events: {} },
-            },
-          },
-        });
-        if (parsed.kind !== "snapshot") throw new Error("expected snapshot");
-        stream.callbacks.onRecordFrame?.(parsed);
-        return stream.callbacks;
-      }
-      const main = open(first),
-        side = open(second);
-      const focused = views.storeOf("focused"),
-        detailed = views.storeOf("detailed");
-      expect(focused).not.toBe(detailed);
       const refresh = mountOverStore(
         {
           handle: { store: focused },
+          primary: harness.handle.store,
           pending: [],
         },
         true,
