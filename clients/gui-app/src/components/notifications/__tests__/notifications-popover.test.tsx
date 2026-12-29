@@ -11,6 +11,7 @@ import {
   publishCloudRows,
   commentEntry,
   commentEntryOn,
+  threadChangeEntryOn,
 } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -2549,6 +2550,45 @@ describe("NotificationsPopover", () => {
       ]);
 
       fireEvent.click(activateButtonFor(reply));
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
+
+  it.each(
+    (["created", "resolved", "deleted"] as const).flatMap((change) =>
+      ["spec", "html", "canvas", "file"].map((artifactType) => ({
+        change,
+        artifactType,
+      })),
+    ),
+  )(
+    "opens a $change thread on a $artifactType artifact at that thread",
+    async ({ change, artifactType }) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        threadChangeEntryOn(change, artifactType, {
+          id: "thread-change",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      fireEvent.click(
+        activateButtonFor(await screen.findByTestId("notification-entry")),
+      );
+
       await waitFor(() => {
         expect(captured).toMatchObject({
           epicId: "epic-xyz",

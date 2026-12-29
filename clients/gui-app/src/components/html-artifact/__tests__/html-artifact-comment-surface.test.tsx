@@ -13,7 +13,15 @@ import {
   type Query,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
@@ -50,6 +58,7 @@ import {
 import type { CanvasFrameEvents } from "@/components/canvas-artifact/canvas-frame";
 import { CanvasFrameEventsContext } from "@/components/canvas-artifact/canvas-surface-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 
 // The surface, the selection provider behind it, the pages frame and the
@@ -209,7 +218,10 @@ function provenBridge() {
   frames.bridge = bridge;
   const setHtmlView = vi.spyOn(bridge, "setHtmlView");
   const setMode = vi.spyOn(bridge, "setMode");
-  return { setHtmlView, setMode };
+  const revealElement = vi
+    .spyOn(bridge, "revealElement")
+    .mockResolvedValue(true);
+  return { setHtmlView, setMode, revealElement };
 }
 
 /** The page on show proves itself: it names its page, then says ready. */
@@ -688,6 +700,90 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
     expect(frames.latest?.pageNavigation?.path).toBe("index.html");
+  });
+
+  it("stays on its page for a deleted thread, and still opens the next opened thread's page", () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const { revealElement } = provenBridge();
+    commentThreads.current = [elementThread("thread-report", "report.html")];
+    render(
+      tree({
+        ...SOURCE,
+        manifest: {
+          files: {
+            "index.html": file("a".repeat(64), "text/html"),
+            "report.html": file("b".repeat(64), "text/html"),
+          },
+        },
+      }),
+    );
+    markReady();
+    const toasts = toast.getHistory().length;
+    const open = (threadId: string): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          threadId,
+        ),
+      );
+    };
+
+    open("deleted-thread");
+
+    expect(frames.latest?.pageNavigation?.path).toBe("index.html");
+    expect(
+      screen
+        .getByRole("button", { name: "Comments" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(revealElement).not.toHaveBeenCalled();
+    expect(toast.getHistory()).toHaveLength(toasts);
+
+    open("thread-report");
+
+    expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+    prove("report.html");
+    expect(revealElement).toHaveBeenLastCalledWith({ tid: "p" });
+  });
+
+  it("brings an opened thread's element into view again each time it is opened", () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const { revealElement } = provenBridge();
+    commentThreads.current = [elementThread("thread-p", "index.html")];
+    mount();
+    markReady();
+    const open = (): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          "thread-p",
+        ),
+      );
+    };
+
+    open();
+    expect(revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
+    open();
+
+    expect(revealElement).toHaveBeenCalledTimes(2);
   });
 
   it("re-reads a missing page when the thread on it is revealed", () => {

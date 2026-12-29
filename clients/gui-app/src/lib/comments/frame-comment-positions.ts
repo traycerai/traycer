@@ -8,11 +8,13 @@ import {
 import { boardSpot } from "@traycer/protocol/comments/canvas-comment-places";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { PlacedBoard } from "@/components/canvas-artifact/canvas-model";
-import type { AnchorPositionMap } from "./comment-filter-utils";
+import type { ReportedAnchors } from "./comment-filter-utils";
 
 export interface FrameCommentDocument {
   readonly path: string;
   readonly source: HtmlSource | null;
+  /** Whether the file is being read, with no text of it yet. */
+  readonly reading: boolean;
 }
 /**
  * Where the text is that a reader of the shared page quoted. Null for a comment
@@ -58,8 +60,9 @@ export function deriveFrameCommentPositions(
   boards: readonly FrameCommentDocument[],
   noteIds: Pick<ReadonlySet<string>, "has">,
   placedBoards: ReadonlyMap<string, PlacedBoard>,
-): AnchorPositionMap {
+): ReportedAnchors {
   const positions = new Map<string, number>();
+  const unread = new Set<string>();
   const byPath = new Map(
     boards.map((board, index) => [board.path, { board, index }]),
   );
@@ -77,12 +80,13 @@ export function deriveFrameCommentPositions(
     const entry = artboard === undefined ? undefined : byPath.get(artboard);
     if (entry === undefined) continue;
     const { board, index } = entry;
+    if (board.reading) unread.add(thread.threadId);
     const start =
       board.source === null ? null : commentedPlace(board.source, thread);
     if (start !== null)
       positions.set(thread.threadId, index * BOARD_STEP + start);
   }
-  return { positions };
+  return { positions, unread };
 }
 
 /** Whether what a comment on the canvas itself is on, if anything, is still there. */

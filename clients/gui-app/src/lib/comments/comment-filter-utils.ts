@@ -1,10 +1,20 @@
+import type { AnchorPositionMap } from "@traycer/protocol/comments/comment-thread-ordering";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 export {
   scanThreadAnchorsFromDoc,
   sortThreadsByDocumentOrder,
-  type AnchorPositionMap,
   type AnchorPosResolvedThread as SortedThread,
 } from "@traycer/protocol/comments/comment-thread-ordering";
+export type { AnchorPositionMap };
+
+/** Where an artifact's threads are, as the surface that shows it reports them. */
+export interface ReportedAnchors extends AnchorPositionMap {
+  /**
+   * The threads whose file is still being read: they have no position, and
+   * nothing says yet that their place is gone.
+   */
+  readonly unread?: ReadonlySet<string>;
+}
 
 export type CommentThreadStatusFilter = "open" | "resolved" | "all";
 

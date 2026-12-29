@@ -65,6 +65,25 @@ const pendingReveals = new Map<string, PendingReveal>();
 let unsubscribePending: (() => void) | null = null;
 const surfaceListeners = new Set<() => void>();
 
+/** By task, the opened thread a tile was last told to show. */
+const revealedThreads = new Map<string, RevealedThread>();
+const revealListeners = new Set<() => void>();
+
+/** A new one each time, also for the same thread in the same tile. */
+export interface RevealedThread {
+  readonly threadId: string;
+  readonly tileInstanceId: string;
+}
+
+export function revealedThread(epicId: string): RevealedThread | null {
+  return revealedThreads.get(epicId) ?? null;
+}
+
+export function subscribeToRevealedThreads(listener: () => void): () => void {
+  revealListeners.add(listener);
+  return () => revealListeners.delete(listener);
+}
+
 /** Hears each surface that starts or stops showing an artifact. */
 export function subscribeToCommentEditors(listener: () => void): () => void {
   surfaceListeners.add(listener);
@@ -211,11 +230,12 @@ function tryPendingReveal(
 ): void {
   const pending = pendingIn(place, editor.tileInstanceId);
   if (pending === undefined || !editor.isOnScreen) return;
-  if (
-    editor.reveal(pending.threadId) &&
-    pendingReveals.get(place.epicId) === pending
-  )
-    retirePending(place.epicId);
+  const { threadId, tileInstanceId } = pending;
+  if (!editor.reveal(threadId) || pendingReveals.get(place.epicId) !== pending)
+    return;
+  retirePending(place.epicId);
+  revealedThreads.set(place.epicId, { threadId, tileInstanceId });
+  for (const listener of revealListeners) listener();
 }
 
 /**
@@ -431,6 +451,7 @@ export function commentDraftOwner(
 export function clearCommentEditorRegistryForTests(): void {
   editorsByArtifact.clear();
   pendingReveals.clear();
+  revealedThreads.clear();
   unsubscribePending?.();
   unsubscribePending = null;
 }

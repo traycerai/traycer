@@ -29,12 +29,13 @@ import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-ena
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import {
-  getActiveTileOwner,
-  useIsActiveTileOwner,
-} from "@/stores/active-tile-owner";
+import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
-import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  registerCommentEditor,
+  revealedThread,
+  subscribeToRevealedThreads,
+} from "@/lib/comments/comment-editor-registry";
 import {
   deriveFrameCommentPositions,
   locateQuote,
@@ -250,6 +251,9 @@ export function CanvasCommentPins(props: {
     (thread) => thread.threadId === activeThreadId,
   );
   const targetId = activeThread?.data.elementId;
+  const revealed = useSyncExternalStore(subscribeToRevealedThreads, () =>
+    revealedThread(props.scope.epicId),
+  );
   // Depend on the board fields the reveal reads, not the registry's whole
   // entry object: geometry updates rebuild that object on every size or
   // frame change and must not re-run the reveal.
@@ -298,7 +302,8 @@ export function CanvasCommentPins(props: {
       registry.setUnplacedComments(boardPath, threadIds),
     [registry, boardPath],
   );
-  // An opened thread brings its element into view wherever its pin shows.
+  // An opened thread brings its element into view in the tile that shows it,
+  // again each time it is opened.
   // Comment mode also selects the element, which it draws as an outline;
   // outside comment mode a selection would raise the edit bar over the board,
   // so the opened pin's ring marks the spot instead.
@@ -306,16 +311,11 @@ export function CanvasCommentPins(props: {
     if (
       !shown ||
       activeThreadId === null ||
+      revealed?.threadId !== activeThreadId ||
+      revealed.tileInstanceId !== tileInstanceId ||
       (targetId === undefined && !quoteIsPlaced) ||
       bridge === null ||
       !served
-    )
-      return;
-    // Opened in another pane that shows this artifact, it moves that one only.
-    const tile = getActiveTileOwner();
-    if (
-      tile?.contentId === props.scope.artifactId &&
-      tile.tileInstanceId !== tileInstanceId
     )
       return;
     if (
@@ -364,6 +364,7 @@ export function CanvasCommentPins(props: {
     targetId,
     quoteIsPlaced,
     activeThreadId,
+    revealed,
     bridge,
     served,
     page,
@@ -674,11 +675,12 @@ export function CanvasCommentIndex(props: {
   );
   const positions = deriveFrameCommentPositions(
     threads ?? [],
-    paths.map((path) => {
+    paths.map((path, index) => {
       const text = adoptedTexts.get(path) ?? texts.get(path) ?? null;
       return {
         path,
         source: text === null ? null : registry.parsedText(path, text),
+        reading: text === null && queries[index].isLoading,
       };
     }),
     view?.notePages ?? new Map<string, string>(),
