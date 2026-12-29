@@ -7,7 +7,10 @@ import type {
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { PreparedImage } from "@/lib/composer/composer-image-preparation-session";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
-import { startImageWrite } from "@/lib/composer/landing-image-store";
+import {
+  startImageWrite,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { untilAborted } from "@/lib/until-aborted";
 import {
   draftOwnerLifetimeCurrent,
@@ -169,6 +172,7 @@ export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly picture: PreparedImage | null;
+  readonly signal: AbortSignal;
   readonly lifetime: DraftOwnerLifetime | null;
 }): Promise<CanvasAnnotationRecord | null> {
   const { lifetime } = input;
@@ -176,13 +180,14 @@ export async function attachCanvasAnnotation(input: {
   return placeCanvasAnnotation(
     input.record,
     input.picture,
+    input.signal,
     (record) => {
+      if (!draftOwnerLifetimeCurrent(lifetime)) return null;
       useComposerDraftStore
         .getState()
         .addBrowserAnnotation(input.address, record);
       return record;
     },
-    () => draftOwnerLifetimeCurrent(lifetime),
   );
 }
 
@@ -190,28 +195,46 @@ export function pictureFileName(record: CanvasAnnotationRecord): string {
   return `canvas-selection-${record.annotationId}.png`;
 }
 
+/** The hash `picture` is stored under: `null` if it fails or `signal` ends it. */
+async function storedPicture(
+  write: LandingImageWrite,
+  picture: PreparedImage,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const storing = write.put(picture.bytes);
+  try {
+    return await untilAborted(storing, signal);
+  } catch {
+    // No card has it, should it be stored after all.
+    void storing.then(scheduleLandingImageReconcile, () => undefined);
+    return null;
+  }
+}
+
 /**
  * Puts the picture into this window's image store, points the record at it and
- * answers what `place` answers for it. `place` puts the record into a
- * composer, an existing chat's sidecar or the new-conversation modal's, or
- * gives it up; the picture is held until it returns.
+ * answers what `place` answers for it. A picture that is not stored by the time
+ * `signal` ends is left out. `place` puts the record into a composer, an
+ * existing chat's sidecar or the new-conversation modal's, or gives it up with
+ * `null`; the picture is held until it returns.
  */
 export async function placeCanvasAnnotation<Placed>(
   record: CanvasAnnotationRecord,
   picture: PreparedImage | null,
-  place: (record: CanvasAnnotationRecord) => Placed,
-  isCurrent: () => boolean,
+  signal: AbortSignal,
+  place: (record: CanvasAnnotationRecord) => Placed | null,
 ): Promise<Placed | null> {
-  if (!isCurrent()) return null;
   if (picture === null) return place(record);
   const write = startImageWrite();
   try {
-    const imageHash = await write.put(picture.bytes);
-    if (!isCurrent()) {
-      scheduleLandingImageReconcile();
-      return null;
-    }
-    return place({ ...record, imageHash, imageFileName: picture.fileName });
+    const imageHash = await storedPicture(write, picture, signal);
+    const placed = place(
+      imageHash === null
+        ? record
+        : { ...record, imageHash, imageFileName: picture.fileName },
+    );
+    if (placed === null) scheduleLandingImageReconcile();
+    return placed;
   } finally {
     write.end();
   }

@@ -13,6 +13,7 @@ import {
   pictureFileName,
 } from "./canvas-annotation-attach";
 import {
+  pictureDeadline,
   takeElementPicture,
   type CanvasAnnotationCapture,
 } from "./canvas-element-picture";
@@ -74,15 +75,18 @@ export async function captureAndAttachCanvasAnnotation(
 ): Promise<CanvasAnnotationRecord | null> {
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime === null) return null;
+  const signal = pictureDeadline();
   const picture = await takeElementPicture(
     input,
     pictureFileName(input.record),
+    signal,
   );
   if (!draftOwnerLifetimeCurrent(lifetime)) return null;
   return attachCanvasAnnotation({
     address: input.address,
     record: input.record,
     picture,
+    signal,
     lifetime,
   });
 }

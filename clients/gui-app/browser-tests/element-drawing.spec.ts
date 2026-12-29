@@ -541,11 +541,26 @@ const gif = (frames: number): Buffer =>
     `47494638396101000100800000ff00000000ff${"21f904000a0000002c0000000001000100000202440100".repeat(frames)}3b`,
     "hex",
   );
+/**
+ * A GIF that shows a red pixel, then a blue one, and stays on the blue: its
+ * second frame has no control block of its own.
+ */
+const ONCE_GIF = Buffer.from(
+  "47494638396101000100800000ff00000000ff21f904000a0000002c00000000010001000002024401002c000000000100010000" +
+    "02024c01003b",
+  "hex",
+);
 /** Two frames of 8 by 8, as WebP and as PNG. */
 const MOVING_WEBP =
   "UklGRoQAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAAcAAAcAAMgAAABWUDhMDwAAAC8HwAEABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAcAAAcAAMgAAABWUDhMDwAAAC8HwAEABxDR//4HIqL/AQA=";
 const MOVING_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAABAAAAAQBPJcTWAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAIAAAACAAAAAAAAAAAAAEABQAA+RL9XwAAAERJREFUeJydjsEJwDAMA+8gg2W0dLN2MgX7UfrJp/eQZITAAgHTat48aGKExNJOVZjU8UEdHPhRBHhcZVPC5Ko/7+NiAzXAGBuyiIaZAAAAGmZjVEwAAAABAAAACAAAAAIAAAAAAAAABgABAAUAAGa+X6cAAAApZmRBVAAAAAJ4nGP8b8zAcIDBl4dhC0Mxw9keBgeGzV8YfBh6WRhwAAAaLgeRnrsZwQAAAABJRU5ErkJggg==";
+
+/** Two frames as AVIF, and one. */
+const MOVING_AVIF =
+  "AAAALGZ0eXBhdmlzAAAAAGF2aXNhdmlmbXNmMWlzbzhtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAA/YAAAAlAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAALJbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlV0cmFrAAAAaHRraGQBAAADAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAf/////////8AAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAQAAAAEAAAPoAAAAAAABAAAAAAHBbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQABVxAAAAAAAL2hkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAABQaWN0dXJlSGFuZGxlcgAAAAFqbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABKnN0YmwAAACcc3RzZAAAAAAAAAABAAAAjGF2MDEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAQABAAEgAAABIAAAAAAAAAAEWTGF2YzYzLjEuMTAxIGxpYnN2dGF2MQAAAAAAAAAAAAAY//8AAAAMYXYxQ4EADAAAAAAKZmllbAEAAAAAEHBhc3AAAAABAAAAAQAAABBjY3N0AAAAAHwAAAAAAAAYc3R0cwAAAAAAAAABAAAAAgAAIAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAAA5zZHRwAAAAACAYAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAACAAAAAQAAABxzdHN6AAAAAAAAAAAAAAACAAAAJQAAABsAAAAUc3RjbwAAAAAAAAABAAAD9gAAAEhtZGF0CgsCAAAFVX/8avmAQDIWEACwggUUIIEAAAgAlc6bFdsbFhdjfTIZMAIAAAAAOxgAAAIAAAAAH1HtGsrIwsI3eA==";
+const STILL_AVIF =
+  "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAlAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAtbWRhdAoLAgAABVV//Gr5gEAyFhAAugIIIEEBAAAIAJXR4n6sTwStpHA=";
 
 /**
  * A page whose one element, 200 by 120, holds the HTML, with room around it for
@@ -573,6 +588,15 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     "still.svg": svg(SPIN.replace(/<animate[^>]*>/, "")),
     "anim.gif": { type: "image/gif", body: gif(2) },
     "still.gif": { type: "image/gif", body: gif(1) },
+    "once.gif": { type: "image/gif", body: ONCE_GIF },
+    "anim.avif": {
+      type: "image/avif",
+      body: Buffer.from(MOVING_AVIF, "base64"),
+    },
+    "still.avif": {
+      type: "image/avif",
+      body: Buffer.from(STILL_AVIF, "base64"),
+    },
     "anim.webp": {
       type: "image/webp",
       body: Buffer.from(MOVING_WEBP, "base64"),
@@ -597,6 +621,10 @@ const REFUSED_ALONE: Record<string, string> = {
   "a moving GIF": `<img src="anim.gif">`,
   "a moving GIF behind": `<div style="${BOX};background:url(anim.gif)"></div>`,
   "a moving GIF held in a style": `<div style="${BOX};background:url(data:image/gif;base64,${gif(2).toString("base64")})"></div>`,
+  "a GIF that moved once": `<img src="once.gif">`,
+  // Only reading all of a GIF would tell that it does not move.
+  "a still GIF": `<img src="still.gif">`,
+  "a moving AVIF": `<img src="anim.avif">`,
   "a moving WebP": `<img src="anim.webp">`,
   "a moving PNG": `<img src="anim.png">`,
   "a moving SVG file": `<img src="spin.svg">`,
@@ -624,7 +652,7 @@ const REFUSED_ALONE: Record<string, string> = {
 const DRAWN_ALONE: Record<string, string> = {
   "the shape of a picture": `<div style="width:140px"><img src="still.png" style="float:left;width:60px;shape-outside:url(half.png)">words around it that go on</div>`,
   "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
-  "a still GIF": `<img src="still.gif">`,
+  "a still AVIF": `<img src="still.avif">`,
   "a still WebP": `<img src="still.webp">`,
   "a still PNG": `<img src="still.png">`,
   "a still SVG file": `<img src="still.svg">`,
@@ -813,6 +841,73 @@ test("a file that never comes ends the drawing at the page's limit, and its requ
   await expect(frame.locator("body")).toHaveAttribute("data-limit", "500");
   // The drawing's own request: the page's own, for its background, goes on.
   await expect.poll(() => abandoned).toContain("fetch");
+});
+
+/**
+ * Makes the board's page an engine of some versions ago: it does not know the
+ * backdrop filter and the mask by their names of today, only by WebKit's, and
+ * its `checkVisibility` knows only the older names of what it is asked.
+ */
+const OLDER_ENGINE = `<script>
+const unknown = ["backdrop-filter", "mask-image"];
+const computed = getComputedStyle;
+window.getComputedStyle = (node, pseudo) =>
+  new Proxy(computed(node, pseudo), {
+    get: (style, name) => {
+      if (name === "backdropFilter" || name === "maskImage") return undefined;
+      if (name === "getPropertyValue")
+        return (property) =>
+          unknown.includes(property)
+            ? ""
+            : style.getPropertyValue(property.replace("-webkit-backdrop", "backdrop"));
+      const value = Reflect.get(style, name);
+      return typeof value === "function" ? value.bind(style) : value;
+    },
+  });
+const visible = Element.prototype.checkVisibility;
+Element.prototype.checkVisibility = function ({ opacityProperty, visibilityProperty, ...known }) {
+  return visible.call(this, known);
+};
+</script>`;
+
+test("an engine of some versions ago is asked by the names it knows", async ({
+  page,
+}) => {
+  const drawOlder = async (html: string): Promise<string | null> => {
+    const { draw } = await openPage(page, {
+      html: alone(`${OLDER_ENGINE}${html}`),
+      kind: "board",
+      limit: "unhurried",
+      size: { width: 600, height: 420 },
+      // Shows the left half of what it masks.
+      files: {
+        "half.svg": {
+          type: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="100" height="120"/></svg>',
+        },
+      },
+    });
+    return draw("t", "div");
+  };
+
+  // Neither frame is seen, so neither is something a copy cannot show.
+  const plain = await drawOlder(
+    `<div style="height:120px;background:#f00;-webkit-mask-image:url(half.svg)"><iframe style="width:40px;height:30px;visibility:hidden"></iframe><iframe style="width:40px;height:30px;opacity:0"></iframe></div>`,
+  );
+  expect(
+    await read(page, plain, {
+      shown: inPicture(50, 60),
+      masked: inPicture(150, 60),
+    }),
+  ).toEqual({
+    size: size(200 + 2 * MARGIN, 120 + 2 * MARGIN),
+    shown: "#ff0000",
+    masked: "#282828",
+  });
+
+  expect(
+    await drawOlder(`<div style="${BOX};backdrop-filter:blur(4px)"></div>`),
+  ).toBeNull();
 });
 
 /** The one thing by which the drawing tells WebKit from another engine. */

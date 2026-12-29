@@ -21,6 +21,7 @@ import {
   placeCanvasAnnotation,
 } from "./canvas-annotation-attach";
 import {
+  pictureDeadline,
   takeElementPicture,
   type CanvasAnnotationCapture,
 } from "./canvas-element-picture";
@@ -70,25 +71,27 @@ export function useCanvasAnnotationNewChat(
       const stillCurrent = () =>
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
+      const signal = pictureDeadline();
       const picture = await takeElementPicture(
         input,
         pictureFileName(input.record),
+        signal,
       );
       if (!stillCurrent()) return false;
       const placed = await placeCanvasAnnotation(
         input.record,
         picture,
+        signal,
         (record) => {
-          if (!stillCurrent()) return false;
+          if (!stillCurrent()) return null;
           setNewConversationAnnotations(epicId, userId, [
             ...readNewConversationAnnotations(epicId),
             record,
           ]);
           return true;
         },
-        stillCurrent,
       );
-      if (placed !== true) return false;
+      if (placed === null) return false;
       openModal({
         epicId,
         tabId: viewTabId,

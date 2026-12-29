@@ -7,7 +7,8 @@ import type { DrawingFixture } from "./element-drawing-fixture";
 /**
  * A board's page, served and framed as the app does it, and asked for the
  * picture of one element with the app's own question. The app gives up on an
- * answer after a second (`bridge-host.ts`, held in Vitest); here nothing does.
+ * answer after half a second (`bridge-host.ts`, held in Vitest); here nothing
+ * does.
  */
 
 const NONCE = "drawing";

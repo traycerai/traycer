@@ -67,9 +67,15 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 
+const { idbKeyvalMock } = await vi.hoisted(
+  async () => import("@/lib/composer/__tests__/fake-idb-keyval"),
+);
+vi.mock("idb-keyval", () => idbKeyvalMock);
+
 // The overlay, the annotation action and the Send to button run for real, over
 // a real open task. What is mocked is what lies outside them: revealing a chat,
-// the host's copy of the source and the window's screenshot bridge.
+// the host's copy of the source, the window's screenshot bridge and the image
+// database.
 
 vi.mock("../use-artboard-edit", async () =>
   (await import("./canvas-edit-test-support")).artboardEditModule(),
@@ -254,6 +260,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation((input) => Promise.resolve(input.record));
   outside.reveal.mockReset();
+  idbKeyvalMock.set.mockReset();
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
   useCanvasSelectionStore.getState().clear();
@@ -987,6 +994,36 @@ describe("sending a selected range to a new bot", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
 
     await expectCardInNewConversation();
+  });
+
+  it("opens with the card, without its picture, when the picture cannot be stored", async () => {
+    recordNegotiatedHostManifest(SCOPE.hostId, SUPPORTED);
+    const bridge = mountOverlay();
+    vi.spyOn(bridge, "drawElement").mockResolvedValue(
+      drawingOf(pngBytesWithHeader(10, 10, 64)),
+    );
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", CHOOSE_WHO));
+    const row = screen.getByRole("menuitem", { name: "New bot" });
+    const stored = Promise.withResolvers<void>();
+    idbKeyvalMock.set.mockImplementationOnce(() => {
+      stored.resolve();
+      return Promise.reject(new DOMException("Full", "QuotaExceededError"));
+    });
+    // The second from the press never passes: the failure alone ends the wait.
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    fireEvent.click(row);
+    await act(() => stored.promise);
+    vi.useRealTimers();
+
+    await expectCardInNewConversation();
+    expect(readNewConversationAnnotations(SCOPE.epicId)[0]).toMatchObject({
+      imageHash: null,
+      imageFileName: null,
+    });
   });
 
   it("does the same from the main part when the task has no bot", async () => {

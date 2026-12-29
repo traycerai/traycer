@@ -116,7 +116,13 @@ export async function drawElement(
 
   const nodes = Array.from(document.querySelectorAll("*"));
   const visible = nodes.filter((node) =>
-    node.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+    node.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+      // The names of the two before Chrome 121.
+      checkOpacity: true,
+      checkVisibilityCSS: true,
+    }),
   );
   const inPicture = new Set(
     visible.filter(
@@ -159,13 +165,18 @@ export async function drawElement(
   };
   const textAt = async (address: string): Promise<string> =>
     (await fileAt(address)).text();
-  /** A picture of several moments, of which a copy shows the first. */
+  /**
+   * A picture of several moments, of which a copy shows the first. Every GIF
+   * counts as one: only reading all of it would tell.
+   */
   const isAnimated = async (file: Blob): Promise<boolean> => {
     const bytes = new TextDecoder("latin1").decode(await file.arrayBuffer());
     return (
-      (bytes.startsWith("GIF") && bytes.split("!\xf9\x04").length > 2) ||
+      bytes.startsWith("GIF") ||
       (bytes.startsWith("RIFF") && bytes.includes("ANMF")) ||
       (bytes.startsWith("PNG", 1) && bytes.includes("acTL")) ||
+      // An AVIF names what it is at its start.
+      /^[^]{4}ftyp[^]{0,64}avis/.test(bytes) ||
       /<svg[^]*(?:<animate|<set\b|@keyframes)/.test(bytes)
     );
   };
@@ -223,11 +234,21 @@ export async function drawElement(
       ? !node.multiple && node.size < 2 && node.selectedIndex === -1
       : node instanceof HTMLInputElement &&
         (node.validity.badInput || node.validity.customError);
+  /**
+   * Its blur runs over its edges in an image. Asked for by name, a property that
+   * the engine does not know is empty: before Safari 18 that is the first.
+   */
+  const blursWhatIsBehind = (node: Element): boolean =>
+    ["backdrop-filter", "-webkit-backdrop-filter"].some(
+      (name) =>
+        !["", "none"].includes(getComputedStyle(node).getPropertyValue(name)),
+    );
   const isBeyondACopy = (node: Element): boolean =>
     node.shadowRoot !== null ||
     customElements.get(node.localName) !== undefined ||
+    // Inside `:is()`, a state that the engine does not know is passed over.
     node.matches(
-      "video, audio[controls], iframe, frame, object, embed, input:is([type=file], [type=image], [type=checkbox]:indeterminate), :modal, :popover-open, :fullscreen",
+      ":is(video, audio[controls], iframe, frame, object, embed, input:is([type=file], [type=image], [type=checkbox]:indeterminate), :modal, :popover-open, :fullscreen)",
     ) ||
     // A part it takes from another file.
     (node instanceof SVGUseElement && !node.href.baseVal.startsWith("#")) ||
@@ -236,8 +257,7 @@ export async function drawElement(
       node.matches(
         "input:is([type=color], [type=date], [type=time], [type=datetime-local], [type=month], [type=week])",
       )) ||
-    // Its blur runs over its edges in an image.
-    getComputedStyle(node).backdropFilter !== "none" ||
+    blursWhatIsBehind(node) ||
     // Its place counts the page's own bars, which an image has none of.
     (hasPageBars &&
       getComputedStyle(node).backgroundAttachment.includes("fixed")) ||
@@ -382,7 +402,8 @@ export async function drawElement(
   const imagesShown = stylesShown
     .flatMap((style) => [
       style.backgroundImage,
-      style.maskImage,
+      // The name that the engines before Chrome 120 know too.
+      style.getPropertyValue("-webkit-mask-image"),
       style.borderImageSource,
       style.listStyleImage,
       style.shapeOutside,
@@ -440,7 +461,7 @@ export async function drawElement(
     ":user-valid",
     ":user-invalid",
     ":autofill",
-  ].filter((state) => document.querySelector(state) !== null);
+  ].filter((state) => document.querySelector(`:is(${state})`) !== null);
   const filesInStyles = new Set<string>();
   const fileInStyle = async (address: string): Promise<string> => {
     filesInStyles.add(address);
@@ -617,7 +638,7 @@ export async function drawElement(
       setStyles(root, { position: "relative", top: `${-scrollTop}px` });
     const first = make("style");
     first.textContent =
-      "@layer traycer{a[href]{color:LinkText;text-decoration:underline}}";
+      "@layer traycer{a[href]{color:-webkit-link;text-decoration:underline}}";
     page.prepend(first);
   };
 
@@ -696,7 +717,7 @@ export async function drawElement(
       markup,
       {
         background: "none",
-        rules: `*,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){visibility:visible!important;opacity:1!important;background:#000!important;color:transparent!important;box-shadow:inset 0 0 0 9999px #000!important;outline:2px solid #000!important;outline-offset:-2px!important;border-color:#000!important;border-radius:0!important;clip-path:none!important;mask:none!important;filter:none!important}[${PLACED}]::marker{color:transparent!important}`,
+        rules: `*,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){visibility:visible!important;opacity:1!important;background:#000!important;color:transparent!important;box-shadow:inset 0 0 0 9999px #000!important;outline:2px solid #000!important;outline-offset:-2px!important;border-color:#000!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important}[${PLACED}]::marker{color:transparent!important}`,
       },
       1,
     );

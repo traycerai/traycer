@@ -593,6 +593,51 @@ describe("canvas requests", () => {
   });
 });
 
+describe("a query navigation", () => {
+  const PAGE = "https://board.test/boards/a.html";
+
+  function ready(harness: Harness, url: string): void {
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 120,
+        url,
+      }),
+    );
+  }
+
+  /** A board that is there, asked for itself under a query. */
+  function askForAnother(): Harness {
+    const harness = createHarness({ canvas: true, ready: false });
+    ready(harness, PAGE);
+    harness.host.frameLoaded();
+    expect(harness.host.isBeingReplaced()).toBe(false);
+    void harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    return harness;
+  }
+
+  it("has the page replaced from the asking until the new one says it is ready", () => {
+    const harness = askForAnother();
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    // The frame has it, and it may be on screen, but it has not spoken.
+    harness.host.frameLoaded();
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    ready(harness, `${PAGE}?tab=2`);
+    expect(harness.host.isBeingReplaced()).toBe(false);
+  });
+
+  it("leaves the page in place when the page declines it", async () => {
+    const harness = askForAnother();
+
+    // A page declines by not answering.
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+
+    expect(harness.host.isBeingReplaced()).toBe(false);
+  });
+});
+
 describe("an element's drawing", () => {
   const BEHIND = { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" } as const;
 

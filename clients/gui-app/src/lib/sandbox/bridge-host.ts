@@ -1307,9 +1307,14 @@ export class SandboxBridgeHost {
   documentSettled(): boolean {
     return (
       this.status === "ready" &&
-      this.canvasReload === null &&
+      !this.isBeingReplaced() &&
       this.loads >= this.documents
     );
+  }
+
+  /** Another page was asked for in this one's place, and has not said it is there. */
+  isBeingReplaced(): boolean {
+    return this.canvasReload !== null;
   }
 
   /** Stable for in-place edits, invalidated by a new page or teardown. */

@@ -23,6 +23,8 @@ import { selectedCanvasBox } from "./canvas-selection-refresh";
 
 /** The two ways to the picture of an element. Either gives none by `null`. */
 export interface CanvasElementPicture {
+  /** Whether the page of the press is still the one that is shown. */
+  readonly isOfShownPage: () => boolean;
   /** Its page draws it, wherever the page is on the screen. */
   readonly draw: () => Promise<ImageBytes | null>;
   /** Where in the window it can be photographed now. */
@@ -30,6 +32,7 @@ export interface CanvasElementPicture {
 }
 
 export const NO_ELEMENT_PICTURE: CanvasElementPicture = {
+  isOfShownPage: () => false,
   draw: () => Promise.resolve(null),
   captureRect: () => Promise.resolve(null),
 };
@@ -69,9 +72,10 @@ async function drawnPicture(drawing: string): Promise<ImageBytes | null> {
 }
 
 /**
- * Called at the press. Both ways are of the page that is mounted then: one that
- * takes its place while a picture is waited for shows something else, and is
- * neither asked nor photographed.
+ * Called at the press. Both ways are of the page that is shown then: one that
+ * takes its place while a picture is waited for shows something else. In the same
+ * frame it does so from the moment it is asked for, as it can be painted before
+ * it says that it is there.
  */
 export function canvasElementPicture(
   mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge">,
@@ -80,11 +84,13 @@ export function canvasElementPicture(
   const { frame, bridge } = mounted();
   if (frame === null || bridge === null) return NO_ELEMENT_PICTURE;
   const generation = bridge.servedDocumentGeneration();
-  const isStillMounted = (): boolean =>
+  const isOfShownPage = (): boolean =>
     mounted().frame === frame &&
     mounted().bridge === bridge &&
+    !bridge.isBeingReplaced() &&
     bridge.servedDocumentGeneration() === generation;
   return {
+    isOfShownPage,
     draw: async () => {
       const drawing = await bridge.drawElement(element, {
         backdrop: backdropOf(frame),
@@ -97,7 +103,7 @@ export function canvasElementPicture(
     },
     captureRect: async () => {
       const box = await selectedCanvasBox(bridge, element);
-      return box !== null && isStillMounted()
+      return box !== null && isOfShownPage()
         ? canvasSelectionCaptureRect(frame, box)
         : null;
     },
@@ -136,36 +142,41 @@ async function photograph(
   return crop === null ? null : new Uint8Array(crop);
 }
 
-/** How long a message waits for its picture, whichever way it is taken. */
+/** How long a message waits for its picture to be taken and stored. */
 const PICTURE_DEADLINE_MS = 1_000;
+
+/** Begun at the press: ends every wait for the picture that is not over then. */
+export function pictureDeadline(): AbortSignal {
+  const deadline = new AbortController();
+  window.setTimeout(() => deadline.abort(), PICTURE_DEADLINE_MS);
+  return deadline.signal;
+}
 
 /**
  * The picture of a send's element, ready to be attached: drawn by its page,
  * which shows all of it wherever it is, and photographed where a drawing cannot
  * show what the person sees, such as a video. It is optional. `null` where
- * neither way gives one, fails, or is done in time: the card goes without.
+ * neither way gives one, fails, or is done in time, and where another page took
+ * the place of the element's meanwhile: the card goes without.
  */
 export async function takeElementPicture(
   capture: CanvasAnnotationCapture,
   fileName: string,
+  signal: AbortSignal,
 ): Promise<PreparedImage | null> {
-  const deadline = new AbortController();
-  const { signal } = deadline;
-  const timer = window.setTimeout(() => deadline.abort(), PICTURE_DEADLINE_MS);
   try {
     const bytes =
       (await untilAborted(capture.draw(), signal)) ??
       (await photograph(capture, signal));
     if (bytes === null) return null;
-    return await createComposerImagePreparationSession().prepare({
+    const picture = await createComposerImagePreparationSession().prepare({
       bytes,
       fileName,
       declaredMimeType: "image/png",
       signal,
     });
+    return capture.isOfShownPage() ? picture : null;
   } catch {
     return null;
-  } finally {
-    window.clearTimeout(timer);
   }
 }

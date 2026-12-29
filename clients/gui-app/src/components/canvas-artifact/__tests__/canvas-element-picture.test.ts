@@ -19,6 +19,7 @@ import {
 } from "../canvas-annotation-send";
 import {
   canvasElementPicture,
+  pictureDeadline,
   takeElementPicture,
   type CanvasAnnotationCapture,
 } from "../canvas-element-picture";
@@ -31,9 +32,15 @@ import {
   realBridge,
 } from "./canvas-edit-test-support";
 
+const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
+  async () => import("@/lib/composer/__tests__/fake-idb-keyval"),
+);
+vi.mock("idb-keyval", () => idbKeyvalMock);
+
 // The picture of a sent element, from the press to the card. The drawing and
-// the photograph, the picture's preparation and the card run for real; the
-// page's answers and the window's screenshot are what each test gives.
+// the photograph, the picture's preparation, its storing and the card run for
+// real; the page's answers and the window's screenshot are what each test
+// gives, and the image database is in memory.
 
 const ELEMENT = canvasElement({});
 const PHOTOGRAPH = pngBytesWithHeader(20, 20, 64);
@@ -108,7 +115,60 @@ function sentPictures(): readonly (string | null)[] | undefined {
 
 const never = (): Promise<never> => new Promise<never>(() => undefined);
 
+/** The ways another page takes the place of the pressed element's. */
+const REPLACEMENTS = [
+  "another frame and bridge",
+  "a new document in the same frame",
+  "a page asked for in the same frame",
+] as const;
+
+interface Pane {
+  readonly first: Board;
+  readonly second: Board;
+  readonly mounted: () => Board;
+  readonly replaceBy: (replacement: (typeof REPLACEMENTS)[number]) => void;
+}
+
+/** A pane that shows the first board until a test has its page replaced. */
+function pane(): Pane {
+  const first = board();
+  const second = board();
+  let mounted = first;
+  return {
+    first,
+    second,
+    mounted: () => mounted,
+    replaceBy: (replacement) => {
+      switch (replacement) {
+        case "another frame and bridge":
+          mounted = second;
+          break;
+        case "a new document in the same frame":
+          vi.spyOn(first.bridge, "servedDocumentGeneration").mockReturnValue(7);
+          break;
+        case "a page asked for in the same frame":
+          vi.spyOn(first.bridge, "isBeingReplaced").mockReturnValue(true);
+          break;
+      }
+    },
+  };
+}
+
+/** Has the next durable write do as `write` says; resolves once it is asked for. */
+function nextDurableWrite(
+  write: (key: IDBValidKey, value: unknown, store: unknown) => Promise<void>,
+): Promise<void> {
+  const asked = Promise.withResolvers<void>();
+  idbKeyvalMock.set.mockImplementationOnce((key, value, store) => {
+    asked.resolve();
+    return write(key, value, store);
+  });
+  return asked.promise;
+}
+
 beforeEach(() => {
+  idb.clear();
+  idbKeyvalMock.set.mockReset();
   useAuthStore
     .getState()
     .setSignedIn(
@@ -141,6 +201,7 @@ describe("a drawing its page gives", () => {
     const picture = await takeElementPicture(
       press(() => mounted),
       "element.png",
+      pictureDeadline(),
     );
 
     expect(picture?.bytes).toEqual(drawing);
@@ -166,6 +227,7 @@ describe("a drawing its page gives", () => {
       const picture = await takeElementPicture(
         press(() => mounted),
         "element.png",
+        pictureDeadline(),
       );
 
       expect(picture?.bytes).toEqual(PHOTOGRAPH);
@@ -188,6 +250,7 @@ describe("the photograph, where the page gives no drawing", () => {
     await takeElementPicture(
       press(() => mounted),
       "element.png",
+      pictureDeadline(),
     );
 
     expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
@@ -199,28 +262,166 @@ describe("the photograph, where the page gives no drawing", () => {
     });
   });
 
-  it.each(["another frame and bridge", "a new document in the same frame"])(
+  it.each(REPLACEMENTS)(
     "is not taken once %s took the page's place while its drawing was waited for",
-    async (replaced) => {
-      const first = board();
-      const second = board();
-      let mounted = first;
+    async (replacement) => {
+      const shown = pane();
       const drawing = Promise.withResolvers<string | null>();
-      first.draw.mockReturnValue(drawing.promise);
-      const sending = send(press(() => mounted));
+      shown.first.draw.mockReturnValue(drawing.promise);
+      const sending = send(press(shown.mounted));
 
-      if (replaced === "another frame and bridge") mounted = second;
-      else
-        vi.spyOn(first.bridge, "servedDocumentGeneration").mockReturnValue(7);
+      shown.replaceBy(replacement);
       drawing.resolve(null);
       await sending;
 
       expect(sentPictures()).toEqual([null]);
       expect(captureRegion).not.toHaveBeenCalled();
-      expect(second.draw).not.toHaveBeenCalled();
-      expect(second.elementBox).not.toHaveBeenCalled();
+      expect(shown.second.draw).not.toHaveBeenCalled();
+      expect(shown.second.elementBox).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("a page replaced after its picture was asked for", () => {
+  it("is not so while it stays: the card has the picture that was stored", async () => {
+    vi.useFakeTimers();
+    const mounted = board();
+    const sending = send(press(() => mounted));
+
+    // The photograph waits for two presented frames.
+    await vi.advanceTimersByTimeAsync(100);
+    await sending;
+
+    expect([...idb.images().values()]).toEqual([PHOTOGRAPH]);
+    expect(sentPictures()).toEqual([...idb.images().keys()]);
+  });
+
+  it.each(REPLACEMENTS)(
+    "drops the photograph when %s took its place while it was taken",
+    async (replacement) => {
+      vi.useFakeTimers();
+      const shown = pane();
+      const asked = Promise.withResolvers<void>();
+      const photograph = Promise.withResolvers<ArrayBuffer>();
+      captureRegion.mockImplementation(() => {
+        asked.resolve();
+        return photograph.promise;
+      });
+      const sending = send(press(shown.mounted));
+      await vi.advanceTimersByTimeAsync(100);
+      await asked.promise;
+
+      shown.replaceBy(replacement);
+      photograph.resolve(PHOTOGRAPH.buffer.slice(0));
+      await sending;
+
+      expect(sentPictures()).toEqual([null]);
+    },
+  );
+
+  it("drops a drawing that was still being decoded when the page was replaced", async () => {
+    vi.useFakeTimers();
+    const shown = pane();
+    shown.first.draw.mockResolvedValue(
+      drawingOf(pngBytesWithHeader(10, 10, 64)),
+    );
+    const asked = Promise.withResolvers<void>();
+    const decoded = Promise.withResolvers<ImageBitmap>();
+    vi.spyOn(globalThis, "createImageBitmap").mockImplementationOnce(() => {
+      asked.resolve();
+      return decoded.promise;
+    });
+    const sending = send(press(shown.mounted));
+    await asked.promise;
+
+    shown.replaceBy("a new document in the same frame");
+    decoded.resolve({ width: 10, height: 10, close: () => undefined });
+    await sending;
+
+    expect(sentPictures()).toEqual([null]);
+    expect(captureRegion).not.toHaveBeenCalled();
+  });
+});
+
+describe("storing the picture", () => {
+  /**
+   * A board whose page draws a picture `across` pixels wide. Each test draws
+   * its own: a write still under way is joined by any write of the same bytes.
+   */
+  function drawingBoard(across: number): Board {
+    const mounted = board();
+    mounted.draw.mockResolvedValue(
+      drawingOf(pngBytesWithHeader(across, 10, 64)),
+    );
+    return mounted;
+  }
+
+  it("does not hold the card past the second that began at the press", async () => {
+    vi.useFakeTimers();
+    const mounted = board();
+    mounted.draw.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          window.setTimeout(
+            () => resolve(drawingOf(pngBytesWithHeader(11, 10, 64))),
+            400,
+          );
+        }),
+    );
+    const asked = nextDurableWrite(never);
+    const done = vi.fn();
+    void send(press(() => mounted)).then(done);
+    await vi.advanceTimersByTimeAsync(400);
+    await asked;
+
+    // 999 ms from the press, of which the drawing took 400.
+    await vi.advanceTimersByTimeAsync(599);
+    expect(done).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    expect(sentPictures()).toEqual([null]);
+  });
+
+  it("leaves the card without the picture, and the send goes on, when the disk is full", async () => {
+    vi.useFakeTimers();
+    const mounted = drawingBoard(12);
+    const asked = nextDurableWrite(() =>
+      Promise.reject(new DOMException("Full", "QuotaExceededError")),
+    );
+
+    await expect(send(press(() => mounted))).resolves.toMatchObject({
+      imageHash: null,
+      imageFileName: null,
+    });
+
+    await asked;
+    expect(sentPictures()).toEqual([null]);
+  });
+
+  it("sweeps what was stored only after the card was placed without it", async () => {
+    vi.useFakeTimers();
+    const mounted = drawingBoard(13);
+    const released = Promise.withResolvers<void>();
+    const asked = nextDurableWrite(async (key, value, store) => {
+      await released.promise;
+      idb.dataFor(store).set(idbStringKey(key), value);
+    });
+    const sending = send(press(() => mounted));
+    await asked;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+    expect(sentPictures()).toEqual([null]);
+    // Past any sweep the card's arrival asked for: the next is the write's.
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    released.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(idb.images().size).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(idb.images().size).toBe(0);
+  });
 });
 
 describe("a picture that is not done in a second", () => {
