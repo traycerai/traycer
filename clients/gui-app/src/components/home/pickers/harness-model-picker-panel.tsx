@@ -545,6 +545,7 @@ export function HarnessModelPickerPanelBody(
                   activeProvider={activeProvider}
                   activeProviderState={activeProviderState}
                   localSignInShown={localSignIn !== null}
+                  managedProfile={activeProfileId !== null}
                   onHover={onHoverRow}
                   onActive={onActiveRow}
                   onSelect={onSelectRow}

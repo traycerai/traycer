@@ -4567,6 +4567,90 @@ describe("<HarnessModelPicker />", () => {
     });
   });
 
+  describe("managed Kiro catalog errors", () => {
+    const advice =
+      "Open Settings → Providers, select this Kiro account, and sign in again or update its API key.";
+    afterEach(() =>
+      useDesktopDialogStore.setState({ reportIssueAvailable: false }),
+    );
+
+    async function openKiroFailure(
+      profileId: string | null,
+      message: string,
+    ): Promise<void> {
+      const kiro: HarnessOption = {
+        ...CLAUDE_HARNESS,
+        id: "kiro",
+        label: "Kiro",
+      };
+      queryMock.harnesses = [kiro];
+      queryMock.catalogHarnesses = [catalogHarness(kiro, [])];
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "kiro",
+          profiles: claudeProfilesForDropdown(),
+          loginCapability: {
+            oauthArgs: ["login"],
+            terminalLogin: {},
+            remoteSafe: null,
+            codePaste: null,
+            token: { vars: ["KIRO_API_KEY"] },
+            selfOpensBrowser: null,
+          },
+        }),
+      ];
+      queryMock.refusedModelSlots.set(
+        `kiro:${profileId ?? "<ambient>"}`,
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "req-kiro",
+          method: "agent.gui.listModels",
+          fatalDetails: null,
+        }),
+      );
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      renderPicker({
+        selection: { harnessId: "kiro", modelSlug: "", profileId },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
+      screen.getByText(message);
+    }
+
+    it("opens the browsed account on its own host for sign-in", async () => {
+      await openKiroFailure("work-profile", advice);
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+      expect(useProvidersFocusStore.getState()).toMatchObject({
+        focusHarnessId: "kiro",
+        focusTargetHostId: "host-b",
+        focusProfileId: "work-profile",
+        startSignIn: true,
+        focusTab: "usage",
+      });
+      expect(openSettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ section: "providers" }),
+      );
+      expect(queryMock.terminalLoginRequests).toHaveLength(0);
+    });
+
+    it.each([
+      { profileId: null, message: advice },
+      {
+        profileId: "work-profile",
+        message: "Kiro model discovery failed: session timed out",
+      },
+    ])(
+      "keeps a report action for an unrelated failure on $profileId",
+      async ({ profileId, message }) => {
+        await openKiroFailure(profileId, message);
+        screen.getByRole("button", { name: "Report issue" });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
+  });
+
   it("starts a listed account's sign-in in Settings from its row in the account list", async () => {
     queryMock.providerStates = [
       providerCliStateWithProfiles({
