@@ -1,4 +1,4 @@
-import { noteListJoin } from "@/lib/list-reads";
+import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -1502,7 +1502,7 @@ function createSandbox(
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
         void directory.refresh();
-        void queryClient.invalidateQueries({
+        void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
         if (
@@ -2483,7 +2483,7 @@ function stopOrphan(
 function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
   void deps.directory.refresh();
   deps.refreshFleet();
-  void deps.queryClient.invalidateQueries({
+  void invalidateListAfterMutation(deps.queryClient, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());

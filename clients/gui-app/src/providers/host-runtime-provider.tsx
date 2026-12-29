@@ -400,9 +400,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries(
-                      { queryKey: authQueryKeys.registeredHostsAll() },
-                      { cancelRefetch: false },
+                    withListTrigger(queryClient, "reconcile", () =>
+                      queryClient.invalidateQueries(
+                        { queryKey: authQueryKeys.registeredHostsAll() },
+                        { cancelRefetch: false },
+                      ),
                     ),
                 });
               },

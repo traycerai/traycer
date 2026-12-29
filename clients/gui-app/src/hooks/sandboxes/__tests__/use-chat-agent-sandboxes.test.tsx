@@ -70,59 +70,75 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
-  it.each([0, 1])("labels poll recovery after %i retries", async (retry) => {
-    vi.useFakeTimers();
-    try {
-      const queryClient = new QueryClient({
-        defaultOptions: {
-          queries: { retry, retryDelay: 100, gcTime: 0, staleTime: 60_000 },
-        },
-      });
-      const wrapper = (props: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          {props.children}
-        </QueryClientProvider>
-      );
-      const binding = boundary.binding.current;
-      if (binding === null) throw new Error("binding not ready");
-      const list = { sandboxes: [row({ id: "mine", state: "awake" })] };
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: list,
-      });
-      const queryKey = sandboxQueryKeys.list(binding.auth, "u1");
-      queryClient.setQueryData(queryKey, list, {
-        updatedAt: Date.now() - 61_000,
-      });
-      renderHook(() => useChatAgentSandboxes("epic-1", "chat-1", true, true), {
-        wrapper,
-      });
-      await act(async () => {
-        await queryClient.getQueryCache().find({ queryKey })?.promise;
-      });
-      expect(binding.auth.listSandboxes.mock.calls).toEqual([
-        ["chat-dock:mount"],
-      ]);
-      for (let attempt = 0; attempt <= retry; attempt++)
-        binding.auth.listSandboxes.mockRejectedValueOnce(
-          new Error("temporary poll failure"),
+  it.each(
+    [0, 1].flatMap((retry) => [
+      { retry, polling: true, failed: "timer", recovered: "timer" },
+      { retry, polling: false, failed: "mutation", recovered: "mutation" },
+      { retry, polling: true, failed: "mutation", recovered: "mutation" },
+      { retry, polling: true, failed: "mutation", recovered: "timer" },
+    ]),
+  )(
+    "labels $failed failure → $recovered recovery (polling=$polling, retries=$retry)",
+    async ({ retry, polling, failed, recovered }) => {
+      vi.useFakeTimers();
+      try {
+        const queryClient = new QueryClient({
+          defaultOptions: {
+            queries: { retry, retryDelay: 100, gcTime: 0, staleTime: 60_000 },
+          },
+        });
+        const wrapper = (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {props.children}
+          </QueryClientProvider>
         );
-      await act(() => vi.advanceTimersByTimeAsync(5_000 + retry * 100));
-      expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
-      expect(queryClient.getQueryState(queryKey)?.status).toBe("success");
-      await act(() => queryClient.invalidateQueries({ queryKey }));
-      expect(binding.auth.listSandboxes.mock.calls).toEqual([
-        ["chat-dock:mount"],
-        ["chat-dock:timer"],
-        ...(retry ? [["chat-dock:retry"]] : []),
-        ["chat-dock:timer"],
-        ["chat-dock:mutation"],
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        const binding = boundary.binding.current;
+        if (binding === null) throw new Error("binding not ready");
+        const list = { sandboxes: [row({ id: "mine", state: "awake" })] };
+        binding.auth.listSandboxes.mockResolvedValue({
+          kind: "ok",
+          response: list,
+        });
+        const queryKey = sandboxQueryKeys.list(binding.auth, "u1");
+        queryClient.setQueryData(queryKey, list, {
+          updatedAt: Date.now() - 61_000,
+        });
+        const { result } = renderHook(
+          () => {
+            useChatAgentSandboxes("epic-1", "chat-1", polling, polling);
+            return useSandboxVerb("mine");
+          },
+          { wrapper },
+        );
+        const trigger = (reason: string) =>
+          act(async () => {
+            if (reason === "timer") await vi.advanceTimersByTimeAsync(5_000);
+            else await result.current.mutateAsync("stop");
+          });
+        await act(async () => {
+          await queryClient.getQueryCache().find({ queryKey })?.promise;
+        });
+
+        for (let attempt = 0; attempt <= retry; attempt++)
+          binding.auth.listSandboxes.mockRejectedValueOnce(
+            new Error("temporary list failure"),
+          );
+        await trigger(failed);
+        if (retry) await act(() => vi.advanceTimersByTimeAsync(100));
+        expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+        await trigger(recovered);
+        expect(queryClient.getQueryState(queryKey)?.status).toBe("success");
+        expect(binding.auth.listSandboxes.mock.calls).toEqual([
+          ["chat-dock:mount"],
+          [`chat-dock:${failed}`],
+          ...(retry ? [["chat-dock:retry"]] : []),
+          [`chat-dock:${recovered}`],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("stops polling when the desktop window goes off screen", async () => {
     vi.useFakeTimers();

@@ -1,4 +1,4 @@
-import { noteListJoin } from "@/lib/list-reads";
+import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import {
   sandboxCapacityWait,
   type SandboxControlFailure,
@@ -118,7 +118,10 @@ export function useSandboxCancelWake(
           await client.cancelQueries({ queryKey, exact: true });
           if (stillQueued()) {
             void binding.directory.refresh();
-            await client.invalidateQueries({ queryKey, exact: true });
+            await invalidateListAfterMutation(client, {
+              queryKey,
+              exact: true,
+            });
           }
         }
       }

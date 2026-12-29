@@ -1,4 +1,9 @@
-import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
+import type {
+  InvalidateQueryFilters,
+  Query,
+  QueryClient,
+  QueryKey,
+} from "@tanstack/react-query";
 import {
   ListReadActivity,
   isListRead,
@@ -32,10 +37,11 @@ export function noteListJoin(
 
 // QueryClient starts refetches synchronously. Do not store a trigger on a
 // shared query: another observer can start the next fetch before this settles.
-const triggers = new WeakMap<QueryClient, ListRead>();
+type ListTrigger = ListRead | "mutation" | "reconcile";
+const triggers = new WeakMap<QueryClient, ListTrigger>();
 export function withListTrigger<T>(
   client: QueryClient,
-  read: ListRead,
+  read: ListTrigger,
   start: () => Promise<T>,
 ): Promise<T> {
   const previous = triggers.get(client);
@@ -46,6 +52,18 @@ export function withListTrigger<T>(
     if (previous) triggers.set(client, previous);
     else triggers.delete(client);
   }
+}
+
+// A failed read sets the same stale flag as an invalidation and can suppress
+// the next invalidate event. Mark the call itself, keeping each observer's
+// caller when the same prefix refetches both registry and sandbox lists.
+export function invalidateListAfterMutation(
+  client: QueryClient,
+  filters: InvalidateQueryFilters,
+): Promise<void> {
+  return withListTrigger(client, "mutation", () =>
+    client.invalidateQueries(filters),
+  );
 }
 
 // Like the focus predicate this runs synchronously before an observer fetch.
@@ -66,7 +84,7 @@ export function listOnFocus(query: object): true {
 
 function fetchTrigger(
   query: Query | undefined,
-  explicit: ListRead | undefined,
+  explicit: ListTrigger | undefined,
   source: ListRead,
 ): ListRead {
   const triggered = (reason: ListReason) => {
@@ -74,14 +92,10 @@ function fetchTrigger(
     return isListRead(label) ? label : source;
   };
   if (query?.state.fetchFailureCount) return triggered("retry");
-  if (explicit) return explicit;
+  if (explicit) return isListRead(explicit) ? explicit : triggered(explicit);
   if (!query) return source;
   if (focusing.delete(query)) return triggered("focus");
   if (mounting.delete(query)) return triggered("mount");
-  // A failed background fetch also marks the rows stale. Its error status
-  // survives until the next answer, even after the retry count resets.
-  if (query.state.isInvalidated && query.state.status === "success")
-    return triggered("mutation");
   if (source.endsWith(":timer") && !query.getObserversCount())
     return triggered("user-action");
   if (

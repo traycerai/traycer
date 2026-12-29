@@ -1,4 +1,4 @@
-import { noteListJoin } from "@/lib/list-reads";
+import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import {
   matchQuery,
   MutationObserver as QueryMutationObserver,
@@ -271,7 +271,7 @@ async function wakeSandboxHost(
         sandboxCapacityWait(initial)?.operationId === operationId &&
         initial.id === sandboxId
       ) {
-        void origin.client.invalidateQueries({
+        void invalidateListAfterMutation(origin.client, {
           queryKey: sandboxQueryKeys.list(auth, origin.userId),
           exact: true,
         });
@@ -569,7 +569,7 @@ export function toastWakeFailed(): void {
 }
 
 function invalidateRegisteredHosts(client: QueryClient): void {
-  void client.invalidateQueries({
+  void invalidateListAfterMutation(client, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
 }
