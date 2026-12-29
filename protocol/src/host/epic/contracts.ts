@@ -91,6 +91,7 @@ import {
   listCommentThreadsResponseSchemaPreAnchor,
   listCommentThreadsResponseSchemaPreCanvasPoint,
   listCommentThreadsResponseSchemaPreNoteId,
+  listCommentThreadsResponseSchemaPreBesideQuote,
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
@@ -1635,7 +1636,7 @@ export const epicListCommentThreadsV14 = defineRpcContract({
   method: "epic.listCommentThreads",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: listCommentThreadsRequestSchema,
-  responseSchema: listCommentThreadsResponseSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBesideQuote,
 });
 export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
   typeof epicListCommentThreadsV13,
@@ -1643,6 +1644,23 @@ export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: epicListCommentThreadsV13.schemaVersion,
   to: epicListCommentThreadsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const epicListCommentThreadsV15 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchema,
+});
+export const epicListCommentThreadsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicListCommentThreadsV14,
+  typeof epicListCommentThreadsV15
+>({
+  from: epicListCommentThreadsV14.schemaVersion,
+  to: epicListCommentThreadsV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

@@ -48,6 +48,7 @@ import {
   epicStateSubscribeServerFrameSchemaV17,
   epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV19,
+  epicStateSubscribeServerFrameSchemaV110,
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
   epicStateSubscribeV10,
@@ -91,6 +92,7 @@ const STATE_V1_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV17,
   epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV19,
+  epicStateSubscribeServerFrameSchemaV110,
 ] as const;
 
 export type EpicStateServerFrame = z.infer<
@@ -308,7 +310,7 @@ export class EpicStateStreamClient {
 }
 
 function parseLegacyStateFrame(envelope: StreamFrameEnvelope) {
-  const latest = epicStateSubscribeServerFrameSchemaV19.safeParse(envelope);
+  const latest = epicStateSubscribeServerFrameSchemaV110.safeParse(envelope);
   return latest.success
     ? latest
     : epicStateSubscribeServerFrameSchemaV11.safeParse(envelope);

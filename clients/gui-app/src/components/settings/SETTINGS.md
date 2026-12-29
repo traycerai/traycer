@@ -2192,7 +2192,10 @@ buttons, "Start a sandbox" and "Connect a computer"
 
 Here "Start a sandbox" starts a Personal sandbox and opens its Overview
 when ready, except in the tour, where Settings cannot open. In a message box,
-a Personal or team sandbox is placed on the requesting surface instead.
+the sandbox is placed on the requesting surface instead, and only one of the
+task's own owner is offered (`useTaskSandboxScope`): Personal in a person's
+task, the team's in a team's. An offline chat's message box also has "Change
+host" for whoever may move the chat.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource

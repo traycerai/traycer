@@ -538,13 +538,16 @@ function CommentThreadMeta(props: {
   readonly thread: CommentThreadWire;
   readonly hasAnchor: boolean;
 }) {
-  const { comments, resolved } = props.thread;
+  const { comments, data, resolved } = props.thread;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
       <span>
         {comments.length} comment
         {comments.length === 1 ? "" : "s"}
       </span>
+      {data.anchorKind === "artifact" && data.artboard !== undefined ? (
+        <span className="max-w-full truncate">{data.artboard}</span>
+      ) : null}
       {resolved ? (
         <Badge variant="secondary" className="h-4" size="sm">
           Resolved

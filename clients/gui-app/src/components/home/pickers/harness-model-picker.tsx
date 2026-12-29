@@ -660,7 +660,22 @@ function useChipLook(
   const sandboxName = useStore(store, (s) =>
     s.sandboxRunTarget === null ? null : chipModelName(s),
   );
+  const held = useStore(store, (state) => {
+    const label = state.handoffLabel;
+    return label?.hostId === answers.target &&
+      label.harnessId === harnessId &&
+      label.modelSlug === state.values.selection.modelSlug &&
+      (!modelSlug || modelSlug === label.modelSlug)
+      ? label
+      : null;
+  });
   const bound = useChatOpencodeLine();
+  if (held) {
+    return {
+      savedLook: { name: held.name, model: null, waiting: true, account: null },
+      heldModelName: held.name,
+    };
+  }
   if (waiting) {
     const own = canUseChatLook(look, bound, harnessId);
     const name =

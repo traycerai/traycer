@@ -18,7 +18,6 @@ import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   artifactVersionPaging,
   artifactVersionsAvailability,
@@ -143,10 +142,7 @@ export function useHtmlArtifactVersion(props: {
   const viewTabId = useEpicViewTabId();
   const availability = artifactVersionsAvailability({
     supported: useHostSupportsMethod(hostId, "epic.listHtmlArtifactVersions"),
-    computerNeeded: useComputerNeededFor(
-      hostId,
-      "epic.listHtmlArtifactVersions",
-    ),
+    hostId,
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = props.live;
