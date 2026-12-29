@@ -133,6 +133,7 @@ export interface AssistantMarkdownImageTarget {
 }
 
 export interface AssistantMarkdownImageContext {
+  readonly sourceBlockId?: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly resolutions: ReadonlyArray<AssistantMarkdownImageResolution>;
