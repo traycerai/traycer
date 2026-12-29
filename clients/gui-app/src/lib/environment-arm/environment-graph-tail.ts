@@ -47,6 +47,7 @@ export interface EnvironmentGraphTailPorts {
   readonly onReplaced: () => void;
   /** Nothing comes in for now. `isHeld` where nothing was missed. */
   readonly onInterrupted: (isHeld: boolean) => void;
+  readonly onConnected?: () => void;
   /**
    * No other stream follows. A refusal is not told here, but to all that watch
    * the feed (`watchEnvironmentGraph`).
@@ -89,6 +90,7 @@ export function createEnvironmentGraphTail(
       }
     },
     onInterrupted: ports.onInterrupted,
+    onConnected: ports.onConnected,
     onEnded: (end) => {
       if (end === "refused") refuseEnvironmentGraph(feed, grant);
       else ports.onFailed();
