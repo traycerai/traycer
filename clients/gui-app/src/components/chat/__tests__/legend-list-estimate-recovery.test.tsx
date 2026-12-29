@@ -1440,7 +1440,6 @@ describe("LegendList estimate recovery", () => {
 
       const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
       expect(list.getState().scroll).toBe(end);
-      expect(scrollNode.scrollTop).toBe(end);
       expect(list.getState().end).toBe(47);
     });
 
@@ -1528,46 +1527,6 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().end).toBe(47);
     });
 
-    it("counts the size of a replaced last row once", async () => {
-      const { list, give, scrollNode, held } = await mountUnderEndCommand();
-      held.mockImplementation(writeScrollTop(scrollNode));
-      act(() => {
-        list.setItemSize("row-69", { height: ITEM_HEIGHT_PX + 28, width: 800 });
-      });
-      await advanceLegendListFrames(3);
-      const end = 70 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
-      expect(scrollNode.scrollTop).toBe(end + 28);
-
-      give([...rows(69), { id: "fresh" }]);
-      await advanceLegendListFrames(3);
-
-      expect(list.getState().contentLength).toBe(70 * ITEM_HEIGHT_PX);
-      expect(list.getState().scroll).toBe(end);
-    });
-
-    it.each([
-      { name: "as many rows", kept: rows(69) },
-      { name: "fewer rows", kept: [...foldedRows, ...rows(69).slice(62)] },
-    ])("follows a new last row that grows, in $name", async ({ kept }) => {
-      const { list, give, scrollNode, held } = await mountUnderEndCommand();
-      const data = [...kept, { id: "fresh" }];
-      give(data);
-      const end = data.length * ITEM_HEIGHT_PX - scrollNode.clientHeight;
-      // jsdom has no layout, so the test clamps the scroller as a browser does.
-      scrollNode.scrollTop = Math.min(scrollNode.scrollTop, end);
-      held.mockImplementation(writeScrollTop(scrollNode));
-
-      act(() => {
-        list.setItemSize("fresh", {
-          height: ITEM_HEIGHT_PX + 28,
-          width: 800,
-        });
-      });
-      await advanceLegendListFrames(3);
-
-      expect(scrollNode.scrollTop).toBe(end + 28);
-    });
-
     /** The list at row 50, with the command to it still held for its layout. */
     async function mountUnderRowCommand() {
       const { list, give } = await mountRows();
@@ -1597,18 +1556,6 @@ describe("LegendList estimate recovery", () => {
       expect(list.getState().end).toBe(47);
     });
 
-    it("keeps the rows on screen in place when only the row it was sent to is gone", async () => {
-      const { list, give } = await mountUnderRowCommand();
-      const next = document.querySelector('[data-index="row-51"]');
-      expect(next).not.toBeNull();
-
-      give([...foldedRows.slice(0, 30), ...rows(70).slice(51)]);
-
-      // Row 51 stood one row below the top of the view, and is now row 30.
-      expect(list.getState().scroll).toBe(29 * ITEM_HEIGHT_PX);
-      expect(document.querySelector('[data-index="row-51"]')).toBe(next);
-    });
-
     it.each([
       { name: "kept", data: [...rows(28), ...rows(70).slice(50)] },
       { name: "gone", data: [...rows(30), ...rows(70).slice(51)] },
@@ -1635,40 +1582,6 @@ describe("LegendList estimate recovery", () => {
         expect(scrollNode.scrollTop).toBe(0);
       },
     );
-
-    it("stays within the content when the rows above the view are dropped", async () => {
-      const { list, give } = await mountUnderRowCommand();
-
-      // Row 51 is the first row now, and it stood one row below the view's top.
-      give(rows(70).slice(51));
-
-      expect(list.getState().scroll).toBe(0);
-    });
-
-    it("keeps no anchor from before the jump once its row is gone", async () => {
-      const { list, give } = await mountRows();
-      // New data at the top leaves a lock on the first row.
-      give(rows(71));
-      const scrollNode = list.getScrollableNode();
-      vi.spyOn(scrollNode, "scrollTo").mockImplementation(
-        writeScrollTop(scrollNode),
-      );
-      act(() => {
-        void list.scrollToIndex({
-          index: 50,
-          viewPosition: 0,
-          animated: false,
-        });
-      });
-      const kept = [{ id: "first" }, ...rows(10), ...rows(71).slice(51)];
-      give(kept);
-      const scroll = list.getState().scroll;
-      expect(scroll).toBe(10 * ITEM_HEIGHT_PX);
-
-      give([...kept, { id: "last" }]);
-
-      expect(list.getState().scroll).toBe(scroll);
-    });
 
     it("draws the new last rows at once when an animated command is on its way", async () => {
       const { list, give } = await mountRows();

@@ -1516,7 +1516,6 @@ function loadScrollRuntime(source: string): {
 } {
   const functions = [
     "scrollTo",
-    "getId",
     "releaseScrollSourceLock",
     "yieldInitialScrollToCommand",
     "setInitialRenderState",
