@@ -280,6 +280,8 @@ export interface HostStreamClientBuildParams {
   readonly dialDemand?: RemoteDialInterest;
   readonly target: HostDirectoryEntry;
   readonly endpoint: HostEndpointProvider;
+  /** The window may own a directory separate from the ambient binding. */
+  readonly localVersion?: () => string | null;
   readonly bearer: BearerSourceProvider;
   /**
    * The session's cloud verdict, read live. It gates the remote session's
@@ -495,8 +497,9 @@ export function buildHostStreamClient(
     hostId,
     noteHostTokenRefusal,
   );
+  const row = liveLocalRow(params.target);
   const released = releasedSignOnForLocalRow(
-    liveLocalRow(params.target),
+    row,
     hostId,
     params.userId,
     params.bearer,
@@ -526,6 +529,7 @@ export function buildHostStreamClient(
       registry: hostStreamRpcRegistry,
       ...(watchReplacement
         ? {
+            localVersion: params.localVersion ?? (() => row()?.version ?? null),
             watchLocalReplacement: (listener: () => void) =>
               processReleasedHosts.subscribeInstanceChange(hostId, listener),
           }
@@ -611,7 +615,6 @@ export function buildHostStreamClient(
     localStreamMuxSourceUsable(source) &&
     !localStreamMuxDisabled()
   ) {
-    const row = liveLocalRow(params.target);
     const currentLocalGeneration = (): string =>
       [
         processReleasedHosts.currentInstance(hostId).observed ?? "unobserved",

@@ -190,6 +190,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     const wsStreamClient = buildHostStreamClient({
       target,
       endpoint: () => appHostClient?.getActiveHost() ?? null,
+      localVersion: () => appHostClient?.getActiveHost()?.version ?? null,
       bearer: () => binding.hostClient.getRequestContext()?.credentials ?? null,
       cloudAuthorized: () =>
         authorizesCloudCapability(useAuthStore.getState().status),

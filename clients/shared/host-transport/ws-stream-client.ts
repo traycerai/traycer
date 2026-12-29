@@ -154,6 +154,7 @@ export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
 > {
   /** Only for replayable local subscriptions outside the shared carrier. */
+  readonly localVersion?: () => string | null;
   readonly watchLocalReplacement?: (listener: () => void) => () => void;
   readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
@@ -802,6 +803,7 @@ export class WsStreamClient<
       registry: this.options.registry,
       endpoint: this.options.endpoint,
       boundHostId: this.options.hostId,
+      localVersion: this.options.localVersion,
       watchLocalReplacement: this.options.watchLocalReplacement,
       bearer: (hostId) => this.bearer(hostId, caller),
       probeToken: this.options.probeToken,
@@ -1905,6 +1907,12 @@ type ExtractOpenRequest<MethodRegistry> =
       : unknown
     : unknown;
 
+interface LocalAttempt {
+  readonly owner: HostInstance;
+  readonly url: string;
+  readonly version: string | null;
+}
+
 interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly method: keyof Registry & string;
   readonly discoveryObserver: StreamDiscoveryObserver | null;
@@ -1930,6 +1938,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door a session reaches, fenced by host instance. */
   readonly door: InstanceDoor | undefined;
+  readonly localVersion: WsStreamClientOptions<Registry>["localVersion"];
   readonly watchLocalReplacement: WsStreamClientOptions<Registry>["watchLocalReplacement"];
   readonly hosts: ReleasedHostMemory;
   readonly releasedWayTaken: ((instance: HostInstance) => void) | undefined;
@@ -2321,6 +2330,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    */
   private oldestUnansweredPingSentAt: number | null = null;
   private backoffTimer: TimerHandle | null = null;
+  private lastLocalDial: LocalAttempt | null = null;
+  private localWait: LocalAttempt | "released" | null = null;
   private stopWatchingReplacement: (() => void) | undefined;
   /**
    * Armed when the subscribe completes; fires after
@@ -2429,8 +2440,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (this.disposed || this.activeSocket === null) {
       return;
     }
-    this.teardownSocket(1000, "reconnect-requested-by-consumer");
-    this.onTransportDrop(null);
+    this.onTransportDrop({
+      code: 1000,
+      reason: "reconnect-requested-by-consumer",
+    });
   }
 
   /**
@@ -2483,9 +2496,36 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * with no wait armed is left exactly as it is.
    */
   redialIfWaiting(): void {
-    if (this.backoffTimer === null) return;
+    const wait = this.backoffTimer;
+    if (wait === null) return;
+    if (this.localWait === "released") return;
+    // Only a transport wait listens for a PID. A delayed version effect,
+    // however, can reach any wait. Keep the version of the last dial across
+    // teardown so it cannot hurry that same dial's admission backoff.
+    const attempt = this.localWait ?? this.lastLocalDial;
+    if (attempt) {
+      // Both the directory signal and a later version effect ask the same
+      // question. A dial made against the published row already consumed it.
+      const endpoint = this.config.endpoint();
+      if (
+        endpoint?.hostId !== attempt.owner.hostId ||
+        endpoint.websocketUrl !== attempt.url
+      )
+        return;
+      const version =
+        this.config.localVersion?.() ?? endpoint.hostVersion ?? null;
+      if (
+        (this.localWait === null ||
+          this.config.hosts.isCurrent(attempt.owner)) &&
+        attempt.version === version
+      )
+        return;
+      if (wait !== this.backoffTimer) return;
+    }
     this.clearBackoff();
+    if (attempt) this.localWait = "released";
     this.backoffTimer = setTimeout(() => {
+      this.localWait = null;
       this.backoffTimer = null;
       this.connect();
     }, 0);
@@ -2990,6 +3030,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // it: an instance observed later never answered this connection.
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
     this.socketEndpointUrl = selected.websocketUrl;
+    if (this.config.watchLocalReplacement) {
+      this.lastLocalDial = {
+        owner: this.socketOwner,
+        url: selected.websocketUrl,
+        version: this.config.localVersion?.() ?? selected.hostVersion ?? null,
+      };
+    }
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
     this.acknowledgedHostInstanceId = undefined;
@@ -3160,8 +3207,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (this.pendingBinaryEnvelope !== null) {
       // A prior envelope said `hasBinaryPayload: true` but a fresh text
       // frame arrived before its paired binary - protocol violation.
-      this.teardownSocket(4003, "missing-binary-payload");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4003, reason: "missing-binary-payload" });
       return;
     }
 
@@ -3170,14 +3216,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       parsed = JSON.parse(raw);
     } catch (cause) {
       void cause;
-      this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4002, reason: "malformed-text-frame" });
       return;
     }
 
     if (!isObjectLike(parsed)) {
-      this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4002, reason: "malformed-text-frame" });
       return;
     }
 
@@ -3196,15 +3240,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // wrappers above us validate the full contract schema.
     const envelopeParse = streamMethodFrameEnvelopeSchema.safeParse(parsed);
     if (!envelopeParse.success) {
-      this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4002, reason: "malformed-text-frame" });
       return;
     }
     const envelope: StreamFrameEnvelope = envelopeParse.data;
 
     if (this.phase !== "subscribed") {
-      this.teardownSocket(4003, "stream-frame-before-subscribe");
-      this.onTransportDrop(null);
+      this.onTransportDrop({
+        code: 4003,
+        reason: "stream-frame-before-subscribe",
+      });
       return;
     }
 
@@ -3293,8 +3338,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private handleBinaryFrame(data: Uint8Array): void {
     if (this.pendingBinaryEnvelope === null) {
-      this.teardownSocket(4003, "unexpected-binary-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4003, reason: "unexpected-binary-frame" });
       return;
     }
     const envelope = this.pendingBinaryEnvelope;
@@ -3304,14 +3348,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private handleOpenAckFrame(parsed: object): void {
     if (this.phase !== "awaitingOpenAck") {
-      this.teardownSocket(4003, "unexpected-openAck");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4003, reason: "unexpected-openAck" });
       return;
     }
     const ackParse = hostStreamOpenAckFrameSchema.safeParse(parsed);
     if (!ackParse.success) {
-      this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4002, reason: "malformed-text-frame" });
       return;
     }
     this.notifyDiscovery((observer) =>
@@ -3840,8 +3882,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private handleFatalErrorFrame(parsed: object): void {
     const termParse = hostStreamFatalErrorFrameSchema.safeParse(parsed);
     if (!termParse.success) {
-      this.teardownSocket(4002, "malformed-text-frame");
-      this.onTransportDrop(null);
+      this.onTransportDrop({ code: 4002, reason: "malformed-text-frame" });
       return;
     }
     const details = readHostRefusal(termParse.data.details);
@@ -4041,16 +4082,19 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         console.warn(line);
       }
       const cause = finalStop ? null : details;
-      if (details.code === HOST_RESTARTING_FATAL_CODE) {
-        // The restart notice can beat publication of its successor.
+      if (
+        namedReason ||
+        isLocalAdmissionFatal(details.code) ||
+        isCredentialRefusal(details)
+      ) {
+        this.teardownSocket(1000, "host-retryable");
+        this.dropAndReconnect(cause);
+      } else {
         this.onTransportDrop({
           code: 1000,
           reason: "host-retryable",
           retryCause: cause,
         });
-      } else {
-        this.teardownSocket(1000, "host-retryable");
-        this.dropAndReconnect(cause);
       }
       return;
     }
@@ -4832,47 +4876,20 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       retryCause?: FatalErrorDetails | null;
     } | null,
   ): void {
-    const { socketOwner: owner, socketEndpointUrl: url, dialsStarted } = this;
+    const attempt = this.activeSocket === null ? null : this.lastLocalDial;
     if (close) this.teardownSocket(close.code, close.reason);
-    this.dropAndReconnect(close?.retryCause ?? null);
-
-    const watch = this.config.watchLocalReplacement;
-    const wait = this.backoffTimer;
-    if (
-      !watch ||
-      !owner ||
-      !url ||
-      wait === null ||
-      this.dialsStarted !== dialsStarted
-    )
-      return;
-    // Bind the hint to this socket's wait. A late notification must not
-    // shorten a failure already earned by its successor, even on a PID flap.
-    const reconsider = () => {
-      if (wait !== this.backoffTimer || this.config.hosts.isCurrent(owner))
-        return;
-      const endpoint = this.config.endpoint();
-      if (
-        endpoint?.hostId === owner.hostId &&
-        endpoint.websocketUrl === url &&
-        this.backoffTimer === wait &&
-        this.dialsStarted === dialsStarted
-      )
-        this.redialIfWaiting();
-    };
-    this.stopWatchingReplacement = watch(reconsider);
-    // The row is published just after the PID. The notification may have
-    // run before the obsolete socket closed or received its first frame.
-    if (!this.config.hosts.isCurrent(owner)) queueMicrotask(reconsider);
+    this.backoffAfterDrop(close?.retryCause ?? null, attempt);
   }
 
-  /**
-   * {@link onTransportDrop} for a drop the host EXPLAINED: `retryCause` is the
-   * retryable close's details, published on the `reconnecting` transition this
-   * drop causes (see `StatusChangeHandler`). Its one caller is the retryable
-   * arm of `handleFatalErrorFrame`; every other drop has no cause to give.
-   */
+  // Credential and admission recovery do not own a transport retry.
   private dropAndReconnect(retryCause: FatalErrorDetails | null): void {
+    this.backoffAfterDrop(retryCause, null);
+  }
+
+  private backoffAfterDrop(
+    retryCause: FatalErrorDetails | null,
+    attempt: LocalAttempt | null,
+  ): void {
     if (this.disposed) {
       return;
     }
@@ -4887,7 +4904,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     this.lastCloseWasSlowClient = false;
     this.resetForReconnect(retryCause, false);
-    this.enterBackoff();
+    this.signalBackoff();
+    this.armWait(attempt);
   }
 
   /**
@@ -5056,6 +5074,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   private scheduleReconnect(): void {
+    this.armWait(null);
+  }
+
+  private armWait(attempt: LocalAttempt | null): void {
     if (this.disposed) {
       return;
     }
@@ -5075,11 +5097,22 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.clearBackoff();
       this.connect();
     }, delay);
+    const watch = this.config.watchLocalReplacement;
+    if (!attempt || !watch) return;
+    this.localWait = attempt;
+    const reconsider = () => {
+      if (this.localWait === attempt) this.redialIfWaiting();
+    };
+    this.stopWatchingReplacement = watch(reconsider);
+    // Publication may have beaten the close. Read the row after the
+    // directory's synchronous PID and endpoint updates have both landed.
+    queueMicrotask(reconsider);
   }
 
   private clearBackoff(): void {
     if (this.backoffTimer !== null) clearTimeout(this.backoffTimer);
     this.backoffTimer = null;
+    this.localWait = null;
     this.stopWatchingReplacement?.();
     this.stopWatchingReplacement = undefined;
   }

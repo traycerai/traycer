@@ -3474,19 +3474,15 @@ describe("buildHostStreamClient for a local host", () => {
   });
 
   it.each([
-    { replayEligible: true, expectedWatchers: 1 },
-    { replayEligible: false, expectedWatchers: 0 },
+    { replayEligible: true, expectedSubscriptions: 2 },
+    { replayEligible: false, expectedSubscriptions: 1 },
   ])(
-    "wires replacement hints only to a replay-eligible local legacy socket (%s)",
-    async ({ replayEligible, expectedWatchers }) => {
+    "replays a wire subscription on a replacement only when the local owner is replay eligible (%s)",
+    async ({ replayEligible, expectedSubscriptions }) => {
       localStorage.setItem("traycer:disable-local-stream-mux", "");
       const socketCreated = nextCreatedSocket();
       const provider = newProvider();
       signIn(provider, USER_A, "token-a");
-      const subscribeInstanceChange = vi.spyOn(
-        processReleasedHosts,
-        "subscribeInstanceChange",
-      );
       let client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
       let stream: IStreamSession | null = null;
       try {
@@ -3513,12 +3509,43 @@ describe("buildHostStreamClient for a local host", () => {
         await opened.promise;
         native.fireMessage(openAckFrame([], null));
         await subscribed.promise;
-        native.fireClose(1006, "test-drop");
-        expect(subscribeInstanceChange).toHaveBeenCalledTimes(expectedWatchers);
+        const secondSocketCreated = nextCreatedSocket();
+        observeFreshHostInstance(mockLocalHostEntry.hostId);
+        native.fireMessage(
+          JSON.stringify({
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            payload: {},
+          }),
+        );
+        native.fireClose(1006, "stale-process");
+        await vi.advanceTimersByTimeAsync(0);
+        if (replayEligible) {
+          const replacement = await secondSocketCreated;
+          const replacementOpen = Promise.withResolvers<void>();
+          const replacementSubscribe = Promise.withResolvers<void>();
+          replacement.onTextSend = (data) => {
+            const frame = JSON.parse(data) as { readonly kind?: unknown };
+            if (frame.kind === "open") replacementOpen.resolve();
+            if (frame.kind === "subscribe") replacementSubscribe.resolve();
+          };
+          replacement.fireOpen();
+          await replacementOpen.promise;
+          replacement.fireMessage(openAckFrame([], null));
+          await replacementSubscribe.promise;
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(FakeNativeWebSocket.instances).toHaveLength(
+          expectedSubscriptions,
+        );
+        expect(
+          FakeNativeWebSocket.instances.flatMap((socket) =>
+            sentFramesOfKind(socket, "subscribe"),
+          ),
+        ).toHaveLength(expectedSubscriptions);
       } finally {
         stream?.close();
         client?.close("test-finished");
-        subscribeInstanceChange.mockRestore();
       }
     },
   );

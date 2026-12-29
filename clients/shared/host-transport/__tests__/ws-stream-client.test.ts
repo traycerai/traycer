@@ -337,6 +337,7 @@ function makeClientWithEvidence(options: {
   readonly authToken: string | null;
   readonly evidence: TransportEvidenceReporter;
   readonly endpoint: () => HostDirectoryEntry | null;
+  readonly localVersion?: () => string | null;
   readonly watchLocalReplacement?: (listener: () => void) => () => void;
 }): WsStreamClient<typeof hostStreamRpcRegistry> {
   const ctx =
@@ -350,6 +351,9 @@ function makeClientWithEvidence(options: {
     registry: hostStreamRpcRegistry,
     hostId,
     endpoint: options.endpoint,
+    ...(options.localVersion === undefined
+      ? {}
+      : { localVersion: options.localVersion }),
     bearer: () => ctx?.credentials ?? null,
     userId: AUTHENTICATED_USER_FIXTURE_ID,
     auth: null,
@@ -8010,7 +8014,6 @@ describe("WsStreamClient local replacement", () => {
       authToken: "local-replacement-token",
       evidence: NO_TRANSPORT_EVIDENCE,
       endpoint: () => mockLocalHostEntry,
-
       watchLocalReplacement: (listener) =>
         processReleasedHosts.subscribeInstanceChange(hostId, listener),
     });
@@ -8130,7 +8133,6 @@ describe("WsStreamClient local replacement", () => {
       authToken: "local-replacement-token",
       evidence: NO_TRANSPORT_EVIDENCE,
       endpoint: () => mockLocalHostEntry,
-
       watchLocalReplacement: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -8176,7 +8178,6 @@ describe("WsStreamClient local replacement", () => {
       authToken: "local-replacement-token",
       evidence: recorder,
       endpoint: () => mockLocalHostEntry,
-
       watchLocalReplacement: (listener) =>
         processReleasedHosts.subscribeInstanceChange(hostId, listener),
     });
@@ -8206,6 +8207,140 @@ describe("WsStreamClient local replacement", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(2);
     expect(recorder.ofKind("restartIntent")).toHaveLength(1);
+    session.close();
+    client.close("test complete");
+  });
+
+  async function openReplacementChat(order: string) {
+    const row = { version: "1.0.0" };
+    const { factory, sockets } = makeFactory();
+    const hostId = mockLocalHostEntry.hostId;
+    processReleasedHosts.observeInstance(hostId, `pr-a-${order}-old`);
+    const client = makeClientWithEvidence({
+      factory,
+      authToken: "local-replacement-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => mockLocalHostEntry,
+      localVersion: () => row.version,
+      watchLocalReplacement: (listener) =>
+        processReleasedHosts.subscribeInstanceChange(hostId, listener),
+    });
+    const session = client.subscribe("chat.subscribe", {
+      epicId: `epic-session-closed-${order}`,
+      chatId: `chat-session-closed-${order}`,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const publish = () =>
+      processReleasedHosts.observeInstance(hostId, `pr-a-${order}-new`);
+    return { row, sockets, client, session, publish };
+  }
+
+  it.each(["pid-before-close", "close-before-pid"] as const)(
+    "wakes retryable SESSION_CLOSED when PID publication is %s",
+    async (order) => {
+      const { sockets, client, session, publish } =
+        await openReplacementChat(order);
+      const socket = sockets[0].socket;
+      completeHandshake(socket);
+      const causes: string[] = [];
+      session.onStatusChange((_status, _reason, cause) => {
+        if (cause) causes.push(cause.code);
+      });
+      if (order === "pid-before-close") publish();
+      socket.fireText({
+        kind: "fatalError",
+        details: {
+          code: SESSION_CLOSED_FATAL_CODE,
+          reason: "session closed during restart",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+      });
+      if (order === "close-before-pid") publish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      expect(causes).toEqual(
+        order === "close-before-pid" ? [SESSION_CLOSED_FATAL_CODE] : [],
+      );
+      session.close();
+      client.close("test complete");
+    },
+  );
+
+  it.each([
+    "version-hint-before-pid",
+    "pid-then-b-failure-then-version-hint",
+    "policy-then-version-hint",
+  ] as const)(
+    "keeps the replacement's own retry delay with %s",
+    async (order) => {
+      const { row, sockets, client, session, publish } =
+        await openReplacementChat(order);
+      sockets[0].socket.fireClose(1006, "A raw close", false);
+      row.version = "2.0.0";
+      if (order === "version-hint-before-pid")
+        client.noteHostMayHaveRestarted("host-version-change");
+      publish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      const second = sockets[1].socket;
+      if (order === "policy-then-version-hint") {
+        const causes: string[] = [];
+        session.onStatusChange((_status, _reason, cause) => {
+          if (cause) causes.push(cause.code);
+        });
+        second.fireOpen();
+        second.fireText({
+          kind: "fatalError",
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "host keys are temporarily unavailable",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+            doorReason: "keys_unavailable",
+          },
+        });
+        expect(causes).toEqual(["UNAUTHORIZED"]);
+      } else {
+        second.fireClose(1006, "B raw close", false);
+      }
+      if (order !== "version-hint-before-pid")
+        client.noteHostMayHaveRestarted("host-version-change");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(19);
+      expect(sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(3);
+      session.close();
+      client.close("test complete");
+    },
+  );
+
+  it("wakes a version-only change with a stable PID and address", async () => {
+    const { row, sockets, client, session } =
+      await openReplacementChat("version-only");
+    sockets[0].socket.fireClose(1006, "version-change", false);
+    row.version = "2.0.0";
+    client.noteHostMayHaveRestarted("host-version-change");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("wakes a consumer-requested transport retry on replacement", async () => {
+    const { sockets, client, session, publish } =
+      await openReplacementChat("consumer");
+    completeHandshake(sockets[0].socket);
+    session.requestReconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    publish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
     session.close();
     client.close("test complete");
   });
