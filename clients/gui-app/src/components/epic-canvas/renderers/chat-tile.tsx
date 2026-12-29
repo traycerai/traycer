@@ -4541,9 +4541,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         return;
       }
       clearComposerHighlight();
-      const messageId =
-        heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
       const localCard = isLocalBlockTarget(transcriptWindow, blockId);
+      // A named jump has already chosen the occurrence and its row.
+      const messageId =
+        localCard && locatedRowId !== null
+          ? locatedRowId
+          : (heldRowOfBlock(messages, blockId, transcriptWindow) ??
+            locatedRowId);
       if (messageId === null) {
         // On a window of the chat, a block the held rows cannot place may sit
         // in an unloaded row, or in one Focused left out: park the press so
@@ -4561,6 +4565,12 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         return;
       }
       if (!localCard) openBlockCard(props.node.instanceId, blockId, card);
+      else if (
+        glide.jump?.target.kind === "block" &&
+        blockId.startsWith("part:")
+      ) {
+        openBlockCard(props.node.instanceId, glide.jump.target.blockId, card);
+      }
       issueScrollRequest({
         kind: "message",
         messageId,

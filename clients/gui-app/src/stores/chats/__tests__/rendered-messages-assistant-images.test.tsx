@@ -7,6 +7,7 @@ import {
   AssistantMarkdownImageNode,
   AssistantMarkdownImageProvider,
 } from "@/components/chat/segments/assistant-markdown-image";
+import { SubagentConversation } from "@/components/chat/segments/subagent-conversation";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
 import { isLocalBlockTarget } from "../segment-block-ids";
@@ -55,7 +56,7 @@ import {
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 vi.mock(
   "@/lib/attachments/use-attachment-blob-src",
@@ -154,7 +155,7 @@ function textBlock(
   blockId: string,
   timestamp: number,
   text: string,
-): ContentBlock {
+): Extract<ContentBlock, { type: "text" }> {
   return {
     type: "text",
     blockId,
@@ -328,6 +329,118 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           ),
         };
       };
+      function link(messages: readonly ChatMessage[], blockId: string) {
+        const input = {
+          target: { kind: "block" as const, messageId: "b", blockId },
+          messages,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+          }),
+          pendingInterviewBlockId: null,
+          locateGivenUp: false,
+        };
+        return {
+          locator: hostLocatorForJumpTarget(input),
+          landing: landingOfJumpTarget({
+            ...input,
+            located: { status: "waiting" },
+          }),
+          missing: landingOfJumpTarget({
+            ...input,
+            located: { status: "missing", cause: "absent" },
+          }),
+        };
+      }
+      it("asks for an unloaded named record before using another record's picture", () => {
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [record("a", [picture])],
+        });
+        const jump = link(result.current, "img");
+        expect(jump.locator).toEqual({ kind: "message", messageId: "b" });
+        expect(jump.landing).toBeNull();
+        expect(jump.missing).toEqual({
+          rowId: "assistant:t",
+          blockId: 'image:["a","img"]',
+        });
+      });
+      it("keeps the addressed read tool through the part lookup", () => {
+        const read = toolCallWithImages({
+          blockId: "read",
+          timestamp: 110,
+          imageResults: [],
+        });
+        if (read.type !== "tool_call") throw new Error("expected tool");
+        const tool = { ...read, toolName: "read_file" };
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [tool]),
+            record("b", [
+              textBlock("middle", 112, "next"),
+              { ...tool, timestamp: 113 },
+            ]),
+          ],
+        });
+        const { landing } = link(result.current, "read");
+        if (!landing?.blockId) throw new Error("missing tool");
+        expect(
+          assistantTurnPartIndexOfSegment(
+            result.current[0].segments,
+            landing.blockId,
+          ),
+        ).toBe(1);
+      });
+      it("keeps each worker's own answer and local navigation target", () => {
+        const messages = ["a", "b"].map((id, i) =>
+          record(id, [
+            {
+              type: "subagent",
+              agentType: null,
+              blockId: "agent-1",
+              name: id,
+              task: "task",
+              progressUpdates: [],
+              result: null,
+              status: "completed",
+              timestamp: 101 + 10 * i,
+              startedAt: 100,
+              spawnToolCallId: null,
+              stopped: false,
+              workflowMeta: null,
+            },
+            {
+              ...textBlock("p", 102 + 10 * i, "answer " + id),
+              parentBlockId: "agent-1",
+            },
+          ]),
+        );
+        const { result } = renderRenderedMessages({ recordView, messages });
+        const { landing } = link(result.current, "p");
+        if (!landing?.blockId) throw new Error("missing child");
+        const workers = result.current[0].segments;
+        expect(workers).toMatchObject([
+          { children: [{ markdown: "answer a" }] },
+          { children: [{ markdown: "answer b" }] },
+        ]);
+        const view = render(
+          <QueryClientProvider client={new QueryClient()}>
+            {workers.map(
+              (worker) =>
+                worker.kind === "subagent" && (
+                  <SubagentConversation
+                    key={worker.sourceMessageId}
+                    entries={worker.children}
+                    isStreaming={false}
+                  />
+                ),
+            )}
+          </QueryClientProvider>,
+        );
+        expect(
+          queryMountedChatBlock(view.container, landing.blockId)?.textContent,
+        ).toContain("answer b");
+      });
       it("cuts at the text of b even when a has a tool with its id", () => {
         const { result } = renderRenderedMessages({
           recordView,

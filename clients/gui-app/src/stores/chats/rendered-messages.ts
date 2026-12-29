@@ -122,6 +122,11 @@ import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-n
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
+  liveMessageImages,
+  transientMessageImages,
+  type MessageImages,
+} from "./assistant-message-images";
+import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
@@ -4167,10 +4172,7 @@ function addAssistantMessageToAccumulator(
     addAssistantBlockProjection(
       existing,
       message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
+      storedImageProjection(message, records),
       positions,
     );
     existing.signatureParts.push(assistantRecordSignature(message, records));
@@ -4240,26 +4242,40 @@ function addAssistantMessageToAccumulator(
   addAssistantBlockProjection(
     created,
     message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
+    storedImageProjection(message, records),
     positions,
   );
   turnAccumulator.set(turnKey, created);
 }
 
+function storedImageProjection(
+  message: OpenAssistantMessage & {
+    readonly [transientMessageImages]?: MessageImages;
+  },
+  records: boolean,
+): MessageImages {
+  if (!records && message[transientMessageImages])
+    return message[transientMessageImages];
+  return {
+    current: assistantImageResolutions(message).map((entry) => ({
+      messageId: message.messageId,
+      entry,
+    })),
+  };
+}
+
 function addAssistantBlockProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: MessageImages,
   positions: LivePositions | undefined,
 ): void {
   // The plan can split and rehome blocks. A block id can repeat across
   // records, so keep its owner even when that record has no resolutions.
   const owner = acc.messageId;
-  if (acc.blockOwners) acc.imageResolutions.set(owner, resolutions);
+  if (acc.blockOwners) acc.imageResolutions.set(owner, images.current);
   const offset = acc.blocks.length - blocks.length;
+  let part = 0;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
@@ -4274,8 +4290,14 @@ function addAssistantBlockProjection(
         ownedTurnBlocks(acc)[offset + i] = occurrence;
       }
       acc.blockOwners.set(occurrence, owner);
-    } else if (block.type === "text")
-      acc.imageResolutions.set(block.blockId, resolutions);
+    } else if (block.type === "steer") {
+      part++;
+    } else if (block.type === "text") {
+      acc.imageResolutions.set(
+        block.blockId,
+        images.beforeSteer?.[part] ?? images.current,
+      );
+    }
     if (generated) addGeneratedImageCard(acc, block);
   }
 }
@@ -4417,29 +4439,13 @@ function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
 ): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
-  );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
-  }
   addAssistantBlockProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    liveMessageImages(
+      liveAssistant,
+      isTransientLiveAssistantMessageId(acc.messageId) ? null : acc.messageId,
+    ),
     undefined,
   );
 }
@@ -6612,6 +6618,9 @@ function toolCardFailure(tool: ToolSegment): MessageSegment | null {
     return null;
   }
   return {
+    ...(tool.sourceMessageId === undefined
+      ? {}
+      : { sourceMessageId: tool.sourceMessageId }),
     id: `${tool.id}:error`,
     kind: "error",
     message: tool.error,
@@ -6623,6 +6632,24 @@ function toolCardFailure(tool: ToolSegment): MessageSegment | null {
     hostTimestamp: null,
     parentId: tool.id,
   };
+}
+
+function indexSubagents(flat: readonly MessageSegment[]): {
+  subagentSegmentsById: ReadonlyMap<string, SubagentSegment>;
+  owners: ReadonlyMap<string, ReadonlyMap<string | undefined, string>>;
+} {
+  const subagentSegmentsById = new Map<string, SubagentSegment>();
+  const owners = new Map<string, Map<string | undefined, string>>();
+  for (const segment of flat) {
+    if (segment.kind !== "subagent") continue;
+    const key = segmentKey(segment);
+    subagentSegmentsById.set(key, segment);
+    const records =
+      owners.get(segment.id) ?? new Map<string | undefined, string>();
+    records.set(segment.sourceMessageId, key);
+    owners.set(segment.id, records);
+  }
+  return { subagentSegmentsById, owners };
 }
 
 /**
@@ -6639,31 +6666,27 @@ function nestSubagentChildren(
   input: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
   const flat = withToolCardParents(input);
-  const subagentSegmentsById = new Map(
-    flat.flatMap((segment) =>
-      segment.kind === "subagent" ? [[segment.id, segment] as const] : [],
-    ),
-  );
+  const { subagentSegmentsById, owners } = indexSubagents(flat);
   if (subagentSegmentsById.size === 0) return flat;
 
   const childrenByParent = new Map<string, SubagentChildSegment[]>();
   const topLevel: MessageSegment[] = [];
   for (const segment of flat) {
-    const parentId = isSubagentChildSegment(segment)
-      ? subagentChildParentId(segment)
-      : null;
-    if (
-      isSubagentChildSegment(segment) &&
-      parentId !== null &&
-      subagentSegmentsById.has(parentId)
-    ) {
-      const bucket = childrenByParent.get(parentId);
-      if (bucket === undefined) {
-        childrenByParent.set(parentId, [segment]);
-      } else {
-        bucket.push(segment);
+    if (isSubagentChildSegment(segment)) {
+      const parentId = subagentChildParentId(segment);
+      const candidates = parentId === null ? undefined : owners.get(parentId);
+      // A record can continue a worker from a previous record. A bare
+      // parent id is enough only when it identifies exactly one worker.
+      const key =
+        candidates?.size === 1
+          ? candidates.values().next().value
+          : candidates?.get(segment.sourceMessageId);
+      if (key !== undefined) {
+        const bucket = childrenByParent.get(key);
+        if (bucket) bucket.push(segment);
+        else childrenByParent.set(key, [segment]);
+        continue;
       }
-      continue;
     }
     topLevel.push(segment);
   }
@@ -6681,11 +6704,11 @@ function nestSubagentChildren(
     if (reached.has(id)) return;
     reached.add(id);
     for (const child of childrenByParent.get(id) ?? []) {
-      if (child.kind === "subagent") markReached(child.id);
+      if (child.kind === "subagent") markReached(segmentKey(child));
     }
   };
   for (const segment of topLevel) {
-    if (segment.kind === "subagent") markReached(segment.id);
+    if (segment.kind === "subagent") markReached(segmentKey(segment));
   }
   const fallback = [...subagentSegmentsById.entries()].flatMap(
     ([id, segment]) => (reached.has(id) ? [] : [segment]),
@@ -6711,10 +6734,11 @@ function resolveSubagentChildren(
   childrenByParent: ReadonlyMap<string, ReadonlyArray<SubagentChildSegment>>,
   ancestors: ReadonlySet<string>,
 ): SubagentSegment {
-  if (ancestors.has(segment.id)) return segment;
-  const rawChildren = childrenByParent.get(segment.id);
+  const key = segmentKey(segment);
+  if (ancestors.has(key)) return segment;
+  const rawChildren = childrenByParent.get(key);
   if (rawChildren === undefined) return segment;
-  const nextAncestors = new Set(ancestors).add(segment.id);
+  const nextAncestors = new Set(ancestors).add(key);
   const resolvedChildren = rawChildren.map((child) =>
     child.kind === "subagent"
       ? resolveSubagentChildren(child, childrenByParent, nextAncestors)
