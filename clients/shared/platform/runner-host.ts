@@ -2229,7 +2229,7 @@ export interface IDeviceFlowHost {
  * statement about tokens, so it holds exactly like an expiry. It exists so the
  * copy can say the true thing, and so an operator reading a log can tell a
  * routine global sign-out from a fork-suspicious reject. `null` covers absent,
- * malformed AND unrecognised scopes — see {@link readRefreshRejectionScope} for
+ * malformed AND unrecognised scopes — see {@link readRefreshRejection} for
  * why that direction is not a default but a decision.
  */
 export type AuthRefreshRejection =
@@ -2254,7 +2254,12 @@ export type AuthTokenRefreshResult =
       readonly token: string;
       readonly refreshToken: string;
     }
-  | { readonly kind: "rejected"; readonly rejection: AuthRefreshRejection }
+  | {
+      readonly kind: "rejected";
+      readonly rejection: AuthRefreshRejection;
+      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
+      readonly needsReauth?: true;
+    }
   | { readonly kind: "network-error" };
 
 /**

@@ -251,6 +251,17 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
   },
+  closeMigrationWindowWhenDone: {
+    kind: "row",
+    group: "agents",
+    // Drawn only for a person with a migrated task.
+    search: { contributesTo: "agents" },
+    label: "Close the migration window when done",
+    description:
+      'When off, an old task stays on "What changed in this task" until you press Continue.',
+    availableWhen: alwaysAvailable,
+    keywords: ["migrate", "migrated", "migration", "old tasks", "what changed"],
+  },
   beta: {
     kind: "group",
     search: { anchor: "general-beta" },

@@ -35,7 +35,7 @@ export async function selectCanvasParentElement(
     if (element === null || isCanvasBoardRoot(element))
       useCanvasSelectionStore.getState().clear();
     else
-      useCanvasSelectionStore.getState().select({
+      useCanvasSelectionStore.getState().pick({
         ...selection,
         element,
         textRange: null,

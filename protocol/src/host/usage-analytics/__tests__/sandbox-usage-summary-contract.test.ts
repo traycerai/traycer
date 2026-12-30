@@ -129,30 +129,41 @@ describe("host.usage.sandboxSummary@2.0", () => {
 
   const row = {
     sandboxId: "sandbox-1",
-    label: "Build box",
     settledAmountMc: -4,
     awakeMinutes: 12,
     suspendedMinutes: 5,
     lifetimeAwakeMinutes: 100,
     days: [],
   };
+  const named = entry[2].versions[1];
+
+  it("reads a row a 2.0.0 host sends without a name, as one with none", () => {
+    const answer = { ...response, sandboxes: [row] };
+    const released = contractV2.responseSchema.parse(answer);
+
+    expect(released).toEqual(answer);
+    expect(named.upgradeFromPreviousVersion.upgradeResponse(released)).toEqual({
+      ...answer,
+      sandboxes: [{ ...row, label: null }],
+    });
+  });
 
   it.each([
     ["a name", "Build box"],
     ["the longest name", "a".repeat(191)],
     ["no name", null],
-  ])("carries a row with %s", (_case, label) => {
+  ])("carries a row with %s at 2.1", (_case, label) => {
     const answer = { ...response, sandboxes: [{ ...row, label }] };
-    expect(contractV2.responseSchema.parse(answer)).toEqual(answer);
+    expect(named.contract.responseSchema.parse(answer)).toEqual(answer);
   });
 
   it.each([
     ["no label", undefined],
     ["an empty label", ""],
     ["a label over 191 characters", "a".repeat(192)],
-  ])("refuses a row with %s", (_case, label) => {
+  ])("refuses a row with %s at 2.1", (_case, label) => {
     expect(
-      contractV2.responseSchema.safeParse({
+      named.contract.responseSchema.safeParse({
         ...response,
         sandboxes: [{ ...row, label }],
       }).success,

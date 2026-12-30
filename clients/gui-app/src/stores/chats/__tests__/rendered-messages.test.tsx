@@ -9222,6 +9222,35 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
   });
 
+  it("keeps the image owner separate from a later reaction target with the same id", () => {
+    const tool = toolBlock("same", 2001, {});
+    if (tool.type !== "tool_call") throw new Error("Missing tool");
+    const images = [
+      {
+        attachmentHash: "a".repeat(64),
+        mediaType: "image/png" as const,
+        byteLength: 150,
+        width: 96,
+        height: 48,
+        filePath: null,
+        alt: "chart",
+        revisedPrompt: null,
+      },
+    ];
+    const first = record("chart", 2000, [
+      { ...tool, toolName: "image_generation", imageResults: images },
+    ]);
+    const second = record("send", 2400, [
+      toolBlock("same", 2401, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+    const { result } = renderRenderedMessages({ messages: [first, second] });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    expect(row.sendRecordIds?.get("same") ?? row.persistentMessageId).toBe(
+      "send",
+    );
+  });
+
   it("maps a send in each of three records to its own record", () => {
     const records = [
       record("record-1", 2000, [

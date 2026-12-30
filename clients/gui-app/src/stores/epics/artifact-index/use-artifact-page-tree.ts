@@ -194,7 +194,7 @@ export function useArtifactPageTree(
       const viewportRows =
         window === null ? STARTING_LEAD_ROWS : window.end - window.start;
       pages.setViewportDemand(owner, {
-        windows: planArtifactPageWindows({
+        ...planArtifactPageWindows({
           layout,
           window,
           heldRows,

@@ -941,6 +941,54 @@ describe("test.yml `tests`", () => {
       'if [ "$PROOF_REQUESTED" = true ]; then test "$PROOF_RESULT" = success; fi',
     );
   });
+
+  it("keeps every sharded project's rows contiguous 1..N, covers the react-compiler leg, and gives every row a unique cache_key", () => {
+    const rows = workflow.jobs.test.strategy.matrix.include;
+    const shardedProjects = [
+      "traycer-clients-gui-app",
+      "@traycer-clients/traycer-cli",
+    ];
+    const cacheKeys = rows.map((row) => row.cache_key);
+    expect(cacheKeys.every(Boolean)).toBe(true);
+    expect(new Set(cacheKeys).size).toBe(rows.length);
+
+    expect(
+      rows.filter((row) => row.test_args === "-- --react-compiler"),
+    ).toMatchObject([{ project: "traycer-clients-gui-app" }]);
+
+    const shardsByProject = new Map();
+    for (const row of rows) {
+      const arg = String(row.test_args ?? "");
+      if (arg === "-- --react-compiler") continue;
+      if (!shardedProjects.includes(row.project) && !arg.includes("--shard")) {
+        continue;
+      }
+      const match = /^-- --shard=(\d+)\/(\d+)$/.exec(arg);
+      expect(match, `${row.project}: ${arg}`).not.toBeNull();
+      const list = shardsByProject.get(row.project) ?? [];
+      list.push({ index: Number(match[1]), total: Number(match[2]) });
+      shardsByProject.set(row.project, list);
+    }
+    expect([...shardsByProject.keys()].sort()).toEqual(
+      [...shardedProjects].sort(),
+    );
+    for (const [project, entries] of shardsByProject) {
+      const total = entries[0].total;
+      expect(total, project).toBeGreaterThan(1);
+      expect(
+        entries.map((entry) => entry.total),
+        project,
+      ).toEqual(Array.from({ length: total }, () => total));
+      expect(
+        entries.map((entry) => entry.index).sort((a, b) => a - b),
+        project,
+      ).toEqual(Array.from({ length: total }, (_unused, i) => i + 1));
+    }
+    const unsharded = rows
+      .filter((row) => !shardedProjects.includes(row.project))
+      .map((row) => row.project);
+    expect(new Set(unsharded).size).toBe(unsharded.length);
+  });
 });
 
 describe("trunk-red.yml", () => {

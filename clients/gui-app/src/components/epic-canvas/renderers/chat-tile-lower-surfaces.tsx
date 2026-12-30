@@ -2629,7 +2629,9 @@ function ViewerComposerSurface(props: {
           actions={
             model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
             true ? null : (
-              <>
+              // Two buttons go under the sentence in a narrow bar, as a
+              // worker's do. One stays beside it.
+              <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
                 {model.access.noticeOffersMove === true &&
                 model.access.readOnlyNotice !== null ? (
                   <ChatChangeHost model={model} size="xs" />
@@ -2644,7 +2646,7 @@ function ViewerComposerSurface(props: {
                     Clone
                   </Button>
                 )}
-              </>
+              </div>
             )
           }
         />

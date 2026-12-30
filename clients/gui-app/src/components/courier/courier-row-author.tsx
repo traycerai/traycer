@@ -71,17 +71,17 @@ function authorMark(
 }
 
 /**
- * Whether a row stands beside the face column: in a group chat, the bot's and
- * other people's rows do, and so does a webhook's request, which is no one's,
- * for its box to line up with their bubbles.
+ * Whether a row stands beside the face column: the bot's and other people's
+ * rows with a face do, and beside the bot's so does a webhook's request, which
+ * is no one's, for its box to line up with their bubbles.
  */
 function besideFaces(
-  group: boolean,
+  botFace: boolean,
   message: ChatMessage,
   mark: "bot" | "person" | undefined,
 ): boolean {
   if (mark !== undefined) return true;
-  return group && message.externalMessage?.webhook !== undefined;
+  return botFace && message.externalMessage?.webhook !== undefined;
 }
 
 /** The 24px face column. */
@@ -94,8 +94,9 @@ const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
  * A row of a bot's conversation. In a chat where more than one person wrote,
  * the bot's rows and other people's sit beside a column that holds the
  * author's face on the row each of their runs opens with, and another
- * person's run opens with their name. The viewer's own rows, and every row of
- * a chat only the viewer wrote in, are drawn as they are.
+ * person's run opens with their name. In a person's own chat the bot's rows
+ * have no face. The viewer's own rows, and every row of a chat only the viewer
+ * wrote in, are drawn as they are.
  *
  * Every row keeps the same elements whether the chat is a group chat or not,
  * the face column hidden where it holds nothing, so a chat becoming one
@@ -111,7 +112,7 @@ export function CourierRowAuthor(props: {
   const { rowKey, message, marks, children } = props;
   // The bot says it, on a row that ends the run before it and joins none.
   const note = isConnectionNote(message);
-  const bot = marks.group && (note || message.role === "assistant");
+  const bot = marks.botFace && (note || message.role === "assistant");
   const author = useRowAuthor(message.id);
   const other = marks.group && marks.otherPersonRows.has(rowKey);
   const mark = authorMark(bot, other);
@@ -129,7 +130,7 @@ export function CourierRowAuthor(props: {
       <div
         className={cn(
           FACE_COLUMN,
-          !besideFaces(marks.group, message, mark) && "hidden",
+          !besideFaces(marks.botFace, message, mark) && "hidden",
         )}
       >
         {botOpens ? <CourierRowBotFace author={author} /> : null}

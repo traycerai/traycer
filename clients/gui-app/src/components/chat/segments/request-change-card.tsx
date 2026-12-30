@@ -1,9 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowUpRight, Check } from "lucide-react";
 import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import type { RelayedChatPermission } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatRequestChange,
   ConnectorLine,
@@ -13,6 +15,7 @@ import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-
 import { RequestSettlementAttribution } from "@/components/chat/segments/request-question-card";
 import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
 import { PostApprovalDetails } from "@/components/chat/segments/composer-slot-approval-queue";
+import { RelayedPermissionSource } from "@/components/chat/segments/relayed-permission-source";
 import {
   requestCardFindUnitId,
   type ToolPermissionText,
@@ -37,6 +40,7 @@ import {
   type BotStanding,
 } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
@@ -60,10 +64,27 @@ export function RequestChangeCard(props: {
   readonly session: RequestSession<"permission">;
   /** Whose question it is, when the card is drawn in another agent's chat. */
   readonly aside: ReactNode;
+  readonly confirmation?: {
+    readonly source: RelayedChatPermission["source"];
+    readonly actions: ReactNode;
+  };
 }): ReactNode {
-  const { aside, post, ...question } = props;
+  const { aside, post, confirmation, ...question } = props;
   const { change, line, requestId, session, settlement } = question;
   const find = useCardFind(requestId);
+  let footer: ReactNode = <ChangeFooter {...question} />;
+  if (confirmation !== undefined) {
+    footer =
+      settlement === null ? (
+        confirmation.actions
+      ) : (
+        <SettledWithoutLine
+          settlement={settlement}
+          savedHere={false}
+          always={null}
+        />
+      );
+  }
   return (
     <RequestShell
       find={find}
@@ -76,17 +97,19 @@ export function RequestChangeCard(props: {
         null
       }
       aside={aside}
-      footer={
-        <ServiceCardActions>
-          <ChangeFooter {...question} />
-        </ServiceCardActions>
-      }
+      footer={<ServiceCardActions>{footer}</ServiceCardActions>}
       settled={null}
     >
+      {confirmation === undefined ? null : (
+        <RelayedPermissionSource source={confirmation.source} />
+      )}
       <ServiceCardHead
         name={connectorCatalogueName(change.provider) ?? change.provider}
         catalogueId={change.provider}
       >
+        {confirmation === undefined ? null : (
+          <RelayedChangeService change={change} />
+        )}
         <p
           data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}
           className="m-0 font-medium wrap-anywhere text-foreground"
@@ -112,6 +135,37 @@ export function RequestChangeCard(props: {
       )}
       <RequestSettlementAttribution settlement={settlement} session={session} />
     </RequestShell>
+  );
+}
+
+function RelayedChangeService({
+  change,
+}: {
+  readonly change: ChatRequestChange;
+}): ReactNode {
+  const openLink = useOpenLink();
+  const { url } = change;
+  const service = connectorProviderLabel(change.provider);
+  function openService(event: MouseEvent<HTMLAnchorElement>): void {
+    if (url === null) return;
+    event.preventDefault();
+    void openLink(url, "service", event);
+  }
+  return (
+    <div className="text-ui-xs text-muted-foreground wrap-anywhere">
+      {url === null ? (
+        service
+      ) : (
+        <a
+          href={url}
+          className="underline underline-offset-2"
+          onClick={openService}
+          onAuxClick={onMiddleClick(openService)}
+        >
+          {service}
+        </a>
+      )}
+    </div>
   );
 }
 

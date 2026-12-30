@@ -158,10 +158,6 @@ async function openWait(
     firstFrameIsMigration: true,
     cloudListAnswer: () => Promise.resolve(parsedCloudList(rows)),
   });
-  await task.saySnapshot(undefined, FIRST_EPOCH, {
-    state: "running",
-    progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-  });
   await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
     state: "running",
     progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
@@ -172,7 +168,7 @@ async function openWait(
   return task;
 }
 
-async function openSmallMigrationTask(
+async function openIdleTask(
   cloudListAnswer: () => Promise<CloudListResponse>,
 ): Promise<OpenedTask> {
   const task = await openTask({
@@ -181,11 +177,8 @@ async function openSmallMigrationTask(
     firstFrameIsMigration: true,
     cloudListAnswer,
   });
-  await task.saySnapshot(undefined, FIRST_EPOCH, {
-    state: "running",
-    progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-  });
-  await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  await task.saySnapshot(undefined, FIRST_EPOCH, null);
+  expect(task.windowNode()).toBeNull();
   return task;
 }
 
@@ -224,6 +217,32 @@ afterEach(() => {
 });
 
 describe("migration wait names", () => {
+  it("keeps the wait and cached names when a wordless migration changes session", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openTask({
+      ...defaultTask(),
+      epicId: TASK_ID,
+      firstFrameIsMigration: true,
+      cloudListAnswer: () => Promise.resolve(parsedCloudList(rows)),
+    });
+    await task.saySnapshot(undefined, FIRST_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    const window = task.windowNode();
+    const calls = task.cloudListCalls();
+
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
+    await waitForRows(9);
+    expect(task.windowNode()).toBe(window);
+    expect(sideRows("Before").map((row) => row.textContent)).toContain(
+      "Conversation 0",
+    );
+    expect(task.cloudListCalls()).toBe(calls);
+  });
+
   it("shows nine own chat names in their old tree and level with grey squares after", async () => {
     const rows = ownNineForTask(TASK_ID);
     await openWait(rows);
@@ -374,7 +393,7 @@ describe("migration wait names", () => {
 
   it("keeps an earlier-session cache grey until the new session answers", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -435,7 +454,7 @@ describe("migration wait names", () => {
     const rows = ownNineForTask(TASK_ID);
     const held = deferredCloudList();
     const following = deferredCloudList();
-    const task = await openSmallMigrationTask(() => held.promise);
+    const task = await openIdleTask(() => held.promise);
     await waitFor(() => expect(task.cloudListCalls()).toBe(1));
     const observed = observeAddedName("Conversation 0");
 
@@ -454,7 +473,7 @@ describe("migration wait names", () => {
 
   it("reads the list again when a read of the earlier session ends during the wait", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -495,7 +514,7 @@ describe("migration wait names", () => {
 
   it("asks for nothing more when this session's own read is on its way", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -505,20 +524,13 @@ describe("migration wait names", () => {
 
     const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
     await act(async () => {
-      replacement.transport.send({
-        ...lessonSnapshot(undefined, NEXT_EPOCH, null),
-        migration: {
-          state: "running",
-          progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-        },
-      });
+      replacement.transport.send(lessonSnapshot(undefined, NEXT_EPOCH, null));
       await replacement.rig.handle.flush();
     });
     task.renderAgain({
       sessionHandle: replacement.rig.handle,
       sessionPresentation: null,
     });
-    await waitFor(() => expect(task.windowNode()).not.toBeNull());
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
       viewerUserId: "lesson-viewer",
@@ -528,7 +540,7 @@ describe("migration wait names", () => {
     await waitFor(() =>
       expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
     );
-    expect(task.windowNode()?.getAttribute("data-layout")).not.toBe("banded");
+    expect(task.windowNode()).toBeNull();
 
     await act(async () => {
       replacement.transport.send({
@@ -1096,7 +1108,7 @@ describe("migration wait names", () => {
 
   it("reads an older list once and stays grey when that read fails", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -1333,7 +1345,7 @@ describe("migration wait names", () => {
     );
   });
 
-  it("keeps the small migration window when expected is absent", async () => {
+  it("keeps the big migration window when expected is absent", async () => {
     const task = await openTask({
       ...defaultTask(),
       firstFrameIsMigration: true,
@@ -1342,7 +1354,7 @@ describe("migration wait names", () => {
       state: "running",
       progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
     });
-    expect(task.windowNode()?.getAttribute("data-layout")).toBeNull();
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
     expect(screen.queryByText("Conversation 0")).toBeNull();
   });
 

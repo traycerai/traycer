@@ -15,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -51,6 +52,8 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import {
   useEpicLaneCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
@@ -68,7 +71,10 @@ import {
   silentLaneFactories,
   type LanePermissionRole,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
+import {
+  openArtifactAnchorReporter,
+  useAnchorPositionsStore,
+} from "@/stores/comments/anchor-positions-store";
 import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 
@@ -1916,11 +1922,12 @@ function holdHelperBot(handle: OpenEpicStoreHandle): void {
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
 function shareableThreads(threads: readonly CommentThreadWire[]) {
-  return threadList(threads, () => undefined);
+  return threadList("html", threads, () => undefined);
 }
 
 function threadList(
-  threads: readonly CommentThreadWire[],
+  artifactType: CommentSidebarProps["artifactType"],
+  threads: readonly CommentThreadWire[] | null,
   onActivateThread: (threadId: string) => void,
 ) {
   return (
@@ -1930,7 +1937,7 @@ function threadList(
           <CommentSidebarWithRealAvailability
             epicId={EPIC_ID}
             hostClient={hostClientRef.current}
-            artifactType="html"
+            artifactType={artifactType}
             artifactId={ARTIFACT_ID}
             laneThreads={threads}
             laneDroppedAt={null}
@@ -2128,7 +2135,10 @@ describe("<CommentSidebar /> state-lane threads", () => {
   });
 });
 
-function openTaskAs(permissionRole: LanePermissionRole): void {
+function openTaskAs(
+  permissionRole: LanePermissionRole,
+  otherThreads: readonly CommentThreadWire[],
+): void {
   const lanes = createLaneSessionDriver({
     unaries: absentLaneUnaries(),
     onLanesOpened: null,
@@ -2161,6 +2171,7 @@ function openTaskAs(permissionRole: LanePermissionRole): void {
         ...thread,
         data: { ...thread.data, createdByUserId: "reader-1" },
       },
+      ...otherThreads,
     ],
   });
   render(
@@ -2192,15 +2203,41 @@ describe("<CommentSidebarPanel /> and a thread's missing anchor", () => {
   }
 
   it("says nothing before a surface has reported", async () => {
-    openTaskAs("owner");
+    openTaskAs("owner", []);
 
     await screen.findByText(QUOTED_TEXT);
 
     expect(screen.queryByText("Anchor missing")).toBeNull();
   });
 
+  it("says nothing of a thread whose file is still being read, only of another that has no place", async () => {
+    openTaskAs("owner", [threadFixtureWith("thread-2", "a read file's text")]);
+    const read = await screen.findByText("a read file's text");
+    const unread = screen.getByText(QUOTED_TEXT);
+    onTestFinished(() =>
+      useAnchorPositionsStore.getState().clearForArtifact(EPIC_ID, ARTIFACT_ID),
+    );
+    const badgeOn = (quote: HTMLElement): boolean => {
+      const card = quote.closest<HTMLElement>(
+        '[data-slot="comment-thread-card"]',
+      );
+      if (card === null) throw new Error("expected a thread card");
+      return within(card).queryByText("Anchor missing") !== null;
+    };
+
+    act(() =>
+      useAnchorPositionsStore.getState().setForArtifact(EPIC_ID, ARTIFACT_ID, {
+        positions: new Map(),
+        unread: new Set(["thread-1"]),
+      }),
+    );
+
+    expect(badgeOn(unread)).toBe(false);
+    expect(badgeOn(read)).toBe(true);
+  });
+
   it("says nothing of a reported surface's text until it has stopped syncing", async () => {
-    openTaskAs("owner");
+    openTaskAs("owner", []);
     await screen.findByText(QUOTED_TEXT);
     textSyncing(true);
     const reporter = openArtifactAnchorReporter(EPIC_ID, ARTIFACT_ID);
@@ -2222,7 +2259,7 @@ describe("<CommentSidebarPanel /> managing a thread somebody else started", () =
   ])(
     "offers Resolve and Delete to the role $role: $manages",
     async ({ role, manages }) => {
-      openTaskAs(role);
+      openTaskAs(role, []);
 
       fireEvent.click(await screen.findByText(QUOTED_TEXT));
 
@@ -2299,7 +2336,7 @@ describe("<CommentSidebar /> filter on an opened comment", () => {
       .spyOn(HTMLElement.prototype, "scrollIntoView")
       .mockImplementation(() => undefined);
     const list = () =>
-      threadList([open], (threadId) =>
+      threadList("html", [open], (threadId) =>
         useCommentThreadsStore.getState().setFlashThread(EPIC_ID, threadId),
       );
     const view = render(list());
@@ -2325,7 +2362,7 @@ describe("<CommentSidebar /> filter on an opened comment", () => {
     const scroll = vi
       .spyOn(HTMLElement.prototype, "scrollIntoView")
       .mockImplementation(() => undefined);
-    render(threadList([open], () => undefined));
+    render(threadList("html", [open], () => undefined));
     openThread(open.threadId);
     scroll.mockClear();
 
@@ -2352,4 +2389,56 @@ describe("<CommentSidebar /> filter on an opened comment", () => {
     expect(selectedFilter()).toBe("Resolved");
     expect(screen.queryByText("still open")).toBeNull();
   });
+});
+
+describe("<CommentSidebar /> at a thread that was deleted", () => {
+  it.each(
+    (["spec", "html", "canvas", "file"] as const).flatMap((artifactType) => [
+      {
+        artifactType,
+        left: "the other open thread",
+        threads: [threadFixture()],
+        shows: new RegExp(QUOTED_TEXT),
+      },
+      {
+        artifactType,
+        left: "the empty text of Open",
+        threads: [],
+        shows: /^No open comments\./,
+      },
+    ]),
+  )(
+    "brings up the comments panel of a $artifactType with $left and no thread opened",
+    async ({ artifactType, threads, shows }) => {
+      const panels = useLeftPanelStore.getState();
+      onTestFinished(() => {
+        useLeftPanelStore.setState(panels);
+      });
+      respondToListThreads = () => ({ threads });
+
+      openCommentThread(
+        {
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+          viewTabId: "tab-1",
+          tileInstanceId: "tile-1",
+          usesModal: false,
+        },
+        "deleted-thread",
+      );
+      // No lane rows: the list is what the computer answers.
+      render(threadList(artifactType, null, () => undefined));
+
+      expect(await screen.findByText(shows)).toBeTruthy();
+      expect(useLeftPanelStore.getState().getActivePanelId("tab-1")).toBe(
+        "comments",
+      );
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+        "Open",
+      );
+      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
+      expect(loadingPanel()).toBeNull();
+      expect(unavailablePanel()).toBeNull();
+    },
+  );
 });

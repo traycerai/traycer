@@ -1,4 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { ToolPictures } from "../chat-picture";
+import { AttachmentImageFailure } from "../attachment-image";
+import { ChatRowSendRecordContext } from "../../chat-row-turn-context";
+import { ChatAttachmentScopeContext } from "../../chat-attachment-scope-context";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -108,6 +112,94 @@ afterEach(() => {
 });
 
 describe("<ImageGenerationCard /> lifecycle states", () => {
+  const scope = {
+    hostId: "h",
+    servingHostId: "h",
+    epicId: "e",
+    chatId: "c",
+    computerOutOfReach: false,
+    hostVersion: null,
+    imageWaitsFor: null,
+    client: { requestWithSignal: vi.fn(), requestWithOptions: vi.fn() },
+  };
+  function pictures(...hashes: string[]) {
+    return (
+      <ChatAttachmentScopeContext value={scope}>
+        <ToolPictures
+          id="gallery"
+          results={hashes.map((attachmentHash) =>
+            imageResult({ attachmentHash }),
+          )}
+        >
+          {({ attachmentHash: hash }) => {
+            if (hash === "unavailable")
+              return <AttachmentImageFailure alt={hash} reason="Offline" />;
+            if (hash === "waiting") return <span>Loading</span>;
+            return <img alt={hash} src={"blob:" + hash} />;
+          }}
+        </ToolPictures>
+      </ChatAttachmentScopeContext>
+    );
+  }
+
+  it("does not move a removed picture over a failed neighbour", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const failed = screen.getByAltText("b");
+    fireEvent.error(failed);
+    view.rerender(pictures("b"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(screen.getByAltText("b")).toBe(failed);
+  });
+
+  it("keeps the same cover for a pending neighbour after failure and redraw", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const kept = screen.getByAltText("b");
+    fireEvent.load(kept);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(kept.isConnected).toBe(true);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.getByAltText("b")).toBe(kept);
+    expect(kept.closest(".hidden")).toBeNull();
+    expect(screen.getByText("Offline").closest(".hidden")).toBeNull();
+  });
+
+  it("keeps a temporary result through replacement and an open zoom when saved", () => {
+    const client = new QueryClient();
+    function card(record: string | null, hash: string) {
+      return (
+        <QueryClientProvider client={client}>
+          <ChatAttachmentScopeContext value={scope}>
+            <ChatRowSendRecordContext value={() => record}>
+              <ImageGenerationCard
+                id="tool"
+                inputSummary="plot"
+                inputDetail={null}
+                error={null}
+                isStreaming={false}
+                endState={null}
+                stopped={false}
+                imageResults={[
+                  imageResult({ attachmentHash: hash, alt: "chart" }),
+                ]}
+              />
+            </ChatRowSendRecordContext>
+          </ChatAttachmentScopeContext>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(card(null, "first"));
+    const image = screen.getByAltText("chart");
+    fireEvent.load(image);
+    view.rerender(card(null, "second"));
+    expect(image.isConnected).toBe(true);
+    view.rerender(card(null, "first"));
+    fireEvent.click(screen.getByRole("button", { name: "Open chart" }));
+    view.rerender(card("saved", "first"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
   it("maps a streaming zero-result call to the capped generating state", () => {
     renderCard({ isStreaming: true, imageResults: [] });
 
