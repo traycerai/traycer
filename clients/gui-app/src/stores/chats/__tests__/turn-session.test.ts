@@ -240,7 +240,7 @@ it("keeps at most eight reads open and never resends an open request", () => {
   ).toBe(8);
 });
 
-it("retries a refused release of a margin row before replacing it and keeps the seven visible reads", () => {
+it("keeps the margin owner and seven visible reads while the ninth waits for credit", () => {
   const h = busyWindow();
   h.plan(0);
   h.link.writable = false;
@@ -249,10 +249,7 @@ it("retries a refused release of a margin row before replacing it and keeps the 
   h.link.writable = true;
   h.plan(1);
   h.plan(1);
-  expect(h.sent.slice(8)).toMatchObject([
-    { kind: "releaseTurn", turnId: "t/0" },
-    { kind: "readTurn", request: { turnId: "t/8" } },
-  ]);
+  expect(h.sent).toHaveLength(8);
 });
 
 it("keeps a preview assistant visible without declaring its cached copy to either reader", () => {
@@ -344,4 +341,40 @@ it("marks only missing rows of a partial range and clears the pair on publicatio
   );
   expect(next?.unavailableRowIds).toEqual([]);
   expect(next?.unavailableRowOrdinals).toEqual([]);
+});
+
+it("releases a read whose unpainted target has lost every indexed row", () => {
+  const h = open();
+  h.plan();
+  const next = h.adapter.indexed({
+    ...h.window,
+    rowCount: 0,
+    indexRevision: 5,
+    skeletonComplete: true,
+  });
+  expect(next.turns?.targets?.size).toBe(0);
+  expect(next.turns?.frozen.size).toBe(0);
+  expect(h.releases.map((r) => r.turnId)).toContain("t/x");
+});
+
+it("never releases a held turn when a range beats its read, even when demand moves", () => {
+  const h = open();
+  h.plan();
+  const range = {
+    ...servedWhole({
+      requestId: "r",
+      messages: bodies(x).messages,
+      events: [],
+      tag: x.tag,
+    }),
+    rowIds: ["assistant:x"],
+  };
+  const next = h.adapter.range(h.window, range, null);
+  if (!next) throw new Error("Missing range");
+  expect(next.turns?.published.has("t/x")).toBe(true);
+  h.adapter.plan(next, visible, null, []);
+  h.adapter.rest();
+  h.adapter.plan(next, visible, null, []);
+  expect(h.releases).toEqual([]);
+  expect(h.requests).toHaveLength(1);
 });

@@ -9,7 +9,7 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
 import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "./recovery-ledger";
 import {
   declareTurnRecords,
-  heldRecordKey,
+  recordKey,
   type RangeDeclaration,
 } from "./range-record-cache";
 import { validateTurnAnswer } from "./range-answer-validation";
@@ -23,6 +23,7 @@ interface Pending {
   readonly request: ReadTurnFrame["request"];
   readonly declaration: RangeDeclaration | null;
   readonly oversized: boolean;
+  wanted: boolean;
 }
 
 interface Retry {
@@ -38,10 +39,6 @@ type Demand =
       readonly all: ReadonlySet<string>;
     };
 
-function key({ kind, id }: RecordKey): string {
-  return heldRecordKey(kind, id);
-}
-
 function addGroups(
   state: TurnReduction,
   demand: ReadonlySet<string>,
@@ -55,18 +52,9 @@ function addGroups(
   }
 }
 
-function orderedDemand(
-  state: TurnReduction,
-  demand: Demand,
-  pending: ReadonlyMap<string, Pending>,
-): Set<string> {
-  const visible = new Set<string>();
-  addGroups(state, "visible" in demand ? demand.visible : demand, visible);
-  // A changing layout can reorder the same visible groups faster than a
-  // read completes. Give their open reads first claim on the bounded slots.
+function orderedDemand(state: TurnReduction, demand: Demand): Set<string> {
   const ordered = new Set<string>();
-  for (const id of pending.keys()) if (visible.has(id)) ordered.add(id);
-  for (const id of visible) ordered.add(id);
+  addGroups(state, "visible" in demand ? demand.visible : demand, ordered);
   if ("all" in demand) addGroups(state, demand.all, ordered);
   return ordered;
 }
@@ -83,7 +71,7 @@ function heldRecords(declaration: RangeDeclaration | null): RecordRef[] {
 /**
  * One planner per subscription. Pass plan() the union of all views' demand,
  * even when empty. A set means all visible. Pass { visible, all } when
- * demand also includes offscreen prefetch. Use release(ids) only
+ * demand also includes offscreen prefetch. Use release(state, ids) only
  * for shared window evictions. Send either batch synchronously in order.
  * On refusal call sendFailed(frame) for the refused and all skipped frames.
  * Never send reads past a failed release. Plan again on writable, call
@@ -102,7 +90,7 @@ export function createTurnReadPlanner(
     chatId: scope.chatId,
     hasBinaryPayload: false,
   } as const;
-  let pending = new Map<string, Pending>();
+  const pending = new Map<string, Pending>();
   // A release can also evict a group with no active read. Keep the old pin
   // only for the lifetime of the outgoing frame unless its send failed.
   let outgoingReleases = new WeakMap<ReleaseTurnFrame, Pending | null>();
@@ -126,8 +114,8 @@ export function createTurnReadPlanner(
     const remaining = new Map<string, string>();
     const want: RecordKey[] = [];
     for (const ref of missing) {
-      const k = key(ref);
-      if (denied.get(k) === ref.tag) remaining.set(k, ref.tag);
+      const key = recordKey(ref);
+      if (denied.get(key) === ref.tag) remaining.set(key, ref.tag);
       else want.push({ kind: ref.kind, id: ref.id });
     }
     if (remaining.size) unavailable.set(id, remaining);
@@ -165,60 +153,48 @@ export function createTurnReadPlanner(
       want,
       held: heldRecords(declaration),
     };
-    return { request, declaration, oversized };
-  }
-
-  function keepPending(
-    state: TurnReduction,
-    read: Pending,
-    large: boolean,
-  ): boolean {
-    const { turnId } = read.request;
-    if (large && read.oversized) return false;
-    return (
-      state.check.has(turnId) || state.targets.get(turnId)?.missing.length !== 0
-    );
+    return { request, declaration, oversized, wanted: true };
   }
 
   function plan(state: TurnReduction, demand: Demand): RequestFrame[] {
-    const ordered = orderedDemand(state, demand, pending);
+    const ordered = orderedDemand(state, demand);
     for (const id of unavailable.keys())
       if (!ordered.has(id)) unavailable.delete(id);
     for (const id of retries.keys()) if (!ordered.has(id)) retries.delete(id);
-    const frames: ReadTurnFrame[] = [];
-    // Reassign the bounded slots in current priority order.
-    const selected = new Map<string, Pending>();
+    // releaseTurn forgets membership at the host. Finish reads for held
+    // owners even if a range supplied their last body or they scrolled away.
+    const retired = [...pending.keys()].filter((id) => !ordered.has(id));
+    const frames: RequestFrame[] = release(state, [
+      ...retryReleases.keys(),
+      ...retired,
+    ]);
     let large = false;
+    for (const [id, read] of pending) {
+      read.wanted = ordered.has(id);
+      large ||= read.oversized;
+    }
     for (const turnId of ordered) {
-      if (selected.size === MAX_OUTSTANDING_HYDRATION_REQUESTS) break;
-      const previous = pending.get(turnId);
-      if (previous && !keepPending(state, previous, large)) {
-        retries.delete(turnId);
-        continue;
-      }
-      const read: Pending | null = previous ?? prepare(state, turnId, large);
+      if (pending.size === MAX_OUTSTANDING_HYDRATION_REQUESTS) break;
+      if (pending.has(turnId)) continue;
+      const read = prepare(state, turnId, large);
       if (!read) continue;
       large ||= read.oversized;
-      selected.set(turnId, read);
-      if (!previous)
-        frames.push({ kind: "readTurn", ...address, request: read.request });
+      pending.set(turnId, read);
+      frames.push({ kind: "readTurn", ...address, request: read.request });
     }
-    const retired = [...pending.keys()].filter((id) => !selected.has(id));
-    // The host still counts these reads. Free their slots before any new
-    // request, including a new visit to a group whose release was refused.
-    const releases = release([...retryReleases.keys(), ...retired]);
-    pending = selected;
-    return [...releases, ...frames];
+    return frames;
   }
 
   function stopUnavailable(frame: TurnFrame): void {
     const answer = frame.answer;
     if (!answer || !answer.unavailable.length) return;
     const denied = unavailable.get(answer.turnId) ?? new Map<string, string>();
-    const keys = new Set(answer.unavailable.map(key));
+    const keys = new Set(answer.unavailable.map(recordKey));
     for (const t of frame.turns)
-      for (const ref of t.order)
-        if (keys.has(key(ref))) denied.set(key(ref), ref.tag);
+      for (const ref of t.order) {
+        const key = recordKey(ref);
+        if (keys.has(key)) denied.set(key, ref.tag);
+      }
     unavailable.set(answer.turnId, denied);
   }
 
@@ -244,6 +220,7 @@ export function createTurnReadPlanner(
     pending.delete(turnId);
     const entries = validateTurnAnswer(frame, read.request, read.declaration);
     if (!entries) return null;
+    if (!read.wanted) return entries;
     if (answer.status === "retry") {
       const delay = Math.min(5000, (retries.get(turnId)?.delay ?? 50) * 2);
       retries.set(turnId, { delay, at: Date.now() + delay });
@@ -254,10 +231,23 @@ export function createTurnReadPlanner(
     return entries;
   }
 
-  function release(turnIds: readonly string[]): ReleaseTurnFrame[] {
+  function release(
+    state: TurnReduction,
+    turnIds: readonly string[],
+  ): ReleaseTurnFrame[] {
     const frames: ReleaseTurnFrame[] = [];
     outgoingReleases = new WeakMap();
     for (const turnId of new Set(turnIds)) {
+      if (
+        state.targets.has(turnId) ||
+        state.publication.published.has(turnId)
+      ) {
+        // A failed release may have been overtaken by a new manifest.
+        const previous = retryReleases.get(turnId);
+        if (previous) pending.set(turnId, previous);
+        retryReleases.delete(turnId);
+        continue;
+      }
       const frame = { kind: "releaseTurn", ...address, turnId } as const;
       outgoingReleases.set(
         frame,
@@ -278,7 +268,8 @@ export function createTurnReadPlanner(
     denied(turnId, missing) {
       const denied = unavailable.get(turnId);
       return (
-        !!denied && missing.some((ref) => denied.get(key(ref)) === ref.tag)
+        !!denied &&
+        missing.some((ref) => denied.get(recordKey(ref)) === ref.tag)
       );
     },
     sendFailed(frame) {

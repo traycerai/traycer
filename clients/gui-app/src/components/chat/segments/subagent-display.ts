@@ -1,3 +1,4 @@
+import { rowWorkers } from "@/stores/chats/subagent-rows";
 // Shared subagent display helpers consumed by BOTH the subagent renderer
 // (`subagent-segment.tsx`) and the chat search projection (`chat-find.ts`).
 // Keeping a single source means what the projection indexes can't drift from
@@ -12,7 +13,6 @@ import {
 } from "@/lib/chat/background-item-tree";
 import type {
   ChatMessage as ChatMessageModel,
-  MessageSegment,
   SubagentChildSegment,
   SubagentSegment,
 } from "@/stores/composer/chat-store";
@@ -74,21 +74,8 @@ export function subagentCardPath(
   id: string,
 ): ReadonlyArray<SubagentSegment> | null {
   for (const message of messages) {
-    const path = subagentCardPathIn(message.segments, id);
-    if (path !== null) return path;
-  }
-  return null;
-}
-
-function subagentCardPathIn(
-  segments: ReadonlyArray<MessageSegment | SubagentChildSegment>,
-  id: string,
-): ReadonlyArray<SubagentSegment> | null {
-  for (const segment of segments) {
-    if (segment.kind !== "subagent") continue;
-    if (segment.id === id) return [segment];
-    const below = subagentCardPathIn(segment.children, id);
-    if (below !== null) return [segment, ...below];
+    const path = rowWorkers(message).paths.get(id);
+    if (path) return path;
   }
   return null;
 }
@@ -123,14 +110,17 @@ export function subagentOwnedBackgroundItemCount(
   collectChildBlockIds(card.children, ownedBlockIds);
   const deduped = dedupeByTaskId(items);
   const itemByTaskId = new Map(deduped.map((item) => [item.taskId, item]));
+  const ownedByBlock = (item: BackgroundItem): boolean =>
+    ownedBlockIds.has(item.blockId) &&
+    (card.sourceMessageId === undefined || needsBlockOwner(item, itemByTaskId));
   const owned = (item: BackgroundItem): boolean => {
-    if (ownedBlockIds.has(item.blockId)) return true;
+    if (ownedByBlock(item)) return true;
     const visited = new Set<string>([item.taskId]);
     let parentTaskId = item.parentTaskId;
     while (parentTaskId !== null && !visited.has(parentTaskId)) {
       const parent = itemByTaskId.get(parentTaskId);
       if (parent === undefined) return false;
-      if (parent.blockId === card.id || ownedBlockIds.has(parent.blockId)) {
+      if (parent.blockId === card.id || ownedByBlock(parent)) {
         return true;
       }
       visited.add(parentTaskId);
@@ -160,6 +150,45 @@ export function subagentOwnedBackgroundItemCount(
     heldManagedCommandIds: [],
     portForwardCount: 0,
   }).runningCount;
+}
+
+// Listed workers take precedence. A completed ancestor may have left the
+// list, leaving only the child's block as evidence of who started the job.
+function needsBlockOwner(
+  item: BackgroundItem,
+  listed: ReadonlyMap<string, BackgroundItem>,
+): boolean {
+  if (item.parentTaskId === null) return true;
+  let id: string | null = item.parentTaskId;
+  const visited = new Set<string>();
+  while (id !== null && !visited.has(id)) {
+    visited.add(id);
+    const parent = listed.get(id);
+    if (!parent) return true;
+    if (parent.kind === "subagent") return false;
+    id = parent.parentTaskId;
+  }
+  return false;
+}
+
+/** A listed parent decides ownership. Without one the bare child id
+ * must have at most one owner across the loaded conversations. */
+export function unambiguousBackgroundItems(
+  messages: readonly ChatMessageModel[],
+  items: readonly BackgroundItem[],
+): readonly BackgroundItem[] {
+  const listed = new Map(items.map((item) => [item.taskId, item]));
+  return items.filter((item) => {
+    if (!needsBlockOwner(item, listed)) return true;
+    let found = false;
+    for (const row of messages) {
+      const owner = rowWorkers(row).owners.get(item.blockId);
+      if (owner === undefined) continue;
+      if (owner === null || found) return false;
+      found = true;
+    }
+    return true;
+  });
 }
 
 function collectChildBlockIds(

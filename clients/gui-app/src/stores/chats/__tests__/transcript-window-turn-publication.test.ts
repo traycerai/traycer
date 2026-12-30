@@ -78,7 +78,6 @@ function publish(...groups: TurnSelection[]): TurnPublication {
     linked: new Map(),
     frozen: new Set(),
     staged: [],
-    transferBytes: 0,
   };
 }
 const visible = { fromOrdinal: 0, toOrdinal: 1 };
@@ -720,7 +719,6 @@ describe("manifest window", () => {
         ...before,
         frozen: new Set(["t/a"]),
         staged: [old, next, next],
-        transferBytes: 500,
       });
       window = evictTranscriptWindowToBudget(
         window,
@@ -728,9 +726,7 @@ describe("manifest window", () => {
         visible,
         [],
       );
-      expect(window.hydratedBytes).toBe(
-        old.bytes + next.bytes + tail.bytes + 500,
-      );
+      expect(window.hydratedBytes).toBe(old.bytes + next.bytes + tail.bytes);
       expect(planTranscriptHydration(window, visible, [])).toEqual(visible);
       expect(hydratedRecords(window).messages[0]).toBe(old.record);
     }

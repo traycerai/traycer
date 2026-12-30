@@ -6,7 +6,7 @@ import { buildChatActivityTimeline } from "@/components/chat/chat-activity-group
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { ChatRowStreamingContext } from "@/components/chat/chat-row-turn-context";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import { timelineRenderKeys } from "@/components/chat/segment-render-keys";
 import { ThinkingTokensSourceContext } from "@/components/chat/thinking-tokens-source";
 import type {
   SubagentChildSegment,
@@ -55,16 +55,7 @@ export function SubagentConversation(props: SubagentConversationProps) {
       }),
     [entries, turnState, hideReasoning],
   );
-  const keys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.kind === "segment" ? segmentKey(item.segment) : item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const keys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   if (timeline.length === 0) return null;
   return (
     // `useActiveThinkingTokensEstimate` reads the ACTIVE TURN's estimate, and
@@ -137,8 +128,10 @@ function NestedSubagentCard(props: { readonly segment: SubagentSegmentModel }) {
   return (
     <div className="border-l border-border/40 pl-3">
       <SubagentSegment
-        id={segment.id}
-        cardId={segment.id}
+        id={segmentKey(segment)}
+        savedId={segment.id}
+        cardId={segmentKey(segment)}
+        sourceMessageId={segment.sourceMessageId}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
         agentType={segment.agentType}

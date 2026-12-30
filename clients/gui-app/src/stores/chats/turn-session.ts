@@ -57,34 +57,68 @@ export interface TurnSession {
   readonly pins: readonly RangeDeclaration[];
 }
 
-function missingPlacements(
-  window: TranscriptWindow,
-  turns: NonNullable<TranscriptWindow["turns"]>,
-  targets: TurnReduction["targets"],
-) {
-  const index = skeletonOrdinalByRowId(window.skeleton);
-  const absent = new Map<string, Set<string>>();
-  for (const [turnId, selection] of turns.published) {
-    // Only targets are from this subscription. A frozen previous host
-    // can have a much higher revision at the very same epoch.
-    const target = targets.get(turnId)?.manifest.placement;
-    if (target && !precedesIndex(target, window)) continue;
-    for (const { rowId, ordinal } of selection.manifest.placement.rows) {
-      if (ordinal === null || index.has(rowId)) continue;
-      const rows = absent.get(turnId) ?? new Set<string>();
-      rows.add(rowId);
-      absent.set(turnId, rows);
-    }
-  }
-  return absent;
-}
-
 function intersects(range: OrdinalRange, ordinal: number): boolean {
   if (range.runs)
     return range.runs.some(
       (run) => ordinal >= run.fromOrdinal && ordinal < run.toOrdinal,
     );
   return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
+}
+
+// Only targets come from this subscription. A held picture can have a
+// higher revision from a previous host even at the very same epoch.
+function missingRows(
+  window: TranscriptWindow,
+  { publication, targets }: TurnReduction,
+) {
+  const index = skeletonOrdinalByRowId(window.skeleton);
+  const absent = new Map<string, Set<string>>();
+  function linkedReplacement(id: string) {
+    // A rename can also change the owner ID. Keep the predecessor
+    // until the replacement named by this index can be published.
+    if (publication.published.has(id) && publication.frozen.has(id)) {
+      for (const peer of publication.linked.get(id) ?? []) {
+        if (peer === id) continue;
+        const replacement = targets.get(peer)?.manifest.placement;
+        if (
+          replacement &&
+          (!precedesIndex(replacement, window) ||
+            replacement.rows.some((row) => index.has(row.rowId)))
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+  function check(id: string) {
+    const held = publication.published.get(id);
+    const target = targets.get(id);
+    const current = target?.manifest.placement;
+    if (current && !precedesIndex(current, window)) return;
+    if (linkedReplacement(id)) return;
+    const rows = (held ?? target)?.manifest.placement.rows;
+    if (!rows) return;
+    // A steer can rename every row in the group. The old picture stays
+    // intact until the staged replacement can take its place.
+    if (
+      target &&
+      target !== held &&
+      (target.manifest.placement.rows.some((row) => index.has(row.rowId)) ||
+        rows.some((row) => index.has(row.rowId)))
+    )
+      return;
+    for (const { rowId, ordinal } of rows) {
+      if (ordinal === null || index.has(rowId)) continue;
+      const removed = absent.get(id) ?? new Set<string>();
+      removed.add(rowId);
+      absent.set(id, removed);
+    }
+  }
+  for (const id of publication.published.keys()) check(id);
+  // A pending read can also lose its last row before the first paint.
+  for (const id of publication.frozen)
+    if (!publication.published.has(id)) check(id);
+  return absent;
 }
 
 /** One reducer per subscription. Each install advances the window's incremental ledger.
@@ -115,9 +149,8 @@ export function createTurnSession(
       kind: "snapshot",
       turns: snapshot.turns,
       liveTurnIds: snapshot.liveTurnIds,
+      position: { epoch: window.epoch, indexRevision: window.indexRevision },
       bodies: snapshot.tail,
-      // disconnect() already froze the previous picture, before any new reads.
-      revalidate: false,
     });
     reconnect = false;
     for (const run of snapshot.openingRows ?? [])
@@ -257,27 +290,23 @@ export function createTurnSession(
       recordParts,
       epoch,
       indexRevision,
-      turns,
+      turnLayout,
     } = window;
     // A final chunk can end at the opening row count even if a later part
     // was read after an append. Wait for the matching index deltas.
     if (
       !state ||
       reconnect ||
-      !turns ||
+      !turnLayout ||
       !skeletonComplete ||
       invalidated ||
       recordParts?.length
     )
       return window;
-    const absent = missingPlacements(window, turns, state.targets);
+    const absent = missingRows(window, state);
     if (!absent.size) return window;
     const next = apply(window, { kind: "prune", epoch, indexRevision, absent });
-    sendReads(
-      reads.release(
-        [...absent.keys()].filter((id) => !next.turns?.published.has(id)),
-      ),
-    );
+    sendReads(reads.release(state, [...absent.keys()]));
     return next;
   }
   function evicted(window: TranscriptWindow): TranscriptWindow {
@@ -298,7 +327,7 @@ export function createTurnSession(
     );
     if (!ids.length) return window;
     const next = apply(window, { kind: "evict", turnIds: ids });
-    sendReads(reads.release(ids));
+    sendReads(reads.release(state, ids));
     return next;
   }
   function disconnect(window: TranscriptWindow) {

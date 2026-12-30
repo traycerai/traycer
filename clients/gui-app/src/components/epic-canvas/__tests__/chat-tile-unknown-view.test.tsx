@@ -5,7 +5,12 @@
  */
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   advanceLegendListTime,
   setLegendListScrollContainerScrollHeightOverride,
@@ -17,6 +22,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { listedComputer } from "@/components/epic-canvas/renderers/__tests__/listed-clone-wire-test-support";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   answerRange,
@@ -27,7 +33,12 @@ import {
   type PagedChat,
   type PagedStream,
 } from "./chat-tile-focused-jump-scene";
-import { publishChatOfKind } from "./chat-tile-old-history-harness";
+import {
+  laneHostId,
+  publishChat,
+  publishChatOfKind,
+} from "./chat-tile-old-history-harness";
+import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
@@ -391,5 +402,95 @@ describe("a bot's chat opened before the app knows which view it shows", () => {
     await settleLegendList();
     expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
     expect(openedIndexes()).toEqual(["full"]);
+  });
+});
+
+describe("a chat on another computer than the one serving the task, answered in the full index before the task lists it", () => {
+  const full = chatIn("full");
+
+  beforeEach(() => {
+    liveCloneFixture.current = listedComputer(
+      "task-computer",
+      "owner-1",
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "cloud-chats",
+        handlers: {
+          "epic.listCloudChats": () => Promise.resolve({ chats: [] }),
+        },
+      }),
+    );
+  });
+  afterEach(() => {
+    liveCloneFixture.current?.spine.dispose();
+    liveCloneFixture.current = null;
+  });
+
+  /** The chat with every row it asked for, and still no word of what it is. */
+  async function openAnswered(): Promise<void> {
+    const session = await openTile("unlisted", false);
+    expect(laneHostId()).toBe("task-computer");
+    // The harness holds the list back without counting as its reader.
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .get(EPIC_ID)
+        ?.store.setState({ chatRecordListReaders: 1 });
+    });
+    connect(session);
+    answerOpen(session, full, "new");
+    for (
+      let request = session.rangeRequests.shift();
+      request !== undefined;
+      request = session.rangeRequests.shift()
+    ) {
+      answerRange(session, full, request);
+    }
+  }
+
+  function eye(): HTMLElement | null {
+    return screen.queryByTestId("courier-detailed-view-toggle");
+  }
+
+  it("draws no row until the list names the bot, then opens in Focused", async () => {
+    await openAnswered();
+    await advanceLegendListTime(1_999);
+
+    expect(loadingState()).not.toBeNull();
+    expect(fullRowsDrawn()).toEqual([]);
+
+    publishChat(
+      {
+        originHostId: CHAT_ARTIFACT.hostId,
+        oldHistory: { version: 1, state: "new" },
+      },
+      2,
+    );
+    await settleLegendList();
+
+    expect(loadingState()).toBeNull();
+    expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
+    expect(eye()?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("draws the full transcript once the list has been missing for two seconds", async () => {
+    await openAnswered();
+    await advanceLegendListTime(1_999);
+    expect(loadingState()).not.toBeNull();
+
+    await advanceLegendListTime(1);
+    await settleLegendList();
+
+    expect(loadingState()).toBeNull();
+    expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
+    expect(eye()).toBeNull();
+  });
+
+  it("does not wait for the list where the person chose Detailed", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    await openAnswered();
+    await settleLegendList();
+
+    expect(loadingState()).toBeNull();
+    expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
   });
 });

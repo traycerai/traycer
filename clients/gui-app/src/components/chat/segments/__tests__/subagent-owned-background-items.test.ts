@@ -1,9 +1,13 @@
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { describe, expect, it } from "vitest";
 import type {
   BackgroundItem,
   CronBackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { subagentOwnedBackgroundItemCount } from "@/components/chat/segments/subagent-display";
+import {
+  subagentOwnedBackgroundItemCount,
+  unambiguousBackgroundItems,
+} from "@/components/chat/segments/subagent-display";
 import type {
   SubagentChildSegment,
   SubagentSegment,
@@ -105,6 +109,32 @@ function nestedCard(): SubagentSegment {
 }
 
 describe("subagentOwnedBackgroundItemCount", () => {
+  it("uses the named parent and drops a parentless job with two possible owners", () => {
+    const cards = ["a", "b"].map((id) => ({
+      ...card(id, [textChild("same", id)]),
+      sourceMessageId: id,
+    }));
+    const messages = [{ ...makeMessage(1, "assistant"), segments: cards }];
+    const child = command("run", "same", "parent");
+    const parent = command("parent", "b", null);
+    const jobs = unambiguousBackgroundItems(messages, [
+      parent,
+      child,
+      command("unknown", "same", null),
+    ]);
+    expect(jobs).toEqual([parent, child]);
+    const nested = [...jobs, command("nested", "unrelated", "run")];
+    expect(subagentOwnedBackgroundItemCount(cards[0], nested)).toBe(0);
+    expect(
+      cards.map((worker) => subagentOwnedBackgroundItemCount(worker, jobs)),
+    ).toEqual([0, 1]);
+    expect(
+      unambiguousBackgroundItems(
+        [{ ...messages[0], segments: [cards[0]] }],
+        [command("unknown", "same", null)],
+      ),
+    ).toHaveLength(1);
+  });
   it("is zero when there are no items", () => {
     expect(subagentOwnedBackgroundItemCount(nestedCard(), [])).toBe(0);
   });

@@ -162,7 +162,6 @@ describe("ordered turn publication", () => {
       turns: [manifest("b", y)],
       liveTurnIds: [],
       bodies: bodies(),
-      revalidate: false,
     };
     const refreshed = reducer.apply(aux);
     expect(refreshed.targets.get("a")).toBe(original.targets.get("a"));
@@ -180,6 +179,7 @@ describe("ordered turn publication", () => {
   it("does not wait on a never-published empty group after a second reconnect", () => {
     const reducer = createTurnReducer();
     reducer.apply(turn([manifest("a", x)], x));
+    reducer.apply({ kind: "reconnect" });
     reducer.apply(turn([manifest("a", x11), manifest("empty")]));
     reducer.apply({ kind: "reconnect" });
     const reopened = reducer.apply({
@@ -301,6 +301,7 @@ describe("retained owners and charges", () => {
       const z = message("z", "z10");
       const waiting = mode === "staged delta";
       reducer.apply(turn([manifest("a", x)], x));
+      reducer.apply({ kind: "reconnect" });
       const opening = reducer.apply({
         kind: "snapshot",
         turns: [manifest("b", y, ...(waiting ? [z] : []))],
@@ -401,5 +402,157 @@ describe("retained owners and charges", () => {
     expect([...gone.publication.staged]).toEqual([]);
     const returned = reducer.apply(turn([manifest("other", x, y11)]));
     expect(returned.targets.get("other")?.missing).toEqual([x, y11]);
+  });
+});
+
+describe("turn renames", () => {
+  // Project the colliding owners from the two captured turn.started snapshots.
+  it.each([
+    {
+      view: "Focused",
+      before: "t/turn:a4e9e62c-a36c-4263-9e47-49dd4d68aab5",
+      after: "t/turn-19",
+      epoch: 21,
+      revision: 4,
+      ordinal: 35,
+      id: "148706f1-3028-4336-b5ef-d7598c6b9c17",
+      fromTag: "l_0b12b224-24f1-4b01-98e2-bb312b24e4af_4c",
+      toTag: "l_0b12b224-24f1-4b01-98e2-bb312b24e4af_4d",
+      eventId: "dbdc18db-0928-4b94-9d40-5159a2deb196",
+      eventTag: "0Zbg4Gr5YKWUOK6j9wjbp1",
+    },
+    {
+      view: "Detailed",
+      before: "t/turn:50b86db1-963a-4e5a-b2ab-e1483252bb5e",
+      after: "t/turn-15",
+      epoch: 18,
+      revision: 2,
+      ordinal: 25,
+      id: "bac870a3-b587-40bb-8fca-b039d04b3b72",
+      fromTag: "l_099fd5e8-ac82-4a7f-aed4-b6a8ccd9436c_3g",
+      toTag: "l_099fd5e8-ac82-4a7f-aed4-b6a8ccd9436c_3h",
+      eventId: "c878471c-55ab-430c-ae05-07f87ac297ed",
+      eventTag: "0KLF3VTMJ-4O4gHh1W2N3_",
+    },
+  ])(
+    "swaps the $view provisional owner only when the renamed body and event arrive",
+    (c) => {
+      const reducer = createTurnReducer();
+      const old = message(c.id, c.fromTag);
+      const next = message(c.id, c.toTag);
+      const started: RecordRef = {
+        kind: "event",
+        id: c.eventId,
+        tag: c.eventTag,
+      };
+      function placement(id: string, epoch: number, indexRevision: number) {
+        return {
+          epoch,
+          indexRevision,
+          rows: [
+            {
+              rowId: "assistant:" + id.slice(2),
+              ordinal: c.ordinal,
+              context: {},
+              hidden: false,
+            },
+          ],
+        };
+      }
+      const previous = {
+        ...manifest(c.before, old),
+        placement: placement(c.before, c.epoch, c.revision),
+      };
+      const fresh = {
+        ...manifest(c.after, next, started),
+        placement: placement(c.after, c.epoch + 1, 0),
+      };
+      reducer.apply(turn([previous], old));
+      const pending = reducer.apply({
+        kind: "snapshot",
+        turns: [fresh],
+        liveTurnIds: [c.after],
+        bodies: bodies(started),
+      });
+      expect(drawn(pending)).toEqual([[c.before, c.fromTag]]);
+      expect(pending.publication.frozen).toEqual(new Set([c.before, c.after]));
+      const ready = reducer.apply({ kind: "offer", bodies: bodies(next) });
+      expect(drawn(ready)).toEqual([
+        [c.after, c.toTag],
+        [c.after, c.eventTag],
+      ]);
+      expect([...ready.targets.keys()]).toEqual([c.after]);
+      expect(drawn(reducer.apply(turn([previous], old)))).toEqual(drawn(ready));
+    },
+  );
+
+  it("leaves siblings with the old owner when a later revision claims only one key", () => {
+    const reducer = createTurnReducer();
+    reducer.apply(turn([manifest("a", x, y)], x, y));
+    const next = manifest("b", x11);
+    next.placement.indexRevision++;
+    expect(drawn(reducer.apply(turn([next])))).toEqual([
+      ["a", x.tag],
+      ["a", y.tag],
+    ]);
+    expect(
+      drawn(reducer.apply({ kind: "offer", bodies: bodies(x11) })).sort(),
+    ).toEqual([
+      ["a", y.tag],
+      ["b", x11.tag],
+    ]);
+  });
+
+  it("retires only the missing live owner when the roster empties", () => {
+    const reducer = createTurnReducer();
+    reducer.apply({
+      kind: "snapshot",
+      turns: [manifest("a", x), { ...manifest("b", y), terminal: true }],
+      liveTurnIds: ["a"],
+      bodies: bodies(x, y),
+    });
+    const settled = reducer.apply({
+      kind: "snapshot",
+      turns: [],
+      position: { epoch: 2, indexRevision: 0 },
+      liveTurnIds: [],
+      bodies: bodies(),
+    });
+    expect(drawn(settled)).toEqual([["b", y.tag]]);
+    expect([...settled.targets.keys()]).toEqual(["b"]);
+    expect(drawn(reducer.apply(turn([manifest("a", x)], x)))).toEqual([
+      ["b", y.tag],
+    ]);
+  });
+
+  it("retains one picture through randomized repeated renames, delays and superseding moves", () => {
+    const reducer = createTurnReducer();
+    let seed = 359;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    let epoch = 1;
+    let indexRevision = 4;
+    let shown = ["t/start", x.tag];
+    reducer.apply(turn([manifest(shown[0], x)], x));
+    for (let i = 0; i < 180; i++) {
+      if (random() % 3 === 0) {
+        epoch++;
+        indexRevision = 0;
+      } else indexRevision++;
+      const id = "t/" + i;
+      const ref = message("x", "tag" + i);
+      const t = manifest(id, ref);
+      t.placement = { epoch, indexRevision, rows: [] };
+      const immediate = random() % 3 === 0;
+      const state = reducer.apply(turn([t], ...(immediate ? [ref] : [])));
+      if (immediate) shown = [id, ref.tag];
+      expect(drawn(state)).toEqual([shown]);
+      if (random() % 3 || i === 179) {
+        const ready = reducer.apply({ kind: "offer", bodies: bodies(ref) });
+        shown = [id, ref.tag];
+        expect(drawn(ready)).toEqual([shown]);
+        expect(ready.targets.size).toBe(1);
+        expect(ready.publication.linked.size).toBe(0);
+      }
+    }
   });
 });
