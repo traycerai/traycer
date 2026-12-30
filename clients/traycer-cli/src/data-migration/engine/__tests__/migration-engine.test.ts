@@ -87,7 +87,6 @@ import {
   readActiveJournal,
   readLocation,
   recordingCheckpoint,
-  removeRetainedFolders,
   RetryClock,
   snapshotIfPresent,
   STATE_DISABLED,
@@ -2654,7 +2653,6 @@ describe.skipIf(process.platform === "win32")(
           finished ? REMOVAL_REFUSED.code : "move-failed",
         );
 
-        if (!finished) await removeRetainedFolders(h, id);
         assertDone(
           finished
             ? await cleanupSource(h.makeDestinationDeps({}), {

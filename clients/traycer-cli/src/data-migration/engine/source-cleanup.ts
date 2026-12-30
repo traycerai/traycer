@@ -1,6 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, posix } from "node:path";
 import { MigrationAdmissionError } from "@traycer/protocol/config/data-migration-admission";
 import {
   BootstrapRecordError,
@@ -691,9 +691,17 @@ async function discardContents(
 ): Promise<EngineBlocker[]> {
   const root = journal.destination.path;
   const evidenceRelative = `${RELOCATION_EVIDENCE_DIRNAME}/migrations/${journal.id}`;
-  const receiptsDir = `${RELOCATION_EVIDENCE_DIRNAME}/receipts/${journal.id}`;
+  const receiptsRoot = `${RELOCATION_EVIDENCE_DIRNAME}/receipts`;
+  const receiptsDir = `${receiptsRoot}/${journal.id}`;
   const repairedKeys = new Set<string>();
+  const ownedDirs = new Set<string>();
   for (const receipt of journal.adapterReceipts) {
+    // Repair can create a store (such as the session impact record) after the inventory was frozen.
+    if (receipt.state !== "planned") {
+      ownedDirs.add(posix.dirname(receipt.storeKey));
+      ownedDirs.add(receiptsRoot);
+      ownedDirs.add(receiptsDir);
+    }
     for (const suffix of ["", "-wal", "-shm", "-journal"])
       repairedKeys.add(`${receipt.storeKey}${suffix}`);
   }
@@ -703,7 +711,8 @@ async function discardContents(
   const inventory = await pinnedInventory(journal);
   const frozen = new Map<string, ContentFileEntry | ContentLinkEntry>();
   for (const entry of inventory?.entries ?? []) {
-    if (entry.kind !== "dir") frozen.set(entry.path, entry);
+    if (entry.kind === "dir") ownedDirs.add(entry.path);
+    else frozen.set(entry.path, entry);
   }
   const evidenceDir = migrationEvidenceDir(root, journal.id);
   const nonces = await ownedTempNonces(evidenceDir);
@@ -828,13 +837,16 @@ async function discardContents(
       dir === `${RELOCATION_EVIDENCE_DIRNAME}/migrations`
     )
       continue;
-    // The inventory records source paths, and only the destination root has
-    // a recorded identity. Even a completed copy's subfolder can be replaced.
-    retain(
-      "discard-unknown",
-      dir,
-      "left in place: the migration cannot prove it created this folder",
-    );
+    if (!ownedDirs.has(dir)) {
+      retain(
+        "discard-unknown",
+        dir,
+        "left in place: the migration did not create this folder",
+      );
+      continue;
+    }
+    await assertPlainParents(root, dir, "destination");
+    await removeEmptyDir(underRoot(root, dir));
   }
   if (retained.length > 0) return retained;
 
