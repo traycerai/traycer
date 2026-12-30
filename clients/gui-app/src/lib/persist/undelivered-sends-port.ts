@@ -206,7 +206,7 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
           await prepare(request),
         );
         markSandboxCreate(request.pendingId, "retireReturned");
-        if (result.success && result.data.kind === "source-retired")
+        if (result.success)
           recordLandingWrite(request.pendingId, "retire", result.data.timing);
         return (
           bridge === current &&
@@ -450,7 +450,7 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
           await prepare(request),
         );
         markSandboxCreate(request.pendingId, "removeReturned");
-        if (result.success && result.data.kind === "source-removed")
+        if (result.success)
           recordLandingWrite(request.pendingId, "remove", result.data.timing);
         if (!result.success) return { kind: "held" };
         if (bridge !== current) {

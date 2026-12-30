@@ -38,7 +38,8 @@ type Observation = ConnectionTiming & {
   awakeMs?: number;
   configuredMs?: number;
   stampMs?: number;
-  reuseMs?: number;
+  sessionPresentMs?: number;
+  firstStampMs?: number;
   settingsAcceptedMs?: number;
   handoffMs?: number;
 };
@@ -46,7 +47,7 @@ type Observation = ConnectionTiming & {
 /** All offsets here share the Create settlement origin, including main's HTTP
  * stamps. The mounted-reader observations never resolve a runner wait. */
 export class SandboxStartObservation {
-  readonly directory: DirectoryTiming = { counts: {}, reads: [], gets: [] };
+  readonly directory: DirectoryTiming = { counts: {}, reads: [] };
   readonly data: Observation = {
     rows: [],
     rowCount: 0,
@@ -73,10 +74,24 @@ export class SandboxStartObservation {
     const changes = directory.onChange((entries) =>
       this.entry(entries.find((e) => e.hostId === hostId) ?? null),
     );
+    const observeStamp = (
+      state: { stamp?: number; report?: SandboxSummary } | undefined,
+    ) => {
+      if (state?.stamp && state.report?.id === sandboxId) {
+        const elapsed = Date.now() - this.origin;
+        data.firstStampMs ??= elapsed;
+        data.stampMs = elapsed;
+      } else delete data.stampMs;
+    };
+    observeStamp(setup.setupFor(hostId));
     const stopSetup = setup.useSetupAfter.subscribe((current, previous) => {
       const before = previous.get(hostId);
       const after = current.get(hostId);
-      if (before?.stamp && before.stamp !== after?.stamp) data.invalidated++;
+      if (before?.stamp !== after?.stamp) {
+        if (before?.stamp && before.report?.id === sandboxId)
+          data.invalidated++;
+        observeStamp(after);
+      }
       if (after?.proof === null && before?.proof !== null)
         data.outageMs = Date.now() - this.origin;
     });
@@ -143,10 +158,9 @@ export class SandboxStartObservation {
     key:
       | "awakeMs"
       | "configuredMs"
-      | "stampMs"
       | "settingsAcceptedMs"
       | "handoffMs"
-      | "reuseMs",
+      | "sessionPresentMs",
   ): void {
     const now = Date.now();
     this.data[key] ??= now - this.origin;

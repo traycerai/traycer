@@ -1,3 +1,4 @@
+import { deliveryDirectory } from "@/lib/host/directory-timing";
 import type { LandingWriteMarks } from "@traycer-clients/shared/pending-landing-return-operations";
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
@@ -195,10 +196,21 @@ export function finishSandboxDelivery(
   const delivery = deliveries.get(pendingId);
   if (delivery === undefined) return;
   deliveries.delete(pendingId);
+  // Main wraps these fields once more. Nested arrays of records would
+  // otherwise lose their entries at the file logger's depth limit.
+  const { observation, directory: sampled, ...start } = delivery.start ?? {};
+  const directory = sampled && deliveryDirectory(sampled);
+  const { rows, ...marks } = observation ?? {};
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
-    ...delivery.start,
+    ...start,
+    ...(observation && rows && { observation: marks, rows }),
+    ...(directory && {
+      directory: { counts: directory.counts },
+      directoryReads: directory.reads,
+      directoryGets: directory.gets,
+    }),
     ...(delivery.previousGate === undefined
       ? {}
       : {

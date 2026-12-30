@@ -7,7 +7,15 @@
  * arrives after it settles gets a real fetch; a rejected request does not pin
  * a poisoned promise for later callers.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -16,6 +24,11 @@ import {
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
+import {
+  deliveryDirectory,
+  observeDirectoryReads,
+  type DirectoryTiming,
+} from "@/lib/host/directory-timing";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
@@ -188,6 +201,39 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     // Both callers observe the SAME underlying resolution, not two independent
     // parses of two independent responses.
     expect(resultA).toEqual(resultB);
+  });
+
+  it("times a shared read as one issue and one join, and infers no GET", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = requestUrl(input);
+      if (url === HOSTS_URL) return Promise.resolve(okWithHosts());
+      if (url === VALIDATION_URL) return okWithProfile();
+      return Promise.resolve(new Response(null, { status: 500 }));
+    });
+    const listRegisteredHosts = vi.spyOn(host, "listRegisteredHosts");
+    const data: DirectoryTiming = { counts: {}, reads: [] };
+    const stop = observeDirectoryReads({}, service, Date.now(), data);
+    onTestFinished(stop);
+
+    await Promise.all([
+      service.fetchRegisteredHosts(service.currentAuthEra()),
+      service.fetchRegisteredHosts(service.currentAuthEra()),
+    ]);
+
+    expect(listRegisteredHosts).toHaveBeenCalledOnce();
+    expect(data.counts).toEqual({ authIssued: 1, authJoined: 1 });
+    expect(data.reads.map((read) => read.step)).toEqual([
+      "authIssued",
+      "authJoined",
+    ]);
+    expect(deliveryDirectory(data).gets).toEqual([]);
   });
 
   it("issues a fresh request for a caller that arrives AFTER the in-flight one settles", async () => {

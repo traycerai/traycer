@@ -3,7 +3,10 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  markSandboxCreate,
+  dropSandboxCreateTiming,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -3511,6 +3514,7 @@ export function useLandingComposerActions(
       const authorized = (): boolean =>
         stagedIssueCurrentAtDispatch(lifetime, true, originCurrent);
       const reportHeld = (reason: string): void => {
+        dropSandboxCreateTiming(handed.sendId);
         const shown = authorized();
         logLandingSendStop("report-held", { reason, authorized: shown });
         if (shown) toast.error("Couldn't finish sending this message.");
@@ -3581,7 +3585,10 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) return null;
+      if (!placeTask()) {
+        dropSandboxCreateTiming(handed.sendId);
+        return null;
+      }
       showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
@@ -3666,6 +3673,7 @@ export function useLandingComposerActions(
         }
       };
       const refused = (): void => {
+        dropSandboxCreateTiming(handed.sendId);
         if (!sameAccount()) return;
         forgetCreate();
         giveBack();
@@ -3712,6 +3720,7 @@ export function useLandingComposerActions(
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
       const returnUnissued = async (): Promise<void> => {
+        dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3851,7 +3860,10 @@ export function useLandingComposerActions(
           owner: args.owner,
         }).then(
           async (response) => {
-            if (!sameAccount()) return;
+            if (!sameAccount()) {
+              dropSandboxCreateTiming(handed.sendId);
+              return;
+            }
             if (epicCreateResponseUncommitted(response)) {
               logLandingSendStop("create-refused", {
                 desktop: desktop !== undefined,

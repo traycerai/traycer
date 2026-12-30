@@ -1,5 +1,4 @@
-import { directoryStep, directoryGet } from "@/lib/host/directory-timing";
-import { directoryGetTimings } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { directoryStep } from "@/lib/host/directory-timing";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -4881,7 +4880,6 @@ export class AuthService
     era: AuthEra,
   ): Promise<RegisteredHostList | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer);
-    directoryGet(this, directoryGetTimings.get(result));
     if (result.kind === "unauthorized") {
       return null;
     }

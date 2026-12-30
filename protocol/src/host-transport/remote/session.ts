@@ -1,4 +1,4 @@
-import { connectionBoundary } from "./connection-timing";
+import { connectionBoundary, settingsBoundary } from "./connection-timing";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
   hostDispatchIsCurrent,
@@ -6662,7 +6662,7 @@ export class RemoteSession<
     const { streamId, entry } = pending;
     this.clearPendingUnary(streamId);
     if (entry.method === "environment.status")
-      connectionBoundary(this.options.hostId, "settingsAnswerMs");
+      settingsBoundary(this.options.hostId, entry, "settingsAnswerMs");
     this.traffic?.end(streamId, false);
     // The response ends the exchange; the client sends nothing further here.
     this.retireOutboundSeq(streamId);
@@ -9220,7 +9220,7 @@ export class RemoteSession<
       declaration,
       pending?.method === "environment.status"
         ? () => {
-            connectionBoundary(this.options.hostId, "settingsWireMs");
+            settingsBoundary(this.options.hostId, pending, "settingsWireMs");
             reportWritten();
           }
         : reportWritten,

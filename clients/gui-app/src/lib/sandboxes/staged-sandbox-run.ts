@@ -2023,10 +2023,7 @@ function settleRegistration(input: SandboxSettlement) {
 
 function matchingSetup(started: StartedSandbox) {
   const after = setup.setupFor(started.hostId);
-  if (after?.stamp && after.report?.id === started.sandboxId) {
-    started.newSend?.observation.mark("stampMs");
-    return after;
-  }
+  if (after?.stamp && after.report?.id === started.sandboxId) return after;
   started.newSend?.waitingForStamp();
   return null;
 }
@@ -2062,7 +2059,7 @@ async function settleSettings(
     const after = matchingSetup(started);
     if (!after) return "waiting";
     if (started.newSend && hasReadyRemoteSession(started.hostId))
-      started.newSend.observation.mark("reuseMs");
+      started.newSend.observation.mark("sessionPresentMs");
     const record = started.newSend?.beginSettingsCheck();
     const { registration, settings } = await readRegisteredSettings(
       deps,

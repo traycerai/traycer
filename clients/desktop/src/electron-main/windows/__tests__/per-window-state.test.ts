@@ -187,6 +187,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         accounts,
         bind,
         close,
+        logger: options.logger,
         preferences,
         retryClock,
         sendFs,
@@ -2412,10 +2413,24 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           );
           expect(trace.fields.deferred).toEqual(refused ? 1 : undefined);
           if (refused) {
+            // The retirement's answer leaves before the retry, which then
+            // reports the lineage in a line of its own.
+            trace.finish();
             if (owed.retryClock === null)
               throw new Error("missing retry clock");
             owed.retryClock.advance(1_000);
             await owed.sends.flushLandingRetirementsAtQuit();
+
+            expect(owed.proven(owed, "writer")).toBe(true);
+            expect(owed.logger.info).toHaveBeenCalledWith(
+              "[sandbox-lineage]",
+              expect.objectContaining({
+                attempt: trace.fields.attempt,
+                result: "saved",
+                deferred: 1,
+                lineageMs: expect.any(Number),
+              }),
+            );
           }
         } finally {
           await owed.close();

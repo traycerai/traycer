@@ -75,17 +75,14 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
  * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
  * newer fleet adoption publishes.
  */
-export type DesktopHostListFetchResult = {
-  readonly getTiming?: { readonly start: number; readonly end: number };
-} & (
+export type DesktopHostListFetchResult =
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
       readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" }
-);
+  | { readonly kind: "network-error" };
 
 /**
  * One registry read, fanned out to every window (redesign P4.1/F22, §1b).

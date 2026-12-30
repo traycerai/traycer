@@ -668,6 +668,7 @@ export const RunnerHostEvent = {
   // already fetches for the selection authority's fleet port. The renderer
   // keeps its own timer ONLY where there is no main process to own one
   // (browser/dev, the single-window topology D16 names).
+  directoryGetTiming: "runnerHost:event:host:directoryGetTiming",
   registeredHostsChange: "runnerHost:event:host:registeredHostsChange",
   zoomChange: "runnerHost:event:zoom:change",
   // macOS trackpad finger-sequence transitions (NSEvent scroll phase) for the

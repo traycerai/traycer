@@ -418,6 +418,7 @@ function buildFakeBridge(
         },
       };
     },
+    onDirectoryGet: () => ({ dispose: () => undefined }),
     onLocalHostUnresponsive: () => ({ dispose: () => undefined }),
     onSystemResumed: (handler: (wake: DesktopSystemWake) => void) => {
       systemResumedHandlers.add(handler);
