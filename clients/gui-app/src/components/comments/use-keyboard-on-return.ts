@@ -36,33 +36,43 @@ export function useKeyboardOnReturn({
   // has taken the keyboard along by the time the tile is left, and one in a
   // page has by the time it is told here.
   const hadKeyboard = useRef(false);
-  const takeBack = useEffectEvent((): void => {
+  /** `isPutThere` says that the keyboard is where the reader wants it. */
+  const takeBack = useEffectEvent((isPutThere: () => boolean): void => {
     const tile = getActiveTileOwner();
-    if (tile?.tileInstanceId !== tileInstanceId || !hadKeyboard.current) return;
+    if (
+      tile?.tileInstanceId !== tileInstanceId ||
+      !hadKeyboard.current ||
+      isPutThere()
+    )
+      return;
     const hasActed = watchReader(tile);
     // What brings the reader back still moves the keyboard, so it is taken a
     // frame later. In a pane left by then, it would choose that for the reader.
     requestAnimationFrame(() => {
       if (
         getActiveTileOwner()?.tileInstanceId === tileInstanceId &&
-        !hasActed()
+        !hasActed() &&
+        !isPutThere()
       )
         focus();
     });
   });
   const takeBackOnReturn = useEffectEvent((): void => {
-    const tile = document.querySelector(
-      `[data-tile-instance-id="${tileInstanceId}"]`,
-    );
-    const at = document.activeElement;
+    const isFromOverlay = wasCovered.current;
     // A return by a press into the tile leaves the keyboard where that put it,
     // and so does what closes an overlay, as the button that opened it. What is
     // still in the overlay itself goes with it.
-    const isPutElsewhere =
-      wasCovered.current &&
-      at !== document.body &&
-      at?.closest('[role="dialog"]') === null;
-    if (tile?.contains(at) !== true && !isPutElsewhere) takeBack();
+    takeBack(() => {
+      const at = document.activeElement;
+      const tile = document.querySelector(
+        `[data-tile-instance-id="${tileInstanceId}"]`,
+      );
+      const isLeftByOverlay =
+        isFromOverlay &&
+        at !== document.body &&
+        at?.closest('[role="dialog"]') === null;
+      return tile?.contains(at) === true || isLeftByOverlay;
+    });
   });
   useEffect(() => {
     if (!inUse) return;
@@ -79,11 +89,10 @@ export function useKeyboardOnReturn({
       look();
       // The middle and the right button only move the canvas, which takes the
       // keyboard at any press.
-      if (
-        event.button !== 0 &&
-        document.activeElement?.closest("[data-canvas-surface]")
-      )
-        takeBack();
+      if (event.button !== 0)
+        takeBack(
+          () => !document.activeElement?.closest("[data-canvas-surface]"),
+        );
     };
     look();
     window.addEventListener("focusin", look, true);
@@ -101,8 +110,9 @@ export function useKeyboardOnReturn({
   useEffect(() => {
     wasCovered.current = covered;
   }, [covered]);
-  // Either way the view puts the keyboard on a button of its own.
+  // Either way the view puts the keyboard on a button of its own, and only
+  // once this has asked.
   useEffect(() => {
-    takeBack();
+    takeBack(() => false);
   }, [expanded]);
 }

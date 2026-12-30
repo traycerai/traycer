@@ -451,6 +451,7 @@ describe("the outline of a comment being written, with a thread or an attached c
     await waitFor(() => expect(describe).toHaveBeenCalled());
 
     surface.returnToPane();
+    expect(selectedTid()).toBeUndefined();
     await act(async () => {
       described.resolve(canvasElement({ tid: "existing" }));
       await described.promise;
@@ -488,6 +489,7 @@ describe("the outline of a comment being written, with a thread or an attached c
     await waitFor(() => expect(describe).toHaveBeenCalledTimes(2));
 
     surface.returnToPane();
+    expect(selectedTid()).toBeUndefined();
     await act(async () => {
       described.resolve(attached);
       await described.promise;
