@@ -536,14 +536,21 @@ test.describe("read-only agent conversation tab paging", () => {
       const thumb = await nativeThumb(scroller);
       await page.mouse.move(thumb.x, thumb.y);
       await page.mouse.down();
-      await page.mouse.move(thumb.x, (thumb.top + thumb.bottom) / 2, {
+      const awayY = older
+        ? Math.min((thumb.top + thumb.bottom) / 2, thumb.y + 120)
+        : Math.max((thumb.top + thumb.bottom) / 2, thumb.y - 120);
+      await page.mouse.move(thumb.x, awayY, {
         steps: 8,
       });
       await expect(edge).not.toBeInViewport();
-      // Chrome consumes the first drag move after the content height changes.
-      await page.mouse.move(thumb.x, older ? thumb.top + 1 : thumb.bottom - 1, {
-        steps: 8,
-      });
+      await nextFrames(page, 2);
+      // A move is consumed after a height change, and quick moves can fall into
+      // one frame.
+      const edgeY = older ? thumb.top + 1 : thumb.bottom - 1;
+      for (let step = 1; step <= 8; step += 1) {
+        await page.mouse.move(thumb.x, awayY + ((edgeY - awayY) * step) / 8);
+        await nextFrames(page, 1);
+      }
       await expect(edge).toBeInViewport();
       await expect.poll(requests).toBeGreaterThan(1);
       await page.mouse.up();

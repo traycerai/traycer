@@ -557,10 +557,6 @@ export type HostSandboxUsageSummaryRequest = z.infer<
  *
  * `sortedBy` is the order a page was answered in, which is by charge when
  * there are too many sandboxes to order by time awake. Null without a page.
- *
- * Each sandbox row carries `label`: the server's display name for the sandbox
- * (also after it is destroyed), or null when the row is gone, blank, or
- * outside the caller's payer scope on an account read.
  */
 export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
   hostSandboxUsageSummaryResponseSchema.extend({
@@ -572,6 +568,17 @@ export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
       })
       .nullable(),
     sortedBy: z.enum(["charge", "awake"]).nullable(),
+  }),
+);
+
+/**
+ * `host.usage.sandboxSummary@2.1`: each sandbox row carries `label`, the
+ * server's display name for the sandbox (also after it is destroyed), or null
+ * when the row is gone, blank, or outside the caller's payer scope on an
+ * account read.
+ */
+export const hostSandboxUsageSummaryResponseSchemaV21 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchemaV20.extend({
     sandboxes: z.array(
       sandboxUsageRowSchemaV10.extend({
         label: z.string().min(1).max(191).nullable(),
@@ -580,7 +587,7 @@ export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
   }),
 );
 export type HostSandboxUsageSummaryResponse = z.infer<
-  typeof hostSandboxUsageSummaryResponseSchemaV20
+  typeof hostSandboxUsageSummaryResponseSchemaV21
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

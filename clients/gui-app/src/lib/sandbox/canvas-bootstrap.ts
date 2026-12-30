@@ -195,9 +195,19 @@ export function canvasBootstrap(
       selector = `[data-traycer-pos="${params.marker}"]`;
     } else if (typeof params.tid === "string" && params.tid.length <= 300) {
       selector = `[data-tid="${CSS.escape(params.tid)}"]`;
+    } else if (
+      typeof params.selector === "string" &&
+      params.selector.length <= 1000
+    ) {
+      selector = params.selector;
     } else return null;
-    const elements = document.querySelectorAll(selector);
-    return elements.length === 1 ? elements.item(0) : null;
+    try {
+      const elements = document.querySelectorAll(selector);
+      return elements.length === 1 ? elements.item(0) : null;
+    } catch {
+      // A selector cut at its longest length can be no selector any more.
+      return null;
+    }
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -234,20 +244,7 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locate(params);
-    if (
-      element === null &&
-      typeof params.selector === "string" &&
-      params.selector.length <= 1000
-    ) {
-      try {
-        const matches = document.querySelectorAll(params.selector);
-        if (matches.length === 1) element = matches.item(0);
-      } catch {
-        return { element: null };
-      }
-    }
-    element = element?.parentElement ?? null;
+    let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)

@@ -3,6 +3,7 @@ import {
   mergeAttributes,
   type AnyExtension,
   type JSONContent,
+  type MarkdownRendererHelpers,
 } from "@tiptap/core";
 import {
   type Attrs,
@@ -141,8 +142,35 @@ export function createArtifactMarkdownExtension(): AnyExtension {
   return Markdown.configure({ marked: createIsolatedMarked() });
 }
 
+/**
+ * Reads and writes `++` as text. Tiptap takes the words between two `++` for
+ * an underline and drops the signs, so "C++17 and C++20" was exported to PDF
+ * as "C17 and C20". A page's Markdown has no form for an underline, on the
+ * host either, so underlined words are written as plain words.
+ */
+const pageKit = StarterKit.extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((extension) =>
+      extension.name === "underline"
+        ? extension.extend({
+            markdownTokenizer: {
+              name: "underline",
+              level: "inline",
+              start: () => -1,
+              tokenize: () => undefined,
+            },
+            renderMarkdown: (
+              node: JSONContent,
+              helpers: MarkdownRendererHelpers,
+            ) => helpers.renderChildren(node),
+          })
+        : extension,
+    );
+  },
+});
+
 const extensions: AnyExtension[] = [
-  StarterKit.configure({
+  pageKit.configure({
     undoRedo: false,
     codeBlock: false,
     link: false,

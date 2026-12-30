@@ -1,3 +1,4 @@
+import { publishedRowOwners } from "./drawn-screen";
 import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -739,7 +740,7 @@ const placeholderRowsByScope = new WeakMap<
 function placeholderRowsFor(
   window: TranscriptWindow,
   isDrawn: (rowId: string) => boolean,
-): (ordinal: number) => TranscriptListRow {
+): (ordinal: number) => Placeholder {
   const scope = window.screenScope ?? window.skeleton;
   const current = !isSupersededSkeleton(window.skeleton);
   const rows = placeholderRowsByScope.get(scope) ?? [];
@@ -1734,6 +1735,7 @@ function invalidatedTranscriptListRows(
  * and pending rows, in display order.
  */
 export function transcriptListRows(input: {
+  readonly gaps?: PublishedGaps | null;
   readonly window: TranscriptWindow | null;
   readonly rendered: readonly ChatMessageModel[];
   /**
@@ -1757,16 +1759,16 @@ export function transcriptListRows(input: {
   readonly oldHistory: OldHistoryFold | null;
 }): readonly TranscriptListRow[] {
   const { window, rendered, splitLongTurns, oldHistory } = input;
-  return foldOldHistory(
-    unfoldedTranscriptListRows(
-      window,
-      rendered,
-      input.projected ?? rendered,
-      splitLongTurns,
-    ),
-    oldHistory,
-    window,
-  );
+  const gaps = input.gaps ?? publishedRowGaps(window, null);
+  const rows = gaps
+    ? publishedTranscriptRows(gaps, rendered, splitLongTurns)
+    : unfoldedTranscriptListRows(
+        window,
+        rendered,
+        input.projected ?? rendered,
+        splitLongTurns,
+      );
+  return foldOldHistory(rows, oldHistory, window);
 }
 
 /** {@link transcriptListRows}' `oldHistory`. */
@@ -1864,6 +1866,254 @@ function foldedTurnKey(
   const turn = assistantRowTurnKey("rowId" in row ? row.rowId : row.id);
   foldedTurnKeys.set(row, turn);
   return turn;
+}
+
+// A tile remembers only the IDs which already take space: its opening
+// history, published rows (even if evicted later), and explicit denials.
+// Keep the last complete index unchanged while its replacement arrives.
+// Two IDs can temporarily share an ordinal when a chunk splits a swap.
+export interface PublishedGaps {
+  readonly rowCount: number;
+  readonly scope: object | undefined;
+  readonly seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"];
+  readonly skeleton: TranscriptWindow["skeleton"];
+  readonly unavailableRowOrdinals: TranscriptWindow["unavailableRowOrdinals"];
+  readonly unavailableRowIds: TranscriptWindow["unavailableRowIds"];
+  readonly before: ReadonlyMap<string | null, readonly Placeholder[]>;
+  readonly waiting: ReadonlySet<number>;
+  readonly history: ReadonlyMap<string, number>;
+  /** A null entry suppresses a retired slice still in the carried index. */
+  readonly working: ReadonlyMap<string, number | null> | null;
+  readonly stream: TranscriptWindow["screenStream"];
+  readonly epoch: number;
+  readonly openingCount: number;
+}
+
+function sameIndexStream(
+  last: PublishedGaps,
+  window: TranscriptWindow,
+): boolean {
+  return last.stream === window.screenStream && last.epoch === window.epoch;
+}
+
+// On a body-only change the published seats are shared. Reuse all gaps
+// without traversing the index or comparing the content of any row.
+function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
+  return (
+    sameIndexStream(last, window) &&
+    (last.working === null) === window.skeletonComplete &&
+    last.rowCount === window.rowCount &&
+    last.seats === window.turnLayout?.rows &&
+    last.skeleton === window.skeleton &&
+    last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
+    last.unavailableRowIds === window.unavailableRowIds
+  );
+}
+
+// A new publication can retire an old slice before the replacement
+// index reaches it. Only eviction restores its placeholder.
+function retiredSlices(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const retired = new Set<string>();
+  for (const { rowId, turnId } of previous?.seats ?? []) {
+    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
+      retired.add(rowId);
+    }
+  }
+  return retired;
+}
+
+function indexHistory(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+) {
+  const retired = retiredSlices(window, previous, owners);
+  const history = previous?.history ?? new Map<string, number>();
+  const working =
+    previous && sameIndexStream(previous, window) ? previous.working : null;
+  // Record only additions and moves during this rebuild. The last chunk
+  // records every known row and becomes the next complete history.
+  const completed = window.skeletonComplete ? new Map<string, number>() : null;
+  const changes = window.skeletonComplete
+    ? null
+    : new Map<string, number | null>();
+  function remember(id: string, ordinal: number): void {
+    if (completed) completed.set(id, ordinal);
+    else if (history.get(id) !== ordinal) changes?.set(id, ordinal);
+  }
+  return {
+    history: completed ?? history,
+    working: changes,
+    remember,
+    known(id: string) {
+      return working?.has(id) || history.has(id);
+    },
+    // The stream can restart before the last chunk. Only a row still
+    // drawn can bring its position from that interrupted rebuild.
+    drawnPosition(id: string) {
+      if (
+        previous?.working &&
+        (working || publishedRowOwners(previous.seats).has(id))
+      )
+        return previous.working.get(id) ?? history.get(id);
+      return history.get(id);
+    },
+    retired(id: string) {
+      if (!retired.has(id) && working?.get(id) !== null) return false;
+      changes?.set(id, null);
+      return true;
+    },
+  };
+}
+
+export function publishedRowGaps(
+  window: TranscriptWindow | null,
+  last: PublishedGaps | null,
+): PublishedGaps | null {
+  if (!window?.turnLayout) return null;
+  const { rows: seats } = window.turnLayout;
+  const {
+    screenScope: scope,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+  } = window;
+  const previous = last?.scope === scope ? last : null;
+  if (previous && sameGapInputs(previous, window)) return previous;
+
+  const owners = publishedRowOwners(seats);
+  const placeholderAt = placeholderRowsFor(window, (id) => owners.has(id));
+  const greetingEnd = courierGreetingEndRowId(window);
+  const before = new Map<string | null, Placeholder[]>();
+  const openingCount = previous?.openingCount ?? window.rowCount;
+  const index = indexHistory(window, previous, owners);
+  const waiting = new Set<number>();
+  let next = 0;
+  const fill = (id: string | null, end: number) => {
+    const run: Placeholder[] = [];
+    for (; next < end && next < window.rowCount; next++) {
+      const indexed = skeleton[next] ?? window.carriedSkeleton[next];
+      if (indexed && owners.has(indexed.rowId)) continue;
+      if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
+      const gap = placeholderAt(next);
+      if (index.retired(gap.key)) continue;
+      if (next >= openingCount && !index.known(gap.key) && !gap.unavailable) {
+        waiting.add(next);
+        continue;
+      }
+      index.remember(gap.key, next);
+      run.push(gap);
+    }
+    if (run.length) before.set(id, run);
+  };
+  for (const { rowId, ordinal } of seats) {
+    // Unconfirmed rows preserve history in front of them without
+    // consuming an ordinal of the new index.
+    const position = ordinal ?? index.drawnPosition(rowId);
+    if (position !== undefined) {
+      fill(rowId, position);
+      index.remember(rowId, position);
+    }
+    if (ordinal !== null) next = Math.max(next, ordinal + 1);
+  }
+  fill(null, window.rowCount);
+  return {
+    scope,
+    rowCount: window.rowCount,
+    seats,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+    before,
+    waiting,
+    history: index.history,
+    working: index.working,
+    stream: window.screenStream,
+    epoch: window.epoch,
+    openingCount: window.skeletonComplete ? 0 : openingCount,
+  };
+}
+
+// A waiting run has no list items to report visibility. Request it with
+// its visible neighbour so a missing body can still be read or refused.
+export function includeWaitingRows(
+  range: OrdinalRange | null,
+  gaps: PublishedGaps | null,
+): OrdinalRange | null {
+  if (!range || !gaps?.waiting.size) return range;
+  const { waiting } = gaps;
+  function extend({ fromOrdinal, toOrdinal }: OrdinalRange) {
+    while (waiting.has(fromOrdinal - 1)) fromOrdinal--;
+    while (waiting.has(toOrdinal)) toOrdinal++;
+    return { fromOrdinal, toOrdinal };
+  }
+  if (!range.runs) {
+    // The ordinary tail has its own read. Including it in the viewport
+    // can swallow a separate read for the last already visible turn.
+    const expanded = extend(range);
+    if (expanded.toOrdinal === gaps.rowCount)
+      expanded.toOrdinal = range.toOrdinal;
+    return expanded;
+  }
+  const runs: OrdinalRange[] = [];
+  for (const run of range.runs) {
+    const next = extend(run);
+    const last = runs.at(-1);
+    if (last && next.fromOrdinal <= last.toOrdinal)
+      runs[runs.length - 1] = {
+        fromOrdinal: last.fromOrdinal,
+        toOrdinal: next.toOrdinal,
+      };
+    else runs.push(next);
+  }
+  return { ...extend(range), runs };
+}
+
+// The published manifest already names every slice of the turn and every
+// steer. Only holes need the index. In particular a replacement index cannot
+// move a frozen row to the tail or turn it into two placeholders.
+function publishedTranscriptRows(
+  gaps: PublishedGaps,
+  rendered: readonly ChatMessageModel[],
+  splitLongTurns: boolean,
+): readonly TranscriptListRow[] {
+  const models = new Map(rendered.map((model) => [model.id, model]));
+  const { seats } = gaps;
+  const names = publishedRowOwners(seats);
+  const rows: TranscriptListRow[] = [];
+  const append = (model: ChatMessageModel, ordinal: number | null) => {
+    rows.push({ kind: "hydrated", key: model.id, model, ordinal, part: null });
+  };
+  const dependents = new Map<string, ChatMessageModel[]>();
+  const pending: ChatMessageModel[] = [];
+  for (const model of rendered) {
+    if (names.has(model.id)) continue;
+    const owner = rowBeforeRowBetweenTurns(model.id);
+    if (owner !== null && names.has(owner)) {
+      const following = dependents.get(owner) ?? [];
+      following.push(model);
+      dependents.set(owner, following);
+    } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
+      pending.push(model);
+  }
+  function fillBefore(id: string | null) {
+    const run = gaps.before.get(id);
+    if (run) for (const gap of run) rows.push(gap);
+  }
+  for (const { rowId, ordinal, hidden } of seats) {
+    fillBefore(rowId);
+    if (hidden) continue;
+    const model = models.get(rowId);
+    if (model) append(model, ordinal);
+    for (const extra of dependents.get(rowId) ?? []) append(extra, null);
+  }
+  fillBefore(null);
+  for (const model of pending) append(model, null);
+  return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
 /** Whether a described row is a person's reaction, drawn or only described. */

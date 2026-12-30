@@ -1,7 +1,10 @@
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
-import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import {
+  segmentContainsBlockId,
+  segmentKey,
+} from "@/stores/chats/segment-block-ids";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -202,7 +205,7 @@ function assistantTurnPartPlan(
     const segment = segments[at];
     if (isTurnCutSegment(segment)) {
       if (drawnBefore) {
-        cuts.push(segment.id);
+        cuts.push(segmentKey(segment));
         ranges.push({ from, to: at });
         from = at;
       }

@@ -1885,7 +1885,7 @@ function ComputerLandingComposer(
   });
   // An idea fills the box only while it is empty and free to edit - no send
   // in flight - as the person's own edit,
-  // and leaves the caret after it so they can finish the sentence. Checked
+  // and leaves the caret after it so they can add to it. Checked
   // again on the press, so a stale row never writes into a box that changed.
   const pickIdea = useCallback(
     (text: string): void => {

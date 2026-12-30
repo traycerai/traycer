@@ -199,3 +199,171 @@ export async function walkBothPagesInFullView(page: Page): Promise<void> {
     );
   }
 }
+
+export interface LaggingSchedulerWindow extends Window {
+  __lagNextPassiveTurns?: (turns: number) => void;
+  __deferredPassiveTurns?: () => number;
+}
+
+export function canvasSurface(page: Page) {
+  return page.getByRole("application", { name: "Canvas", exact: true });
+}
+
+export async function tokenOf(page: Page, title: string): Promise<string> {
+  return board(page, title).locator('[data-tid="token"]').innerText();
+}
+
+export function open(page: Page): Promise<void> {
+  return openCanvas(page, "");
+}
+
+/** How far the one selection outline is centred from `point`, on the screen. */
+export async function selectionDistanceFrom(
+  within: Page | Locator,
+  point: { readonly x: number; readonly y: number },
+): Promise<number> {
+  const outline = within.locator("[data-canvas-selection-outline].ring-1");
+  if ((await outline.count()) !== 1) return Number.POSITIVE_INFINITY;
+  const box = await boxOf(outline);
+  return Math.hypot(
+    box.x + box.width / 2 - point.x,
+    box.y + box.height / 2 - point.y,
+  );
+}
+
+/** `matrix(scaleX, 0, 0, scaleY, translateX, translateY)`, xyflow's own shape. */
+export function readViewportTransform(matrix: string): {
+  readonly scale: number;
+  readonly x: number;
+  readonly y: number;
+} {
+  const numbers = matrix
+    .replace(/^matrix\(|\)$/g, "")
+    .split(",")
+    .map((value) => Number.parseFloat(value));
+  const [scale, , , , x, y] = numbers;
+  return { scale, x, y };
+}
+
+export function viewportTransform(page: Page) {
+  return page
+    .locator(".react-flow__viewport")
+    .evaluate((el) => getComputedStyle(el).transform);
+}
+
+export function fullscreenBoardChoice(page: Page) {
+  return page.getByRole("button", { name: "Choose board" });
+}
+
+/** The part of the canvas a reveal centres in: what the comments list leaves. */
+export function canvasStage(page: Page) {
+  return page.getByRole("application", { name: "Canvas workspace" });
+}
+
+/**
+ * Waits for the viewport transform to stay unchanged across five consecutive
+ * animation frames, so any 200ms glide (including one triggered on a frame
+ * after a resize) has finished before measuring.
+ */
+export async function waitForViewportSteady(page: Page): Promise<void> {
+  await page.locator(".react-flow__viewport").evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let previous = getComputedStyle(element).transform;
+        let steady = 0;
+        const step = (): void => {
+          const current = getComputedStyle(element).transform;
+          steady = current === previous ? steady + 1 : 0;
+          previous = current;
+          if (steady >= 5) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+}
+
+/**
+ * React commits a frame's viewport and schedules passive effects (including
+ * xyflow's `useViewportSync`) via MessageChannel from inside that work turn.
+ * On a loaded runner BeginMainFrame ticks the next animation frame before
+ * that passive-effect macrotask runs; deferring a bounded count of passive
+ * flushes planted from inside a scheduler turn behind one animation frame
+ * reproduces that order without relying on wall-clock duration.
+ */
+export async function runFramesAheadOfPassiveEffects(
+  page: Page,
+): Promise<void> {
+  await page.addInitScript(() => {
+    let remainingDeferrals = 0;
+    let deferredTurns = 0;
+    const probeWindow = window as LaggingSchedulerWindow;
+    probeWindow.__lagNextPassiveTurns = (turns: number): void => {
+      remainingDeferrals = turns;
+    };
+    probeWindow.__deferredPassiveTurns = (): number => deferredTurns;
+    const OriginalChannel = window.MessageChannel;
+    class LaggingPassiveChannel extends OriginalChannel {
+      constructor() {
+        super();
+        let inSchedulerTurn = false;
+        let deferNext = false;
+        const postToPort2 = this.port2.postMessage.bind(this.port2);
+        this.port2.postMessage = (message: unknown): void => {
+          if (inSchedulerTurn && remainingDeferrals > 0) {
+            remainingDeferrals -= 1;
+            deferNext = true;
+          }
+          postToPort2(message);
+        };
+        const descriptor = Object.getOwnPropertyDescriptor(
+          MessagePort.prototype,
+          "onmessage",
+        );
+        if (descriptor?.set !== undefined) {
+          const port1 = this.port1;
+          const setOnMessage = descriptor.set.bind(port1);
+          let currentHandler:
+            | ((this: MessagePort, ev: MessageEvent) => void)
+            | null = null;
+          Object.defineProperty(port1, "onmessage", {
+            configurable: true,
+            get() {
+              return currentHandler;
+            },
+            set(fn: ((this: MessagePort, ev: MessageEvent) => void) | null) {
+              currentHandler = fn;
+              if (fn === null) {
+                setOnMessage(null);
+                return;
+              }
+              setOnMessage((ev: MessageEvent) => {
+                const run = (): void => {
+                  inSchedulerTurn = true;
+                  try {
+                    fn.call(port1, ev);
+                  } finally {
+                    inSchedulerTurn = false;
+                  }
+                };
+                if (deferNext) {
+                  deferNext = false;
+                  deferredTurns += 1;
+                  window.requestAnimationFrame(() => {
+                    window.setTimeout(run, 0);
+                  });
+                  return;
+                }
+                run();
+              });
+            },
+          });
+        }
+      }
+    }
+    window.MessageChannel = LaggingPassiveChannel;
+  });
+}

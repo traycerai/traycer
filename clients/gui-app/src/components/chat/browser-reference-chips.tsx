@@ -37,6 +37,7 @@ function SentAnnotationCards(props: {
           onRemove={null}
           imageFetcher={fetcher}
           sessionObjectUrl={noSessionObjectUrl}
+          opensIn={null}
         />
       ))}
     </div>

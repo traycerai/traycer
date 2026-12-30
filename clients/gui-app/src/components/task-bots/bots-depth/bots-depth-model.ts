@@ -245,6 +245,72 @@ export interface ListedWorker {
   readonly archived: boolean;
 }
 
+/** A worker in the tree, and the workers it started. */
+export interface WorkerBranch {
+  readonly worker: ListedWorker;
+  readonly workers: ReadonlyArray<WorkerBranch>;
+  /** How many workers are under it at any depth, also where only some are kept. */
+  readonly below: number;
+}
+
+/**
+ * `chats`, one row's live or its archived workers, each under the worker that
+ * started it and in the order given. One whose starter is not among them
+ * stands at the top: the row itself started it, or, of an archived one, a
+ * worker that is still live.
+ */
+export function workerBranches(
+  row: DepthRow,
+  chats: ReadonlyArray<TaskChatRow>,
+  archived: boolean,
+): ReadonlyArray<WorkerBranch> {
+  const ids = new Set(chats.map((chat) => chat.id));
+  const startedBy = new Map<string | null, TaskChatRow[]>();
+  for (const chat of chats) {
+    const parentId =
+      chat.parentId !== null && ids.has(chat.parentId) ? chat.parentId : null;
+    const siblings = startedBy.get(parentId);
+    if (siblings === undefined) startedBy.set(parentId, [chat]);
+    else siblings.push(chat);
+  }
+  const under = (parentId: string | null): ReadonlyArray<WorkerBranch> =>
+    (startedBy.get(parentId) ?? []).map((chat) => {
+      const workers = under(chat.id);
+      return {
+        worker: listedWorker(row, chat, archived),
+        workers,
+        below: workers.reduce((sum, { below }) => sum + 1 + below, 0),
+      };
+    });
+  return under(null);
+}
+
+/** The first `limit` workers of `branches` from the top down, each still under its starter. */
+export function firstOfBranches(
+  branches: ReadonlyArray<WorkerBranch>,
+  limit: number,
+): ReadonlyArray<WorkerBranch> {
+  const kept: WorkerBranch[] = [];
+  let left = limit;
+  for (const branch of branches) {
+    if (left <= 0) break;
+    kept.push({
+      ...branch,
+      workers: firstOfBranches(branch.workers, left - 1),
+    });
+    left -= 1 + branch.below;
+  }
+  return kept;
+}
+
+function listedWorker(
+  row: DepthRow,
+  chat: TaskChatRow,
+  archived: boolean,
+): ListedWorker {
+  return { chat, title: displayTitle(chat.title, "agent"), row, archived };
+}
+
 /**
  * Every worker under the rows of `tree`: live ones first in the rows' order,
  * then archived ones, most recently archived first across the rows.
@@ -257,13 +323,7 @@ export function treeWorkers(
     row: DepthRow,
     chats: ReadonlyArray<TaskChatRow>,
     archived: boolean,
-  ): ListedWorker[] =>
-    chats.map((chat) => ({
-      chat,
-      title: displayTitle(chat.title, "agent"),
-      row,
-      archived,
-    }));
+  ): ListedWorker[] => chats.map((chat) => listedWorker(row, chat, archived));
   const live = tree.flatMap((row) =>
     listed(row, workers.get(row.id)?.live ?? [], false),
   );

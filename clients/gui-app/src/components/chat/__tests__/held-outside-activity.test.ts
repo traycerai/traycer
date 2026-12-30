@@ -141,12 +141,12 @@ it("keeps a closed line when the replacement has only its unclassified bodies", 
   expect(visible(held?.rows ?? [])).toEqual(visible(saved.rows));
 });
 
-function supportHistory(count: number, answers: number, channels: number) {
+function supportHistory(count: number, postCount: number, channels: number) {
   const requests = Array.from({ length: count }, (_, i) =>
     outsideRow(priya("request-" + i, i + 1)),
   );
   const posts = requests
-    .slice(0, answers)
+    .slice(0, postCount)
     .map((request, i) => posted("post-" + i, 30 + i, request.messageId));
   const approval = turn("permission", 60, [permission(60)]);
   const arrivals = Array.from({ length: channels }, (_, i) =>
@@ -177,11 +177,8 @@ it.each([
   ({ height, line, approval }) => {
     const owner = {};
     const prior = supportHistory(24, 24, 51);
-    expect(
-      [...prior.lines.values()].map(({ count, answered }) => [count, answered]),
-    ).toEqual([
-      [24, 24],
-      [51, 0],
+    expect([...prior.lines.values()].map((line) => line.count)).toEqual([
+      24, 51,
     ]);
     rememberDrawnScreen({
       owner,
@@ -194,14 +191,8 @@ it.each([
       tail: { id: "below-viewport", createdAt: 200 },
     });
     const partial = supportHistory(22, 21, 50);
-    expect(
-      [...partial.lines.values()].map(({ count, answered }) => [
-        count,
-        answered,
-      ]),
-    ).toEqual([
-      [22, 21],
-      [50, 0],
+    expect([...partial.lines.values()].map((line) => line.count)).toEqual([
+      22, 50,
     ]);
     const fragments = draw(
       [ownerRow("split", 90), outsideRow(priya("channel-50", 120))],
@@ -440,33 +431,6 @@ it("hands the reader back to a loaded destination during a replacement", () => {
   expect(moved).toBeNull();
 });
 
-it.each([false, true])(
-  "keeps a confirmed external copy when the last line grows (across a boundary %s)",
-  (across) => {
-    const copy = turn("posted-turn", 2, [
-      {
-        ...reply("posted-copy", 2, "ask"),
-        reading: "skippable",
-        externalReply: { sendId: "posted-copy", status: "posted" },
-      },
-    ]);
-    const ask = outsideRow(priya("ask", 1));
-    const events = [event("turn.started", "posted-turn", "ask", 2)];
-    const source = across ? [ask, ownerRow("cut", 1.5), copy] : [ask, copy];
-    const saved = drawRun(source, { events, activeTurn: null }, [], asListed);
-    const line = [...saved.lines.values()].at(0);
-    expect(line?.answered).toBe(1);
-    const { frame } = replacing(saved.rows.slice(0, 1));
-    const next = draw([outsideRow(priya("new", 4))], [], asListed);
-    const last = frame(next.rows).rows.at(-1);
-    expect(last?.kind === "hydrated" && last.activity?.line).toMatchObject({
-      count: 1,
-      answered: 1,
-      counts: ["1 message", "1 answered"],
-    });
-  },
-);
-
 it("holds one saved conversation through one hundred arrivals, including a tied timestamp", () => {
   const source = Array.from({ length: 101 }, (_, i) =>
     outsideRow({
@@ -541,9 +505,8 @@ function lineFacts(rows: readonly TranscriptListRow[]) {
   return rows.flatMap((row) => {
     if (row.kind !== "hydrated" || row.activity?.content.kind !== "head")
       return [];
-    const { count, answered, active, failed, unanswered, counts } =
-      row.activity.line;
-    return [{ count, answered, active, failed, unanswered, counts }];
+    const { count, active, failed, counts } = row.activity.line;
+    return [{ count, active, failed, counts }];
   });
 }
 
