@@ -24,6 +24,7 @@ type Release =
   | "own-write-first"
   | "queued-zero-report"
   | "layout-pass-first"
+  | "layout-pass-cancel"
   | "layout-pass-queued-report"
   | "structural-first";
 
@@ -68,7 +69,11 @@ declare global {
     __loadRows?: (changes: readonly RowChange[]) => void;
     __hydrate?: (hydration: Hydration) => void;
     __sizeLog?: { key: string; size: number }[];
-    __scrollToIndex?: (index: number) => Promise<void>;
+    __scrollToIndex?: (
+      target:
+        | number
+        | { index: number; viewPosition: number; viewOffset: number },
+    ) => Promise<void>;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
@@ -1441,6 +1446,210 @@ test.describe("reports the lock's release reads", () => {
       commandAtReader: true,
     });
     expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+  });
+
+  // An instant command can start exactly where the view stands and still
+  // compensate for rows loading. A plain layout pass can also move the rows
+  // without moving the scroller, leaving that compensation to the lock.
+  for (const { command, prepend, release } of [
+    { command: "index", prepend: true, release: null },
+    { command: "offset", prepend: true, release: null },
+    { command: "index", prepend: false, release: "none" },
+    { command: "index", prepend: false, release: "layout-pass-first" },
+    { command: "index", prepend: false, release: "layout-pass-cancel" },
+    { command: "index", prepend: true, release: "layout-pass-first" },
+  ] as const) {
+    const change = [
+      prepend ? "a prepend" : null,
+      release === null ? null : "a shrink above the view",
+      release === "layout-pass-first"
+        ? "a plain layout before the size pass"
+        : null,
+      release === "layout-pass-cancel"
+        ? "cancellation after a plain layout"
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    test(`an ${command} command at the same offset compensates once for ${change}`, async ({
+      page,
+    }) => {
+      await open(page);
+      const travel = release === "layout-pass-cancel" ? READER_DELTA : 0;
+      const plan: ArmPlan | null =
+        release === null
+          ? null
+          : { rowIndex: RESIZED, readerDelta: travel, release };
+      const during = await page.locator(SCROLLER).evaluate(
+        (node, params) => {
+          const {
+            __structural: armLock,
+            __scrollToIndex: byIndex,
+            __scrollToOffset: byOffset,
+            __commandInFlight: active,
+            __listView: view,
+            __structuralPrepend: prependRow,
+            __measureRowNow: measure,
+            __arm: arm,
+          } = window;
+          if (
+            !armLock ||
+            !byIndex ||
+            !byOffset ||
+            !active ||
+            !view ||
+            !prependRow ||
+            !measure ||
+            !arm
+          )
+            throw new Error("missing scroll command fixture");
+          const start = node.scrollTop;
+          armLock();
+          if (params.command === "offset") byOffset(start);
+          else void byIndex(30);
+          const issued = {
+            active: active(),
+            lock: view()?.lock?.id,
+            movement: node.scrollTop - start,
+          };
+          if (params.prepend) prependRow();
+          if (params.plan) {
+            arm(params.plan);
+            measure(params.plan.rowIndex, params.height);
+          }
+          return { issued, active: active(), movement: node.scrollTop - start };
+        },
+        { command, prepend, plan, height: SHRUNK_TO },
+      );
+      expect(during).toEqual({
+        issued: { active: true, lock: ANCHOR, movement: 0 },
+        active: true,
+        movement: prepend ? ROW : 0,
+      });
+      await page.waitForFunction(() => window.__commandInFlight?.() === false);
+      if (plan) {
+        await settle(page);
+        await expectDeferredUnderLock(page, ANCHOR);
+      }
+      // A size pass can also refresh estimates above the view. The
+      // scroller's offset alone cannot tell us where the row was painted.
+      await expectRowTopAt(page, ANCHOR, travel);
+    });
+  }
+
+  for (const { target, resized, top } of [
+    {
+      target: { index: 31, viewPosition: 0, viewOffset: 100 },
+      resized: 30,
+      top: 100,
+    },
+    {
+      target: { index: 33, viewPosition: 1, viewOffset: 0 },
+      resized: 31,
+      top: 300,
+    },
+  ]) {
+    test(`an aligned command holds row-${String(target.index)} when growth moves only its target`, async ({
+      page,
+    }) => {
+      await open(page);
+      const seen = await page.locator(SCROLLER).evaluate(
+        async (node, params) => {
+          const {
+            __structural: append,
+            __scrollToIndex: scroll,
+            __measureRowNow: measure,
+            __commandInFlight: active,
+          } = window;
+          if (!append || !scroll || !measure || !active)
+            throw new Error("missing alignment fixture");
+          append();
+          const done = scroll(params.target);
+          const issued = {
+            active: active(),
+            lock: window.__listView?.()?.lock?.id,
+            scroll: node.scrollTop,
+          };
+          measure(params.resized, 150);
+          await done;
+          return issued;
+        },
+        { target, resized },
+      );
+      expect(seen).toEqual({ active: true, lock: ANCHOR, scroll: 3000 });
+      await viewSettled(page);
+      await expectRowTopAt(page, `row-${String(target.index)}`, top);
+      expect(await scrollTop(page)).toBe(3050);
+    });
+  }
+
+  test("an end command keeps its landing when the next append follows growth below the lock", async ({
+    page,
+  }) => {
+    await open(page);
+    await writeScrollTop(page, "end");
+    await viewSettled(page);
+    expect(await scrollTop(page)).toBe(5600);
+    const issued = await page.locator(SCROLLER).evaluate(async (node) => {
+      const {
+        __structuralPrepend: prepend,
+        __structural: append,
+        __scrollToIndex: scroll,
+        __measureRowNow: measure,
+      } = window;
+      if (!prepend || !append || !scroll || !measure)
+        throw new Error("missing end fixture");
+      prepend();
+      const done = scroll(60);
+      const before = {
+        active: window.__commandInFlight?.(),
+        lock: window.__listView?.()?.lock?.id,
+        scroll: node.scrollTop,
+      };
+      measure(58, 150);
+      await done;
+      append();
+      return before;
+    });
+    expect(issued).toEqual({ active: true, lock: "row-56", scroll: 5700 });
+    await viewSettled(page);
+    await expectRowTopAt(page, "row-59", 300);
+    expect(await scrollTop(page)).toBe(5750);
+  });
+
+  test("a replacement command for the same row after a prepend keeps the first correction", async ({
+    page,
+  }) => {
+    await open(page);
+    const seen = await page.locator(SCROLLER).evaluate(async (node) => {
+      const {
+        __structural: append,
+        __structuralPrepend: prepend,
+        __scrollToIndex: scroll,
+        __commandInFlight: active,
+      } = window;
+      if (!append || !prepend || !scroll || !active)
+        throw new Error("missing replacement fixture");
+      append();
+      const first = scroll(30);
+      prepend();
+      const before = {
+        active: active(),
+        lock: window.__listView?.()?.lock?.id,
+        scroll: node.scrollTop,
+      };
+      const second = scroll(31);
+      await first;
+      const replaced = active();
+      await second;
+      return { before, replaced };
+    });
+    expect(seen).toEqual({
+      before: { active: true, lock: ANCHOR, scroll: 3100 },
+      replaced: true,
+    });
+    await expectRowTopAt(page, ANCHOR, 0);
+    expect(await scrollTop(page)).toBe(3100);
   });
 
   for (const destinationIndex of [20, 0]) {
