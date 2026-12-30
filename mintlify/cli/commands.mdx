@@ -210,7 +210,7 @@ Don't move the folder by hand, or run an older Traycer version after a move. If 
 
 ## Config commands
 
-These are the same settings as [Variables & shells](/settings/shell).
+These are the same settings as [Variables & shells](/settings/shell). On a computer in Personal, a change can affect every other host running Personal. On a team's computer, changes are refused; make them in the team's Settings.
 
 | Command | Purpose |
 | --- | --- |
@@ -225,7 +225,7 @@ These are the same settings as [Variables & shells](/settings/shell).
 | `traycer config env get --key <name>` | Show one of them. |
 | `traycer config env set --key <name> --value <value>` | Set a variable. |
 | `traycer config env unset --key <name>` | Hide a variable inherited from your computer. |
-| `traycer config env delete --key <name>` | Remove your setting for a variable. |
+| `traycer config env delete --key <name>` | Remove your setting for a variable. In Personal, this also removes the value set for all operating systems. |
 
 For provider keys, use [Providers](/settings/providers).
 
@@ -241,7 +241,7 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 | `traycer profile rename <provider> <profile> <label>` | Rename a profile. |
 | `traycer profile enable <provider> <profile>` | Let Traycer use a profile. |
 | `traycer profile disable <provider> <profile>` | Stop using a profile without removing it. |
-| `traycer profile remove <provider> <profile>` | Remove a managed profile and its sign-in. `--yes` skips the question; scripts need it. |
+| `traycer profile remove <provider> <profile>` | Remove a managed profile and its sign-in. In Personal or a team, this can remove it from every host there; running work finishes first. `--yes` skips the question; scripts need it. |
 
 `add` and `login` need a person at a terminal, so they don't work with `--json` or in CI.
 
