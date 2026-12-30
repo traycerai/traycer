@@ -44,6 +44,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createLegacyChatSessionHarness,
+  createObservedChatSessionHarness,
   emitLegacySnapshot,
   type LegacyChatSessionHarness,
 } from "@/stores/chats/__tests__/chat-session-test-support";
@@ -118,6 +119,7 @@ const TYPED = textDoc("fix the login bug");
 const WIRE = textDoc("fix the login bug", "converted");
 
 let harness: LegacyChatSessionHarness;
+const savedAtDispatch = new Map<string, string | null>();
 
 beforeEach(() => {
   globalThis.ResizeObserver = DeliverableResizeObserver;
@@ -130,7 +132,15 @@ beforeEach(() => {
       email: "user-1@example.test",
     },
   });
-  harness = createLegacyChatSessionHarness(IDENTITY);
+  savedAtDispatch.clear();
+  harness = createObservedChatSessionHarness(IDENTITY, (frame) => {
+    if (!frame.spoken) return;
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.unsentMessages),
+      frame.messageId,
+    );
+    savedAtDispatch.set(frame.clientActionId, localStorage.getItem(key));
+  });
   snapshot({ status: "idle", items: [] });
 });
 
@@ -402,6 +412,10 @@ describe("Retry", () => {
     ]);
 
     answer("accepted", null);
+    expect(
+      useUnsentMessageStore.getState().messages[messageId]?.unconfirmedActionId,
+    ).toBe(clientActionId);
+    snapshot(queuedAs(lastSend()));
     expect(useUnsentMessageStore.getState().messages).toEqual({});
   });
 
@@ -775,6 +789,60 @@ describe("a spoken send", () => {
       spoken: true,
     });
   }
+
+  function sendKeptWords(): SendFrame {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    keepSpoken();
+    snapshot({ status: "idle", items: [] });
+    expect(sends()).toHaveLength(1);
+    return lastSend();
+  }
+
+  it("records the id for a spoken message dispatched after reconnect", () => {
+    const frame = sendKeptWords();
+    expect(savedAtDispatch.get(frame.clientActionId)).toContain(
+      frame.clientActionId,
+    );
+    expect(
+      useUnsentMessageStore.getState().messages[frame.messageId],
+    ).toMatchObject({
+      spoken: true,
+      unconfirmedActionId: frame.clientActionId,
+    });
+    expect(harness.sent.filter((entry) => entry.kind === "checkSend")).toEqual(
+      [],
+    );
+  });
+
+  it("saves a spoken retry id before dispatch and keeps it through the ack and session end", async () => {
+    const initial = sendKeptWords();
+    answer("rejected", "spoken refusal");
+    const saved = () =>
+      useUnsentMessageStore.getState().messages[initial.messageId];
+    expect(saved()).toMatchObject({ spoken: true, reason: "spoken refusal" });
+    const hook = mountUnsent(true);
+    await retry(hook, initial.messageId);
+    const frame = lastSend();
+    expect(frame.messageId).toBe(initial.messageId);
+    expect(frame.clientActionId).not.toBe(initial.clientActionId);
+    expect(savedAtDispatch.get(frame.clientActionId)).toContain(
+      frame.clientActionId,
+    );
+    answer("accepted", null);
+    const expected = {
+      spoken: true,
+      unconfirmedActionId: frame.clientActionId,
+    };
+    expect(saved()).toMatchObject(expected);
+    cleanup();
+    harness.handle.dispose();
+    expect(saved()).toMatchObject(expected);
+    expect(harness.sent.filter((entry) => entry.kind === "checkSend")).toEqual(
+      [],
+    );
+  });
 
   it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
     act(() =>
