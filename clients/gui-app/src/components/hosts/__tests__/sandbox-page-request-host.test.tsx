@@ -14,11 +14,20 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
@@ -41,6 +50,7 @@ import {
   sandboxListReadBoundary,
   sandboxRowQueryOptions,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -715,11 +725,14 @@ describe("a sandbox's page, asked for by its id", () => {
     const reader = new ListCheckReader({ bytes: 100000, count: 1 });
     vi.spyOn(auth, "beginSandboxListQuery").mockImplementation(() => {
       const credentialGeneration = generation;
+      const chosen = auth.chosenSignIn();
       return {
         reader,
         userId: "user-me",
         credentialGeneration,
         current: () => credentialGeneration === generation,
+        rotated: () =>
+          credentialGeneration < generation && auth.signInCurrent(chosen),
         prepare: () =>
           Promise.resolve({ id: credentialGeneration, serverBaseUrl }),
         send: () => {
@@ -768,6 +781,47 @@ describe("a sandbox's page, asked for by its id", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     return cancel;
   }
+
+  it.each(["Cancel", "Rename"])(
+    "publishes the changed row immediately when credentials rotate during the refresh after %s",
+    async (action) => {
+      account.sandboxes = [action === "Cancel" ? waiting : row({})];
+      const changed =
+        action === "Cancel"
+          ? row({ state: "suspended" })
+          : row({ displayName: "renamed" });
+      const { harness, outcomes } = await rotatingList(changed, "same sign-in");
+      const { auth, queryClient } = harness;
+      const list = new QueryObserver(
+        queryClient,
+        sandboxListQueryOptions(auth, "user-me", true),
+      );
+      onTestFinished(list.subscribe(() => undefined));
+      if (action === "Cancel") {
+        const cancel = pressCancel(harness, waiting);
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+      } else {
+        const patch = vi
+          .spyOn(auth, "patchSandbox")
+          .mockResolvedValue({ kind: "ok", settled: true });
+        const { result } = renderHook(() => useSandboxPatch(SANDBOX_ID), {
+          wrapper: harness.Wrapper,
+        });
+        const request = {
+          displayName: changed.displayName,
+          idleMinutes: null,
+          destroyAfterRestingMinutes: null,
+        };
+        await act(async () => {
+          expect(await result.current.mutateAsync(request)).toBe("saved");
+        });
+        expect(patch).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, request);
+      }
+      expect(outcomes).toEqual(["discard", "accept"]);
+      expect(list.getCurrentResult().data?.sandboxes).toEqual([changed]);
+    },
+  );
 
   it("joins the second catch-up read started while Cancel retires the first", async () => {
     const harness = mountAccount();

@@ -358,10 +358,10 @@ export function sandboxListQueryOptions(
         if (pending) retiredReads.set(pending, retired);
         void query.cancel({ revert: true });
         if (invalidated) query.invalidate();
-        // A first read has no rows to drive another tick. Reask the active
-        // observer under the replacement credentials, as for a sign-in move.
+        // Reverting can restore a successful but stale pre-mutation list.
+        // Each replacement requires another credential advance in this sign-in.
         if (
-          query.state.data === undefined &&
+          session.rotated() &&
           query.isActive() &&
           read.current() &&
           auth?.beginSandboxListQuery?.(userId)?.current()
