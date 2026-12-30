@@ -1322,7 +1322,10 @@ function tombstoneMarkedSend(
     if (keepSandbox && stage !== null)
       useLandingDraftStore
         .getState()
-        .setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
+        .setDraftReturnedSandbox(
+          draftId,
+          unissuedPick(send, stagedSandboxDestination(stage)),
+        );
     noteOpeningLeavesTask(id, "text-elsewhere");
     usePendingSandboxSendStore.setState((state) => {
       if (state.sends[id] !== send) return state;
@@ -2090,6 +2093,20 @@ async function recordUnissuedReturn(
   }
 }
 
+// Only a fresh press owns the send id as its create key. A Start once
+// pick retains its own key whether the draft survived removal or was restored.
+function unissuedPick(
+  send: PendingSandboxSend,
+  named: ReturnedSandbox,
+): ReturnedSandbox {
+  return !send.epicConfirmed &&
+    named.createTaskId === null &&
+    named.clientRequestId === send.id &&
+    Object.hasOwn(send, "landingSource")
+    ? { target: named.target, clientRequestId: null }
+    : named;
+}
+
 /**
  * The return intent main admits: the destination the action names, else the
  * stage's. A marked send whose destination main refuses goes back with none.
@@ -2106,15 +2123,7 @@ function unissuedReturnIntent(
     stage === null ? null : stagedSandboxDestination(stage);
   if (marked !== null && marked.destination !== undefined)
     named = marked.destination;
-  // Only a fresh press owns the send id as its create key. A Start once
-  // pick retains its own key and its existing cleanup policy.
-  if (
-    !send.epicConfirmed &&
-    stage?.createTaskId === null &&
-    named?.clientRequestId === send.id &&
-    Object.hasOwn(send, "landingSource")
-  )
-    named = { target: named.target, clientRequestId: null };
+  if (named !== null) named = unissuedPick(send, named);
   const destinations =
     Object.hasOwn(send, "landingSource") && named !== null
       ? [named, null]

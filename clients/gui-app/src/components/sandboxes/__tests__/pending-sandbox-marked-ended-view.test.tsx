@@ -787,37 +787,55 @@ describe("a desktop send whose text is elsewhere already", () => {
     expect(newBotText()).toBe("");
   });
 
-  it("closes the tile when its own draft is still there, leaves it as it is, and keeps the typed text in a draft of its own", async () => {
-    const row = await seedUnconfirmedMarked();
-    publishAccountBinding();
-    endLanding(row);
-    await reloadFromMain();
-    showMainDraft("draft-1", MESSAGE_CONTENT);
-    // Proven present: this window's own draft, on drafts main projects to it.
-    vi.stubGlobal("runnerHost", { windows: { windowId: "window-1" } });
-    const projection = createDesktopPerWindowProjectionBridge({
-      update: () => Promise.resolve(),
-    });
-    setLandingDraftDesktopProjectionBridge(projection);
-    onTestFinished(() => {
-      setLandingDraftDesktopProjectionBridge(null);
-      projection.dispose();
-      vi.unstubAllGlobals();
-    });
-    const chatId = openTile(row, "tab-1");
-    mount();
+  for (const pick of ["existing", "press", "early"] as const)
+    it(`closes the tile when its own draft is still there and restores its ${pick} pick with one copy of each text`, async () => {
+      const row = await seedUnconfirmedMarked();
+      if (pick !== "existing") {
+        useStagedSandboxStore.getState().report(pendingSendSurfaceKey(row.id), {
+          phase: "staged",
+          failure: null,
+          createdSandboxId: null,
+          createdHostId: null,
+          createTaskId: null,
+          clientRequestId: pick === "press" ? row.id : "start-once",
+        });
+      }
+      publishAccountBinding();
+      endLanding(row);
+      await reloadFromMain();
+      showMainDraft("draft-1", MESSAGE_CONTENT);
+      // Proven present: this window's own draft, on drafts main projects to it.
+      vi.stubGlobal("runnerHost", { windows: { windowId: "window-1" } });
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: () => Promise.resolve(),
+      });
+      setLandingDraftDesktopProjectionBridge(projection);
+      onTestFinished(() => {
+        setLandingDraftDesktopProjectionBridge(null);
+        projection.dispose();
+        vi.unstubAllGlobals();
+      });
+      const chatId = openTile(row, "tab-1");
+      mount();
 
-    await waitFor(() => {
-      expect(readOpeningSend(chatId)).toBeNull();
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)).toBeNull();
+      });
+      expect(tileIds("tab-1")).toEqual([SPEC_A.instanceId]);
+      const { drafts } = useLandingDraftStore.getState();
+      if (pick !== "existing")
+        expect(drafts[0].returnedSandbox).toMatchObject({
+          clientRequestId: pick === "press" ? null : "start-once",
+        });
+      expect(drafts.map(({ id }) => id)).toEqual([
+        "draft-1",
+        typedDraftId(row),
+      ]);
+      expect(drafts.map((draft) => textOf(draft.content))).toEqual([
+        "fix the login bug",
+        TYPED,
+      ]);
+      expect(drafts.map(({ closed }) => closed).at(-1)).toBe(true);
+      expect(newBotText()).toBe("");
     });
-    expect(tileIds("tab-1")).toEqual([SPEC_A.instanceId]);
-    const { drafts } = useLandingDraftStore.getState();
-    expect(drafts.map(({ id }) => id)).toEqual(["draft-1", typedDraftId(row)]);
-    expect(drafts.map((draft) => textOf(draft.content))).toEqual([
-      "fix the login bug",
-      TYPED,
-    ]);
-    expect(drafts.map(({ closed }) => closed).at(-1)).toBe(true);
-    expect(newBotText()).toBe("");
-  });
 });
