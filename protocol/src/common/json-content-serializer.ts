@@ -687,9 +687,7 @@ function lineStartEscapeOffset(line: string, firstLine: boolean): number {
 
 // Node types whose serializer renders its inline content through
 // `serializeChildren` and therefore escapes it per text node while
-// `inTableCell` is set. Anything else that lands in a cell (mention, image,
-// hard break, unknown nodes) is escaped as a rendered whole, exactly as the
-// entire cell used to be.
+// `inTableCell` is set. Images handle their own escaping in serializeImage.
 const TABLE_CELL_CONTAINER_TYPES: ReadonlySet<string> = new Set([
   "paragraph",
   "heading",
@@ -2111,9 +2109,7 @@ function serializeChildren(
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
-        (child.type === "image" &&
-          (typeof child.attrs?.href === "string" ||
-            typeof child.attrs?.title === "string"));
+        child.type === "image";
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2156,34 +2152,166 @@ function asAutolink(node: JsonContent): JsonContent {
   };
 }
 
+function tableImageDestination(value: string): string {
+  // A line break cannot survive in a table destination, so both readers get literal <br>.
+  return markdownDestination(value.replace(/\r\n?|\n/g, "<br>"));
+}
+
+function precedingSlashes(label: string, at: number): number {
+  let from = at;
+  while (from > 0 && label[from - 1] === "\\") from--;
+  return at - from;
+}
+
+// Keep equal tick runs only when marked sees both delimiters together or neither after the outer link removes bracket escapes.
+function tableSpanEnd(
+  label: string,
+  start: number,
+  width: number,
+  linked: boolean,
+): number {
+  const next = label.indexOf("`", start);
+  if (next === -1) return -1;
+  let end = next;
+  while (label[end] === "`") end++;
+  if (end - next !== width) return -1;
+  if (!linked) return next;
+
+  const between = label.slice(start, next);
+  const first = between.search(/[\[\]]/);
+  if (first === -1) return next;
+  // Linked labels have only flat pairs. A delimiter inside one is literal,
+  // as is an already escaped single closing tick outside the pair.
+  const opensInside = between[first] === "]";
+  const closesInside = between.lastIndexOf("[") > between.lastIndexOf("]");
+  if (opensInside === closesInside) return next;
+  return opensInside && width === 1 && precedingSlashes(label, next) % 2 === 1
+    ? next
+    : -1;
+}
+
+type LabelBracket = {
+  part: number;
+  odd: boolean;
+  inside: boolean;
+  open: boolean;
+};
+
+// An odd run needs a structural bracket to survive marked's unescape. A bare
+// mate can complete the pair without adding a visible slash on either side.
+function pairLabelBrackets(parts: string[], brackets: LabelBracket[]): void {
+  // Track the most slashes saved by flat pairs so far, both with and
+  // without an open bracket. A bare mate can be worse than a later odd one.
+  const pairs = new Map<number, number>();
+  let saved = 0;
+  let withOpen = -1;
+  let open = -1;
+  for (const [i, bracket] of brackets.entries()) {
+    const gain = Number(bracket.odd);
+    if (bracket.inside) {
+      // Inside a flat pair, marked sees brackets even inside tick spans.
+      withOpen -= gain;
+    } else if (bracket.open) {
+      if (saved + gain > withOpen) {
+        withOpen = saved + gain;
+        open = i;
+      }
+    } else if (withOpen + gain > saved) {
+      saved = withOpen + gain;
+      pairs.set(i, open);
+    }
+  }
+  // Walk the selected disjoint pairs backwards, visiting each bracket once.
+  for (let i = brackets.length - 1; i >= 0; i--) {
+    const left = pairs.get(i);
+    if (left === undefined) continue;
+    parts[brackets[left].part] = brackets[left].odd ? "\\" : "";
+    parts[brackets[i].part] = brackets[i].odd ? "\\" : "";
+    for (let j = left + 1; j < i; j++) {
+      const inner = brackets[j];
+      if (inner.inside && inner.odd) parts[inner.part] = "\\\\";
+    }
+    i = left;
+  }
+}
+
+function tableImageLabel(alt: string, linked: boolean): string {
+  const label = normalizeImageLabel(alt);
+  const parts: string[] = [];
+  const brackets: LabelBracket[] = [];
+  let closeTick = -1;
+  let start = 0;
+  for (const match of label.matchAll(/`+|[\[\]]|$/g)) {
+    const at = match.index;
+    parts.push(label.slice(start, at));
+    const run = match[0];
+    start = at + run.length;
+    const slashes = precedingSlashes(label, at);
+    const odd = slashes % 2 === 1;
+    if (!run) {
+      if (odd) parts.push("\\");
+    } else if (run[0] === "`") {
+      const width = run.length - Number(odd);
+      if (at !== closeTick)
+        closeTick = tableSpanEnd(label, start, width, linked);
+      if (closeTick !== -1) parts.push(run);
+      else parts.push(odd ? "`" : "", "\\`".repeat(width));
+    } else {
+      const inside = at < closeTick;
+      if (!linked && (odd || slashes === 0)) {
+        brackets.push({ part: parts.length, odd, inside, open: run === "[" });
+      }
+      parts.push(odd && !inside ? "\\\\" : "\\", run);
+    }
+  }
+  pairLabelBrackets(parts, brackets);
+  return parts.join("");
+}
+
+function imageTarget(
+  destination: string,
+  title: unknown,
+  table: boolean,
+): string {
+  const target = withTitle(destination, title, false);
+  return table ? target.replace(/`/g, "\\`") : target;
+}
+
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
   const href = node.attrs?.href;
   const title = node.attrs?.title;
-  if (typeof href !== "string" && typeof title !== "string") {
+  const linked = typeof href === "string";
+  const table = ctx.inTableCell && ctx.escapeText;
+  if (!linked && typeof title !== "string") {
     if (src.length === 0) return "";
-    if (ctx.escapeText) return artifactImageMarkdown(alt, src);
-    const destination = /[\s()<>]/.test(src)
-      ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
-      : src;
-    return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
+    if (!ctx.escapeText) {
+      const destination = /[\s()<>]/.test(src)
+        ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
+        : src;
+      const image = `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
+      return ctx.inTableCell ? escapeTableCellText(image) : image;
+    }
+    if (!table) return artifactImageMarkdown(alt, src);
   }
 
-  const linked = typeof href === "string";
   const label = linked ? linkedImageLabel(alt) : alt;
-  const destination = markdownDestination(src);
-  const prefix = artifactImageMarkdown(label, src).slice(
-    0,
-    -destination.length - 1,
-  );
-  const inner = linked ? destination.replace(/[\[\]`]/g, "\\$&") : destination;
-  let image = `${prefix}${withTitle(inner, title, linked)})`;
+  const format = table ? tableImageDestination : markdownDestination;
+  const destination = format(src);
+  const prefix = table
+    ? "![" + tableImageLabel(label, linked) + "]("
+    : artifactImageMarkdown(label, src).slice(0, -destination.length - 1);
+  const inner = linked
+    ? withTitle(destination.replace(/[\[\]`]/g, "\\$&"), title, true)
+    : imageTarget(destination, title, table);
+  let image = prefix + inner + ")";
   if (linked) {
-    const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
-    image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
+    const outer = format(href).replace(/[\[\]]/g, "\\$&");
+    const target = imageTarget(outer, node.attrs?.linkTitle, table);
+    image = `[${image}](${target})`;
   }
-  return ctx.inTableCell ? image.replace(/\|/g, "\\|") : image;
+  return ctx.inTableCell ? escapeTableCellCode(image) : image;
 }
 
 function linkedImageLabel(alt: string): string {
@@ -2199,17 +2327,6 @@ function linkedImageLabel(alt: string): string {
   return label;
 }
 
-/**
- * An image node on the artifact path, written exactly as its fallback text
- * (`unresolvedArtifactImageText`) wherever that reads back as the same image.
- * An alt the readers cannot keep - a carriage return (rewritten as a line
- * break), a label line a paragraph would not carry, a backslash before a
- * bracket or at the end, an unmatched backtick - is written once in a form
- * whose read-back image is written with the same bytes from then on: line
- * breaks normalized, unsafe label lines joined, then every backslash,
- * bracket and backtick escaped, which the readers keep as written apart from
- * the brackets.
- */
 // Each line break with the spaces and tabs on either side of it becomes one
 // space. A scan, not `/[ \t]*\n[ \t]*/g`, which retries a long space run from
 // each of its positions when no line break follows it.
@@ -2228,13 +2345,29 @@ function joinLinesTrimmingSpaces(text: string): string {
     .join(" ");
 }
 
-function artifactImageMarkdown(alt: string, src: string): string {
-  const exact = unresolvedArtifactImageText(alt, src);
-  if (decodeUnresolvedArtifactImageText(exact) !== null) return exact;
+function normalizeImageLabel(alt: string): string {
   let settled = alt.replace(/\r\n?/g, "\n").replace(/\x00/g, "");
   if (!labelLinesStayInParagraph(settled.replace(/[[\]]/g, "\\$&"))) {
     settled = joinLinesTrimmingSpaces(settled);
   }
+  return settled;
+}
+
+/**
+ * An image node on the artifact path, written exactly as its fallback text
+ * (`unresolvedArtifactImageText`) wherever that reads back as the same image.
+ * An alt the readers cannot keep - a carriage return (rewritten as a line
+ * break), a label line a paragraph would not carry, a backslash before a
+ * bracket or at the end, an unmatched backtick - is written once in a form
+ * whose read-back image is written with the same bytes from then on: line
+ * breaks normalized, unsafe label lines joined, then every backslash,
+ * bracket and backtick escaped, which the readers keep as written apart from
+ * the brackets.
+ */
+function artifactImageMarkdown(alt: string, src: string): string {
+  const exact = unresolvedArtifactImageText(alt, src);
+  if (decodeUnresolvedArtifactImageText(exact) !== null) return exact;
+  const settled = normalizeImageLabel(alt);
   const plain = unresolvedArtifactImageText(settled, src);
   if (decodeUnresolvedArtifactImageText(plain) !== null) return plain;
   return `![${settled.replace(/[\\[\]`]/g, "\\$&")}](${markdownDestination(src)})`;
