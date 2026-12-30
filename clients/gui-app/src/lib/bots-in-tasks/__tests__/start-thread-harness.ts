@@ -96,6 +96,11 @@ export interface App {
     chatId: string,
     hostId: string,
   ) => SideConversation;
+  /** The same for a chat whose own session names the team `env_team`. */
+  readonly teamSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
   /**
    * The account's hosts and the computer that serves, as the rule reads them.
    * `ready` hosts have a live lease; the others have none.
@@ -291,7 +296,9 @@ async function bootApp(): Promise<App> {
       });
     },
     sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
+    teamSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, "env_team"),
     listHosts,
     putRows: (rows) => {
       const state = epic.store.getState();

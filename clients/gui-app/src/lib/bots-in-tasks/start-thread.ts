@@ -573,23 +573,46 @@ const FORK: SideConversation = { kind: "fork" };
 
 /**
  * Where `/btw` and `/side` send a fork of `chatId`: the same place as an
- * explicit Fork ({@link forkDestinationOf}), except that the person's own bot
- * asked from another computer than its own, or from a chat that is not that
- * person's, is refused rather than forked without a word.
+ * explicit Fork ({@link forkDestinationOf}), except that two are refused
+ * rather than forked without a word: the person's own bot asked from another
+ * computer than its own or from a chat that is not that person's, and a
+ * team's chat whose bot the task's list does not have, since a team's bot is
+ * every member's and its side chat is a thread of it.
  */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
+  /** The chat's owner as its own session names it, `null` when unsaid. */
+  ownerUserId: string | null,
 ): SideConversation {
-  return threadOrForkOf(taskId, chatId, hostId, "side");
+  const side = threadOrForkOf(taskId, chatId, hostId, "side");
+  return side.kind === "fork" &&
+    ownerUserId?.startsWith("env_") === true &&
+    !botIsListed(taskId, chatId)
+    ? { kind: "refused", message: TEAM_BOT_NOT_LISTED_MESSAGE }
+    : side;
+}
+
+const TEAM_BOT_NOT_LISTED_MESSAGE =
+  "This bot isn't in the task's list yet. Try again in a moment.";
+
+/** Whether the task's list has the chat, and for a thread also its bot. */
+function botIsListed(taskId: string, chatId: string): boolean {
+  const chats = getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId;
+  if (chats === undefined || !Object.hasOwn(chats, chatId)) return false;
+  const { chatKind, threadOf } = chats[chatId];
+  return (
+    chatKind !== "thread" || (!!threadOf && Object.hasOwn(chats, threadOf))
+  );
 }
 
 /**
  * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
- * viewer's live bot (or one of its threads) on a thread-capable computer makes
- * a thread of that bot, while cross-host, teammate, archived, worker, older-host
- * and unprojected forks stay plain forks. The assistant task refuses every
+ * viewer's live bot, their own or their team's, or of one of its threads, on a
+ * thread-capable computer makes a thread of that bot, while cross-host, archived,
+ * worker, older-host and unprojected forks, and forks of another person's own
+ * bot, stay plain forks. The assistant task refuses every
  * fork: it holds one chat.
  */
 export function forkDestinationOf(
