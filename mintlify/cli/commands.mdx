@@ -73,7 +73,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | Command | Purpose |
 | --- | --- |
 | `traycer host status` | Show whether the host is running, its recent activity, and how the last update ended. |
-| `traycer host doctor` | Find problems and print the command that fixes each one. See [Doctor](/reference/troubleshooting#doctor). |
+| `traycer host doctor` | Find problems and print the commands that fix them, where there is one. See [Doctor](/reference/troubleshooting#doctor). |
 | `traycer host logs` | Print the last 200 lines of the host log. `--tail <n>` changes the number; `--follow` keeps printing new lines. |
 | `traycer host start` | Run the host in the foreground until you press Ctrl-C. `--cwd <path>` sets its working directory; the default is the host's own folder. |
 | `traycer host restart` | Restart the host if it isn't busy. This also tries to apply a waiting CLI upgrade. |
@@ -83,6 +83,8 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | `traycer host pin` | Print the host version this CLI is pinned to, as JSON. |
 
 `restart` and `stop` take `--force` to go ahead even when the host is busy. That ends terminal sessions and interrupts agents. On macOS and Linux, run `restart --force` and `update --force` from a terminal outside Traycer.
+
+If an unfinished host update is in the way, `restart` and `free-port-and-restart` can stop the host without starting it again, and still exit 0. The output says what to run next.
 
 To stop a host you started with `host start`, press Ctrl-C in its terminal or use `host stop --force`.
 
@@ -96,7 +98,7 @@ To stop a host you started with `host start`, press Ctrl-C in its terminal or us
 | `traycer host download [version]` | Download a version without touching the running host. |
 | `traycer host apply` | Install the downloaded version. It doesn't check that the host came back. |
 | `traycer host available` | List versions you can install. `--include-pre-releases` and `--no-include-pre-releases` control prereleases. |
-| `traycer host uninstall` | Stop the host and remove its files. `--all` also removes the service, and stops the host even when it's busy. Your data and sign-in stay. |
+| `traycer host uninstall` | Stop the host and remove its files. `--all` also removes the service, and can stop a busy host. Your data and sign-in stay. |
 
 | Option | Applies to | Purpose |
 | --- | --- | --- |
@@ -106,7 +108,7 @@ To stop a host you started with `host start`, press Ctrl-C in its terminal or us
 | `--team <slug>` | `install`, `ensure` | [Add this computer to a team](#add-a-team-computer). |
 | `--allow-downgrade` | `update` | Let `--release` replace a newer host. |
 | `--force` | `install`, `ensure`, `update`, `apply`, `uninstall` | Go ahead even when the host is busy or not responding. Ends terminal sessions and agent work. |
-| `--keep-installed` | `ensure` | Keep the installed version, whatever it is. |
+| `--keep-installed` | `ensure` | Keep the installed version, unless it was withdrawn or you pass `--release`. |
 | `--no-service-register` | `install`, `ensure` | Install the files without registering the service. On Windows, only `install` takes it, and only when no host is installed yet. |
 | `--no-linger` | `install`, `ensure`, `service install` | Linux: skip `loginctl enable-linger`. |
 | `--accept-store-format-loss` | `install`, `ensure`, `update`, `apply` | Install a host that can't read data saved by a newer one. Those agents, and all local tasks, are unavailable while it is installed. |
@@ -176,7 +178,7 @@ Get-Content install-token.txt | traycer host install --team acme
 
 | Command | Purpose |
 | --- | --- |
-| `traycer cli upgrade` | Install the current CLI version. If a package manager installed the CLI, it prints that manager's command instead. If the CLI is in use, the upgrade finishes at the next `traycer host restart`. |
+| `traycer cli upgrade` | Install the current CLI version. If a package manager installed the CLI, it prints that manager's command instead. If the CLI is in use, the next `traycer host restart` tries again. |
 | `traycer cli re-anchor --binary-path <path> --installed-version <version>` | Tell Traycer about a CLI you installed or moved by hand, so `cli upgrade` updates the right file. |
 
 | Option for `cli upgrade` | Purpose |
@@ -200,7 +202,7 @@ Get-Content install-token.txt | traycer host install --team acme
 To move your data:
 
 1. Preview with `traycer data migrate --to "D:\TraycerData" --dry-run`.
-2. Quit Desktop, and close shells and editors that use Traycer worktrees.
+2. Let agents and other Traycer commands finish, because the move stops the host. Quit Desktop, and close shells and editors that use Traycer worktrees.
 3. Run the command without `--dry-run`. Read the report before you confirm, because some agents may need a new session.
 4. Open Traycer and check your work, then free the space with `traycer data cleanup <migration-id>`.
 
