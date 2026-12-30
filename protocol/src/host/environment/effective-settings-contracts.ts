@@ -267,6 +267,8 @@ export const hostEffectiveTelemetrySchema = lazySchema(() =>
       .optional(),
     /** No managed build exists on this host, so PATH is the default. */
     unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    /** Ambient sign-ins verified during boot, never profiles or passive badges. */
+    verifiedSignInHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     detectedVersions: z.record(
       z.string().min(1).max(64),
       z.string().max(128).nullable(),

@@ -2350,7 +2350,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     });
   });
 
-  it("shows a source-only connector's mixed state for the harnesses that stay enabled", () => {
+  it("shows all known source switches erased with a shared connector", () => {
     const enabledByHarness = { claude: true, codex: false, antigravity: false };
     const plan = computeMovePlan(
       makeDeclarative({
@@ -2362,6 +2362,13 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
             transport: "stdio",
             command: "docs",
             enabledByHarness,
+          },
+          {
+            scope: "environment",
+            name: "unknown",
+            transport: "stdio",
+            command: "old",
+            enabledByHarness: {},
           },
         ],
       }),
@@ -2376,9 +2383,16 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         sourceEnvironmentId: "env-personal",
       }),
     );
+    expect(
+      parsePlan(plan).rows.find((row) => row.key === "conn:unknown"),
+    ).toMatchObject({
+      category: "replaced",
+      before: null,
+      keys: ["conn:unknown"],
+    });
     expect(plan.rows.find((row) => row.key === "conn:docs")).toMatchObject({
       category: "replaced",
-      before: "Off for Codex",
+      before: "Off for Codex, Antigravity",
       after: "Not in Team A",
     });
   });
@@ -2428,11 +2442,11 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     ]);
   });
 
-  it("groups unchanged mixed connector states regardless of first harness state", () => {
+  it("groups mixed connector states and leaves unknown Pi switches out of the comparison", () => {
     const plan = parsePlan(
       computeMovePlan(
         makeDeclarative({
-          providerEnabled: { antigravity: false },
+          providerEnabled: { antigravity: false, pi: true },
           mcpServers: [
             {
               scope: "environment",
@@ -2460,7 +2474,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
                 transport: "stdio",
                 command: "connector",
                 args: [],
-                offFor: ["codex"],
+                offFor: ["codex", "pi"],
               },
             },
             {
@@ -4380,8 +4394,17 @@ describe("Team boundary CLI and provider defaults", () => {
           codex: true,
           cursor: true,
           opencode: false,
+          amp: false,
+          antigravity: false,
         },
         cliSelections: {
+          amp: { selection: "path", path: null, pinnedVersion: null },
+          antigravity: {
+            selection: "bundled",
+            path: null,
+            pinnedVersion: null,
+            customPaths: ["/opt/saved"],
+          },
           claude: { selection: "path", path: null, pinnedVersion: null },
           cursor: {
             selection: "custom",
@@ -4405,7 +4428,7 @@ describe("Team boundary CLI and provider defaults", () => {
           claude: { CLEARED: null, TEAM_ONLY: "actual-value" },
         },
       },
-      {},
+      { unmanagedHarnessIds: ["amp"] },
       {
         hostId: "host-1",
         hostOs: "linux",
@@ -4426,6 +4449,10 @@ describe("Team boundary CLI and provider defaults", () => {
         }),
       ),
     );
+    expect(plan.rows.some((row) => row.key === "cli:amp")).toBe(false);
+    expect(
+      plan.rows.find((row) => row.key === "cli:antigravity"),
+    ).toMatchObject({ category: "depart", before: "/opt/saved" });
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "cli:claude",
@@ -4557,8 +4584,7 @@ describe("Team boundary CLI and provider defaults", () => {
       });
       expect(row("poptions:cursor")).toMatchObject({ category: "gain" });
       expect(row("penv:cursor::NEW")).toMatchObject({ category: "gain" });
-      expect(row("pon:amp")).toBeUndefined();
-      for (const id of ["kiro", "opencode", "traycer", "droid"])
+      for (const id of ["amp", "kiro", "opencode", "traycer", "droid"])
         expect(row(`pon:${id}`)).toMatchObject({
           category: "replaced",
           before: "On",
@@ -4785,5 +4811,299 @@ describe("Team boundary CLI and provider defaults", () => {
     expect(
       plan("linux").rows.some((row) => row.key === "xmprov:opencode::openai"),
     ).toBe(false);
+  });
+});
+
+describe("provider state changes across all Team boundaries", () => {
+  const cases = (
+    [
+      "local_to_team",
+      "personal_to_team",
+      "team_to_team",
+      "team_to_personal",
+      "team_to_local",
+    ] as const
+  ).flatMap((direction) =>
+    [false, true].flatMap((sourceOn) =>
+      [false, true].map((destinationOn) => ({
+        direction,
+        sourceOn,
+        destinationOn,
+      })),
+    ),
+  );
+
+  it.each(cases)(
+    "$direction source=$sourceOn destination=$destinationOn has one row per difference",
+    ({ direction, sourceOn, destinationOn }) => {
+      const declarative = makeDeclarative({
+        providerEnabled: {
+          kilocode: sourceOn,
+          claude: sourceOn,
+          opencode: sourceOn,
+          kiro: false,
+        },
+        providerAccounts: [
+          { harnessId: "kilocode", label: "source-account", shared: false },
+        ],
+        cliSelections: {
+          claude: { selection: "path", path: null, pinnedVersion: null },
+          opencode: {
+            selection: "bundled",
+            path: null,
+            pinnedVersion: null,
+            line: 2,
+          },
+          kilocode: {
+            selection: "custom",
+            path: "/opt/kilocode",
+            pinnedVersion: null,
+          },
+        },
+        providerOptions: { kilocode: { nativeSubagents: false } },
+        autoJudge: { kilocode: "provider" },
+        variables: { MATRIX_GLOBAL: "source" },
+        providerEnvOverrides: {
+          kiro: { OFF_ONLY: "old" },
+          kilocode: { MATRIX_TOKEN: "source-token", CLEARED: null },
+        },
+        shell: { path: "/bin/zsh", args: ["-l"] },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "kilocode",
+            name: "manual",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "manual",
+            enabled: false,
+          },
+          {
+            scope: "environment",
+            name: "matrix-shared",
+            transport: "stdio",
+            command: "shared-tool",
+            enabledByHarness: { kilocode: true },
+          },
+        ],
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "matrix-cloud",
+            origin: "traycer_cloud",
+            hidden: false,
+          },
+        ],
+      });
+      const meta = {
+        hostId: "host-matrix",
+        hostOs: "linux" as const,
+        bindingKind:
+          direction === "local_to_team"
+            ? ("local" as const)
+            : direction === "personal_to_team"
+              ? ("personal" as const)
+              : ("team" as const),
+        environmentId:
+          direction === "local_to_team"
+            ? null
+            : direction === "personal_to_team"
+              ? "env-personal"
+              : "env-team",
+        teamId: direction.startsWith("team_") ? "team-source" : null,
+        sharingGeneration: 1,
+      };
+      const source = makeHostSnapshot(
+        declarative,
+        {
+          ...(direction === "team_to_local"
+            ? { verifiedSignInHarnessIds: destinationOn ? ["kilocode"] : [] }
+            : {}),
+        },
+        meta,
+      );
+      const toLocal = direction === "team_to_local";
+      const personalDestination = direction === "team_to_personal";
+      const destination = toLocal
+        ? null
+        : makeCloudSnapshot({
+            kind: personalDestination ? "personal" : "team",
+            environmentId: "env-destination",
+            teamId: personalDestination ? null : "team-destination",
+            items: ["kilocode", "opencode", "claude"].map((key) => ({
+              kind: "provider_enabled" as const,
+              key,
+              os: "any" as const,
+              value: { enabled: destinationOn },
+            })),
+          });
+      const plan = parsePlan(
+        computeMovePlan(
+          source,
+          destination,
+          makeContext({
+            direction,
+            sourceEnvironmentId: meta.environmentId,
+            sourceTeamId: meta.teamId,
+            hostId: meta.hostId,
+            skills: {
+              before: [{ key: "store:review", name: "Review" }],
+              after: [],
+            },
+          }),
+        ),
+      );
+
+      // Start with the settings in use. Clearing empties the local store,
+      // then only the destination defaults and the planned host writes apply.
+      const before = new Map<string, unknown>([
+        ["pon:kilocode", sourceOn],
+        ["pon:claude", sourceOn],
+        ["pon:opencode", sourceOn],
+        ["cli:kilocode", "/opt/kilocode"],
+        ["cli:claude", "PATH"],
+        ["cli:opencode", 2],
+        ["poptions:kilocode", declarative.providerOptions.kilocode],
+        ["perm:kilocode", declarative.autoJudge.kilocode],
+        ["penv:kiro::OFF_ONLY", "old"],
+        ["penv:kilocode::MATRIX_TOKEN", "source-token"],
+        ["penv:kilocode::CLEARED", null],
+        ["var:MATRIX_GLOBAL", "source"],
+        ["shell", declarative.shell],
+        [
+          toLocal ? "acct:kilocode:source-account" : "acct:kilocode",
+          "source-account",
+        ],
+        ["conn:matrix-shared", true],
+        ["xconn:kilocode::manual", false],
+        ["mprov:opencode::matrix-cloud", true],
+        ["skill:store:review", true],
+      ]);
+      const after = new Map<string, unknown>([
+        ["pon:kilocode", destinationOn],
+        ["pon:claude", toLocal || destinationOn],
+        ["pon:opencode", !toLocal && destinationOn],
+      ]);
+      for (const op of plan.operations) {
+        if (op.op !== "put_host_override") continue;
+        if (!op.value || typeof op.value !== "object")
+          throw new Error("Missing host value");
+        if (op.kind === "cli_path" && "path" in op.value)
+          after.set(`cli:${op.key}`, op.value.path);
+        else if (op.kind === "host_mcp_server" && "enabled" in op.value)
+          after.set(`xconn:${op.key.replace(":", "::")}`, op.value.enabled);
+        else throw new Error("Unexpected host write");
+      }
+      const changed = [...before]
+        .filter(([key, value]) => after.get(key) !== value)
+        .map(([key]) => key);
+      const rows = plan.rows.filter((row) => row.category !== "remote_access");
+      expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      expect(
+        rows
+          .filter((row) => row.category !== "stay" && row.category !== "same")
+          .map((row) => row.key)
+          .sort(),
+      ).toEqual(changed.sort());
+      expect(
+        rows
+          .filter((row) => row.category === "stay" || row.category === "same")
+          .map((row) => row.key)
+          .sort(),
+      ).toEqual(
+        [...before]
+          .filter(
+            ([key, value]) =>
+              !key.startsWith("pon:") && after.get(key) === value,
+          )
+          .map(([key]) => key)
+          .sort(),
+      );
+    },
+  );
+
+  it("uses verified kilocode sign-in after Team clearing, not Amp or Kiro profiles", () => {
+    const source = makeHostSnapshot(
+      {
+        providerEnabled: { kilocode: true, amp: true, kiro: true },
+        providerAccounts: [
+          {
+            harnessId: "amp",
+            label: "profile",
+            profileId: "amp-profile",
+            shared: false,
+          },
+          {
+            harnessId: "kiro",
+            label: "profile",
+            profileId: "kiro-profile",
+            shared: true,
+          },
+        ],
+      },
+      { verifiedSignInHarnessIds: ["kilocode"] },
+      {
+        hostId: "host-signin",
+        hostOs: "linux",
+        bindingKind: "team",
+        environmentId: "env-team",
+        teamId: "team-a",
+        sharingGeneration: 1,
+      },
+    );
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceTeamId: "team-a",
+        }),
+      ),
+    );
+    expect(plan.rows.some((row) => row.key === "pon:kilocode")).toBe(false);
+    const older = computeMovePlan(
+      { ...source, telemetry: makeTelemetry({}) },
+      null,
+      makeContext({
+        direction: "team_to_local",
+        sourceEnvironmentId: "env-team",
+        sourceTeamId: "team-a",
+      }),
+    );
+    expect(older.sourceSnapshotHash).toEqual(plan.sourceSnapshotHash);
+    const toTeam = computeMovePlan(
+      source,
+      makeCloudSnapshot({
+        kind: "team",
+        teamId: "elsewhere",
+        environmentId: "next",
+      }),
+      makeContext({
+        direction: "team_to_team",
+        sourceEnvironmentId: "env-team",
+        sourceTeamId: "team-a",
+      }),
+    );
+    expect(
+      toTeam.rows
+        .filter((row) => row.settingKind === "provider_enabled")
+        .map((row) => row.key)
+        .sort(),
+    ).toEqual(["pon:amp", "pon:kiro"]);
+    expect(older.rows.find((row) => row.key === "pon:kilocode")).toMatchObject({
+      category: "depart",
+      before: "On",
+    });
+    for (const id of ["amp", "kiro"])
+      expect(plan.rows).toContainEqual(
+        expect.objectContaining({
+          key: `pon:${id}`,
+          category: "depart",
+          before: "On",
+          after: null,
+        }),
+      );
   });
 });
