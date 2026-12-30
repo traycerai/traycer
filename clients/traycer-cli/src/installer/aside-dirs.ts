@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { isMissingInstallationPath } from "@traycer/protocol/config/installation";
 import type { ILogger } from "../logger";
 import { renameWithRetry } from "./rename-retry";
 
@@ -31,8 +32,9 @@ export async function listAsideDirsNewestFirst(
   let names: string[];
   try {
     names = await readdir(parent);
-  } catch {
-    return [];
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return [];
+    throw error;
   }
   return names
     .filter((name) => name.startsWith(prefix))

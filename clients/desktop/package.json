@@ -61,6 +61,8 @@
     "@typescript-eslint/parser": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "babel-plugin-react-compiler": "catalog:",
+    "culori": "catalog:",
+    "diff": "catalog:",
     "electron": "catalog:",
     "electron-builder": "catalog:",
     "esbuild": "catalog:",

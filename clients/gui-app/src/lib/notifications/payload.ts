@@ -415,7 +415,8 @@ function parseChatTranscriptAnchor(
   const blockId = readString(reply?.blockId);
   const scrollToEnd =
     reply === null &&
-    value.outcome === "completed" &&
+    (value.outcome === "completed" ||
+      (value.outcome === undefined && value.scrollToEnd === true)) &&
     value.backgroundWorkRunning !== true;
   const includeTranscriptAnchor = !scrollToEnd;
   return {

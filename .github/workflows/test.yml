@@ -909,14 +909,25 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      # The standard runner starts immediately. A larger runner queued for
-      # more than three minutes, while cache restore on this runner took 3m27
-      # plus a 32s install versus 3m51 for the uncached install below.
+      # The standard runner starts immediately, while a larger runner queued
+      # for more than three minutes and a node_modules cache restore took 3m27.
+      # Install only the root, CLI, shared and protocol workspaces by default;
+      # add clients/desktop when a desktop credential or identity check runs,
+      # and unpack Electron only for the Windows Electron identity check.
       - id: ci_acquisition_1
         shell: bash
+        env:
+          NEED_DESKTOP: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false' || needs.windows-credentials-changes.outputs.identity != 'false' }}
+          NEED_ELECTRON: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.identity != 'false' }}
         run: |
-          bun install --frozen-lockfile
-          bun run --cwd clients/desktop install-electron
+          if [ "$NEED_DESKTOP" = true ]; then
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol --filter @traycer-clients/desktop
+          else
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol
+          fi
+          if [ "$NEED_ELECTRON" = true ]; then
+            bun run --cwd clients/desktop install-electron
+          fi
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Build the CLI SEA
         run: bun run --filter @traycer-clients/traycer-cli build:sea

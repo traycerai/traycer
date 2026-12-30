@@ -1,6 +1,6 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -199,8 +199,15 @@ function renderSubscription(
       </StreamRuntimeContext.Provider>
     </QueryClientProvider>
   );
-  return renderHook<WorkspaceFileListSubscriptionResult, void>(
-    () =>
+  return renderHook<
+    WorkspaceFileListSubscriptionResult,
+    {
+      readonly onPrunedOverride:
+        | ((paths: ReadonlyArray<string>) => void)
+        | null;
+    }
+  >(
+    (props) =>
       useWorkspaceFileListSubscription({
         epicId: EPIC_ID,
         hostId: HOST_ID,
@@ -208,9 +215,9 @@ function renderSubscription(
         enabled: true,
         streamClient: undefined,
         expandedPathsOverride: null,
-        onPrunedOverride: null,
+        onPrunedOverride: props.onPrunedOverride,
       }),
-    { wrapper },
+    { wrapper, initialProps: { onPrunedOverride: null } },
   );
 }
 
@@ -332,6 +339,34 @@ describe("useWorkspaceFileListSubscription", () => {
     setExpanded(["src/lib/"]);
 
     expect(client.onlySession.takeFrames("watch")).toEqual([]);
+  });
+
+  it("keeps expanded coverage when the prune callback changes", () => {
+    const client = new MockWsStreamClient();
+    const first = vi.fn();
+    const second = vi.fn();
+    const { rerender } = renderSubscription(client, new QueryClient());
+    rerender({ onPrunedOverride: first });
+    setExpanded(["src/"]);
+    expect(client.onlySession.takeFrames("watch")).toEqual([["src/"]]);
+    rerender({ onPrunedOverride: second });
+    const session = client.onlySession;
+    act(() => {
+      session.emitStatus("reconnecting", null);
+      session.emitStatus("open", null);
+    });
+
+    expect(session.takeFrames("watch").at(-1)).toEqual(["src/"]);
+    act(() => {
+      session.emitFrame({
+        kind: "pruned",
+        directoryPaths: ["src/"],
+        reason: "missing",
+        hasBinaryPayload: false,
+      });
+    });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledWith(["src/"]);
   });
 
   it("drops pruned directories with their descendants and collapses them", async () => {

@@ -1,31 +1,33 @@
 ---
-title: "Tasks and Workspace Folders"
-description: "Understand Tasks, Task tabs, and workspace folders in Traycer Desktop."
+title: "What is a Task"
+description: "A Task holds one piece of work: its bots, folders, artifacts, terminals, browser tabs and changes."
+keywords: ['task', 'workspace folder', 'repository', 'add folder', 'multiple folders', 'monorepo']
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
+A **Task** is one piece of work, such as a feature, a bug or a review. You talk to its bots, and everything they work with stays together in the Task:
 
-## Task
-
-A **Task** is the top-level container for a piece of work in Traycer. It maps to an outer Task tab and keeps related agents, panels, artifacts, terminal sessions, browser tabs, files, git diff, and pull requests together.
-
-## Workspace Folder
-
-A **workspace folder** is a folder or repository on the computer or, in Traycer 2.0, [sandbox](/sandboxes-and-cloud/sandboxes) where work runs. A Task can have more than one. Opening the Task on another device doesn't copy those folders.
-
-The composer shows one summary chip with the primary folder, its branch, and a `+N` badge for additional folders. Open that chip to see each folder and its run location, or choose **Add folder** to attach another folder.
-
-When a workspace folder is a git repository, Traycer can run agent work in the folder itself or in a git worktree. See [Worktrees](/concepts/worktrees).
-
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/workspace-multi-folder.mp4" label="Add another workspace folder" />
-
-## How a Task Is Organized
-
-| Part | Purpose |
+| Part | What it is |
 |---|---|
-| **Workspace folders** | The folders Traycer can inspect or modify on each host. |
-| **Panels** | Nine sidebar navigators: Agents, Terminals, Browsers, Artifacts, Git Diff, Pull Requests, File Tree, Sharing, and Comments. |
-| **Canvas tabs** | The work surfaces opened from panels, such as agents, terminals, browser tabs, artifacts, file previews, and diffs. |
-| **Artifacts** | Durable specs, tickets, stories, and reviews that preserve intent and progress. |
+| [Bots](/bots/overview) | The agents you talk to, with their threads and workers. |
+| [Workspace folders](#workspace-folder) | The code they work on. |
+| [Artifacts](/panels/artifacts) | Specs, tickets and other documents you and your bots write. |
+| Tools | [Terminals](/panels/terminals), [browser tabs](/panels/browsers) and [simulators](/panels/simulators) you and your bots can use. |
+| Changes | [Git diffs](/panels/git-diff) and [pull requests](/panels/pull-requests). |
 
-Learn the sidebar panel list in [Panels](/panels). For how artifacts and planning skills work inside a Task, see [Artifact workflow](/concepts/artifact-workflow).
+Press **⌘N / Ctrl+N** to start a Task. Closing a Task's tab doesn't delete it. Find it again in [History](/concepts/history).
+
+## Workspace folder
+
+A workspace folder is a folder or repository on the computer or [sandbox](/sandboxes-and-cloud/sandboxes) where the work runs. A Task can have more than one, for example an app and its API.
+
+To add one, click the folder chip in the composer and choose **Add folder**.
+
+If the folder is a Git repository, a bot can work in the folder itself or in a separate [worktree](/concepts/worktrees).
+
+Folders stay on their computer. Opening the Task on another device doesn't copy them.
+
+## Next
+
+- [Find your way around a Task](/panels)
+- [See everything the Task's bots did](/bots/work-items) in the dashboard
+- [Share a Task](/panels/sharing)

@@ -6,6 +6,8 @@ import type {
 export const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 export const SELECT_AGAIN =
   "The page changed. Select the element again. Your text is kept.";
+export const GO_BACK_TO_ELEMENT =
+  "Go back to the element to send this. Your text is kept.";
 
 function failureText(reason: PendingCommentFailure): string {
   switch (reason) {

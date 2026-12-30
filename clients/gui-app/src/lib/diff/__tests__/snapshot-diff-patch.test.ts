@@ -69,4 +69,25 @@ describe("buildSnapshotUnifiedPatch", () => {
     const files = parsed.flatMap((group) => group.files);
     expect(files.map((file) => file.name)).toEqual(["src/a.ts", "src/b.ts"]);
   });
+
+  it("preserves trailing spaces and a final blank context row in a bundle", () => {
+    const patch = buildSnapshotUnifiedPatchBundle({
+      entries: [
+        {
+          filePath: "src/notes.txt",
+          beforeContent: "keep\nold\n",
+          afterContent: "keep\nx   \n",
+        },
+        {
+          filePath: "src/next.txt",
+          beforeContent: "old\n\n",
+          afterContent: "next\n\n",
+        },
+      ],
+      ignoreWhitespace: false,
+    });
+
+    expect.soft(patch).toContain("+x   \ndiff --git a/src/next.txt");
+    expect(patch).toMatch(/\+next\n $/);
+  });
 });

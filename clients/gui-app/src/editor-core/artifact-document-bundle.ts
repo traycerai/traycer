@@ -217,29 +217,35 @@ function isJsonContent(value: unknown): value is JSONContent {
   return Array.isArray(value.content) && value.content.every(isJsonContent);
 }
 
+function snapshot(fragment: Y.XmlFragment): JSONContent {
+  let json: unknown;
+  try {
+    json = readArtifactDocument(fragment, schema, {
+      trackNode: undefined,
+      // The schema has a node for every element the host writes, the
+      // reference included, so export writes each one out.
+      omitElements: new Set(),
+    }).toJSON();
+  } catch (cause: unknown) {
+    throw new Error("Artifact document could not be serialized.", {
+      cause,
+    });
+  }
+  if (!isJsonContent(json)) {
+    throw new Error("Artifact document could not be serialized.");
+  }
+  return json;
+}
+
 export const artifactDocumentBundle = {
   extensions,
   schema,
   markdownManager,
+  snapshot,
+  isJsonContent,
   markdown: {
     serialize(fragment: Y.XmlFragment): string {
-      let json: unknown;
-      try {
-        json = readArtifactDocument(fragment, schema, {
-          trackNode: undefined,
-          // The schema has a node for every element the host writes, the
-          // reference included, so export writes each one out.
-          omitElements: new Set(),
-        }).toJSON();
-      } catch (cause: unknown) {
-        throw new Error("Artifact document could not be serialized.", {
-          cause,
-        });
-      }
-      if (!isJsonContent(json)) {
-        throw new Error("Artifact document could not be serialized.");
-      }
-      return markdownManager.serialize(json);
+      return markdownManager.serialize(snapshot(fragment));
     },
   },
 };

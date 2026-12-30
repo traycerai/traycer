@@ -7,9 +7,10 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { frameLocator } from "./canvas-element-locator";
-import type {
-  CanvasFrameRegistry,
-  CanvasSelectionFrame,
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+  type CanvasSelectionFrame,
 } from "./canvas-frame-registry";
 import { measureOnLayout, sameCanvasBox } from "./canvas-selection-refresh";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -21,12 +22,20 @@ type PlaceInPage = CanvasElementPlace | "page-changed";
 export interface CommentedInPage {
   /** Where its page has it as that is now, `undefined` before it has said. */
   readonly placeOf: (selection: CanvasSelection) => PlaceInPage | undefined;
+  /**
+   * Has its page scroll to it if it is out of view there, as in a list scrolled
+   * past it. Once answered, `placeOf` has it where that left it. `false` if the
+   * comment has been closed by then, the reader has done something else, or
+   * this was asked again.
+   */
+  readonly reveal: () => Promise<boolean>;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 /** For a view that takes no comments on its pages. */
 export const NO_COMMENTED_PAGES: CommentedInPage = {
   placeOf: () => undefined,
+  reveal: () => Promise.resolve(true),
   subscribe: () => () => undefined,
 };
 
@@ -59,6 +68,10 @@ export function commentedOnPage(
   return { ...selection, element: { ...selection.element, tid } };
 }
 
+function isLost(place: PlaceInPage): boolean {
+  return place === "page-changed" || place === "not-there";
+}
+
 function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
   return typeof a === "string" || typeof b === "string"
     ? a === b
@@ -72,51 +85,70 @@ function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
  */
 export function useCommentedInPage({
   registry,
+  watchReader,
   selection,
   readDraft,
-  onPageChanged,
+  hasLeft,
+  onShown,
+  onLost,
 }: {
   readonly registry: CanvasFrameRegistry;
+  /** Tells, from the call on, whether the reader has done something else. */
+  readonly watchReader: () => () => boolean;
   readonly selection: CanvasSelection | null;
   /**
    * The comment as it is when the page reports. The page can report between
    * the press that saves it and the render that tells.
    */
   readonly readDraft: () => AnchoredCommentDraft | null;
-  /** Told when the page takes the element from its comment, or gives it back. */
-  readonly onPageChanged: (isChanged: boolean) => void;
+  /** Whether the frame that a page is filed with shows another one by now. */
+  readonly hasLeft: (path: string) => boolean;
+  /** Told when a page that was not there before has the element. */
+  readonly onShown: () => void;
+  /** Told whether the element's own page has lost it, each time the page says. */
+  readonly onLost: (isLost: boolean) => void;
 }): CommentedInPage {
   const readNow = useEffectEvent(readDraft);
-  const changed = useEffectEvent(onPageChanged);
+  const left = useEffectEvent(hasLeft);
+  const shown = useEffectEvent(onShown);
+  const lost = useEffectEvent(onLost);
   const said = useRef<{
     readonly selection: CanvasSelection;
     readonly place: PlaceInPage;
   } | null>(null);
   const [listeners] = useState(() => new Set<() => void>());
+  const revealing = useRef(NO_COMMENTED_PAGES.reveal);
+  const reveals = useRef(0);
   useEffect(() => {
     if (selection === null) return;
     const { boardPath } = selection;
     const say = (place: PlaceInPage): void => {
       const before =
         said.current?.selection === selection ? said.current.place : undefined;
+      lost(isLost(place));
       if (before !== undefined && samePlace(before, place)) return;
       said.current = { selection, place };
-      if (before === "page-changed") changed(false);
       for (const listener of listeners) listener();
     };
     let asked: object | null = null;
     let stopAsking = (): void => undefined;
+    const stop = (): void => {
+      asked = null;
+      stopAsking();
+      stopAsking = () => undefined;
+      revealing.current = NO_COMMENTED_PAGES.reveal;
+    };
     const askPage = (): void => {
       const draft = readNow();
       if (draft?.selection !== selection) return;
       const { bridge, sha256, crashed } = registry.get(boardPath);
       const isSaving = draft.submitting === true;
       const tid = commentedId(draft);
-      const now = { bridge, sha256, crashed, isSaving, tid };
+      const isOnShow = isBoardOnShow(registry, boardPath);
+      const now = { bridge, sha256, crashed, isOnShow, isSaving, tid };
       if (asked !== null && shallow(asked, now)) return;
+      stop();
       asked = now;
-      stopAsking();
-      stopAsking = () => undefined;
       // A message stands in for the page.
       if (crashed) {
         say("not-drawn");
@@ -132,23 +164,43 @@ export function useCommentedInPage({
         // that has succeeded.
         if (isSaving) return;
         say("page-changed");
-        changed(true);
         return;
       }
-      stopAsking = measureOnLayout(bridge, async (isWanted) => {
+      let isNew = true;
+      const hasActed = watchReader();
+      const measure = async (
+        question: () => Promise<CanvasElementPlace | null>,
+        isWanted: () => boolean,
+      ): Promise<void> => {
         // A page still loading does not have all of its elements yet.
         if (bridge.status !== "ready") return;
         const isOutOfSight = (): boolean =>
           registry.get(boardPath).frame?.clientWidth === 0;
         const askedOutOfSight = isOutOfSight();
-        const place = await bridge.elementPlace(locator);
+        const place = await question();
         if (!isWanted() || place === null) return;
+        // The page after it answered, and does not have its elements.
+        if (left(boardPath)) return;
         // A view out of sight draws nothing, which says nothing of what is on
         // it: whether it was out of sight at the ask or is at the answer.
         if (place === "not-drawn" && (askedOutOfSight || isOutOfSight()))
           return;
         say(place);
-      });
+        // A script can put the element in a while after the page has loaded.
+        if (!isNew || typeof place === "string") return;
+        isNew = false;
+        if (!hasActed()) shown();
+      };
+      stopAsking = measureOnLayout(bridge, (isWanted) =>
+        measure(() => bridge.elementPlace(locator), isWanted),
+      );
+      revealing.current = async () => {
+        await measure(
+          () => bridge.keepElementInView(locator),
+          () => asked === now,
+        );
+        return readNow()?.draftId === draft.draftId;
+      };
     };
     const stopPages = registry.subscribe(askPage);
     const stopDrafts = useAnchoredDraftStore.subscribe(askPage);
@@ -156,18 +208,25 @@ export function useCommentedInPage({
     return () => {
       stopPages();
       stopDrafts();
-      stopAsking();
+      stop();
     };
-  }, [registry, selection, listeners]);
+  }, [registry, watchReader, selection, listeners]);
   return useMemo(
     () => ({
       placeOf: (commented) =>
         said.current?.selection === commented ? said.current.place : undefined,
+      reveal: async () => {
+        reveals.current += 1;
+        const reveal = reveals.current;
+        const hasActed = watchReader();
+        const isOpen = await revealing.current();
+        return isOpen && !hasActed() && reveal === reveals.current;
+      },
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
     }),
-    [listeners],
+    [watchReader, listeners],
   );
 }

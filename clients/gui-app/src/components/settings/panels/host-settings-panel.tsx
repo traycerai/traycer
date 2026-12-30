@@ -139,12 +139,15 @@ export function HostSettingsDetailPane(props: {
     compact,
     hasLocalBridge: management !== null && scopedIsLocalMachine,
     localRecoveryZone,
-    onLocalDoctorFix: (issue, onApplied) =>
-      localDoctorFix.mutate(issue, {
-        onSuccess: (outcome) => {
+    onLocalDoctorFix: (issue, onApplied) => {
+      void localDoctorFix.mutateAsync(issue).then(
+        (outcome) => {
           if (outcome.applied) onApplied();
         },
-      }),
+        // The mutation reports failures. Only applied repairs change the report.
+        () => undefined,
+      );
+    },
     localDoctorFixPendingCode: localDoctorFix.isPending
       ? localDoctorFix.variables.code
       : null,
