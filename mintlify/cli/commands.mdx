@@ -418,10 +418,12 @@ With `--json`, most commands write one JSON object per line: any number of `prog
 | Line | Fields |
 | --- | --- |
 | Progress | `type: "progress"`, `stage`, `message`, `percent`, `bytes`, `totalBytes`, `workUnits`, `timestamp` |
-| Success | `type: "result"`, `status: "ok"`, `data`, `timestamp` |
-| Failure | `type: "result"`, `status: "error"`, `error` (`code`, `message`, `details`), `timestamp` |
+| Result | `type: "result"`, `status: "ok"`, `data`, `timestamp` |
+| Error | `type: "result"`, `status: "error"`, `error` (`code`, `message`, `details`), `timestamp` |
 
-`host pin` and `host capabilities --json` print a single JSON document instead, and `host start` writes no `result` line. `link-phone`, `profile add` and `profile login` don't support `--json`, and `host logs` ignores `--follow` with it.
+Check the exit code too. A command can finish with `status: "ok"` and still exit 1, such as `whoami` when you're signed out.
+
+`host pin` and `host capabilities --json` print a single JSON document instead. `host capabilities --has` prints nothing, and `host start` writes no `result` line. `login --json` sends the link and code as progress, so don't add `--no-progress`. `link-phone`, `profile add` and `profile login` don't support `--json`, and `host logs` ignores `--follow` with it.
 
 ### Exit codes
 
@@ -430,9 +432,10 @@ With `--json`, most commands write one JSON object per line: any number of `prog
 | `0` | Success. |
 | `1` | The command failed. |
 | `2` | `login`, `whoami` or `link-phone` couldn't reach the sign-in service. |
+| `66` | `host start` couldn't launch the host. |
 | `69` | `host start` found no installed host. |
-| `75` | Another Traycer command or update is in progress. Try again later. |
-| `79` | Windows: `host update` is waiting because the background service is turned off or belongs to another account. |
+| `75` | Another Traycer command or update is in progress, or the CLI just updated itself. Try again. |
+| `79` | Windows: `host update` is waiting because the background service is turned off, or Traycer can't confirm it belongs to your account. |
 | `130` | You cancelled a profile sign-in. |
 
 If the host keeps failing, `host start` can also exit with the host's own code.
@@ -476,11 +479,10 @@ Then connect to it from the app. See [Remote hosts](/concepts/hosts/remote-hosts
 Inside an agent session:
 
 ```bash
-WORKTREE=$(traycer worktree create --workspace "$PWD" --branch fix/login --json \
-  | jq -r 'select(.type == "result") | .data.entries[0].path')
-
-traycer agent create --harness codex --model <model-id> \
-  --cwd "$WORKTREE" --name "login fix"
+RESULT=$(traycer worktree create --workspace "$PWD" --branch fix/login --json) &&
+  WORKTREE=$(jq -er 'select(.type == "result") | .data.entries[0].path' <<<"$RESULT") &&
+  traycer agent create --harness codex --model <model-id> \
+    --cwd "$WORKTREE" --name "login fix"
 ```
 
 ### Start a Task every night
