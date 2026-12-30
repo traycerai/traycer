@@ -17,11 +17,11 @@ On a spec, ticket, story, or review:
 2. Click **Comment**, or press ⌘⌥M / Ctrl+Alt+M.
 3. Write your comment and press ⌘Enter / Ctrl+Enter.
 
-On an HTML page, canvas, or PowerPoint file, turn on **Comments** in the toolbar first. In a PDF, use the comment buttons in the toolbar.
+On an HTML page, canvas, PDF, or PowerPoint (.pptx) file, turn on **Comments** in the toolbar first. If the file or page has versions, switch to **Latest**, because you can't comment on older ones.
 
 | Artifact                                 | What you can comment on                                            |
 | ---------------------------------------- | ------------------------------------------------------------------ |
-| [HTML](/panels/artifacts/html)           | An element or selected text, on the latest version only.           |
+| [HTML](/panels/artifacts/html)           | An element or selected text.                                       |
 | [Canvas](/panels/artifacts/canvases)     | An element, selected text, a board, a note, or a point on the canvas. |
 | PDF                                      | Selected text (**Comment on selected text**), or part of a page (**Draw a comment area**). |
 | PowerPoint                               | Part of a slide.                                                   |
@@ -30,14 +30,14 @@ Turn **Comments** off again to use a page's buttons and links.
 
 ## Work in a thread
 
-The **Comments** panel lists the threads on the open artifact, under **Open**, **Resolved**, and **All**. Click a thread to jump to its place. The panel's icon appears in the sidebar when the artifact has an open thread.
+The **Comments** panel lists the threads on the open artifact, under **Open**, **Resolved**, and **All**. Click a thread to jump to its place. The panel's icon appears in the sidebar when the artifact has an open thread. If it's missing, right-click another panel's icon and check **Comments**.
 
-- **Reply** adds a comment. Type **@** to mention a collaborator.
+- **Reply** adds a comment. Everyone in the thread is notified. Type **@** to mention a collaborator, who is notified too.
 - **Resolve** closes the thread, and **Reopen** brings it back.
-- The trash button deletes the whole thread.
-- **⋯** on your own comment has **Edit** and **Delete**.
+- The trash button deletes the whole thread for good.
+- **⋯** on your own comment has **Edit** and **Delete**. Deleting the last comment deletes the thread.
 
-**Anchor missing** means the text a thread was attached to is gone. The thread is kept.
+**Anchor missing** means the text or element a thread was attached to is gone. The thread is kept.
 
 ## Send comments to a bot
 
@@ -56,6 +56,7 @@ Each thread is a file next to its artifact, resolved threads included:
 | Artifact                | Thread files                                      |
 | ----------------------- | ------------------------------------------------- |
 | Documents, HTML, canvas | `<artifact-folder>/.comments/<thread-id>.md`      |
+| A single `.md` or `.html` file | `.plan.comments/` for `plan.md`, or `.report.html.comments/` for `report.html`, beside the file |
 | PDF, PowerPoint         | `.<file name>.file-comments/` beside the file     |
 
 ```markdown

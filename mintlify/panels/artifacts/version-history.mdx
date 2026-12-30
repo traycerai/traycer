@@ -3,41 +3,42 @@ title: "Version history and recovery"
 description: "See how a document changed, restore an earlier version, and bring back deleted artifacts."
 ---
 
-Traycer saves versions of specs, tickets, stories, and reviews as you, collaborators, and agents edit them. [HTML artifacts](/panels/artifacts/html#versions) have their own version button, which previews older versions but doesn't restore them.
+Traycer saves versions of specs, tickets, stories, and reviews as you, collaborators, and agents edit them. [HTML artifacts](/panels/artifacts/html#versions) and [files](/panels/artifacts/files-and-export#file-artifacts) have their own version button, which previews older versions but doesn't restore them. Canvases have no versions.
 
 ## Restore an earlier version
 
 1. Open the artifact and click **Version history**, the clock button in the top-right corner of its panel.
-2. Select a version to see what changed from the one before it. **Load older versions** shows more.
+2. Select a version to see what changed from the one before it. **Load older versions** shows more. If the one before it is no longer kept, you see **Parent version unavailable**, but you can still restore the version you selected.
 3. Click **Restore this version**, then **Restore as new version**.
 
 The restored content becomes the newest version. Nothing is deleted, so you can go back again.
 
+The title goes back too, and so does the status of a ticket or story. The comparison shows only the text, so check both after you restore.
+
 The dialog warns you first if:
 
 - **The document has anchored comments.** They are kept, but may lose their place and show **Anchor missing**.
-- **Images are missing.** The button then reads **Restore body only**.
+- **Images are missing.** The button then reads **Restore body only**, and the title and status stay as they are now.
 
 Each version says where it came from:
 
 | Label                 | Meaning                                                               |
 | --------------------- | --------------------------------------------------------------------- |
 | **Agent edit**        | An agent changed it.                                                  |
-| **Several agents**    | More than one agent changed it.                                       |
 | **Your edit**, or a person's name | They edited it in the app.                                |
 | **External edit**     | It changed outside the app, such as an edit to its file on disk.      |
-| **Restored version**  | An earlier version was restored.                                      |
-| **Restored artifact** | The artifact was brought back after being deleted.                    |
+
+A version you restore says **Your edit**. Versions saved before Traycer 2.0 can also say **Several agents**, **Restored version**, or **Restored artifact**.
 
 ## Restore a deleted artifact
 
-1. In the [Artifacts](/panels/artifacts) panel, open the **⋯** menu and choose **Deleted artifacts**. It is also in the command palette.
-2. Select an artifact to preview its **Latest saved version**.
+1. In the [Artifacts](/panels/artifacts) panel, open the **⋯** menu and choose **Deleted artifacts**.
+2. Select a document to preview it. Other types have no preview.
 3. Click **Restore artifact**.
 
-This works for documents, HTML artifacts, and files. Canvases can't be restored.
+Every type can be restored, for 30 days after you delete it.
 
-Artifacts are restored one at a time, so restore nested ones separately.
+Artifacts that were deleted because they were nested under another one aren't in the list. To get them back, restore the artifact they were under, and they come back with it. Any you had deleted earlier have their own entry. If the parent of an artifact you restore was deleted too, the parent comes back with it.
 
 ## Related
 
