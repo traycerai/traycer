@@ -46,8 +46,9 @@ import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
-import { inBotOrder, ownBotRankKey } from "@/lib/bots-in-tasks/bot-order";
+import { inBotOrder } from "@/lib/bots-in-tasks/bot-order";
 import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -197,7 +198,7 @@ function selectMentionSlice(state: {
 function useBotPageEntries(
   active: boolean,
   epicId: string | null,
-  { bots, botRanks }: TaskBotMentionEntries,
+  rankedBots: TaskBotMentionEntries["rankedBots"],
   tracy: EpicChatMentionEntry | null,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
   // A closed picker reads no order, so an order moving redraws no composer.
@@ -207,18 +208,12 @@ function useBotPageEntries(
       order === null
         ? null
         : appendTracyBotEntry(
-            inBotOrder(
-              bots,
-              ({ chatId }, index) =>
-                botRanks.get(chatId) ?? {
-                  rankKey: ownBotRankKey(chatId),
-                  createdAt: index,
-                },
-              order,
+            inBotOrder(rankedBots, ({ rank }) => rank, order).map(
+              ({ entry }) => entry,
             ),
             tracy,
           ),
-    [botRanks, bots, order, tracy],
+    [order, rankedBots, tracy],
   );
 }
 
@@ -595,7 +590,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const botPageEntries = useBotPageEntries(
     active,
     currentEpicId,
-    taskBotEntries,
+    taskBotEntries.rankedBots,
     tracyMention.entry,
   );
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
@@ -984,18 +979,21 @@ export function useMentionItems(params: UseMentionItemsParams): void {
  * the menu is open.
  */
 function useTeamBots(active: boolean, epicId: string | null) {
-  const { bots, threads, waiting, unreadable } = useRailTeammates(
+  const { bots, threads, list, teamStream } = useRailTeammates(
     active && epicId !== null ? epicId : "",
     undefined,
   );
-  // A sleeping sandbox answers nothing, so nothing waits for it.
+  // The team's chats come from Traycer cloud, so only the task's own list
+  // depends on whether its sandbox sleeps: a sleeping one answers nothing.
   const asleep = useHostAsleep(useRequesterHostId(useEpicSessionHostClient()));
-  const asked = active && epicId !== null && !asleep;
+  const authorized = useCloudChatHasCloudAuthorization();
+  const asked = active && epicId !== null && authorized;
+  const answers = asleep ? [teamStream] : [list, teamStream];
   return {
     bots,
     threads,
-    waiting: asked && waiting,
-    unreadable: asked && unreadable,
+    waiting: asked && answers.includes("waiting"),
+    unreadable: asked && answers.includes("unreadable"),
   };
 }
 

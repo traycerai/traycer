@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import type { BotListStatus } from "./task-rail-context";
 import { createContext, useMemo } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   useCloudChatHasCloudAuthorization,
@@ -165,20 +166,42 @@ export const TaskSearchCloudChatsContext = createContext<
 >([]);
 
 /**
- * What an incomplete list means to a reader that waits for it: `waiting`
- * while an answer is on its way, `unreadable` once something went wrong.
- * Neither where the list cannot be asked for at all.
+ * What a reader that waits for one source of the list has of it. `settled`
+ * includes a source nobody is asking, which brings no rows.
  */
-function unansweredList(list: {
-  readonly signedIn: boolean;
-  readonly served: boolean;
-  readonly status: BotListStatus;
+type SourceAnswer = "settled" | "waiting" | "unreadable";
+
+function sourceAnswer(source: {
+  readonly awaited: boolean;
   readonly troubled: boolean;
-}): { readonly waiting: boolean; readonly unreadable: boolean } {
-  if (!list.signedIn || !list.served || list.status === "complete")
-    return { waiting: false, unreadable: false };
-  const waiting = list.status === "pending" && !list.troubled;
-  return { waiting, unreadable: !waiting };
+}): SourceAnswer {
+  if (source.troubled) return "unreadable";
+  return source.awaited ? "waiting" : "settled";
+}
+
+/** A read that is not running, as with no computer to ask, is not awaited. */
+function cloudListAnswer(
+  query: Pick<UseQueryResult, "isLoading" | "isError" | "failureCount">,
+  legacy: boolean,
+): SourceAnswer {
+  return sourceAnswer({
+    awaited: query.isLoading,
+    troubled: legacy
+      ? false
+      : query.isError || (query.isLoading && query.failureCount > 0),
+  });
+}
+
+function teamStreamAnswer(team: {
+  readonly settled: boolean;
+  readonly interrupted?: boolean;
+  readonly discoveryFailed: boolean;
+}): SourceAnswer {
+  return sourceAnswer({
+    awaited: !team.settled,
+    troubled:
+      team.discoveryFailed || (!team.settled && team.interrupted === true),
+  });
 }
 
 // A missing answer is different from an empty list. Read the rows and
@@ -204,6 +227,10 @@ export function useRailTeammates(
         : null,
     null,
   );
+  const poolFailed = useMaybeEpicStore(
+    (s) => pool && s.epicId === epicId && s.chatRecordListFailed,
+    false,
+  );
   const query = useCloudChatList({
     client,
     taskId: epicId,
@@ -228,12 +255,10 @@ export function useRailTeammates(
     (pool ? poolRows !== null : query.isSuccess || legacy)
   )
     status = "complete";
-  const { waiting, unreadable } = unansweredList({
-    signedIn: authorized && viewer.length > 0,
-    served: pool || client !== null,
-    status,
-    troubled: team.interrupted === true || (!pool && query.failureCount > 0),
-  });
+  const list = pool
+    ? sourceAnswer({ awaited: poolRows === null, troubled: poolFailed })
+    : cloudListAnswer(query, legacy);
+  const teamStream = teamStreamAnswer(team);
   // A disabled query or a refused refresh can retain the previous data.
   // The team arm is separately authorized and can answer before the viewer.
   const rows = useMemo(() => {
@@ -262,5 +287,5 @@ export function useRailTeammates(
     () => teammateThreadsOfOwnBots(rows, recorded),
     [rows, recorded],
   );
-  return { bots, threads, status, rows, waiting, unreadable };
+  return { bots, threads, status, rows, list, teamStream };
 }

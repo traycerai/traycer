@@ -26,6 +26,11 @@ import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
+export interface RankedBotMention {
+  readonly entry: EpicChatMentionEntry;
+  readonly rank: BotRank;
+}
+
 /** The open task's chats as the @-menu's Bots, Threads and Workers rows. */
 export interface TaskBotMentionEntries {
   /**
@@ -34,8 +39,8 @@ export interface TaskBotMentionEntries {
    * they were added.
    */
   readonly bots: ReadonlyArray<EpicChatMentionEntry>;
-  /** Where the person's Bots order places each of `bots`, by chat id. */
-  readonly botRanks: ReadonlyMap<string, BotRank>;
+  /** `bots`, each with where the person's Bots order places it. */
+  readonly rankedBots: ReadonlyArray<RankedBotMention>;
   /**
    * As the Bots tab lists them under All threads: grouped under their bot in
    * the Bots tab's order, newest first within a bot.
@@ -57,13 +62,17 @@ export interface TaskBotMentionEntries {
 
 export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   bots: [],
-  botRanks: new Map(),
+  rankedBots: [],
   threads: [],
   unlisted: [],
   workers: [],
 };
 
-/** The Bots tab's rows that the task's records do not hold. */
+/**
+ * The Bots tab's rows it reads from the cloud list: the bots the task's
+ * records do not hold, each with all its threads, and the threads of recorded
+ * bots the records do not hold.
+ */
 export interface CloudOnlyTaskChats {
   readonly bots: ReadonlyArray<TeammateTaskBot>;
   readonly threads: ThreadsOfOwnBots;
@@ -80,7 +89,8 @@ export interface CloudOnlyTaskChats {
  *
  * Of `cloudOnly`, only a team's chats are offered: a teammate's own computer
  * takes no message from another person's agent, so a mention of a chat there
- * could not be answered. A chat id the records hold is not offered twice.
+ * could not be answered. The records list a thread only under a bot they hold,
+ * so a recorded thread of any other bot is offered from here.
  */
 export function taskBotMentionEntries(input: {
   readonly state: TaskChatCensusState;
@@ -92,10 +102,10 @@ export function taskBotMentionEntries(input: {
   const { state, epicId, epicTitle, currentChatId, cloudOnly } = input;
   if (state.chats.allIds.length === 0 && cloudOnly.bots.length === 0)
     return NO_TASK_BOT_MENTION_ENTRIES;
-  const bots: EpicChatMentionEntry[] = [];
-  const botRanks = new Map<string, BotRank>();
+  const rankedBots: RankedBotMention[] = [];
   const threads: EpicChatMentionEntry[] = [];
-  const offered = new Set<string>();
+  const recorded = taskPanelBotsAndThreads(state);
+  const offered = new Set(recorded.map(({ chat }) => chat.id));
   const offerCloudChat = (
     chat: CloudChatSummaryV14,
     naming: { readonly label: string; readonly description: string },
@@ -104,7 +114,7 @@ export function taskBotMentionEntries(input: {
     if (
       !ownerUserId.startsWith("env_") ||
       offered.has(chatId) ||
-      chatRow(state.chats.byId, chatId) !== null ||
+      (chatRow(state.chats.byId, chatId)?.archivedAt ?? null) !== null ||
       !chatMentionableInBox(chatId, currentChatId)
     )
       return null;
@@ -136,7 +146,7 @@ export function taskBotMentionEntries(input: {
     if (bot !== null)
       addCloudThreads(cloudOnly.threads.get(bot.id) ?? [], bot.title);
   };
-  for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
+  for (const { chat, kind, title } of recorded) {
     if (kind === "bot") {
       endBot();
       bot = { id: chat.id, title };
@@ -149,10 +159,9 @@ export function taskBotMentionEntries(input: {
       description: kind === "bot" ? epicTitle : (bot?.title ?? ""),
     });
     if (kind === "bot") {
-      bots.push(entry);
-      botRanks.set(chat.id, {
-        rankKey: ownBotRankKey(chat.id),
-        createdAt: chat.createdAt,
+      rankedBots.push({
+        entry,
+        rank: { rankKey: ownBotRankKey(chat.id), createdAt: chat.createdAt },
       });
     } else threads.push(entry);
   }
@@ -161,14 +170,17 @@ export function taskBotMentionEntries(input: {
     const label = displayTitle(chat.title ?? "", "bot");
     const entry = offerCloudChat(chat, { label, description: epicTitle });
     if (entry !== null) {
-      bots.push(entry);
-      botRanks.set(entry.chatId, {
-        rankKey: teammateBotRankKey(entry.chatId),
-        createdAt: chat.createdAt,
+      rankedBots.push({
+        entry,
+        rank: {
+          rankKey: teammateBotRankKey(entry.chatId),
+          createdAt: chat.createdAt,
+        },
       });
     }
     addCloudThreads(ofBot, label);
   }
+  const bots = rankedBots.map(({ entry }) => entry);
   const census = taskChatCensus(state);
   const listed = new Set([...bots, ...threads].map((entry) => entry.chatId));
   const unlisted = state.chats.allIds.flatMap((id) => {
@@ -191,7 +203,7 @@ export function taskBotMentionEntries(input: {
   });
   return {
     bots,
-    botRanks,
+    rankedBots,
     threads,
     unlisted: unlisted.map(({ entry }) => entry),
     workers: unlisted

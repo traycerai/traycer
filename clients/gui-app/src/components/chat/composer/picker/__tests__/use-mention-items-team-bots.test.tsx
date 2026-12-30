@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -30,6 +31,11 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import {
+  AsleepSandboxContext,
+  type AsleepSandbox,
+} from "@/lib/host/asleep-sandbox-context";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
@@ -81,6 +87,8 @@ type CloudList = ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">;
 const listCloudChats = vi.fn<() => Promise<CloudList>>();
 let queryClient: QueryClient;
 let client: HostClient<HostRpcRegistry>;
+let hostEntry: HostDirectoryEntry;
+let asleep: AsleepSandbox | null;
 
 function cloudBot(
   chatId: string,
@@ -135,7 +143,9 @@ function menuOf(query: string, botOrder: ReadonlyArray<string>) {
           >
             <EpicSessionContext value={handle}>
               <EpicSessionHostClientContext value={client}>
-                {props.children}
+                <AsleepSandboxContext value={asleep}>
+                  {props.children}
+                </AsleepSandboxContext>
               </EpicSessionHostClientContext>
             </EpicSessionContext>
           </OrganizationBotOrderFixture>
@@ -192,11 +202,13 @@ beforeEach(() => {
     );
   useSettingsStore.setState({ tracyEnabled: false });
   listCloudChats.mockReset();
+  asleep = null;
+  hostEntry = mockLocalHostEntry;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: () => mockLocalHostEntry,
+    findHostById: () => hostEntry,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "team-bots",
@@ -235,6 +247,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  publishEnvironmentArmScope(null, "ready", false);
   coolAllEpics();
   queryClient.clear();
   resetHostConnectionRegistryForTest();
@@ -304,6 +317,48 @@ describe("a team's bots the task's records do not hold", () => {
 
     await waitFor(() => expect(menu.store.getState().loading).toBe(false));
     expect(menu.store.getState().open).toBe(true);
+  });
+
+  it("closes for an older computer, which has no such list", async () => {
+    listCloudChats.mockRejectedValue(
+      new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "unsupported",
+        requestId: "team-bots",
+        method: "epic.listCloudChats",
+        fatalDetails: null,
+      }),
+    );
+    const menu = menuOf("deploy", []);
+    menu.open();
+
+    await waitFor(() => expect(menu.store.getState().open).toBe(false));
+  });
+
+  it("does not wait for a computer that cannot be reached", async () => {
+    hostEntry = { ...mockLocalHostEntry, websocketUrl: null };
+    const menu = menuOf("deploy", []);
+    menu.open();
+
+    await waitFor(() => expect(menu.store.getState().open).toBe(false));
+    expect(listCloudChats).not.toHaveBeenCalled();
+  });
+
+  it("waits for the team's own stream while the task's sandbox sleeps", async () => {
+    heldList();
+    asleep = {
+      hostId: mockLocalHostEntry.hostId,
+      name: "Sandbox",
+      listsFromIt: true,
+      start: null,
+    };
+    publishEnvironmentArmScope(null, "directory", false);
+    const menu = menuOf("deploy", []);
+    menu.open();
+    expect(menu.store.getState()).toMatchObject({ open: true, loading: true });
+
+    act(() => publishEnvironmentArmScope(null, "ready", false));
+    await waitFor(() => expect(menu.store.getState().open).toBe(false));
   });
 
   it("puts them in the person's Bots order, and leaves a bot on a teammate's own computer out", async () => {

@@ -720,6 +720,27 @@ describe("chats only the cloud list has", () => {
     ]);
   });
 
+  it("offers a recorded thread of a team's bot the task does not record, unless it is archived", () => {
+    const recorded = { ...THREAD_OF_BETA, threadOf: "team-bot" };
+    const cloudOnly = {
+      bots: [
+        cloudBot(cloudChat("team-bot", "Deploy", TEAM), [
+          cloudChat(recorded.id, "Rollback", TEAM),
+        ]),
+      ],
+      threads: new Map(),
+    };
+
+    const live = entriesWith([recorded], cloudOnly, null);
+    expect(live.threads).toMatchObject([
+      { chatId: recorded.id, description: "Deploy" },
+    ]);
+    expect(live.unlisted).toEqual([]);
+    expect(
+      entriesWith([{ ...recorded, archivedAt: 500 }], cloudOnly, null).threads,
+    ).toEqual([]);
+  });
+
   it("offers neither the box's own chat, nor a recorded chat again, nor a chat on a teammate's own computer", () => {
     const { bots, threads } = entriesWith(
       [ALPHA],
