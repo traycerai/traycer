@@ -1,3 +1,4 @@
+import { recordedImageFrame } from "./image-result-presentation";
 import { ChatPicture } from "./chat-picture";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { createContext, useContext, type ReactNode } from "react";
@@ -412,8 +413,13 @@ function renderImageResolution(
         hash={resolution.entry.attachmentHash}
         mediaType={resolution.entry.mediaType}
         suggestedName={null}
-        width={resolution.entry.width}
-        height={resolution.entry.height}
+        width={null}
+        height={null}
+        loadingFrame={
+          context.sourceBlockId === undefined
+            ? null
+            : recordedImageFrame(resolution.entry)
+        }
       />
     );
     if (context.sourceBlockId === undefined) return image;

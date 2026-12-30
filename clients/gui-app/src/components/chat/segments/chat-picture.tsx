@@ -17,7 +17,8 @@ interface Gallery {
 }
 interface Slot {
   readonly next: Picture;
-  readonly visible: Picture | null;
+  readonly status: "waiting" | "painted" | "failed";
+  readonly cover: Picture | null;
 }
 
 export function ChatPicture(props: Picture): ReactElement {
@@ -72,19 +73,33 @@ function reconcile(
   next: readonly Picture[],
   sameOwner: boolean,
 ): Slot[] {
+  // A metadata refresh cannot reassign a waiting picture's cover.
+  if (
+    sameOwner &&
+    previous.length === next.length &&
+    previous.every((slot, i) => slot.next.hash === next[i].hash)
+  ) {
+    return previous.map((slot, i) => ({ ...slot, next: next[i] }));
+  }
   const wanted = new Set(next.map((p) => p.hash));
-  const ready = new Set<string>();
+  const status = new Map<string, Slot["status"]>();
   const spare: Picture[] = [];
-  for (const { visible } of previous) {
-    if (!visible) continue;
-    if (wanted.has(visible.hash)) ready.add(visible.hash);
-    else if (sameOwner) spare.push(visible);
+  for (const slot of previous) {
+    status.set(slot.next.hash, slot.status);
+    const painted = slot.status === "painted" ? slot.next : slot.cover;
+    if (!painted) continue;
+    if (wanted.has(painted.hash)) status.set(painted.hash, "painted");
+    else if (sameOwner) spare.push(painted);
   }
   let replacement = 0;
-  return next.map((p) => ({
-    next: p,
-    visible: ready.has(p.hash) ? p : (spare[replacement++] ?? null),
-  }));
+  return next.map((picture) => {
+    const current = status.get(picture.hash) ?? "waiting";
+    return {
+      next: picture,
+      status: current,
+      cover: current === "waiting" ? (spare[replacement++] ?? null) : null,
+    };
+  });
 }
 
 function MountedPictures(props: Gallery): ReactElement {
@@ -109,8 +124,12 @@ function MountedPictures(props: Gallery): ReactElement {
     setState((current) => ({
       ...current,
       slots: current.slots.map((slot) =>
-        slot.next.hash === hash
-          ? { next: slot.next, visible: success ? slot.next : null }
+        slot.next.hash === hash && slot.status === "waiting"
+          ? {
+              next: slot.next,
+              status: success ? "painted" : "failed",
+              cover: null,
+            }
           : slot,
       ),
     }));
@@ -124,21 +143,38 @@ function MountedPictures(props: Gallery): ReactElement {
     }
     if (image.isConnected) settle(hash, true);
   }
-  function layer(picture: Picture, hidden: boolean): ReactElement {
+  function layer(
+    picture: Picture,
+    state: "covered" | Slot["status"],
+  ): ReactElement {
+    const hidden = state === "covered";
+    const waiting = hidden || state === "waiting";
     return (
       <span
         key={picture.hash}
         className={hidden ? "hidden" : "contents"}
-        onErrorCapture={() => settle(picture.hash, false)}
+        onErrorCapture={(event) => {
+          if (
+            waiting &&
+            event.target instanceof HTMLImageElement &&
+            !event.target.hasAttribute("aria-hidden")
+          )
+            settle(picture.hash, false);
+        }}
         onLoadCapture={(event) => {
           const image = event.target;
-          if (!(image instanceof HTMLImageElement)) return;
+          if (
+            !waiting ||
+            !(image instanceof HTMLImageElement) ||
+            image.hasAttribute("aria-hidden")
+          )
+            return;
           if (hidden) void reveal(image, picture.hash);
           else settle(picture.hash, true);
         }}
       >
         <ChatPictureFailureContext
-          value={hidden ? () => settle(picture.hash, false) : null}
+          value={waiting ? () => settle(picture.hash, false) : null}
         >
           {picture.children}
         </ChatPictureFailureContext>
@@ -147,10 +183,10 @@ function MountedPictures(props: Gallery): ReactElement {
   }
   return (
     <>
-      {state.slots.flatMap(({ next, visible }) =>
-        visible && visible.hash !== next.hash
-          ? [layer(visible, false), layer(next, true)]
-          : [layer(next, false)],
+      {state.slots.flatMap(({ next, cover, status }) =>
+        cover
+          ? [layer(cover, "painted"), layer(next, "covered")]
+          : [layer(next, status)],
       )}
     </>
   );

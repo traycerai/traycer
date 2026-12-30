@@ -1,3 +1,5 @@
+import { ToolPictures } from "../chat-picture";
+import { AttachmentImageFailure } from "../attachment-image";
 import { ChatRowSendRecordContext } from "../../chat-row-turn-context";
 import { ChatAttachmentScopeContext } from "../../chat-attachment-scope-context";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
@@ -110,18 +112,62 @@ afterEach(() => {
 });
 
 describe("<ImageGenerationCard /> lifecycle states", () => {
+  const scope = {
+    hostId: "h",
+    servingHostId: "h",
+    epicId: "e",
+    chatId: "c",
+    computerOutOfReach: false,
+    hostVersion: null,
+    imageWaitsFor: null,
+    client: { requestWithSignal: vi.fn(), requestWithOptions: vi.fn() },
+  };
+  function pictures(...hashes: string[]) {
+    return (
+      <ChatAttachmentScopeContext value={scope}>
+        <ToolPictures
+          id="gallery"
+          results={hashes.map((attachmentHash) =>
+            imageResult({ attachmentHash }),
+          )}
+        >
+          {({ attachmentHash: hash }) => {
+            if (hash === "unavailable")
+              return <AttachmentImageFailure alt={hash} reason="Offline" />;
+            if (hash === "waiting") return <span>Loading</span>;
+            return <img alt={hash} src={"blob:" + hash} />;
+          }}
+        </ToolPictures>
+      </ChatAttachmentScopeContext>
+    );
+  }
+
+  it("does not move a removed picture over a failed neighbour", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const failed = screen.getByAltText("b");
+    fireEvent.error(failed);
+    view.rerender(pictures("b"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(screen.getByAltText("b")).toBe(failed);
+  });
+
+  it("keeps the same cover for a pending neighbour after failure and redraw", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const kept = screen.getByAltText("b");
+    fireEvent.load(kept);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(kept.isConnected).toBe(true);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.getByAltText("b")).toBe(kept);
+    expect(kept.closest(".hidden")).toBeNull();
+    expect(screen.getByText("Offline").closest(".hidden")).toBeNull();
+  });
+
   it("keeps a temporary result through replacement and an open zoom when saved", () => {
     const client = new QueryClient();
-    const scope = {
-      hostId: "h",
-      servingHostId: "h",
-      epicId: "e",
-      chatId: "c",
-      computerOutOfReach: false,
-      hostVersion: null,
-      imageWaitsFor: null,
-      client: { requestWithSignal: vi.fn(), requestWithOptions: vi.fn() },
-    };
     function card(record: string | null, hash: string) {
       return (
         <QueryClientProvider client={client}>
