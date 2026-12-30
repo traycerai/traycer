@@ -20,10 +20,7 @@ import type { CanvasSelection } from "./canvas-selection-store";
 
 /** What a send can ask about its element, and the picture its page draws. */
 export interface CanvasElementPicture {
-  /**
-   * Where its page has it now. `null` where the page does not say so within the
-   * time that it has for a drawing.
-   */
+  /** Where its page has it now. `null` where the page does not say so at once. */
   readonly askPlace: () => Promise<CanvasElementPlace | null>;
   /** Whether a photograph is as good a picture of it as its page could draw. */
   readonly showsWell: (box: CanvasBox) => boolean;

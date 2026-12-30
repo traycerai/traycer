@@ -245,9 +245,12 @@ describe("a drawing its page gives", () => {
     const drawing = pngBytesWithHeader(2000, 1500, 64);
     mounted.draw.mockResolvedValue(drawingOf(drawing));
 
-    await expect(takeElementPicture(press(() => mounted))).resolves.toEqual(
-      drawing,
-    );
+    await expect(
+      takeElementPicture(
+        press(() => mounted),
+        null,
+      ),
+    ).resolves.toEqual(drawing);
     expect(captureRegion).not.toHaveBeenCalled();
   });
 
@@ -267,9 +270,12 @@ describe("a drawing its page gives", () => {
       const decode = vi.spyOn(globalThis, "createImageBitmap");
       if (decodes > 0) decode.mockRejectedValue(new Error("undecodable"));
 
-      await expect(takeElementPicture(press(() => mounted))).resolves.toEqual(
-        PHOTOGRAPH,
-      );
+      await expect(
+        takeElementPicture(
+          press(() => mounted),
+          null,
+        ),
+      ).resolves.toEqual(PHOTOGRAPH);
       // A small file can say that it is a huge one: its header is read first.
       expect(decode).toHaveBeenCalledTimes(decodes);
     },
@@ -286,7 +292,10 @@ describe("the photograph", () => {
       height: 50,
     });
 
-    await takeElementPicture(press(() => mounted));
+    await takeElementPicture(
+      press(() => mounted),
+      null,
+    );
 
     expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
       x: 280,
@@ -307,7 +316,10 @@ describe("the photograph", () => {
       const mounted = zoomedOut(board());
       mounted.pickedPlace.mockResolvedValue(answer);
 
-      await takeElementPicture(press(() => mounted));
+      await takeElementPicture(
+        press(() => mounted),
+        null,
+      );
 
       expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
         x: 10,
@@ -320,11 +332,114 @@ describe("the photograph", () => {
     },
   );
 
+  it("is asked for once a silent page has had its 100 ms, at the box of the pick", async () => {
+    vi.useFakeTimers();
+    const mounted = board();
+    // A page that has proven itself, and answers nothing.
+    mounted.bridge.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: "n", height: 360 },
+    });
+    mounted.pickedPlace.mockRestore();
+    const sending = send(press(() => mounted));
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+    // The 100th millisecond, and the two frames that the photograph waits for.
+    await vi.advanceTimersByTimeAsync(41);
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 240,
+      height: 64,
+      edges: "inside",
+    });
+    await sending;
+  });
+
+  it("gives way to a drawing where the page is silent and the box of the pick shows nothing in the window", async () => {
+    const mounted = board();
+    // Panned out of the window.
+    mounted.frame.getBoundingClientRect = () => new DOMRect(-2000, 0, 640, 360);
+    mounted.pickedPlace.mockResolvedValue(null);
+    const drawing = pngBytesWithHeader(10, 10, 64);
+    mounted.draw.mockResolvedValue(drawingOf(drawing));
+
+    await expect(
+      takeElementPicture(
+        press(() => mounted),
+        null,
+      ),
+    ).resolves.toEqual(drawing);
+    expect(captureRegion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      answer: "is there in time",
+      again: () => Promise.resolve({ x: 300, y: 200, width: 100, height: 50 }),
+      rect: { x: 280, y: 180, width: 140, height: 90 },
+    },
+    {
+      answer: "does not come",
+      again: never,
+      rect: { x: 20, y: 80, width: 240, height: 64 },
+    },
+  ])(
+    "is of the element where it is once the picker has closed, if the page's second answer $answer",
+    async ({ again, rect }) => {
+      vi.useFakeTimers();
+      const mounted = board();
+      mounted.pickedPlace
+        .mockResolvedValueOnce(SELECTION.element.box)
+        .mockImplementationOnce(again);
+      const closed = Promise.withResolvers<void>();
+      const sending = send({
+        ...press(() => mounted),
+        awaitPickerClosed: () => closed.promise,
+      });
+
+      // Not asked again while the picker is still there.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mounted.pickedPlace).toHaveBeenCalledOnce();
+      closed.resolve();
+      // The two frames that the photograph waits for, and nothing more.
+      await vi.advanceTimersByTimeAsync(40);
+
+      expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+        ...rect,
+        edges: "inside",
+      });
+      await sending;
+    },
+  );
+
+  it("is not taken of an element hidden while the picker closed", async () => {
+    vi.useFakeTimers();
+    const mounted = board();
+    mounted.pickedPlace
+      .mockResolvedValueOnce(SELECTION.element.box)
+      .mockResolvedValueOnce("not-drawn");
+    const sending = send(press(() => mounted));
+
+    await vi.advanceTimersByTimeAsync(40);
+    await sending;
+
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(sentPictures()).toEqual([null]);
+  });
+
   it("is not taken of an element that is not drawn, nor is a drawing", async () => {
     const mounted = zoomedOut(board());
     mounted.pickedPlace.mockResolvedValue("not-drawn");
 
-    await expect(takeElementPicture(press(() => mounted))).resolves.toBeNull();
+    await expect(
+      takeElementPicture(
+        press(() => mounted),
+        null,
+      ),
+    ).resolves.toBeNull();
     expect(captureRegion).not.toHaveBeenCalled();
     expect(mounted.draw).not.toHaveBeenCalled();
   });
@@ -481,6 +596,28 @@ describe("where no window can be photographed", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(done).toHaveBeenCalledOnce();
     expect(sentPictures()).toEqual([null]);
+  });
+
+  it("places the card without a drawing still being decoded when the second is over, and no other when it is", async () => {
+    vi.useFakeTimers();
+    const mounted = drawingBoard(15);
+    const decoded = Promise.withResolvers<ImageBitmap>();
+    vi.spyOn(globalThis, "createImageBitmap").mockReturnValueOnce(
+      decoded.promise,
+    );
+    const done = vi.fn();
+    void send(press(() => mounted)).then(done);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    expect(sentPictures()).toEqual([null]);
+
+    decoded.resolve({ width: 15, height: 10, close: () => undefined });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sentPictures()).toEqual([null]);
+    expect(idb.images().size).toBe(0);
   });
 
   it("leaves the card without the picture after a second whose preparation never ends", async () => {

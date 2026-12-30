@@ -1,13 +1,17 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElementPlace,
+} from "@/lib/sandbox/canvas-bridge";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { insertedText } from "@/lib/comments/board-file-order";
+import { untilAborted } from "@/lib/until-aborted";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
@@ -99,23 +103,40 @@ export type CanvasPictureCapture = CanvasElementPicture &
  * photographed: nothing is truer. One that does not, as where it is panned away,
  * under a side panel, zoomed far out, or on a phone, is drawn by its page. Where
  * the page cannot, as with a video, a photograph of what does show has to do.
+ * With a `limit` nothing can be photographed, and there is none once it ends.
  */
 export async function takeElementPicture(
   capture: CanvasPictureCapture,
+  limit: AbortSignal | null,
 ): Promise<ImageBytes | null> {
-  if (canvasWindowCaptureBridge() === null) return capture.draw();
-  const place = await capture.askPlace();
-  // It can still have a box, where something else shows.
+  if (limit !== null)
+    return untilAborted(capture.draw(), limit).catch(() => null);
+  const rectAt = (place: CanvasElementPlace | null): CanvasBox | null => {
+    // It can still have a box, where something else shows.
+    if (place === "not-drawn") return null;
+    // One that is gone, or whose page is silent, is where it was picked.
+    return capture.captureRect(place === "not-there" ? null : place);
+  };
+  let place = await capture.askPlace();
   if (place === "not-drawn") return null;
-  // One that is gone, or whose page says nothing, is where it was picked.
-  const box = place === "not-there" ? null : place;
-  if (box !== null && !capture.showsWell(box)) {
+  const showsWell =
+    place === null || place === "not-there"
+      ? rectAt(place) !== null
+      : capture.showsWell(place);
+  if (!showsWell) {
     const drawing = await capture.draw();
     if (drawing !== null) return drawing;
   }
   return captureCanvasAnnotationCrop({
-    captureRect: () => capture.captureRect(box),
-    awaitPickerClosed: capture.awaitPickerClosed,
+    captureRect: () => rectAt(place),
+    awaitPickerClosed: async () => {
+      await capture.awaitPickerClosed();
+      // It can have moved since. Nothing waits for this answer: it counts if it
+      // is there once the window is ready.
+      void capture.askPlace().then((now) => {
+        place = now ?? place;
+      });
+    },
   });
 }
 
@@ -134,7 +155,7 @@ export async function captureAndAttachCanvasAnnotation(
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime === null) return null;
   const limit = pictureLimit();
-  const crop = await takeElementPicture(input);
+  const crop = await takeElementPicture(input, limit);
   if (!draftOwnerLifetimeCurrent(lifetime)) return null;
   return attachCanvasAnnotation({
     address: input.address,

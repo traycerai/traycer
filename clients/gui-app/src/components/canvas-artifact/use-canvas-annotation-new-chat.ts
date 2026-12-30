@@ -71,7 +71,7 @@ export function useCanvasAnnotationNewChat(
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
       const limit = pictureLimit();
-      const crop = await takeElementPicture(input);
+      const crop = await takeElementPicture(input, limit);
       if (!stillCurrent()) return false;
       const placed = await placeCanvasAnnotationPicture({
         record: input.record,

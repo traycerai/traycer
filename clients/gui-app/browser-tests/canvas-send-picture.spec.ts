@@ -241,7 +241,7 @@ const firstPage = (page: Page) =>
 interface AskedWindow extends Window {
   /** Run once, as the page is next asked about the picked element. */
   __whenAsked?: () => void;
-  /** Set to have the page leave such questions unanswered. */
+  /** Set to have the page not say where an element is. */
   __deaf?: boolean;
   __beforeUnload?: boolean;
 }
@@ -263,7 +263,9 @@ async function stepInAtQuestions(page: Page): Promise<void> {
         )
           return;
         const asked: AskedWindow = window;
-        if (asked.__deaf === true) event.stopImmediatePropagation();
+        // It still draws: only where an element is goes unanswered.
+        if (asked.__deaf === true && method !== "traycer/canvas/draw-element")
+          event.stopImmediatePropagation();
         asked.__whenAsked?.();
         delete asked.__whenAsked;
       },
@@ -1241,6 +1243,22 @@ test("a page that does not answer is photographed where the element was picked",
   const [{ rect }] = (await sent(page)).captures;
   for (const side of ["x", "y", "width", "height"] as const)
     expect(Math.abs(rect[side] - picked[side]), side).toBeLessThan(1);
+});
+
+test("a page that does not answer draws an element of which nothing shows in the window", async ({
+  page,
+}) => {
+  await stepInAtQuestions(page);
+  await open(page, "");
+  await commentOnElement(page);
+  await panBy(page, UNDER_PANEL, 0);
+  await firstPage(page).evaluate(() => {
+    (window as AskedWindow).__deaf = true;
+  });
+
+  await send(page);
+
+  await expectSentDrawn(page);
 });
 
 test("a board saved by someone else: an element with an id is drawn, as it is now", async ({

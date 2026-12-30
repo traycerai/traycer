@@ -291,6 +291,12 @@ const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
+/**
+ * How long a send waits for its element's page to say where the element is. A
+ * page answers in a few milliseconds, and one that redraws its charts in 50, on
+ * a crowded computer too. A silent one must not hold the photograph up.
+ */
+export const PICKED_PLACE_TIMEOUT_MS = 100;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
 /**
@@ -744,8 +750,7 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Where a picked element is now. `null` where the page does not say so within
-   * the time that it has to draw one.
+   * Where a picked element is now. `null` where the page does not say so at once.
    */
   async pickedPlace({
     node,
@@ -755,7 +760,7 @@ export class SandboxBridgeHost {
       await this.canvasRequestWithin(
         "picked-place",
         { node, ...inFile },
-        CANVAS_PICTURE.timeoutMs,
+        PICKED_PLACE_TIMEOUT_MS,
         "json",
       ),
     );

@@ -120,7 +120,6 @@ vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
 }));
 vi.mock("../canvas-annotation-attach", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../canvas-annotation-attach")>()),
-  canvasWindowCaptureBridge: () => outside.capture.current,
   attachCanvasAnnotation: outside.attach,
 }));
 
@@ -261,6 +260,14 @@ beforeEach(() => {
   idbKeyvalMock.set.mockReset();
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
+  // The desktop's bridge, where a test gives the window one.
+  vi.stubGlobal("runnerHost", {
+    platform: {
+      get window() {
+        return outside.capture.current;
+      },
+    },
+  });
   useCanvasSelectionStore.getState().clear();
   resetNegotiatedManifests();
   useNewConversationModalOpenStore.setState({ request: null });
@@ -279,6 +286,7 @@ afterEach(() => {
   stage = null;
   disposeBridges();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useCanvasSelectionStore.getState().clear();
 });
 

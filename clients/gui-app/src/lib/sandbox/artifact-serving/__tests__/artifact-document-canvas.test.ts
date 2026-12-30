@@ -929,6 +929,31 @@ describe("the canvas bootstrap in a running page", () => {
       });
     });
 
+    it("does not count a picked element that was moved into the document of a frame inside the page", () => {
+      const page = runCanvasPage(TAGGED);
+      loaded(page);
+      const { document } = page.window;
+      const picked = parseCanvasElement(
+        describeElement(page, 1, { tid: "hero" })?.result?.element,
+      );
+      const boxOfPicked = (id: number): unknown => {
+        page.deliver(request(id, "picked-place", { node: picked?.node }));
+        return page.canvasPosts().at(-1)?.result?.box;
+      };
+      expect(boxOfPicked(2)).not.toBeNull();
+
+      const inner = document.createElement("iframe");
+      document.body.append(inner);
+      const hero = document.querySelector("[data-tid=hero]");
+      if (hero === null || inner.contentDocument === null)
+        throw new Error("no element, or no document to move it into");
+      inner.contentDocument.body.append(hero);
+
+      // It is still in a document, only not in the page's.
+      expect(hero.isConnected).toBe(true);
+      expect(boxOfPicked(3)).toBeNull();
+    });
+
     it("answers nothing for a wrong nonce", () => {
       const page = runCanvasPage(TAGGED);
       loaded(page);
