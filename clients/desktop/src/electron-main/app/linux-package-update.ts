@@ -1,0 +1,95 @@
+import { app, dialog } from "electron";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import type { LinuxPackageType } from "./linux-update-guidance";
+
+export function hasNoNewPrivileges(): boolean {
+  try {
+    return /^NoNewPrivs:\s*1$/m.test(readFileSync("/proc/self/status", "utf8"));
+  } catch {
+    // Without procfs, keep the usual install path and its manual fallback.
+    return false;
+  }
+}
+
+// The user manager starts an ordinary user service. Only polkit may authorize
+// the package operation. Keep the file a literal argument, even with a '$' in
+// the cache path, and never pass a command string to a shell.
+const userService = [
+  "--user",
+  "--quiet",
+  "--collect",
+  "--service-type=exec",
+  "--expand-environment=no",
+];
+
+export function installThroughUserManager(
+  packageType: LinuxPackageType,
+  file: string | null,
+): void {
+  if (file === null || !isAbsolute(file) || !file.endsWith(`.${packageType}`)) {
+    throw new Error("Missing downloaded Linux package");
+  }
+  // Wait for the package manager's exit, not just service creation. A
+  // cancelled prompt must never trigger a dependency repair or a second try.
+  execFileSync(
+    "/usr/bin/systemd-run",
+    [
+      ...userService,
+      "--wait",
+      "--",
+      "/usr/bin/pkexec",
+      "--disable-internal-agent",
+      ...(packageType === "deb"
+        ? ["/usr/bin/dpkg", "-i"]
+        : ["/usr/bin/rpm", "-U"]),
+      file,
+    ],
+    { stdio: "ignore" },
+  );
+}
+
+export function reopenAfterLinuxUpdate(restricted: boolean): void {
+  // The first before-quit can be prevented while windows and the host drain.
+  // Starting the replacement then would just activate the outgoing instance.
+  app.once("quit", () => {
+    app.releaseSingleInstanceLock();
+    try {
+      if (restricted) {
+        // A detached child would still inherit the previous version's flag.
+        // Keep the unit alive across subsequent detached restarts too.
+        execFileSync(
+          "/usr/bin/systemd-run",
+          [
+            ...userService,
+            "--property=ExitType=cgroup",
+            // The manager can predate login or serve multiple displays.
+            ...["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]
+              .filter((key) => process.env[key] !== undefined)
+              .map((key) => `--setenv=${key}`),
+            "--",
+            process.execPath,
+          ],
+          { stdio: "ignore" },
+        );
+        return;
+      }
+      const child = spawn(process.execPath, [], {
+        detached: true,
+        stdio: "ignore",
+      });
+      child.once("error", showReopenMessage);
+      child.unref();
+    } catch {
+      showReopenMessage();
+    }
+  });
+}
+
+function showReopenMessage(): void {
+  dialog.showErrorBox(
+    "Traycer updated",
+    "Open Traycer again to use the new version.",
+  );
+}
