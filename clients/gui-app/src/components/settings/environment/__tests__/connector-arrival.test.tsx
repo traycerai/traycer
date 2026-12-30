@@ -452,13 +452,23 @@ function coldCommand() {
   return { command, cold, ready };
 }
 
-it.each(["codex", "antigravity"])(
-  "starts native %s discovery from Tools when the provider catalog fails",
-  async (provider) => {
+it.each([
+  ["codex", "cold"],
+  ["antigravity", "cold"],
+  ["antigravity", "warm with ID"],
+  ["antigravity", "warm without ID"],
+] as const)(
+  "starts native %s discovery from Tools when the provider catalog fails (%s)",
+  async (provider, cache) => {
     negotiateMethods(methods);
     const { command, cold, ready } = coldCommand();
     const ticks = capturePolls();
-    const hostServers: ProviderMcpServer[] = [{ ...cold, discoveryId: "cmd" }];
+    const warm = cache !== "cold";
+    const answer: ProviderMcpServer = warm
+      ? { ...cold, status: "disconnected", configOnly: false }
+      : ready;
+    const identity = cache === "warm without ID" ? {} : { discoveryId: "cmd" };
+    const hostServers: ProviderMcpServer[] = [{ ...cold, ...identity }];
     const item = {
       key: "docs",
       revision: 1,
@@ -490,7 +500,7 @@ it.each(["codex", "antigravity"])(
           if (native.account !== null)
             throw new Error("expected accountless read");
           if (native.kind === "mcpDiscover" && native.forceRefresh)
-            hostServers[0] = { ...ready, discoveryId: "cmd" };
+            hostServers[0] = { ...answer, ...identity };
         } else if (
           native.kind === "mcp" &&
           !("account" in native) &&
@@ -501,6 +511,8 @@ it.each(["codex", "antigravity"])(
         return list(request);
       },
     });
+    if (warm)
+      harness.queryClient.setQueryDefaults(["host"], { gcTime: 5 * 60_000 });
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await settled(harness);
     expect(reads).toEqual([]);
@@ -514,7 +526,12 @@ it.each(["codex", "antigravity"])(
         for (const tick of [...ticks]) tick();
       });
     }
-    expect(await screen.findByText("Fetch")).toBeTruthy();
+    async function expectSettledPanel() {
+      if (!warm) return expect(await screen.findByText("Fetch")).toBeTruthy();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(retry.hasAttribute("disabled")).toBe(false);
+    }
+    await expectSettledPanel();
     expect(reads).toEqual(
       provider === "codex" ? ["mcp", "mcp"] : ["mcp", "mcpDiscover", "mcp"],
     );
@@ -522,10 +539,14 @@ it.each(["codex", "antigravity"])(
       await setupConnectorUser().click(
         screen.getByRole("button", { name: "Close" }),
       );
-      await press("docs", "Tools");
-      expect(await screen.findByText("Fetch")).toBeTruthy();
       await settled(harness);
-      expect(reads.filter((kind) => kind === "mcpDiscover")).toHaveLength(1);
+      const onClose = reads.length;
+      await press("docs", "Tools");
+      await settled(harness);
+      await expectSettledPanel();
+      if (warm) expect(reads.slice(onClose)).toEqual([]);
+      else
+        expect(reads.filter((kind) => kind === "mcpDiscover")).toHaveLength(1);
     }
     expect(ticks.size).toBe(0);
   },

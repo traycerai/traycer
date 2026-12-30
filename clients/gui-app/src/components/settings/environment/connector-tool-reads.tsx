@@ -151,20 +151,13 @@ export function McpToolPolling({
 }: PageTools & { readonly children: ReactNode }): ReactNode {
   const [open, setOpen] = useState<string[]>([]);
   const fallback = providers.length === 0;
-  const openNames = new Set(open);
   return (
     <>
       <TeamViewingHostBinding unavailable={null}>
         <ViewingHostTools
           providers={fallback ? ["antigravity"] : providers}
-          listings={
-            fallback
-              ? listings.filter(
-                  ({ server }) =>
-                    server?.item && openNames.has(server.item.key),
-                )
-              : listings
-          }
+          listings={listings}
+          openNames={fallback ? new Set(open) : null}
         />
       </TeamViewingHostBinding>
       <FallbackPanels.Provider value={fallback ? setOpen : null}>
@@ -174,7 +167,11 @@ export function McpToolPolling({
   );
 }
 
-function ViewingHostTools(props: PageTools): ReactNode {
+interface ViewingTools extends PageTools {
+  readonly openNames: ReadonlySet<string> | null;
+}
+
+function ViewingHostTools(props: ViewingTools): ReactNode {
   const client = useHostClient();
   const hostId = useRequesterHostId(client);
   const supported = useSupportsConnectorArrival();
@@ -202,8 +199,9 @@ function canAskWithoutId(claim: Claim, checked: boolean, idle: boolean) {
 function PageReads({
   listings,
   providers,
+  openNames,
   arrivalHost,
-}: PageTools & {
+}: ViewingTools & {
   readonly arrivalHost: string | null;
 }): ReactNode {
   // A row may be listed by several providers or appear after the first
@@ -229,8 +227,12 @@ function PageReads({
     }
   }, [targets]);
   return providers.map((providerId) => {
-    const eligible = targets.filter((target) =>
-      target.using.includes(providerId),
+    // Closing a fallback panel releases its observer but keeps the claim
+    // until the configured target leaves the page.
+    const eligible = targets.filter(
+      (target) =>
+        (openNames === null || openNames.has(target.serverName)) &&
+        target.using.includes(providerId),
     );
     if (!eligible.length) return null;
     function onList(list: ToolListQuery) {
