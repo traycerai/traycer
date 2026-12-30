@@ -288,6 +288,7 @@ import {
   PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
+import { usePreparingDeliveries } from "../preparing-deliveries";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 
@@ -320,6 +321,16 @@ import { NO_FILES } from "@/lib/composer/message-files";
 
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
+
+function mountDriverOn(client: QueryClient) {
+  return render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
 
 async function waitForAccountDelivery() {
   await waitFor(() =>
@@ -382,10 +393,12 @@ async function mountWithCodexCatalog(
   seed({ ...SEEDED, phase, send });
   if (phase === "creating")
     useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
-  return mountSeededCodexCatalog(listHarnesses, listProviders);
+  const messenger = await installCodexCatalog(listHarnesses, listProviders);
+  mount();
+  return messenger;
 }
 
-async function mountSeededCodexCatalog(
+async function installCodexCatalog(
   listHarnesses: ListHarnesses,
   listProviders: ListProviders,
 ) {
@@ -422,7 +435,6 @@ async function mountSeededCodexCatalog(
       return actualProviders.useProvidersListForClient(client, activity);
     });
   onTestFinished(() => providerQuery.mockRestore());
-  mount();
   return messenger;
 }
 
@@ -4255,13 +4267,7 @@ describe("a send recovered without its message going back to a task", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    render(
-      <RunnerHostContext.Provider value={RUNNER_HOST}>
-        <QueryClientProvider client={client}>
-          <PendingSandboxSendsDriver />
-        </QueryClientProvider>
-      </RunnerHostContext.Provider>,
-    );
+    mountDriverOn(client);
   }
 
   async function sendRecovered(): Promise<void> {
@@ -8829,6 +8835,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
 
   it.each([
     ["stable", "unchanged"],
+    ["stable", "overlapping drivers"],
+    ["remount", "full list pending"],
+    ["remount", "full list answered"],
     ["session family", "before image"],
     ["setup admission", "before image"],
     ["session family", "after image"],
@@ -8866,8 +8875,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           profiles: [{ ...WORK_PROFILE, profileId: "replacement" }],
         })),
       };
-      let changed = false;
-      await mountSeededCodexCatalog(
+      let readAgain = false;
+      await installCodexCatalog(
         () => ({
           harnesses: [
             ...CODEX_READY.harnesses,
@@ -8876,14 +8885,19 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         }),
         (params) => {
           if (!("onlyProvider" in params)) return full.promise;
-          if (!changed) {
+          if (!readAgain) {
             firstAsked.resolve();
             return prior;
           }
           freshAsked = true;
-          return fresh.promise;
+          return change === "remount" ? prior : fresh.promise;
         },
       );
+      const queries = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      onTestFinished(() => queries.clear());
+      const driver = mountDriverOn(queries);
       await firstAsked.promise;
       expect(read).not.toHaveBeenCalled();
       handOff();
@@ -8892,8 +8906,14 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       );
       expect(createChatCalls()).toEqual([]);
 
-      changed = change !== "stable";
-      if (change === "session family") {
+      expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(true);
+      readAgain = change !== "stable";
+      if (answerOrder === "overlapping drivers") {
+        mountDriverOn(queries);
+      } else if (change === "remount") {
+        driver.unmount();
+        mountDriverOn(queries);
+      } else if (change === "session family") {
         replaceSameUserSessionFamily(
           `next-${chosenSignInForTests().sessionFamily}`,
         );
@@ -8905,7 +8925,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           recordSetupRead([same], nextListRead());
         });
       }
-      if (changed) await waitFor(() => expect(freshAsked).toBe(true));
+      if (readAgain) await waitFor(() => expect(freshAsked).toBe(true));
       if (answerOrder === "before image")
         await act(async () => {
           fresh.resolve(replacement);
@@ -8915,9 +8935,23 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         held.resolve(IMAGE_BYTES);
         await held.promise;
       });
-      if (answerOrder === "after image") fresh.resolve(replacement);
+      if (answerOrder === "after image") {
+        await waitFor(() =>
+          expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(false),
+        );
+        expect(createChatCalls()).toEqual([]);
+        fresh.resolve(replacement);
+      }
+      if (answerOrder === "full list answered") {
+        await act(async () => {
+          full.resolve(prior);
+          await full.promise;
+        });
+      }
       await waitForAccountDelivery();
-      const profileId = changed ? "replacement" : "work";
+      expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(false);
+      const profileId =
+        change === "stable" || change === "remount" ? "work" : "replacement";
       expect(createChatCalls()).toMatchObject([
         {
           input: {
@@ -8926,7 +8960,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           },
         },
       ]);
-      full.resolve(prior);
+      if (answerOrder !== "full list answered") full.resolve(prior);
     },
   );
 

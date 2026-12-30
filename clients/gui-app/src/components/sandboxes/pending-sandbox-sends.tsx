@@ -72,7 +72,7 @@ import {
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -102,6 +102,7 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { usePreparingDeliveries } from "./preparing-deliveries";
 import { KeptPicksAfterSend } from "@/components/sandboxes/kept-picks-after-send";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
@@ -1526,11 +1527,13 @@ function PendingSendDelivery(
     gate,
     stage,
   ]);
+  const [mountToken] = useState(() => Symbol());
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return (
       earlier !== undefined &&
-      (!sameHandoffTarget(earlier.stage, stage) ||
+      (earlier.mountToken !== mountToken ||
+        !sameHandoffTarget(earlier.stage, stage) ||
         earlier.openingId !== opening?.identity)
     );
   });
@@ -1600,6 +1603,7 @@ function PendingSendDelivery(
         : null;
     }
     executePendingReadiness({
+      mountToken,
       opening,
       settingsCurrent,
       decision: resolved.decision,
@@ -1635,6 +1639,7 @@ function PendingSendDelivery(
     requested.readiness,
     requested.removedProfiles,
     waitingForEarlierRequest,
+    mountToken,
     opening,
     prepareFixFile,
     rowState,
@@ -1785,6 +1790,7 @@ type SupplyHeldFiles = (
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly mountToken: symbol;
   readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
@@ -1816,6 +1822,7 @@ function executePendingReadiness(input: {
     return;
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
+    mountToken: input.mountToken,
     opening: input.opening,
     send,
     settingsCurrent: input.settingsCurrent,
@@ -1834,6 +1841,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly mountToken: symbol;
   readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly stage: StagedSandbox;
@@ -1874,6 +1882,7 @@ function preparePendingReadySend(input: {
     });
   else if (client !== null)
     prepareAndDeliverSend({
+      mountToken: input.mountToken,
       opening: input.opening,
       send,
       stage,
@@ -2921,6 +2930,7 @@ function heldContentToDeliver(
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
+  readonly mountToken: symbol;
   readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
@@ -2959,6 +2969,7 @@ function prepareAndDeliverSend(input: {
   }
   usePreparingDeliveries.setState(
     new Map(running).set(send.id, {
+      mountToken: input.mountToken,
       stage: input.stage,
       openingId: input.opening?.identity,
     }),
@@ -3143,17 +3154,6 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
     }),
   ).effects.includes("persist-claim");
 }
-
-interface PreparingDelivery {
-  readonly stage: StagedSandbox;
-  readonly openingId: string | undefined;
-}
-
-/** Only a replacement target or account opening waits for release. Ordinary
- * rerenders must not schedule another preparation when their own work finishes. */
-const usePreparingDeliveries = create<ReadonlyMap<string, PreparingDelivery>>(
-  () => new Map(),
-);
 
 function sameHandoffTarget(left: StagedSandbox, right: StagedSandbox): boolean {
   return (
