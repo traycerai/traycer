@@ -5,7 +5,12 @@ import {
   frozenV2TelemetrySchema,
 } from "./frozen-schema";
 import { buildMoveReview } from "./frozen-model";
-import { releasePlan, teamReleasePlan } from "./move-plan.fixture";
+import {
+  personalLocalReleasePlan,
+  releaseCloudPlan,
+  releasePlan,
+  teamReleasePlan,
+} from "./move-plan.fixture";
 
 describe("desktop v2.0.0 move review compatibility", () => {
   it("parses new plans without a new row kind and renders the CLI and cleared-key labels", () => {
@@ -70,18 +75,49 @@ describe("desktop v2.0.0 move review compatibility", () => {
     });
   });
 
-  it("accepts unmanagedHarnessIds in the new RPC telemetry schema that the released v2 schema strips", () => {
+  it("keeps cloud operations and hash when the released parser drops native connector telemetry", () => {
     const telemetry = {
       detectedVersions: {},
       accountLabels: {},
       probedAt: null,
       unmanagedHarnessIds: ["amp"],
+      nativeMcpServers: { codex: { "local-mcp": true } },
     };
-    expect(frozenV2TelemetrySchema.parse(telemetry)).not.toHaveProperty(
-      "unmanagedHarnessIds",
-    );
+    const legacy = frozenV2TelemetrySchema.parse(telemetry);
+    expect(legacy).not.toHaveProperty("unmanagedHarnessIds");
+    expect(legacy).not.toHaveProperty("nativeMcpServers");
+    const current = hostEffectiveTelemetrySchema.parse(telemetry);
+    expect(current).toEqual(telemetry);
+    const expected = releaseCloudPlan(current);
+    const relayed = releaseCloudPlan(legacy);
+    expect(relayed.operations).toEqual(expected.operations);
+    expect(relayed.planHash).toBe(expected.planHash);
+  });
+
+  it("renders only the native retained connector in the released Personal→Local keep review", () => {
+    const plan = frozenOnePlanMovePlanSchema.parse(personalLocalReleasePlan);
     expect(
-      hostEffectiveTelemetrySchema.parse(telemetry).unmanagedHarnessIds,
-    ).toEqual(["amp"]);
+      plan.rows
+        .filter((row) => row.category === "depart")
+        .map((row) => row.key),
+    ).toEqual(
+      expect.arrayContaining([
+        "conn:shared-departs",
+        "xconn:codex::depart-local",
+        "mprov:opencode::cloud-key",
+      ]),
+    );
+    const review = buildMoveReview({
+      plan,
+      hostName: "Workstation",
+      sourceLabel: "Personal",
+      destination: { kind: "local" },
+    });
+    expect(review.sections.map((section) => section.kind)).toEqual(["keep"]);
+    const keep = review.sections[0];
+    if (keep.kind !== "keep") throw new Error("expected keep review section");
+    expect(keep.groups.flatMap((group) => group.names)).toEqual([
+      { name: "native-local", detail: null },
+    ]);
   });
 });
