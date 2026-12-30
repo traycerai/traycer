@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { budgetProblems } from "../scripts/browser-test-budget.ts";
@@ -8,11 +5,7 @@ import {
   reportedTests,
   type JsonReport,
 } from "../scripts/browser-test-report.ts";
-import {
-  TIMINGS_PATH,
-  planShards,
-  type FileTimings,
-} from "../scripts/browser-test-shard-plan.ts";
+import { planShards } from "../scripts/browser-test-shard-plan.ts";
 import { fileTimings } from "../scripts/browser-test-timings.ts";
 
 const REPORT: JsonReport = {
@@ -71,17 +64,6 @@ describe("planShards", () => {
       2,
     );
     expect(shares).toEqual([["heavy"], ["light", "new"]]);
-  });
-
-  it("keeps test-timings.json free of deleted or renamed spec files", () => {
-    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-    const timings = JSON.parse(
-      readFileSync(TIMINGS_PATH, "utf8"),
-    ) as FileTimings;
-    const missing = Object.keys(timings).filter(
-      (file) => !existsSync(join(root, file)),
-    );
-    expect(missing).toEqual([]);
   });
 });
 

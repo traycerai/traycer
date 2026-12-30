@@ -15,6 +15,12 @@ import {
 } from "./support/courier-bubble-touch-actions.ts";
 import { nextFrames } from "./support/fixtures.ts";
 
+// On a phone a tap on a message (or Enter/Space on it) opens the focus overlay
+// over the dimmed chat: reactions pill above the message, named menu below it
+// (or both above when near the list's foot), every target 44px tall, nothing in
+// the list moving. Fixture `src/__tests__/browser/courier-bubble-line-room.tsx`
+// with `?scene=side&extra=1`.
+
 const TARGET_PX = 44;
 
 type ReadVisibleRows = (
