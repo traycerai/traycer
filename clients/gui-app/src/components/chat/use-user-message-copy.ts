@@ -35,8 +35,9 @@ let imageWaitNotices = 0;
  * carry them: the message's Copy button, and a selection copied out of the
  * message. Chat-plane read with the reader's own bound: the bytes are not
  * answerable synchronously, so a timeout keeps a missing hash from hanging the
- * clipboard write, and a hash that does not resolve stays hash-only, which
- * downstream paste validation drops.
+ * clipboard write. A hash that does not resolve is the caller's to deal with:
+ * the Copy button leaves the image out, and a copied selection keeps the
+ * hash, which paste validation drops.
  */
 export function useSentImageBytesResolver(): (
   hash: string,
@@ -208,10 +209,18 @@ function reportMissingImages(
     );
     return;
   }
+  if (copy.kind === "images-skipped") {
+    // Nothing failed: the person went to another window, and the copy left
+    // the clipboard to it.
+    toast.warning(noImagesCopiedTitle(imageCount), {
+      description: "The text was copied. Copy again to get the images.",
+    });
+    return;
+  }
   const none = copy.missingImages === imageCount;
   reportableErrorToast(
     none
-      ? `${imageCount === 1 ? "The image wasn't" : "The images weren't"} copied`
+      ? noImagesCopiedTitle(imageCount)
       : `${copy.missingImages} of ${imageCount} images weren't copied`,
     {
       description: none
@@ -225,6 +234,12 @@ function reportMissingImages(
       source: "Message",
     },
   );
+}
+
+function noImagesCopiedTitle(imageCount: number): string {
+  return imageCount === 1
+    ? "The image wasn't copied"
+    : "The images weren't copied";
 }
 
 function reportCopyError(): void {

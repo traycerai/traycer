@@ -2567,7 +2567,7 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
-  it("leaves a dangling hash-only image as hash-only when the chat reader misses", async () => {
+  it("leaves a dangling hash-only image out of the copy when the chat reader misses", async () => {
     const imageHash = "dangling-image-hash";
     // A miss - the host answered `missing` and the doc replica had nothing
     // either, which the reader collapses to `null`.
@@ -2597,8 +2597,12 @@ describe("<UserMessageBody /> agent messages", () => {
       const copied = parseComposerClipboardHtml(
         await payload["text/html"].text(),
       );
-      // Bytes unresolvable → hash-only payload stays hash-only (no b64content).
-      expect(copied).toEqual(hashOnlyImageMessageContent(imageHash));
+      expect(copied).toEqual({
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: " look" }] },
+        ],
+      });
     } finally {
       clipboard.restore();
     }
@@ -2800,6 +2804,32 @@ describe("<UserMessageBody /> agent messages", () => {
         { description: "The text and the other images were copied." },
         expect.anything(),
       );
+    });
+
+    it("ticks and warns, with nothing to report, when the window was left before the images arrived", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("left-window-hash"));
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+      const shown = toast.getToasts().slice(toastsBefore);
+      expect(shown).toMatchObject([
+        {
+          type: "warning",
+          title: "The image wasn't copied",
+          description: "The text was copied. Copy again to get the images.",
+        },
+      ]);
+      expect(shown[0]).not.toHaveProperty("action");
+      expect(reportableErrorToastMock).not.toHaveBeenCalled();
     });
 
     it("says and ticks nothing when something newer was copied meanwhile", async () => {

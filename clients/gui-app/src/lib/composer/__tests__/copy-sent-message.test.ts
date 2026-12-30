@@ -3,7 +3,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { CHAT_ATTACHMENT_READ_TIMEOUT_MS } from "@/lib/attachments/use-chat-image-fetcher";
 import { parseComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
-import { copySentMessage } from "@/lib/composer/copy-sent-message";
+import {
+  copySentMessage,
+  type SentMessageCopy,
+} from "@/lib/composer/copy-sent-message";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 
 const PLAIN_TEXT = "first line\nsecond line";
@@ -31,6 +34,7 @@ function message(...nodes: JsonContent[]): JsonContent {
 
 const HASH_ONLY = message(image("a", null), image("b", null));
 const INLINED = message(image("a", BYTES_A), image("b", BYTES_B));
+const WITHOUT_IMAGES = message();
 
 /** A clipboard that holds what was last written to it. */
 class FakeClipboard {
@@ -174,7 +178,7 @@ describe("copySentMessage", () => {
     });
 
     expect(clipboard.writes).toBe(1);
-    expect(await clipboard.content()).toEqual(HASH_ONLY);
+    expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
     expect(await clipboard.plain).toBe(PLAIN_TEXT);
     reads.answerAll();
     await copying;
@@ -229,30 +233,29 @@ describe("copySentMessage", () => {
     });
     reads.a.resolve(BYTES_A);
     await vi.advanceTimersByTimeAsync(CHAT_ATTACHMENT_READ_TIMEOUT_MS - 1);
-    expect(await clipboard.content()).toEqual(HASH_ONLY);
+    expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
 
     await vi.advanceTimersByTimeAsync(1);
 
     expect(await copying).toEqual({ kind: "copied", missingImages: 1 });
-    expect(await clipboard.content()).toEqual(
-      message(image("a", BYTES_A), image("b", null)),
-    );
+    expect(await clipboard.content()).toEqual(message(image("a", BYTES_A)));
   });
 
-  it("counts an image the resolver has no bytes for", async () => {
-    const copy = await copySentMessage({
-      content: HASH_ONLY,
-      plainText: PLAIN_TEXT,
-      resolveImageBytes: (hash) =>
-        Promise.resolve(hash === "a" ? BYTES_A : null),
-      textFirst: true,
-    });
+  it.each([{ textFirst: true }, { textFirst: false }])(
+    "leaves out an image the resolver has no bytes for (textFirst: $textFirst)",
+    async ({ textFirst }) => {
+      const copy = await copySentMessage({
+        content: HASH_ONLY,
+        plainText: PLAIN_TEXT,
+        resolveImageBytes: (hash) =>
+          Promise.resolve(hash === "a" ? BYTES_A : null),
+        textFirst,
+      });
 
-    expect(copy).toEqual({ kind: "copied", missingImages: 1 });
-    expect(await clipboard.content()).toEqual(
-      message(image("a", BYTES_A), image("b", null)),
-    );
-  });
+      expect(copy).toEqual({ kind: "copied", missingImages: 1 });
+      expect(await clipboard.content()).toEqual(message(image("a", BYTES_A)));
+    },
+  );
 
   it.each([
     {
@@ -307,9 +310,9 @@ describe("copySentMessage", () => {
 
       reads.answerAll();
 
-      expect(await copying).toEqual({ kind: "copied", missingImages: 2 });
+      expect(await copying).toEqual({ kind: "images-skipped" });
       expect(clipboard.reads).toBe(0);
-      expect(await clipboard.content()).toEqual(HASH_ONLY);
+      expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
     },
   );
 
@@ -330,16 +333,17 @@ describe("copySentMessage", () => {
   });
 
   it.each([{ textFirst: true }, { textFirst: false }])(
-    "writes no more once a later copy of the same text was pressed (textFirst: $textFirst)",
+    "ends at once, writing no more, when a later copy of the same text is pressed (textFirst: $textFirst)",
     async ({ textFirst }) => {
       const newerContent = message(image("newer", BYTES_A));
       const reads = heldReads();
+      const settled: SentMessageCopy[] = [];
       const older = copySentMessage({
         content: HASH_ONLY,
         plainText: PLAIN_TEXT,
         resolveImageBytes: reads.resolveImageBytes,
         textFirst,
-      });
+      }).then((copy) => settled.push(copy));
       await copySentMessage({
         content: newerContent,
         plainText: PLAIN_TEXT,
@@ -347,9 +351,12 @@ describe("copySentMessage", () => {
         textFirst,
       });
 
-      reads.answerAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([{ kind: "replaced" }]);
 
-      expect(await older).toEqual({ kind: "replaced" });
+      reads.answerAll();
+      await older;
+      await vi.advanceTimersByTimeAsync(0);
       expect(await clipboard.content()).toEqual(newerContent);
     },
   );
@@ -374,7 +381,7 @@ describe("copySentMessage", () => {
       images.answerAll();
 
       expect(await copying).toEqual({ kind: "images-refused" });
-      expect(await clipboard.content()).toEqual(HASH_ONLY);
+      expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
       expect(await clipboard.plain).toBe(PLAIN_TEXT);
     },
   );

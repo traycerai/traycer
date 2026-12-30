@@ -9,6 +9,7 @@ import {
   containsImageAtoms,
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
+  omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { appLogger } from "@/lib/logger";
@@ -21,6 +22,11 @@ export type SentMessageCopy =
    * arrive within the copy's wait and are not.
    */
   | { readonly kind: "copied"; readonly missingImages: number }
+  /**
+   * The text is on the clipboard. The window was behind another before the
+   * images arrived, so they were left out: see `copySentMessage`.
+   */
+  | { readonly kind: "images-skipped" }
   /**
    * The text is on the clipboard, which did not take the message's content
    * and so none of its images.
@@ -42,17 +48,17 @@ interface SentMessageCopyArgs {
 }
 
 /**
- * The message copies this window has started. A copy whose images arrive
- * after a later one was pressed is the older of the two and writes nothing
- * more, whatever text the two share.
+ * Tells the copy before this one that a later copy was pressed. Its images
+ * are then no longer wanted, whatever text the two share.
  */
-let copiesStarted = 0;
+let endOlderCopy: () => void = () => undefined;
 
 /**
  * Copies a sent message. A sent image is held by hash, which the prompt box
  * it is pasted into cannot always resolve (the start page, another task's
  * chat), so the copy carries each image's bytes, and those may have to be
- * fetched.
+ * fetched. An image whose bytes are not there is left out of what is written:
+ * a prompt box draws a hash it cannot resolve as a broken image.
  *
  * Where the shell allows it the text goes on the clipboard at the press and
  * the images follow, so a paste made during the fetch brings the message and
@@ -72,32 +78,37 @@ export async function copySentMessage(
   args: SentMessageCopyArgs,
 ): Promise<SentMessageCopy> {
   const { content, plainText } = args;
-  copiesStarted += 1;
-  const copy = copiesStarted;
+  endOlderCopy();
+  const replaced = new Promise<"replaced">((resolve) => {
+    endOlderCopy = () => resolve("replaced");
+  });
   if (content === null) {
     await navigator.clipboard.writeText(plainText);
     return { kind: "copied", missingImages: 0 };
   }
   const hashes = hashOnlyImageHashes(content);
   if (hashes.length === 0) return writeMessage(content, plainText, 0);
-  const inlining = inlineImagesWithinWait(
+  const fetching = fetchImagesWithinWait(
     content,
     hashes,
     args.resolveImageBytes,
   );
   if (!args.textFirst) {
-    const inlined = await inlining;
-    if (copy !== copiesStarted) return { kind: "replaced" };
-    return writeMessage(inlined.content, plainText, inlined.missing);
+    const images = await Promise.race([fetching, replaced]);
+    if (images === "replaced") return { kind: "replaced" };
+    return writeMessage(images.content, plainText, images.missing);
   }
   const front = watchWindowInFront();
   try {
-    const first = await writeMessage(content, plainText, hashes.length);
-    if (first.kind !== "copied") return first;
-    const inlined = await inlining;
-    if (copy !== copiesStarted) return { kind: "replaced" };
-    if (front.left()) return first;
-    return await followWithImages(first, inlined, plainText);
+    const text = await copyComposerContentToClipboard({
+      content: omitImageAtomsByHash(content, new Set(hashes)),
+      plainText,
+    });
+    if (!text.richContentWritten) return { kind: "images-refused" };
+    const images = await Promise.race([fetching, replaced]);
+    if (images === "replaced") return { kind: "replaced" };
+    if (front.left()) return { kind: "images-skipped" };
+    return await followWithImages(images, plainText);
   } finally {
     front.stop();
   }
@@ -108,19 +119,19 @@ export async function copySentMessage(
  * still holds that write.
  */
 async function followWithImages(
-  first: SentMessageCopy,
-  inlined: InlinedImages,
+  images: FetchedImages,
   plainText: string,
 ): Promise<SentMessageCopy> {
   try {
     const held = await readClipboardText();
     if (!sameLines(held, plainText)) return { kind: "replaced" };
-    if (inlined.arrived === 0) return first;
-    await writeComposerContentToClipboard({
-      content: inlined.content,
-      plainText,
-    });
-    return { kind: "copied", missingImages: inlined.missing };
+    if (images.arrived > 0) {
+      await writeComposerContentToClipboard({
+        content: images.content,
+        plainText,
+      });
+    }
+    return { kind: "copied", missingImages: images.missing };
   } catch (error) {
     // The first write stays on the clipboard, so a look or a write refused
     // here costs the images and nothing else.
@@ -144,18 +155,18 @@ async function writeMessage(
   return { kind: "copied", missingImages };
 }
 
-interface InlinedImages {
+interface FetchedImages {
+  /** The message with the images that arrived inline, and the others left out. */
   readonly content: JsonContent;
   readonly arrived: number;
-  /** Images still held by hash, their bytes not having arrived. */
   readonly missing: number;
 }
 
-async function inlineImagesWithinWait(
+async function fetchImagesWithinWait(
   content: JsonContent,
   hashes: ReadonlyArray<string>,
   resolveImageBytes: (hash: string) => Promise<Uint8Array | null>,
-): Promise<InlinedImages> {
+): Promise<FetchedImages> {
   const base64ByHash = new Map<string, string>();
   await Promise.all(
     hashes.map(async (hash) => {
@@ -163,10 +174,14 @@ async function inlineImagesWithinWait(
       if (bytes !== null) base64ByHash.set(hash, bytesToBase64(bytes));
     }),
   );
+  const missing = new Set(hashes.filter((hash) => !base64ByHash.has(hash)));
   return {
-    content: inlineHashOnlyImageBytes(content, base64ByHash),
+    content: omitImageAtomsByHash(
+      inlineHashOnlyImageBytes(content, base64ByHash),
+      missing,
+    ),
     arrived: base64ByHash.size,
-    missing: hashes.length - base64ByHash.size,
+    missing: missing.size,
   };
 }
 
