@@ -38,7 +38,8 @@ import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { environmentSubdir } from "../host/host-paths";
+import { devDesktopSlotForEnvironment } from "../host/dev-desktop-slot";
+import { environmentSubdir, getHostFsLayout } from "../host/host-paths";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import {
   clearClosedLandingSelection,
@@ -252,7 +253,17 @@ export function resolveDesktopStateFilePath(): string {
   // epic data under ~/.traycer/epics stays shared - only the window/tab state
   // is per-environment. production → ~/.traycer/desktop-windows.json;
   // dev/staging nest under their name.
-  const base = environmentSubdir(traycerDataRoot(), config.environment);
+  //
+  // Each `make dev-desktop` slot has its own file, in its host's folder, which
+  // the slot's teardown empties. Slots run at the same time, signed in as the
+  // same person. With one file for all, a window opened the task another
+  // slot had open last, and that slot's host and this one then copied each
+  // other's files in the shared ~/.traycer/epics.
+  const { environment } = config;
+  const base =
+    devDesktopSlotForEnvironment(environment, process.env) === null
+      ? environmentSubdir(traycerDataRoot(), environment)
+      : getHostFsLayout(environment).rootDir;
   return join(base, "desktop-windows.json");
 }
 
