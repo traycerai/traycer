@@ -5,7 +5,7 @@
  * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
 import { heldComposerDraftKeyPrefix } from "@/lib/persist/keys";
@@ -103,6 +103,49 @@ it("starts from what an earlier run held, and stores it once with what is added"
   expect(composerText()).toBe("held before, and more");
   expect(savedParagraphs()).toEqual(["held before, and more"]);
 });
+
+it.each([
+  { action: "sends", latest: null },
+  { action: "continues writing", latest: "only once, and more" },
+])(
+  "refreshes a failed takeover when the writer $action before access",
+  async ({ latest }) => {
+    const prefix = heldComposerDraftKeyPrefix(USER, address);
+    const key = `${prefix}writer`;
+    const write = (text: string) =>
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          content: documentOf([paragraph(text)]),
+          from: documentOf([{ type: "paragraph" }]),
+          heldAt: 1,
+        }),
+      );
+    write("only once");
+    const writeLocal = localStorage.setItem.bind(localStorage);
+    const writeSession = sessionStorage.setItem.bind(sessionStorage);
+    using quota = vi.spyOn(Storage.prototype, "setItem");
+    quota.mockImplementation(function (this: Storage, name, value) {
+      if (name.startsWith(prefix)) {
+        quota.mockRestore();
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      (this === sessionStorage ? writeSession : writeLocal)(name, value);
+    });
+    const box = boxOfWaitingChat();
+    const view = render(box.waiting);
+    await screen.findByRole("textbox");
+    expect(composerText()).toBe("only once");
+    expect.soft(localStorage.getItem(key)).not.toBeNull();
+    if (latest === null) localStorage.removeItem(key);
+    else write(latest);
+
+    box.sayYes();
+    view.rerender(box.open);
+    expect(composerText()).toBe(latest ?? "");
+    expect(savedParagraphs()).toEqual(latest === null ? undefined : [latest]);
+  },
+);
 
 it("clears the waiting editor when another window took and sent its text", async () => {
   const box = boxOfWaitingChat();

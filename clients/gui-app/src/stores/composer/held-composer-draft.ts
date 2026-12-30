@@ -48,15 +48,18 @@ export interface HeldComposerDraft {
   readonly replacements: number;
 }
 
-type HeldText = Omit<HeldEntry, "replacements" | "stored" | "sources">;
+type HeldText = Omit<HeldWriting, "replacements" | "sources">;
 
-interface HeldEntry extends HeldComposerDraft {
+interface HeldWriting extends HeldComposerDraft {
   readonly heldAt: number;
-  /** Whether storage took the entry as it is here. */
-  readonly stored: boolean;
   /** Exact copies already merged here but still needed until a save succeeds. */
   readonly sources: ReadonlyMap<string, string> | null;
 }
+
+type Owned = HeldWriting & { readonly stored: boolean };
+// A failed takeover only previews the merge. On the next open, only this
+// window's own writing can be reused. Other windows can still edit or send.
+type HeldEntry = Owned | (HeldWriting & { readonly local: Owned | undefined });
 
 /** This window's texts, by the key prefix of the chat for the account. */
 const entries = new Map<string, HeldEntry>();
@@ -144,7 +147,11 @@ function removeSources(sources: ReadonlyMap<string, string> | null): void {
 }
 
 /** Keeps `entry` for this window, here and in storage. */
-function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
+function keep(
+  prefix: string,
+  entry: HeldWriting,
+  onFailure: { stored: false } | { local: Owned | undefined },
+): void {
   const stored = withStorage("write", false, (storage) => {
     storage.setItem(
       ownKey(prefix),
@@ -157,12 +164,12 @@ function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
     );
     return true;
   });
-  entries.set(prefix, {
-    ...entry,
-    stored,
-    sources: stored ? null : entry.sources,
-  });
-  if (stored) removeSources(entry.sources);
+  if (stored) {
+    entries.set(prefix, { ...entry, stored, sources: null });
+    removeSources(entry.sources);
+  } else {
+    entries.set(prefix, { ...entry, ...onFailure });
+  }
   publish();
 }
 
@@ -178,7 +185,10 @@ function takenOver(prefix: string, entry: HeldEntry): boolean {
   return withStorage(
     "read",
     false,
-    (storage) => entry.stored && storage.getItem(ownKey(prefix)) === null,
+    (storage) =>
+      "stored" in entry &&
+      entry.stored &&
+      storage.getItem(ownKey(prefix)) === null,
   );
 }
 
@@ -217,11 +227,15 @@ function merged(earlier: HeldText, later: HeldText): HeldText {
   };
 }
 
+function ownWriting(held: HeldEntry | undefined): Owned | undefined {
+  return held && "local" in held ? held.local : held;
+}
+
 /** A passive tab close must not claim (or erase) another window's writing. */
 export function hasHeldComposerWriting(address: ChatDraftAddress): boolean {
   const prefix = prefixOf(address);
   if (prefix === null) return false;
-  const own = entries.get(prefix);
+  const own = ownWriting(entries.get(prefix));
   if (own && !isEmptyLandingDraftContent(own.content)) return true;
   return withStorage("read", true, (storage) =>
     storageKeys(storage).some((key) => {
@@ -265,7 +279,8 @@ export function openHeldComposerDraft(
 ): HeldComposerDraft | null {
   const prefix = prefixOf(address);
   if (prefix === null) return null;
-  const own = entries.get(prefix);
+  const shown = entries.get(prefix);
+  const own = ownWriting(shown);
   const sources = new Map(own?.sources);
   const left = withStorage<readonly HeldText[]>("read", [], (storage) =>
     storageKeys(storage)
@@ -287,14 +302,23 @@ export function openHeldComposerDraft(
     const { content, selection, from, heldAt } = texts
       .toSorted((a, b) => a.heldAt - b.heldAt)
       .reduce(merged);
-    keep(prefix, {
-      content,
-      selection,
-      from,
-      heldAt,
-      sources,
-      replacements: (own?.replacements ?? 0) + 1,
-    });
+    keep(
+      prefix,
+      {
+        content,
+        selection,
+        from,
+        heldAt,
+        sources,
+        replacements: (shown?.replacements ?? 0) + 1,
+      },
+      { local: own },
+    );
+  } else if (shown && "local" in shown) {
+    if (own && !takenOver(prefix, own))
+      entries.set(prefix, { ...own, replacements: shown.replacements + 1 });
+    else entries.delete(prefix);
+    publish();
   }
   return entries.get(prefix) ?? null;
 }
@@ -320,14 +344,18 @@ function hold(
   const prefix = prefixOf(address);
   if (prefix === null) return;
   const before = entries.get(prefix);
-  keep(prefix, {
-    content: text.content,
-    selection: text.selection,
-    from: before === undefined ? shown : startOfWriting(prefix, before),
-    replacements: (before?.replacements ?? 0) + replacements,
-    heldAt: Date.now(),
-    sources: before?.sources ?? null,
-  });
+  keep(
+    prefix,
+    {
+      content: text.content,
+      selection: text.selection,
+      from: before === undefined ? shown : startOfWriting(prefix, before),
+      replacements: (before?.replacements ?? 0) + replacements,
+      heldAt: Date.now(),
+      sources: before?.sources ?? null,
+    },
+    { stored: false },
+  );
 }
 
 /** Keeps where the caret is in the text held for the chat, if any is. */
@@ -335,8 +363,10 @@ export function holdComposerSelection(
   address: ChatDraftAddress,
   selection: DraftSelection,
 ): void {
-  const held = heldComposerDraft(address);
-  if (held === null) return;
+  const prefix = prefixOf(address);
+  if (prefix === null) return;
+  const held = entries.get(prefix);
+  if (!held || "local" in held) return;
   holdComposerDraft(address, { content: held.content, selection }, held.from);
 }
 

@@ -294,15 +294,20 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     }
     const resetEpoch = draft?.resetEpoch ?? -1;
     const startsAnew = cleared || ownerChanged;
-    if (!startsAnew && resetEpoch === appliedResetEpochRef.current) return true;
+    // Another window may have sent the preview without changing our draft.
+    if (
+      !startsAnew &&
+      appliedHeldRef.current === 0 &&
+      resetEpoch === appliedResetEpochRef.current
+    )
+      return true;
+    appliedHeldRef.current = 0;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     appliedOwnerRef.current = owner;
-    recordDisplayedComposerDraftId(
-      incarnation,
-      startsAnew ? null : (draft?.draftId ?? null),
-    );
-    shownContentRef.current = (draft ?? EMPTY_COMPOSER_DRAFT).content;
+    const { draftId, content } = draft ?? EMPTY_COMPOSER_DRAFT;
+    recordDisplayedComposerDraftId(incarnation, startsAnew ? null : draftId);
+    shownContentRef.current = content;
     showDraft(editor, draft, startsAnew, shown);
     return true;
   }, [editorRef, address, followsStoredDraft]);
@@ -342,6 +347,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       return;
     }
     // The text in the box is the draft now, maybe under an id of its own.
+    appliedHeldRef.current = 0;
     const { draftId } = readComposerDraftSnapshot(address);
     startDraftIdRef.current = draftId;
     recordDisplayedComposerDraftId(
