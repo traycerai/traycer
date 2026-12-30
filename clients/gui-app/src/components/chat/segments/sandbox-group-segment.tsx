@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { Fragment, useContext, useMemo, type ReactNode } from "react";
 import { Box, ChevronDown, ChevronRight } from "lucide-react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -331,7 +330,7 @@ function DestroyedSandboxes(props: {
     <ul className="m-0 list-none px-1 py-0">
       {props.sandboxes.map(({ segment, presence }) => (
         <li
-          key={segmentKey(segment)}
+          key={segment.id}
           className="flex min-w-0 flex-wrap items-center gap-x-3 py-0.5 text-ui-sm text-muted-foreground"
         >
           <DestroyedSandboxName sandbox={segment.sandbox} />
@@ -362,14 +361,10 @@ function SandboxAnchors(props: {
 }): ReactNode {
   return props.sandboxes.map(({ segment }) => (
     <div
-      key={segmentKey(segment)}
+      key={segment.id}
       className="pointer-events-none absolute inset-0 -z-10"
     >
-      <ChatBlockNavigationAnchor
-        blockId={segment.id}
-        segment={segment}
-        className="h-full"
-      >
+      <ChatBlockNavigationAnchor blockId={segment.id} className="h-full">
         <span />
       </ChatBlockNavigationAnchor>
     </div>

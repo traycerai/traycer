@@ -190,8 +190,6 @@ export type ReconcileSnapshotInput = {
   readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
-  /** Host membership on the record stream, even for a cold page. */
-  readonly namesMessage?: (messageId: string) => boolean;
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly queue: OpenChatQueueState;
   readonly failedSendRestoration: FailedSendRestorationState | null;
@@ -1268,7 +1266,7 @@ export function confirmAcceptedSendByMessageId(
 export function reconcileSnapshotChange(
   input: ReconcileSnapshotInput,
 ): ReconcileSnapshotPatch {
-  const acceptedMessageIds = confirmedSendIds(input);
+  const acceptedMessageIds = confirmedMessageIdsForMessages(input.messages);
   const initial: ReconcileSnapshotPatch = {
     pendingActions: input.pendingActions,
     acceptedActions: {},
@@ -1604,7 +1602,7 @@ function fromEarlierConnection(
 function reconcileAcceptedSends(
   patch: ReconcileSnapshotPatch,
   input: ReconcileSnapshotInput,
-  acceptedMessageIds: Pick<ReadonlySet<string>, "has">,
+  acceptedMessageIds: ReadonlySet<string>,
 ): ReconcileSnapshotPatch {
   // A send that still has an optimistic user-message row belongs to
   // {@link reconcileTurnSettled}, which walks exactly those and states them as
@@ -1776,8 +1774,6 @@ export type ReconcileTurnSettledInput = {
    */
   readonly recoveringActionIds: ReadonlySet<string>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
-  /** Host membership on the record stream, even for a cold page. */
-  readonly namesMessage?: (messageId: string) => boolean;
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly queue: OpenChatQueueState;
   readonly failedSendRestoration: FailedSendRestorationState | null;
@@ -1893,7 +1889,7 @@ export function reconcileTurnSettled(
       settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     };
   }
-  const confirmedMessageIds = confirmedSendIds(input);
+  const confirmedMessageIds = confirmedMessageIdsForMessages(input.messages);
   const stranded = input.pendingUserMessages.filter(
     (message) =>
       !Object.hasOwn(input.pendingActions, message.clientActionId) &&
@@ -1923,11 +1919,7 @@ export function reconcileTurnSettled(
   // message stays in the chat as "Not sent" (`lostSends`).
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
-      message.restore !== null &&
-      !(
-        input.namesMessage &&
-        input.acceptedActions[message.clientActionId]?.confirmedByHost
-      ),
+      message.restore !== null,
   );
   const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
@@ -2132,18 +2124,19 @@ function queueContainsPendingSend(
   );
 }
 
-/** Both snapshot and turn settlement must see the same presence evidence. */
-function confirmedSendIds(
-  input: ReconcileSnapshotInput | ReconcileTurnSettledInput,
-): Pick<ReadonlySet<string>, "has"> {
-  const loaded = new Set(
-    input.messages.flatMap((message) =>
-      message.role === "user" ? [message.messageId] : [],
-    ),
+/**
+ * Extract message ids from a message list. Used to determine which
+ * pending actions have been confirmed by the host.
+ */
+function confirmedMessageIdsForMessages(
+  messages: ReadonlyArray<OpenMessage>,
+): Set<string> {
+  return new Set(
+    messages.flatMap((message) => {
+      if (message.role === "user") return [message.messageId];
+      return [];
+    }),
   );
-  return {
-    has: (id) => loaded.has(id) || input.namesMessage?.(id) === true,
-  };
 }
 
 /**

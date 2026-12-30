@@ -64,16 +64,10 @@ export interface CourierSendReactions {
  * The reactions on the bot's send `blockId` in the assistant row being drawn
  * (`ChatRowSendRecordContext`).
  */
-export function useCourierSendReactions(
-  send: string | { readonly blockId: string; readonly sourceMessageId: string },
-): CourierSendReactions {
-  const blockId = typeof send === "string" ? send : send.blockId;
+export function useCourierSendReactions(blockId: string): CourierSendReactions {
   const { reactions, viewerUserId, react } = useCourierReactions();
   const recordOf = useChatRowSendRecord();
-  const onMessageId =
-    typeof send === "string"
-      ? (recordOf?.(blockId) ?? null)
-      : send.sourceMessageId;
+  const onMessageId = recordOf === null ? null : recordOf(blockId);
   return useMemo(() => {
     const key =
       onMessageId === null ? null : courierSendKey(onMessageId, blockId);

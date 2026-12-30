@@ -4,7 +4,6 @@ import {
   subagentCardName,
   subagentCardPath,
   subagentOwnedBackgroundItemCount,
-  unambiguousBackgroundItems,
 } from "@/components/chat/segments/subagent-display";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
@@ -111,13 +110,8 @@ export function useSubagentDockView(
     () =>
       card === null || backgroundItems === undefined
         ? 0
-        : subagentOwnedBackgroundItemCount(
-            card,
-            card.sourceMessageId === undefined
-              ? backgroundItems
-              : unambiguousBackgroundItems(messages, backgroundItems),
-          ),
-    [backgroundItems, card, messages],
+        : subagentOwnedBackgroundItemCount(card, backgroundItems),
+    [backgroundItems, card],
   );
   return useMemo(
     () => (openId === null ? null : { name, runningCount, close }),

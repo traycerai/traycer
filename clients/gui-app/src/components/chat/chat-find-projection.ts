@@ -15,6 +15,7 @@ import {
   deriveA2ASendCollapsibleKey,
   deriveActivityGroupCollapsibleKey,
   deriveInterviewCollapsibleKey,
+  derivePromotedSubagentRenderId,
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
 } from "@/components/chat/chat-collapsible-key";
@@ -81,7 +82,6 @@ import {
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -357,11 +357,11 @@ function textSegmentSearchText(
 
 /** The steps `ReplyNextSteps` draws under a bot's message to the person. */
 function nextStepsSearchUnit(
-  segment: Extract<MessageSegment, { kind: "tool" | "text" }>,
+  segment: { readonly id: string; readonly nextSteps?: readonly string[] },
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ChatFindUnit | null {
   return chatFindUnit({
-    unitId: chatFindNextStepsUnitId(segmentKey(segment)),
+    unitId: chatFindNextStepsUnitId(segment.id),
     text: (segment.nextSteps ?? []).map(searchableLine).join("\n"),
     owningChain: parentChain,
   });
@@ -460,12 +460,11 @@ export function buildSubagentChatFindRows(
   reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindRow> {
   if (card === null) return [];
-  const cardId = segmentKey(card);
   // Mirrors the view: no Result panel once the conversation has text.
   const shownResult = subagentHasChildText(card.children) ? null : card.result;
   return [
     {
-      messageId: subagentChatFindRowId(cardId),
+      messageId: subagentChatFindRowId(card.id),
       // A synthetic row over one card's conversation, not a persisted record:
       // a match here confirms no index hit (the card's scope never asks the
       // index anyway - see `use-chat-find-controller.ts`).
@@ -473,7 +472,7 @@ export function buildSubagentChatFindRows(
       units: [
         ...compactUnits([
           chatFindUnit({
-            unitId: chatFindSubagentChatTaskUnitId(cardId),
+            unitId: chatFindSubagentChatTaskUnitId(card.id),
             text: cleanSubagentNotificationText(card.task) ?? "",
             owningChain: [],
           }),
@@ -483,11 +482,11 @@ export function buildSubagentChatFindRows(
           shownResult === null
             ? null
             : chatFindUnit({
-                unitId: chatFindSubagentChatResultUnitId(cardId),
+                unitId: chatFindSubagentChatResultUnitId(card.id),
                 text: reading.markdownText(shownResult),
                 owningChain: [],
               }),
-          toolImageGallerySearchUnit(cardId, card.toolImageResults, []),
+          toolImageGallerySearchUnit(card.id, card.toolImageResults, []),
         ]),
       ],
     },
@@ -616,7 +615,7 @@ function chatFindUnitsForMessage(
           return foldingCardUnits(card, rendering, []);
         }
         // Its failure holds its words.
-        if (segmentKey(item.segment) === settled?.noticeId) return NO_UNITS;
+        if (item.segment.id === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -879,9 +878,9 @@ function textCard(
   const past = segment.kind === "tool" ? pastEventsOf(segment) : null;
   if (past !== null) {
     return {
-      cardId: segmentKey(segment),
+      cardId: segment.id,
       texts: past.events.map((event) => ({
-        unitId: pastEventFindUnitId(segmentKey(segment), event.id),
+        unitId: pastEventFindUnitId(segment.id, event.id),
         text: searchableLine(event.title),
       })),
     };
@@ -1270,14 +1269,11 @@ function settledCardSearchUnits(
   settled: { readonly noticeId: string; readonly anchorId: string },
   reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
-  if (segmentKey(segment) === settled.anchorId) return [];
-  if (
-    segmentKey(segment) === settled.noticeId &&
-    segment.kind === "provider_notice"
-  ) {
+  if (segment.id === settled.anchorId) return [];
+  if (segment.id === settled.noticeId && segment.kind === "provider_notice") {
     return compactUnits([
       chatFindUnit({
-        unitId: chatFindSegmentUnitId(settled.noticeId),
+        unitId: chatFindSegmentUnitId(segment.id),
         text: [segment.title, segment.message ?? ""].join(" "),
         owningChain: [],
       }),
@@ -1298,7 +1294,7 @@ function timelineItemSearchUnits(
   if (item.kind === "worker_skills")
     return skillsLineUnits(item.id, workerSkillChanges(item.segments), reading);
   if (item.kind === "promoted_subagent") {
-    const renderId = item.renderId;
+    const renderId = derivePromotedSubagentRenderId(item.segment.id);
     return subagentSegmentSearchUnits({
       segment: item.segment,
       renderId,
@@ -1347,7 +1343,7 @@ function activityGroupChildSearchUnits(
 ): ReadonlyArray<ChatFindUnit> {
   const { segment, groupId, groupChain, reading } = args;
   if (segment.kind === "subagent") {
-    const renderId = segmentKey(segment);
+    const renderId = segment.id;
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1424,7 +1420,7 @@ function segmentSearchUnits(
     return goalUnits(segment, parentChain);
   }
   if (segment.kind === "subagent") {
-    const renderId = segmentKey(segment);
+    const renderId = segment.id;
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1472,9 +1468,7 @@ function segmentSearchUnits(
 
   return compactUnits([
     chatFindUnit({
-      unitId: chatFindSegmentUnitId(
-        segment.kind === "text" ? segmentKey(segment) : segment.id,
-      ),
+      unitId: chatFindSegmentUnitId(segment.id),
       text: segmentSearchText(segment, reading).join("\n"),
       owningChain: parentChain,
     }),
@@ -1904,7 +1898,7 @@ function subagentSegmentSearchUnits(
             owningChain: bodyChain,
           }),
       toolImageGallerySearchUnit(
-        segmentKey(segment),
+        segment.id,
         segment.toolImageResults,
         parentChain,
       ),
@@ -1938,12 +1932,14 @@ function subagentConversationSearchUnits(
     if (item.kind === "sandbox_group" || item.kind === "worker_skills")
       return [];
     if (item.kind === "promoted_subagent") {
-      const renderId = segmentKey(item.segment);
       return subagentSegmentSearchUnits({
         segment: item.segment,
-        renderId,
+        renderId: item.segment.id,
         parentChain: bodyChain,
-        ownKey: deriveSubagentCollapsibleKey(reading.tileInstanceId, renderId),
+        ownKey: deriveSubagentCollapsibleKey(
+          reading.tileInstanceId,
+          item.segment.id,
+        ),
         reading,
       });
     }

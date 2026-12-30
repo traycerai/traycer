@@ -113,8 +113,8 @@ import {
   type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
   type ChatStreamClientHandle,
-  type ProductionChatStream,
 } from "@/stores/chats/chat-session-store";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   hydrateSkeletonForResume,
   primeDurableSkeletonsForResume,
@@ -262,7 +262,7 @@ const computerExpectationReaders = new WeakMap<
 type TestChatStreamClientFactory = (
   epicId: string,
   chatId: string,
-  callbacks: ProductionChatStream["callbacks"],
+  callbacks: ChatStreamCallbacks,
   servingHostId: string,
 ) => ChatStreamClientHandle;
 
@@ -2363,8 +2363,6 @@ function useChatSessionBinding(
         heldRecordsLine: () => result.client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           result.client.requestTranscriptRange(request),
-        requestTurn: (frame) => result.client.requestTurn(frame),
-        rejectRecordStream: () => result.client.rejectRecordStream(),
         requestResnapshot: () => result.client.requestResnapshot(),
         interviewSettlementActionsProtocolSupported: () =>
           result.client.interviewSettlementActionsProtocolSupported(),
@@ -2398,14 +2396,14 @@ function useChatSessionBinding(
           result.client.accessPublicationProtocolSupported(),
         focusedIndexProtocolSupported: () =>
           result.client.focusedIndexProtocolSupported(),
-      } satisfies ProductionChatStream["client"];
+      };
     };
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
       storeCallbacks,
     ) => {
-      const callbacks: ProductionChatStream["callbacks"] = {
+      const callbacks: ChatStreamCallbacks = {
         ...storeCallbacks,
         onConnectionStatus: (status, reason, retryCause, continuity) => {
           // Before the store hears of it, which would tell the person. A

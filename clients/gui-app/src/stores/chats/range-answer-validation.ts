@@ -1,12 +1,3 @@
-import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
-import {
-  exactTags,
-  type TurnBodies,
-  type TurnFrame,
-  type ReadTurnFrame,
-  type RecordRef,
-} from "@traycer/protocol/host/agent/gui/subscribe-records";
-import type { TaggedLedgerEntry } from "./turn-records";
 import type {
   OpenChatRangeResponse,
   TranscriptOmittedRecord,
@@ -17,7 +8,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   heldRecordKey,
-  recordKey,
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
 
@@ -113,89 +103,4 @@ export function validateRangeAnswer(
   return declaration !== null && declaration.line === line
     ? restoreOmitted(range, omitted, declaration, served)
     : null;
-}
-
-function pins(
-  refs: readonly RecordRef[],
-  declaration: RangeDeclaration | null,
-): TaggedLedgerEntry[] | null {
-  const entries: TaggedLedgerEntry[] = [];
-  for (const { kind, id, tag } of refs) {
-    const entry = declaration?.copies.get(heldRecordKey(kind, id))?.entry;
-    if (entry?.tag !== tag) return null;
-    entries.push(entry);
-  }
-  return entries;
-}
-
-/** The request ledger checks request ID, stream and coordinates. Ranges
- * contribute only offers, never placement or membership, even on a full hit. */
-export function validateTurnRange(
-  range: OpenChatRangeResponse,
-  declaration: RangeDeclaration | null,
-): {
-  bodies: TurnBodies;
-  entries: readonly TaggedLedgerEntry[];
-  complete: OpenChatRangeResponse;
-} | null {
-  const { messages, events, recordTags } = range;
-  if (!recordTags || range.heldTurn) return null;
-  const bodies = { messages, events, recordTags };
-  if (!exactTags(bodies)) return null;
-  const complete = validateRangeAnswer(
-    range,
-    declaration,
-    CHAT_SUBSCRIBE_RECORDS_MINOR,
-  );
-  if (!complete) return null;
-  const entries = pins(range.omitted ?? [], declaration);
-  return entries && { bodies, entries, complete };
-}
-
-function requestedTags(
-  request: ReadTurnFrame["request"],
-  order: RecordRef[],
-): Map<string, string> {
-  const wanted =
-    request.want === "all" ? null : new Set(request.want.map(recordKey));
-  const pending = new Map<string, string>();
-  for (const ref of order) {
-    const key = recordKey(ref);
-    if (!wanted || wanted.has(key)) pending.set(key, ref.tag);
-  }
-  return pending;
-}
-
-/** The wire checks ownership and mutually exclusive claims. Only the client
- * knows the original want list and the exact objects offered by this read. */
-export function validateTurnAnswer(
-  frame: TurnFrame,
-  request: ReadTurnFrame["request"],
-  declaration: RangeDeclaration | null,
-): readonly TaggedLedgerEntry[] | null {
-  const { answer, bodies } = frame;
-  if (
-    !answer ||
-    answer.requestId !== request.requestId ||
-    answer.turnId !== request.turnId
-  )
-    return null;
-  if (answer.status === "retry") return [];
-  const target = frame.turns.find((t) => t.turnId === request.turnId);
-  if (!target) return null;
-  const pending = requestedTags(request, target.order);
-  for (const ref of answer.unchanged) {
-    const key = recordKey(ref);
-    if (pending.get(key) !== ref.tag) return null;
-    pending.delete(key);
-  }
-  for (const unavailable of answer.unavailable)
-    if (!pending.delete(recordKey(unavailable))) return null;
-  // A cold offer may be behind the manifest. The slot stays missing and
-  // the planner asks for a serialized current base.
-  for (const message of bodies.messages)
-    pending.delete(heldRecordKey("message", message.messageId));
-  for (const event of bodies.events)
-    pending.delete(heldRecordKey("event", event.eventId));
-  return pending.size ? null : pins(answer.unchanged, declaration);
 }

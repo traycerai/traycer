@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
@@ -206,12 +205,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // `ReasoningSegment` before changing either.
   const groupIcon = activityGroupIcon(group.segments);
   const GroupIcon = groupIcon.icon;
-  const childKeys = distinctRenderKeys(
-    group.segments.map((segment) => ({
-      kind: segment.kind,
-      id: segmentKey(segment),
-    })),
-  );
+  const childKeys = distinctRenderKeys(group.segments);
   const renderChildren = (bodyBoundedByParent: boolean): ReactNode =>
     group.segments.map((segment, index) => (
       <ActivityChildSegment
@@ -405,7 +399,7 @@ function ActivityChildSegment(props: ActivityChildSegmentProps) {
       </LiveActivityPromoteContext.Provider>
     );
   const anchored = (
-    <ChatBlockNavigationAnchor blockId={segment.id} segment={segment}>
+    <ChatBlockNavigationAnchor blockId={segment.id}>
       {wrapped}
     </ChatBlockNavigationAnchor>
   );
@@ -463,7 +457,6 @@ function ActivityChildRow(props: ActivityChildRowProps) {
       return (
         <ToolSegment
           id={segment.id}
-          sourceMessageId={segment.sourceMessageId}
           toolName={segment.toolName}
           inputSummary={segment.inputSummary}
           inputDetail={segment.inputDetail}
@@ -530,10 +523,8 @@ function ActivityChildRow(props: ActivityChildRowProps) {
     case "subagent":
       return (
         <SubagentSegment
-          id={segmentKey(segment)}
-          savedId={segment.id}
-          cardId={segmentKey(segment)}
-          sourceMessageId={segment.sourceMessageId}
+          id={segment.id}
+          cardId={segment.id}
           toolImageResults={segment.toolImageResults}
           name={segment.name}
           agentType={segment.agentType}

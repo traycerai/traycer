@@ -15,14 +15,9 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { screenFor, type DrawnScreen } from "@/stores/chats/drawn-screen";
-import {
-  isUnstoredLocalSend,
-  type ChatMessage,
-} from "@/stores/composer/chat-store";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export interface HeldPresentation {
-  /** A complete scrollable projection, with only frozen models retained. */
-  readonly published?: true;
   readonly token: object;
   readonly hasActivity: boolean;
   readonly viewportOnly: boolean;
@@ -349,77 +344,6 @@ function canHandBack(
   );
 }
 
-function restorePublishedSeats(
-  layout: NonNullable<TranscriptWindow["turnLayout"]>,
-  picture: TranscriptListRow[],
-  held: ReadonlyMap<string, DrawnScreen["rows"][number]>,
-) {
-  // Use the published order even when a newly arrived sibling wasn't in
-  // the saved screen. Local sends come after every published position.
-  const ranks = new Map(layout.rows.map((seat, i) => [seat.rowId, i]));
-  for (const saved of held.values()) {
-    const rank = ranks.get(saved.model.id);
-    if (rank === undefined) continue;
-    const { ordinal, at } = layout.rows[rank];
-    const later = picture.findIndex((row) => {
-      if (row.kind === "hydrated") {
-        const position = ranks.get(row.model.id);
-        return position === undefined
-          ? isUnstoredLocalSend(row.model)
-          : position > rank;
-      }
-      return row.kind === "placeholder" && row.ordinal >= at;
-    });
-    const next = later < 0 ? picture.length : later;
-    const replace =
-      picture[next]?.kind === "placeholder" &&
-      picture[next]?.ordinal === ordinal;
-    picture.splice(next, replace ? 1 : 0, { ...saved, ordinal });
-  }
-}
-
-// An index can finish before the bodies it describes arrive. Keep only
-// the captured models still owned by the very same frozen publication.
-// Use the full list so scrolling, folding and pending sends remain live.
-function publishedPresentation(
-  screen: DrawnScreen,
-  window: TranscriptWindow,
-  rows: readonly TranscriptListRow[],
-): HeldPresentation | null {
-  const { turns, turnLayout } = window;
-  if (!turnLayout || !turns?.frozen.size || !screen.selections) return null;
-  const held = new Map<string, (typeof screen.rows)[number]>();
-  for (const saved of screen.rows) {
-    const pin = screen.selections.get(saved.model.id);
-    if (!pin || !turns.frozen.has(pin.turnId)) continue;
-    const current = turns.published.get(pin.turnId);
-    if (current && current === pin.selection.deref())
-      held.set(saved.key, saved);
-  }
-  if (!held.size) return null;
-  const picture = rows.map((row) => {
-    const saved = held.get(row.key);
-    if (!saved || row.kind === "fold") return row;
-    held.delete(row.key);
-    return { ...saved, ordinal: row.ordinal };
-  });
-  // A view can temporarily withhold the model itself while its row context
-  // changes. Restore only missing saved seats. Opening a fold or switching
-  // activity layouts has its own projection and must not undo a user action.
-  if (held.size && !screen.hasActivity)
-    restorePublishedSeats(turnLayout, picture, held);
-  return {
-    token: screen.token,
-    hasActivity: screen.hasActivity,
-    viewportOnly: false,
-    published: true,
-    rows: picture,
-    demand: null,
-    atEnd: screen.atEnd,
-    atStart: screen.atStart,
-  };
-}
-
 /** The held picture never supplies a reader, action or hydration ordinal. */
 export function heldPresentation({
   owner,
@@ -438,11 +362,9 @@ export function heldPresentation({
   rendered: readonly ChatMessage[];
   height?: number;
 }): HeldPresentation | null {
-  if (!window) return null;
+  if (!window?.rowCount) return null;
   const screen = screenFor(owner, identity);
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
-  if (window.turns) return publishedPresentation(screen, window, rows);
-  if (!window.rowCount) return null;
   const complete = window.skeletonComplete && !window.invalidated;
   if (alreadyDrawn(screen, rows, window, complete)) return null;
   const count = replacementRowCount(screen, height);

@@ -1,7 +1,3 @@
-import type {
-  ReadTurnFrame,
-  ReleaseTurnFrame,
-} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -205,11 +201,8 @@ export const waitingInterview: InterviewBlock = {
 
 export interface WindowedHarness {
   readonly handle: ChatSessionStoreHandle;
-  writable: boolean;
-  readonly turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[];
   readonly rangeRequests: ChatLoadRangeRequest[];
   readonly resnapshotCount: () => number;
-  readonly freshSubscriptions: () => number;
   callbacks(): ChatStreamCallbacks;
   /**
    * The id a `range` frame must carry to be seated.
@@ -236,10 +229,8 @@ export function createWindowedHarness(): WindowedHarness {
 export function createHarnessWith(
   streamFlushCoordinator: StreamFlushCoordinator,
 ): WindowedHarness {
-  const turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;
-  let freshSubscriptions = 0;
   let providerAuthNudges = 0;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -260,15 +251,8 @@ export function createHarnessWith(
         sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
-        requestTurn: (frame) => {
-          turnRequests.push(frame);
-          return harness.writable;
-        },
         requestTranscriptRange: (request) => {
           rangeRequests.push(request);
-        },
-        rejectRecordStream: () => {
-          freshSubscriptions++;
         },
         requestResnapshot: () => {
           resnapshots += 1;
@@ -278,13 +262,10 @@ export function createHarnessWith(
       };
     },
   });
-  const harness: WindowedHarness = {
-    writable: true,
+  return {
     handle,
     rangeRequests,
-    turnRequests,
     resnapshotCount: () => resnapshots,
-    freshSubscriptions: () => freshSubscriptions,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -296,7 +277,6 @@ export function createHarnessWith(
     },
     providerAuthNudgeCount: () => providerAuthNudges,
   };
-  return harness;
 }
 
 export type WindowedSnapshotFrame = Parameters<

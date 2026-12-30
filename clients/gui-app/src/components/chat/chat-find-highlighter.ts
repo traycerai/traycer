@@ -101,21 +101,7 @@ export function queryMountedChatBlock(
   blockId: string,
 ): HTMLElement | null {
   for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    if (
-      element.dataset.blockId === blockId ||
-      element.dataset.localBlockId === blockId
-    )
-      return element;
-    const aliases = element.dataset.blockAliases;
-    if (aliases) {
-      const targets: unknown = JSON.parse(aliases);
-      if (Array.isArray(targets) && targets.includes(blockId)) return element;
-    }
-  }
-  for (const card of root.querySelectorAll<HTMLElement>(
-    "[data-image-generation-card]",
-  )) {
-    if (card.dataset.imageGenerationCard === blockId) return card;
+    if (element.dataset.blockId === blockId) return element;
   }
   return null;
 }

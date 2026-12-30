@@ -1,5 +1,3 @@
-import { segmentSources } from "@/stores/chats/segment-block-ids";
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { createContext } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import {
@@ -48,7 +46,7 @@ export function courierFailure(
   row: FailedRow,
   error: ErrorSegment,
 ): CourierFailure {
-  const isAnchor = segmentKey(error) === row.manualRungAnchorId;
+  const isAnchor = error.id === row.manualRungAnchorId;
   return {
     error,
     settled: isAnchor
@@ -143,10 +141,9 @@ export function joinFailuresAcrossRows(
 function failureAt(row: ChatMessage, index: 0 | -1): ErrorSegment | null {
   if (row.role !== "assistant" || row.runState !== null) return null;
   const segment = row.segments
-    .filter((part) => segmentKey(part) !== row.routingSettledNoticeId)
+    .filter(({ id }) => id !== row.routingSettledNoticeId)
     .at(index);
-  return segment?.kind === "error" &&
-    segmentKey(segment) === row.manualRungAnchorId
+  return segment?.kind === "error" && segment.id === row.manualRungAnchorId
     ? segment
     : null;
 }
@@ -164,7 +161,7 @@ function withoutOpeningFailure(row: ChatMessage): ChatMessage | null {
   if (held !== undefined) return held;
   const error = failureAt(row, 0);
   const segments = row.segments.filter(
-    (part) => part !== error && segmentKey(part) !== row.routingSettledNoticeId,
+    ({ id }) => id !== error?.id && id !== row.routingSettledNoticeId,
   );
   if (segments.length === 0) return null;
   const rest = { ...row, segments };
@@ -192,13 +189,7 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
     ...first,
     segments: first.segments.map((segment) => {
       if (segment !== opening) return segment;
-      const error = {
-        ...opening,
-        ...segmentSources(
-          segment,
-          failures.slice(1).map((f) => f.error),
-        ),
-      };
+      const error = { ...opening };
       runs.set(error, failures);
       return error;
     }),
@@ -234,7 +225,7 @@ export function failureAtEnd(rows: ReadonlyArray<ChatMessage>): string | null {
     if (row.role !== "assistant" || row.stopped !== null) return null;
     const last = row.segments.findLast(
       (part) =>
-        segmentKey(part) !== row.routingSettledNoticeId &&
+        part.id !== row.routingSettledNoticeId &&
         !isCourierLine(part) &&
         !waitsOnPerson(part, NO_JUDGING),
     );

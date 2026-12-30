@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import {
   Fragment,
@@ -80,14 +79,14 @@ export function SubagentChatView(props: SubagentChatViewProps) {
     () => (openId === null ? null : subagentCardPath(messages, openId)),
     [messages, openId],
   );
-  const pathIds = useMemo(() => path?.map(segmentKey) ?? [], [path]);
+  const pathIds = useMemo(() => path?.map((card) => card.id) ?? [], [path]);
   // One breadcrumb level, like the crumb to the left of the current one.
   const stepBack = useCallback((): void => {
     const parent = path?.at(-2);
     if (parent === undefined) {
       drillIn.close();
     } else {
-      drillIn.open(segmentKey(parent));
+      drillIn.open(parent.id);
     }
   }, [drillIn, path]);
   useStepBackOnEscape(sectionRef, openId !== null, stepBack);
@@ -283,7 +282,7 @@ function SubagentChatBreadcrumb(props: {
       {path.map((card, index) => {
         const current = index === path.length - 1;
         return (
-          <Fragment key={segmentKey(card)}>
+          <Fragment key={card.id}>
             <ChevronRight
               aria-hidden
               className="size-3 shrink-0 text-muted-foreground/60"
@@ -293,7 +292,7 @@ function SubagentChatBreadcrumb(props: {
               variant={current ? "ghost" : "muted"}
               size="xs"
               aria-current={current ? "page" : undefined}
-              onClick={() => drillIn.open(segmentKey(card))}
+              onClick={() => drillIn.open(card.id)}
             >
               {subagentCardName(card)}
             </Button>
@@ -356,9 +355,7 @@ function SubagentChatBody(props: {
           </span>
           <div
             // Find's anchors for this view: `buildSubagentChatFindRows`.
-            data-chat-find-unit={chatFindSubagentChatTaskUnitId(
-              segmentKey(card),
-            )}
+            data-chat-find-unit={chatFindSubagentChatTaskUnitId(card.id)}
             className="max-w-full whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/30 px-4 py-3 text-ui leading-7 text-foreground [overflow-wrap:anywhere]"
           >
             {task}
@@ -370,22 +367,14 @@ function SubagentChatBody(props: {
         isStreaming={card.isStreaming}
       />
       {shownResult !== null ? (
-        <div
-          data-chat-find-unit={chatFindSubagentChatResultUnitId(
-            segmentKey(card),
-          )}
-        >
+        <div data-chat-find-unit={chatFindSubagentChatResultUnitId(card.id)}>
           <SubagentResultPanel
             result={shownResult}
             isStreaming={card.isStreaming}
           />
         </div>
       ) : null}
-      <ToolImageGallery
-        id={segmentKey(card)}
-        sourceMessageId={card.sourceMessageId}
-        imageResults={card.toolImageResults}
-      />
+      <ToolImageGallery id={card.id} imageResults={card.toolImageResults} />
       {card.children.length === 0 &&
       card.result === null &&
       card.toolImageResults.length === 0 ? (

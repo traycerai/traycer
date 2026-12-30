@@ -263,9 +263,6 @@ export interface IStreamSession {
    */
   requestReconnect(): void;
 
-  /** Recover a lost publication even when the transport can resume a held stream. */
-  requestFreshSubscription?(): void;
-
   /**
    * Whether this session's subscribe frame - its open request - has been
    * handed to a socket, on any connection. Never resets.

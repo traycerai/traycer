@@ -1,4 +1,3 @@
-import type { WireTurnManifest } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { IStreamClient } from "../i-stream-client";
@@ -180,26 +179,4 @@ export function snapshotEnvelope(
       },
     },
   };
-}
-
-export function recordSnapshot(turns: WireTurnManifest[]) {
-  const legacy = snapshotEnvelope([], []);
-  if (!legacy.snapshot || typeof legacy.snapshot !== "object")
-    throw new Error("Missing snapshot");
-  const snapshot = {
-    ...legacy.snapshot,
-    chatRole: { kind: "bot" },
-    accessVerdict: { kind: "allowed" },
-    publication: { kind: "published" },
-    recordIndexRevision: 7,
-    turns,
-    liveTurnIds: [],
-    tail: {
-      fromOrdinal: 0,
-      messages: [],
-      events: [],
-      recordTags: { messages: {}, events: {} },
-    },
-  };
-  return { ...legacy, snapshot };
 }

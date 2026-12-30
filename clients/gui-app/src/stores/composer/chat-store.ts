@@ -1,4 +1,3 @@
-import { type BlockAddress } from "@/stores/chats/segment-block-ids";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
@@ -144,7 +143,7 @@ export interface AssistantMarkdownImageContext {
   >;
 }
 
-export interface FileChangeSegment extends SegmentSource {
+export interface FileChangeSegment {
   id: string;
   kind: "file_change";
   filePath: string;
@@ -185,17 +184,8 @@ export interface SkillChangeWorker {
   readonly deleted: boolean;
 }
 
-/** The record supplying this block, absent for legacy and synthetic content. */
-export interface SegmentSource {
-  /** The original block first, then any blocks folded into its drawing. */
-  blockAddresses?: readonly BlockAddress[];
-  sourceMessageId?: string;
-}
-
-export interface ToolSegment extends SegmentSource {
+export interface ToolSegment {
   id: string;
-  /** Only for locally addressing the card when two records reuse a tool id. */
-  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the
@@ -431,7 +421,7 @@ export interface CommandSegment {
   parentId: string | null;
 }
 
-export interface SubagentSegment extends SegmentSource {
+export interface SubagentSegment {
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own
@@ -531,7 +521,7 @@ export interface ArtifactSegmentChange {
  * title is available. `kind` is the segment
  * discriminant, so the artifact's own kind is named `artifactKind`.
  */
-export interface ArtifactOperationSegment extends SegmentSource {
+export interface ArtifactOperationSegment {
   id: string;
   kind: "artifact_operation";
   operation: ArtifactOperationAction;
@@ -565,9 +555,7 @@ export interface ArtifactChangeRow {
  */
 export type ArtifactChangeEntry = ArtifactFolderGrouping<ArtifactChangeRow>;
 
-export type MessageSegment = SegmentContent & SegmentSource;
-
-type SegmentContent =
+export type MessageSegment =
   | {
       id: string;
       kind: "text";
@@ -744,7 +732,7 @@ type SegmentContent =
       isGenesisPin: boolean;
     };
 
-export interface InterviewSegment extends SegmentSource {
+export interface InterviewSegment {
   id: string;
   kind: "interview";
   /** Block status: "streaming" while pending, otherwise resolved/errored. */

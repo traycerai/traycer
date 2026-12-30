@@ -1,4 +1,3 @@
-import { setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -168,21 +167,6 @@ function controlIn(root: HTMLElement, id: string): HTMLElement {
 }
 
 describe("subagentCardPath", () => {
-  it("returns the right breadcrumb for a nested worker with repeated ids", () => {
-    const roots = ["Alpha", "Bravo"].map((name) => {
-      const child = card("child", name + " child", []);
-      const root = card("worker", name, [child]);
-      setSegmentSource(root, name);
-      setSegmentSource(child, name);
-      return root;
-    });
-    const rows = [{ ...makeMessage(1, "assistant"), segments: roots }];
-    expect(
-      subagentCardPath(rows, 'part:["Bravo","subagent","child"]')?.map(
-        (worker) => worker.name,
-      ),
-    ).toEqual(["Bravo", "Bravo child"]);
-  });
   it("returns the ancestor chain for a nested card and null for an unknown id", () => {
     const messages = messagesWithNestedCards();
     expect(subagentCardPath(messages, "leaf")?.map((c) => c.id)).toEqual([

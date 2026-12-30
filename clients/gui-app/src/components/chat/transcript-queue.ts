@@ -20,20 +20,6 @@ export type TranscriptQueueState = Pick<
   "queue" | "drainingQueueItems" | "pendingActions" | "acceptedActions"
 >;
 
-/** Waiting rows belong to the view that will replace them. Actions and
- * the actual queue still belong to the session. */
-export function transcriptSendSource<T>(session: T, view: T, records: boolean) {
-  return records ? view : session;
-}
-
-export function transcriptPendingRows(
-  state: Pick<ChatSessionState, "pendingUserMessages" | "drainingUserMessages">,
-) {
-  if (!state.drainingUserMessages?.length) return state.pendingUserMessages;
-  if (!state.pendingUserMessages.length) return state.drainingUserMessages;
-  return [...state.drainingUserMessages, ...state.pendingUserMessages];
-}
-
 // The chat and a standalone place tab can be looking at different transcript
 // windows. Both must follow the same live queue through cancellation and drain.
 export function transcriptQueue(

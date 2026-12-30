@@ -155,8 +155,9 @@ function withOfferedPrefix(
   }
   if (retainedRows > entries.length) return chunk;
   return {
-    ...chunk,
+    epoch: chunk.epoch,
     fromOrdinal: 0,
     entries: [...entries.slice(0, retainedRows), ...chunk.entries],
+    isFinal: chunk.isFinal,
   };
 }

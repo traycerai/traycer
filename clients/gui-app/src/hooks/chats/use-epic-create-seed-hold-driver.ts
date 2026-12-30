@@ -1,4 +1,3 @@
-import { setupEventsForActions } from "@/stores/chats/chat-event-facts";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -85,7 +84,6 @@ export function useEpicCreateSeedHoldDriver(
     handle.store,
     useShallow((state) => ({
       events: state.events,
-      facts: state.setupFacts,
       windows: state.transcriptDerived?.setupCardWindows,
       spans: state.transcriptWindow.spans,
       staleSpans: state.transcriptWindow.staleSpans,
@@ -106,7 +104,7 @@ export function useEpicCreateSeedHoldDriver(
         chatId,
         messageDelivery,
         queue,
-        events: setupEventsForActions(setup.events, setup.facts),
+        events: setup.events,
         setupCardWindows: setupCardWindowsWithOwnedEvents(
           setup.windows ?? EMPTY_SETUP_CARD_WINDOWS,
           chatId,

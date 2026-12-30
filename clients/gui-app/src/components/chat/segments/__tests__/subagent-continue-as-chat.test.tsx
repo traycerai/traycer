@@ -1,4 +1,3 @@
-import { setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -323,20 +322,6 @@ describe("useSubagentContinueAsChat", () => {
   });
 
   describe("run", () => {
-    it("sends the stored id for a card opened by its local address", () => {
-      const worker = card("worker", null);
-      setSegmentSource(worker, "bravo");
-      const { result } = render({
-        openId: 'part:["bravo","subagent","worker"]',
-        messages: messagesOf(worker),
-      });
-      result.current?.run();
-      expect(mutate.mock.calls[0]?.[0]).toEqual({
-        epicId: "epic-1",
-        chatId: "chat-1",
-        blockId: "worker",
-      });
-    });
     it("continues the open card by its own block id", () => {
       const { result } = render({});
       result.current?.run();
