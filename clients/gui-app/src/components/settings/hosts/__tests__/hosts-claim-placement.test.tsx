@@ -15,6 +15,7 @@ import { it, expect, vi } from "vitest";
 import {
   useTeamComputerClaim,
   useClaimPlacement,
+  useClaimPlacementRead,
 } from "@/hooks/auth/use-team-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -128,6 +129,71 @@ async function claimBeforePlacement() {
 }
 
 const wanted = { state: "wanted", generation: 8 };
+
+it("remembers Local while the first placement read is still in flight", async () => {
+  const { harness } = mountShell(undefined);
+  const cloud = harness.auth.environmentCloud();
+  const started = deferred();
+  const release = deferred();
+  let response: "held" | "unknown" | "current" = "held";
+  harness.auth.environmentCloud = () => ({
+    ...cloud,
+    transport: async (req) => {
+      if (!req.url.endsWith("/team-release/join")) return cloud.transport(req);
+      if (response === "held") {
+        started.resolve();
+        await release.promise;
+        return {
+          status: 200,
+          text: JSON.stringify({ state: "personal", generation: 25 }),
+        };
+      }
+      if (response === "unknown") return { status: 404, text: "" };
+      return {
+        status: 200,
+        text: JSON.stringify({ state: "wanted", generation: 26 }),
+      };
+    },
+  });
+  const open = () =>
+    renderHook(() => useClaimPlacementRead(WINDOW_HOST_ID, true), {
+      wrapper: harness.Wrapper,
+    });
+  const first = open();
+  await started.promise;
+  act(() =>
+    followMovedComputer({
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+      destination: { kind: "local" },
+      targetEnvironmentId: null,
+      act: useSettingsEnvironmentPickStore.getState().startMove(WINDOW_HOST_ID),
+      commitGeneration: 26,
+    }),
+  );
+  release.resolve();
+  await waitFor(() => expect(first.result.current.isFetching).toBe(false));
+  first.unmount();
+  act(() => {
+    useSettingsEnvironmentPickStore.getState().startFollow();
+  });
+  response = "unknown";
+  const reopened = open();
+  await waitFor(() =>
+    expect(reopened.result.current.isFetchedAfterMount).toBe(true),
+  );
+  expect(reopened.result.current.data).toBeNull();
+  response = "current";
+  await act(async () => {
+    await reopened.result.current.refetch();
+  });
+  await waitFor(() =>
+    expect(reopened.result.current.data).toEqual({
+      state: "wanted",
+      generation: 26,
+    }),
+  );
+});
 
 it("retires the claim after a confirmed team move even if a stale answer arrives on reopen", async () => {
   const { placement, answer, refresh } = await claimBeforePlacement();

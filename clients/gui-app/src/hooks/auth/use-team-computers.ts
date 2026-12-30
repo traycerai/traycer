@@ -171,10 +171,11 @@ export function useClaimPlacementRead(hostId: string, enabled: boolean) {
   );
   useEffect(() => {
     if (!generation || userId === null || auth === null) return;
+    // The first read may still be in flight when a later move finishes.
     queryClient.setQueryData<PlacementRead>(
       authQueryKeys.claimPlacement(auth, userId, hostId),
       (previous) =>
-        previous && previous.generation < generation
+        !previous || previous.generation < generation
           ? { state: "superseded", generation }
           : undefined,
     );
