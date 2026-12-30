@@ -1,8 +1,13 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  QueryClient,
+  QueryObserver,
+  type QueryFunctionContext,
+} from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import {
   checkFirstPageCommit,
-  completeFirstPageRefresh,
+  commitFirstPageFacets,
   holdFirstPage,
   observeFirstPage,
   requestedFirstPage,
@@ -10,6 +15,7 @@ import {
   type RefreshReason,
 } from "../first-page-refresh";
 import {
+  answerReplacing,
   beginFacetRead,
   type FacetRead,
   type UnaskedReader,
@@ -23,7 +29,13 @@ const KEY = ["first-page-refresh"];
 const rows = ["tick", "success"] as const;
 const replacePicker = [...rows, "picker", "save"] as const;
 const replaceFallback = [...rows, "save", "picker", "fail", "save"] as const;
+const offline = [
+  ["filters", "local", "filters", "success"],
+  ["save", "filters", "local", "local", "tick", "success"],
+  ["filters", "local", "save", "local", "fail"],
+] as const;
 const schedules = [
+  ...offline,
   [...replacePicker, "filters", "history", "fail", "late", "success"],
   [...replaceFallback, "history", "fail", "late", "success"],
   [
@@ -59,19 +71,33 @@ const schedules = [
 type Step = (typeof schedules)[number][number];
 type Read = {
   reader: UnaskedReader;
-  reply: PromiseWithResolvers<number>;
+  reply: PromiseWithResolvers<ListTasksResponse>;
+  answer?: ListTasksResponse;
   done?: Promise<unknown>;
   facets?: FacetRead;
   cursorVersion: number;
 };
 
+function page(local: boolean): ListTasksResponse {
+  return {
+    tasks: [],
+    hasMore: false,
+    completeness: {
+      cloudPage: local ? "unavailable" : "settled",
+      facets: local ? "partial" : "server",
+      localRows: "none",
+      sort: local ? "loaded-union" : "server",
+    },
+  };
+}
+
 // Drive the real Query retryer, cancellation, cache writes and observer wakes.
 // The oracle below keeps its own debt from UI events and accepted answers.
 // It never calls requestedFirstPage to poll for or repair missing work.
-function scenario() {
+function scenario(initiallyOffline: boolean) {
   const client = new QueryClient();
   const cache = client.getQueryCache();
-  client.setQueryData(KEY, 0);
+  client.setQueryData(KEY, page(initiallyOffline));
   const seeded = cache.find({ queryKey: KEY, exact: true });
   if (!seeded) throw new Error("Missing seeded query");
   const query = seeded;
@@ -84,15 +110,22 @@ function scenario() {
   let owed = false;
   let terminal = false;
   let carried = false;
-  let dispatch = 0;
+  let local = initiallyOffline;
+  let externalEvents = 0;
+  let lastFallbackEvent = 0;
 
-  const fetchPage = () => {
+  const fetchPage = ({ signal }: QueryFunctionContext) => {
     const read = active;
     if (!read) throw new Error("No pending reply");
     trackFirstPageRead(cache, query, read.reader);
     read.facets = beginFacetRead(query, undefined);
     if (read.reader === "tick") read.facets.mode = "rows";
-    return read.reply.promise;
+    const held = client.getQueryData<ListTasksResponse>(KEY);
+    if (!held) throw new Error("Missing held page");
+    return answerReplacing(held, read.reply.promise, {
+      signal,
+      isStale: () => query.state.isInvalidated,
+    });
   };
   const observer = new QueryObserver(client, {
     queryKey: KEY,
@@ -107,8 +140,13 @@ function scenario() {
         query,
         active.reader !== "activity" && cursorVersion !== active.cursorVersion,
       );
-      active.facets.carried = active.reader === "tick";
-      if (!active.facets.carried) completeFirstPageRefresh(query);
+      if (!active.answer || active.answer !== value)
+        throw new Error("Stale commit");
+      commitFirstPageFacets(
+        query,
+        active.facets,
+        active.answer.completeness?.cloudPage,
+      );
       return value;
     },
   });
@@ -118,12 +156,18 @@ function scenario() {
     if (reader === "list") {
       if (!owed || cursor || selection || (active && active.reader !== "tick"))
         throw new Error("Unnecessary or blocked fallback");
+      if (lastFallbackEvent === externalEvents)
+        throw new Error("Fallback without a new external event");
+      lastFallbackEvent = externalEvents;
       fallbacks++;
     }
     if (active) late.push(active);
-    active = { reader, reply: Promise.withResolvers<number>(), cursorVersion };
+    active = {
+      reader,
+      reply: Promise.withResolvers<ListTasksResponse>(),
+      cursorVersion,
+    };
     active.done = observer.refetch({ cancelRefetch: true });
-    dispatch++;
   }
 
   function request(reason: RefreshReason, age: number) {
@@ -166,28 +210,33 @@ function scenario() {
     request("filters", step === "filters" ? 0 : Infinity);
   }
 
-  async function settle(step: "success" | "fail" | "cancel") {
+  async function settle(step: "success" | "local" | "fail" | "cancel") {
     const read = active;
     if (!read?.done) throw new Error("Nothing to settle");
     let expected = query.state.data;
     if (step === "cancel") {
       late.push(read);
       await client.cancelQueries({ queryKey: KEY });
-    } else if (step === "fail") {
+    } else if (step === "fail" || (step === "local" && !local)) {
+      // A poorer answer over settled rows is rejected by answerReplacing.
       terminal = read.reader === "list";
-      read.reply.reject(new Error("Read failed"));
+      if (step === "fail") read.reply.reject(new Error("Read failed"));
+      else read.reply.resolve(page(true));
     } else {
+      read.answer = page(step === "local");
       const blocked =
         selection ||
         (read.reader !== "activity" && read.cursorVersion !== cursorVersion);
       if (blocked) {
         if (selection || cursor) owed = true;
       } else {
-        expected = dispatch;
+        expected = read.answer;
+        local = step === "local";
         carried = read.reader === "tick";
-        if (!carried) owed = false;
+        if (!carried && !local) owed = false;
+        terminal = local && read.reader === "list";
       }
-      read.reply.resolve(dispatch);
+      read.reply.resolve(read.answer);
     }
     await read.done;
     expect(query.state.data).toBe(expected);
@@ -199,9 +248,9 @@ function scenario() {
     if (history || picker) events.push("filters");
     if (history) events.push("save", "selection");
     if (cursor || history) events.push("cursor");
-    if (history && !active && !cursor && !selection && !owed)
+    if (history && !active && !cursor && !selection && (!local || owed))
       events.push("tick");
-    if (active) events.push("success", "fail", "cancel");
+    if (active) events.push("success", "local", "fail", "cancel");
     if (late.length) events.push("late");
     return events;
   }
@@ -224,6 +273,7 @@ function scenario() {
         } else selection = holdFirstPage(IDENTITY, "selection");
         break;
       case "tick":
+        terminal = false;
         request("tick", 0);
         break;
       case "save":
@@ -234,11 +284,12 @@ function scenario() {
         const stale = late.shift();
         if (!stale) throw new Error("No superseded read");
         const before = query.state.data;
-        stale.reply.resolve(-1);
+        stale.reply.resolve(page(false));
         await stale.reply.promise;
         expect(query.state.data).toBe(before);
         break;
       }
+      case "local":
       case "success":
       case "fail":
       case "cancel":
@@ -252,12 +303,15 @@ function scenario() {
   return {
     choices,
     async step(event: Step) {
-      const before = fallbacks;
+      // Only outside actions (including an explicit client.cancelQueries)
+      // can start a new interval. Answers, errors and late replies cannot.
+      if (!["success", "local", "fail", "late"].includes(event))
+        externalEvents++;
       await act(event);
       // Only the release queue is virtual. The transport, real query and
       // observer refetch settle above before the queued wakes run.
       vi.runAllTicks();
-      if (fallbacks - before > 1) throw new Error("Duplicate fallback");
+      if (fallbacks > externalEvents) throw new Error("Too many fallbacks");
       if (terminal && active) throw new Error("Failed fallback retried itself");
       if (owed && (history || picker) && !selection && !cursor && !terminal) {
         if (
@@ -274,8 +328,8 @@ function scenario() {
       selection?.();
       cursor?.();
       await client.cancelQueries({ queryKey: KEY });
-      for (const read of late) read.reply.resolve(-1);
-      active?.reply.resolve(-1);
+      for (const read of late) read.reply.resolve(page(false));
+      active?.reply.resolve(page(false));
       await Promise.all([...late.map((read) => read.done), active?.done]);
       vi.runAllTicks();
       stop();
@@ -288,7 +342,9 @@ it("serves outstanding counts across 256 seeded sequences of 24 events", async (
   vi.useFakeTimers({ toFake: ["queueMicrotask"] });
   try {
     for (let seed = 1; seed <= 256; seed++) {
-      const run = scenario();
+      const run = scenario(
+        seed <= offline.length || (seed > schedules.length && seed % 2 === 0),
+      );
       const trace: Step[] = [];
       let random = seed;
       try {

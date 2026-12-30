@@ -3,7 +3,9 @@ import {
   type Query,
   type QueryCache,
 } from "@tanstack/react-query";
+import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-schemas";
 import {
+  type FacetRead,
   hasCarriedFacets,
   needsFacetRead,
   UnaskedFirstPageReadError,
@@ -15,13 +17,14 @@ import {
 const selections = new Map<string, Set<symbol>>();
 const cursors = new Map<string, Set<symbol>>();
 const observers = new Map<string, Set<() => void>>();
-// While a visible, unheld list owes counts, an idle query starts exactly
-// one full read. Only failure of that very fallback, with no replacement,
-// can leave the demand idle. A full commit alone discharges it.
+// A visible, unheld list owing counts gets one fallback when idle.
+// If that exact fallback throws or commits without counts, keep the
+// demand but wait for another external trigger. Only a full, settled
+// commit discharges it. Cancellation and a blocked commit keep it live.
 interface Demand {
   readonly identity: string;
   readonly fallback?: Promise<unknown>;
-  failed?: boolean;
+  terminal?: boolean;
 }
 const owed = new WeakMap<object, Demand>();
 const watched = new WeakSet<QueryCache>();
@@ -89,19 +92,20 @@ function watchSettlements(cache: QueryCache): void {
     const { query, action } = event;
     const demand = owed.get(query);
     if (!demand || query.state.fetchStatus !== "idle") return;
-    if (action.type === "error") {
-      if (
-        demand.fallback &&
-        demand.fallback === query.promise &&
-        !(action.error instanceof CancelledError)
-      ) {
-        demand.failed = true;
-        return;
-      }
-    } else if (
-      !(action.type === "setState" && action.state.fetchStatus === "idle") &&
-      !(action.type === "success" && !action.manual)
+    const answered = action.type === "success" && !action.manual;
+    const rejected = action.type === "error";
+    const reverted =
+      action.type === "setState" && action.state.fetchStatus === "idle";
+    if (!answered && !rejected && !reverted) return;
+    // A usable local page can be a cache success during a cloud outage.
+    // A full commit would already have cleared this demand. Neither kind
+    // of unanswered fallback can fund another request.
+    if (
+      (answered || (rejected && !(action.error instanceof CancelledError))) &&
+      demand.fallback &&
+      demand.fallback === query.promise
     ) {
+      demand.terminal = true;
       return;
     }
     wakeFirstPage(
@@ -163,7 +167,7 @@ export function requestedFirstPage(
   if (!idle && !(demand && needsFacetRead(query, false))) return null;
   if (demand) {
     if (
-      demand.failed &&
+      demand.terminal &&
       demand.fallback === query.promise &&
       (reason === "resume" || !due)
     )
@@ -199,6 +203,18 @@ export function deferHeldFirstPage(identity: string, query: object): boolean {
   if (!firstPageHeld(identity, true)) return false;
   owed.set(query, { identity });
   return true;
+}
+
+/** Called in the cache write, before TanStack publishes success. Older
+ * hosts can omit completeness on a settled page. */
+export function commitFirstPageFacets(
+  query: object | undefined,
+  read: FacetRead,
+  cloudPage: ListTasksCompleteness["cloudPage"] | undefined,
+): void {
+  read.carried = read.mode === "rows";
+  if (query && !read.carried && (cloudPage ?? "settled") === "settled")
+    completeFirstPageRefresh(query);
 }
 
 export function completeFirstPageRefresh(query: object): void {

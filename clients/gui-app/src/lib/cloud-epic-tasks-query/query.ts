@@ -1,6 +1,6 @@
 import {
   checkFirstPageCommit,
-  completeFirstPageRefresh,
+  commitFirstPageFacets,
   firstPageHeld,
   trackFirstPageRead,
 } from "@/lib/cloud-epic-tasks-query/first-page-refresh";
@@ -888,13 +888,11 @@ function applyPendingFirstPageCommit(
   const snapshot = pendingReplicas.get(pending.signal);
   if (snapshot) rememberHistoryFirstPage(snapshot);
   if (pending.facetRead) {
-    pending.facetRead.carried = pending.facetRead.mode === "rows";
-    if (
-      query &&
-      !pending.facetRead.carried &&
-      (incoming.completeness?.cloudPage ?? "settled") === "settled"
-    )
-      completeFirstPageRefresh(query);
+    commitFirstPageFacets(
+      query,
+      pending.facetRead,
+      incoming.completeness?.cloudPage,
+    );
   }
   completeCloudEpicTasksFirstPageFetch(pending.identity, {
     coveredReopenSeq: pending.pendingReopenSeq,
