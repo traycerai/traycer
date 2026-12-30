@@ -117,7 +117,8 @@ export function canvasBootstrap(
     const style = getComputedStyle(drawing);
     return (
       !style.overflow.includes("visible") &&
-      // Any length but none.
+      // A margin of any length but none. On a drawing the browser shows what lies
+      // in it with every kind of clipping, not with `clip` alone as on a box.
       !/[1-9]/.test(style.getPropertyValue("overflow-clip-margin"))
     );
   };

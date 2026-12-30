@@ -940,6 +940,7 @@ describe("the canvas bootstrap in a running page", () => {
   it.each([
     { drawing: "overflow: hidden", cutOff: true },
     { drawing: "overflow: clip; overflow-clip-margin: 8px", cutOff: false },
+    { drawing: "overflow: hidden; overflow-clip-margin: 8px", cutOff: false },
   ])(
     "says whether a shape of a drawing with $drawing is cut off: $cutOff",
     ({ drawing, cutOff }) => {
