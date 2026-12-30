@@ -700,7 +700,7 @@ describe("a sandbox's page, asked for by its id", () => {
     if (change === "pending send")
       account.sandboxes = [row({ state: "suspended" })];
     const list = sandboxListQueryOptions(auth, "user-me", true);
-    const replacement = deferred();
+    const replacement = Promise.withResolvers<void>();
     const started = deferred();
     let stop: (() => void) | undefined;
     if (change === "first read") {
@@ -796,19 +796,34 @@ describe("a sandbox's page, asked for by its id", () => {
     expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
   });
 
-  it("awaits the active observer's replacement after rotation during Cancel with no cached list", async () => {
-    const { harness, started, replacement, stop, outcomes } =
-      await rotatingList(waiting, "first read");
-    const cancel = pressCancel(harness, waiting);
-    await act(() => started.promise);
-    if (!stop) throw new Error("Missing list observer");
-    stop();
-    expect(harness.queryClient.isMutating()).toBe(1);
-    replacement.resolve();
-    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-    expect(outcomes).toEqual(["discard", "accept"]);
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
-  });
+  it.each(["listed", "failed", "failed after sign-in change"])(
+    "awaits the active observer's replacement after rotation during Cancel with no cached list (%s)",
+    async (result) => {
+      const { harness, started, replacement, stop, outcomes } =
+        await rotatingList(waiting, "first read");
+      const cancel = pressCancel(harness, waiting);
+      await act(() => started.promise);
+      if (!stop) throw new Error("Missing list observer");
+      stop();
+      expect(harness.queryClient.isMutating()).toBe(1);
+      if (result === "failed after sign-in change")
+        vi.spyOn(harness.auth, "signInCurrent").mockReturnValue(false);
+      if (result === "listed") replacement.resolve();
+      else replacement.reject(new Error("Network unavailable"));
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      if (result === "listed") {
+        expect(outcomes).toEqual(["discard", "accept"]);
+        expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+      } else {
+        expect(cancel).not.toHaveBeenCalled();
+        if (result === "failed")
+          expect((await screen.findByRole("alert")).textContent).toBe(
+            "Couldn't cancel the wait. Try again.",
+          );
+        else expect(screen.queryByRole("alert")).toBeNull();
+      }
+    },
+  );
 
   it.each(["same sign-in", "pending send", "new sign-in", "different account"])(
     "checks a new wait across a credential rotation during Cancel (%s)",

@@ -170,9 +170,10 @@ function useRequestedSandbox(
   if (idle && reread === null) setReread("asked");
   useEffect(() => {
     if (reread !== "asked") return;
+    const answered = () => setReread("answered");
     void readSandboxListForPress(client, auth, () =>
       withListTrigger(client, "sandbox-page:mismatch", refetch),
-    ).finally(() => setReread("answered"));
+    ).then(answered, answered);
   }, [reread, refetch, client, auth]);
   return {
     sandbox,

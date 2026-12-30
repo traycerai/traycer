@@ -9,6 +9,7 @@ import {
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
+  CancelledError,
   notifyManager,
   queryOptions,
   replaceEqualDeep,
@@ -96,7 +97,7 @@ function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
 
 interface RetiredRead {
   current: () => boolean;
-  replacement: Promise<void> | null;
+  replacement: Promise<unknown> | undefined;
 }
 const retiredReads = new WeakMap<Promise<unknown>, RetiredRead>();
 
@@ -114,6 +115,8 @@ export async function readSandboxListForPress(
   }
   const userId = signedInUserId();
   const chosen = auth.chosenSignIn();
+  const current = () =>
+    signedInUserId() === userId && auth.signInCurrent(chosen);
   const result = read();
   const key = sandboxQueryKeys.list(auth, userId);
   const pending = cachedSandboxListQuery(client, key)?.promise;
@@ -128,16 +131,19 @@ export async function readSandboxListForPress(
     if (!retiredReads.has(pending)) throw error;
   }
   const retired = retiredReads.get(pending);
-  if (!retired || signedInUserId() !== userId || !auth.signInCurrent(chosen))
-    return;
-  // A first read with observers has already started its replacement.
-  if (retired.replacement) return retired.replacement;
-  if (
-    retired.current() &&
-    cachedSandboxListQuery(client, key)?.promise === pending &&
-    auth.beginSandboxListQuery(userId)?.current()
-  )
-    await read();
+  if (!retired || !current()) return;
+  const follow = async () => {
+    if (retired.replacement) await retired.replacement;
+    else if (
+      retired.current() &&
+      cachedSandboxListQuery(client, key)?.promise === pending &&
+      auth.beginSandboxListQuery(userId)?.current()
+    )
+      await read();
+  };
+  await follow().catch((error: unknown) => {
+    if (current() && !(error instanceof CancelledError)) throw error;
+  });
 }
 
 export function sandboxListReadAfter(
@@ -347,7 +353,7 @@ export function sandboxListQueryOptions(
         const invalidated = query.state.isInvalidated;
         const retired: RetiredRead = {
           current: read.current,
-          replacement: null,
+          replacement: undefined,
         };
         if (pending) retiredReads.set(pending, retired);
         void query.cancel({ revert: true });
@@ -360,15 +366,15 @@ export function sandboxListQueryOptions(
           read.current() &&
           auth?.beginSandboxListQuery?.(userId)?.current()
         ) {
-          retired.replacement = withListTrigger(
-            context.client,
-            "account-refresh:retry",
-            () =>
-              context.client.refetchQueries(
-                { predicate: (item) => item === query },
-                { cancelRefetch: false },
-              ),
+          void withListTrigger(context.client, "account-refresh:retry", () =>
+            context.client.refetchQueries(
+              { predicate: (item) => item === query },
+              { cancelRefetch: false },
+            ),
           );
+          // refetchQueries handles failures for background observers. A press
+          // needs the actual result of the request it started.
+          retired.replacement = query.promise;
         }
       }
       const request = session
