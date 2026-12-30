@@ -270,6 +270,8 @@ export const hostEffectiveTelemetrySchema = lazySchema(() =>
       .optional(),
     /** Review-only local state. None of these are writes for the destination. */
     maskedVariableNames: z.array(z.string().min(1).max(256)).optional(),
+    /** Masks that survive a Personal leave and Local materialization. */
+    retainedMaskedVariableNames: z.array(z.string().min(1).max(256)).optional(),
     retainedProviderOptions: z
       .record(
         z.string().min(1).max(64),

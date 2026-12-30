@@ -764,6 +764,148 @@ describe("Move review", () => {
     });
   });
 
+  it.each([
+    [null, "Unset", "Unset", "•••"],
+    ["Unset", null, "•••", "Unset"],
+  ] as const)(
+    "distinguishes a mask from a literal credential (%s to %s)",
+    (before, after, expectedBefore, expectedAfter) => {
+      const snapshot = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        teamId: null,
+        declarative: {
+          variables: before === null ? {} : { GITHUB_TOKEN: before },
+        },
+        detectedPathVersions: {},
+      });
+      if (before === null)
+        snapshot.telemetry.maskedVariableNames = ["GITHUB_TOKEN"];
+      const plan = buildServerMovePlanResponse({
+        planIndex: 2,
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+        sourceHostOs: "macos",
+        direction: "personal_to_team",
+        sourceEnvironmentId: TEST_PERSONAL_ENV_ID,
+        sourceEnvironmentLabel: "Personal",
+        sourceTeamId: null,
+        sourceSnapshot: snapshot,
+        destSnapshot: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          teamId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          items: [
+            {
+              kind: "variable",
+              key: "GITHUB_TOKEN",
+              os: "any",
+              value: { value: after },
+            },
+          ],
+        }),
+        storedSourceTeamSnapshot: null,
+        isThisHost: true,
+        sourceOnline: true,
+        skills: { before: [], after: [] },
+      }).response;
+      const review = buildMoveReview({
+        plan,
+        hostName: TEST_HOST_NAME,
+        sourceLabel: "Personal",
+        destination: { kind: "team", label: "Alpha" },
+        snapshot,
+      });
+      expect(
+        review.sections.find((section) => section.kind === "replaced"),
+      ).toMatchObject({
+        rows: [
+          {
+            label: "GITHUB_TOKEN",
+            before: expectedBefore,
+            after: expectedAfter,
+          },
+        ],
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "labels a masked Team departure in Variables (online %s)",
+    (online) => {
+      const source = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+        declarative: {},
+        detectedPathVersions: {},
+      });
+      const maskedSource = online
+        ? {
+            ...source,
+            telemetry: {
+              ...source.telemetry,
+              maskedVariableNames: ["GITHUB_TOKEN"],
+            },
+          }
+        : null;
+      const plan = buildServerMovePlanResponse({
+        planIndex: 4,
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+        sourceHostOs: "macos",
+        direction: "team_to_local",
+        sourceEnvironmentId: TEST_TEAM_A_ENV_ID,
+        sourceEnvironmentLabel: "Alpha",
+        sourceTeamId: TEST_TEAM_A_ID,
+        sourceSnapshot: maskedSource,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: online
+          ? null
+          : {
+              environment: makeCloudSnapshot({
+                kind: "team",
+                teamId: TEST_TEAM_A_ID,
+                environmentId: TEST_TEAM_A_ENV_ID,
+                label: "Alpha",
+                items: [
+                  {
+                    kind: "variable",
+                    key: "GITHUB_TOKEN",
+                    os: "any",
+                    value: { value: null },
+                  },
+                ],
+              }),
+              hostOverrides: [],
+            },
+        isThisHost: online,
+        sourceOnline: online,
+        skills: { before: [], after: [] },
+      }).response;
+      const review = buildMoveReview({
+        plan,
+        hostName: TEST_HOST_NAME,
+        sourceLabel: "Alpha",
+        destination: { kind: "local" },
+        snapshot: maskedSource,
+      });
+
+      const removed = review.sections.find(
+        (section) => section.kind === "depart",
+      );
+      if (removed?.kind !== "depart") throw new Error("Expected departures");
+      expect(
+        removed.groups.find((group) => group.title === "Variables")?.variables,
+      ).toEqual(["GITHUB_TOKEN · Unset"]);
+    },
+  );
+
   it("preserves spaces in both replacement values and blocks Confirm during submission", () => {
     const before = 'shell "a b"';
     const after = 'shell "a  b"';

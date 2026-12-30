@@ -1014,10 +1014,10 @@ describe("computeMovePlan — local_to_personal", () => {
 
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
-        category: "replaced",
+        category: "same",
         key: "poptions:codex",
         before: "Subagents Off · Catalog timeout 60s",
-        after: "Default",
+        after: "Subagents Off · Catalog timeout 60s",
       }),
     );
 
@@ -5641,4 +5641,209 @@ it("distinguishes clearing a native OpenCode visibility preference from keeping 
       after: null,
     }),
   );
+});
+
+it("keeps hidden OpenCode env providers hidden when Personal has a key and an empty key override", () => {
+  const source = makeDeclarative({
+    providerEnabled: { opencode: true },
+    providerEnvOverrides: { opencode: { OPENAI_API_KEY: "fixture-key" } },
+    modelProviders: [
+      {
+        harnessId: "opencode",
+        modelProviderId: "openai",
+        origin: "local_native",
+        sourceKind: "env",
+        hidden: true,
+      },
+    ],
+  });
+  const personal = (items: MoveCloudEnvironmentSnapshot["items"]) =>
+    makeCloudSnapshot({
+      hostCount: 2,
+      modelProviderKeys: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openai",
+          sourceKind: "api_key",
+        },
+      ],
+      items: [
+        {
+          kind: "env_override",
+          key: "opencode:OPENAI_API_KEY",
+          os: "any",
+          value: { value: "" },
+        },
+        ...items,
+      ],
+    });
+  const context = makeContext({ direction: "local_to_personal" });
+
+  const implicit = parsePlan(computeMovePlan(source, personal([]), context));
+  expect(implicit.rows).toContainEqual(
+    expect.objectContaining({
+      key: "mprov:opencode::openai",
+      category: "same",
+      before: "Hidden",
+      after: "Hidden",
+    }),
+  );
+
+  const explicit = parsePlan(
+    computeMovePlan(
+      source,
+      personal([
+        {
+          kind: "model_provider_config",
+          key: "opencode:openai",
+          os: "any",
+          value: { hidden: false },
+        },
+      ]),
+      context,
+    ),
+  );
+  expect(explicit.rows).toContainEqual(
+    expect.objectContaining({
+      key: "mprov:opencode::openai",
+      category: "replaced",
+      before: "Hidden",
+      after: "Shown",
+    }),
+  );
+});
+
+it("retains local CLI options on an existing Personal and writes all options on the first move", () => {
+  const options = {
+    nativeSubagents: false,
+    claudeSessionNameTemplate: "fixture-template",
+    catalogProbeTimeoutSeconds: 90,
+  };
+  const source = makeDeclarative({
+    providerEnabled: { claude: true },
+    providerOptions: { claude: options },
+  });
+  const existingPersonal = makeCloudSnapshot({
+    hostCount: 2,
+    items: [
+      {
+        kind: "provider_options",
+        key: "claude",
+        os: "any",
+        value: { nativeSubagents: true },
+      },
+    ],
+  });
+  const existing = parsePlan(
+    computeMovePlan(source, existingPersonal, makeContext({})),
+  );
+  expect(
+    existing.rows.find((row) => row.key === "poptions:claude"),
+  ).toMatchObject({
+    category: "replaced",
+    before:
+      "Subagents Off · Session template fixture-template · Catalog timeout 90s",
+    after:
+      "Subagents On · Session template fixture-template · Catalog timeout 90s",
+  });
+
+  const firstMove = parsePlan(
+    computeMovePlan(
+      source,
+      makeCloudSnapshot({ hostCount: 0 }),
+      makeContext({}),
+    ),
+  );
+  expect(firstMove.operations).toContainEqual(
+    expect.objectContaining({
+      op: "put_environment_item",
+      kind: "provider_options",
+      key: "claude",
+      value: options,
+    }),
+  );
+});
+
+it("preserves global masks across Local and Personal moves and reviews mask replacement as Unset", () => {
+  const teamSource = makeHostSnapshot(
+    { variables: { VALUE: "fixture-value" } },
+    { maskedVariableNames: ["MASK"] },
+    {
+      hostId: "host-mask-team",
+      hostOs: "linux",
+      bindingKind: "team",
+      environmentId: "env-mask-team",
+      teamId: "team-mask",
+      sharingGeneration: 1,
+    },
+  );
+  const maskedPersonal = makeCloudSnapshot({
+    kind: "personal",
+    items: [
+      {
+        kind: "variable",
+        key: "MASK",
+        os: "any",
+        value: { value: null },
+      },
+      {
+        kind: "variable",
+        key: "VALUE",
+        os: "any",
+        value: { value: null },
+      },
+    ],
+  });
+  const teamToPersonal = parsePlan(
+    computeMovePlan(
+      teamSource,
+      maskedPersonal,
+      makeContext({
+        direction: "team_to_personal",
+        sourceEnvironmentId: "env-mask-team",
+        sourceTeamId: "team-mask",
+      }),
+    ),
+  );
+  const mask = teamToPersonal.rows.find((row) => row.key === "var:MASK");
+  expect(mask).toMatchObject({
+    category: "same",
+    before: "Unset",
+    after: "Unset",
+  });
+  const value = teamToPersonal.rows.find((row) => row.key === "var:VALUE");
+  expect(value).toMatchObject({
+    category: "replaced",
+    before: "fixture-value",
+    after: null,
+  });
+  expect(value?.after ?? value?.afterDetail).toBe("Unset");
+  expect(teamToPersonal.choosableRowIds).toEqual([]);
+
+  // The migration still puts the local value at "any". A platform
+  // mask wins over that write, whereas an "any" mask is overwritten.
+  const local = computeMovePlan(
+    makeDeclarative({ variables: { MASK: "local", VALUE: "local" } }),
+    {
+      ...maskedPersonal,
+      items: maskedPersonal.items.map((item) =>
+        item.key === "MASK" ? { ...item, os: "linux" } : item,
+      ),
+    },
+    makeContext({}),
+  );
+  expect(local.rows.find((row) => row.key === "var:MASK")).toMatchObject({
+    category: "replaced",
+    after: null,
+    afterDetail: "Unset",
+  });
+  expect(local.rows.find((row) => row.key === "var:VALUE")).toMatchObject({
+    category: "move",
+    after: "local",
+  });
+  expect(
+    local.operations
+      .filter((op) => op.op === "put_environment_item")
+      .map((op) => op.key),
+  ).toEqual(["MASK", "VALUE"]);
 });
