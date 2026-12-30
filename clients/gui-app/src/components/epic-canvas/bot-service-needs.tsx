@@ -25,6 +25,7 @@ export function BotServiceNeeds(props: { readonly epicId: string }): null {
   const { epicId } = props;
   const { data } = useTaskChatServicesQuery(epicId);
   useEffect(() => {
+    if (data === undefined) return;
     setBotServiceNeeds(epicId, data ? needsOf(epicId, data) : []);
   }, [data, epicId]);
   useEffect(() => {

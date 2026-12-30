@@ -333,6 +333,20 @@ describe("BotServiceNeeds", () => {
     expect(server.reads).toBe(1);
   });
 
+  it("keeps the last need until a reopened task's fresh answer clears it", async () => {
+    server.service = { ...SLACK_SERVICE, permissions: "refused" };
+    const first = openTask();
+    await answered();
+    first.unmount();
+    queryClient.clear();
+    server.service = SLACK_SERVICE;
+
+    openTask();
+    expect(needs()?.map((entry) => entry.reason)).toEqual(["permissions"]);
+    await answered();
+    expect(needs()).toBeUndefined();
+  });
+
   it("forgets the pause once the task leaves the screen", async () => {
     server.service = PAUSED;
     const view = openTask();
