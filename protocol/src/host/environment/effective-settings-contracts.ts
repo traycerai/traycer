@@ -234,6 +234,25 @@ export type HostEffectiveDeclarativeSettings = z.infer<
   typeof hostEffectiveDeclarativeSettingsSchema
 >;
 
+/** Configured variable names the host reports as OpenCode connections. */
+export const KNOWN_OPENCODE_ENV_TO_PROVIDER_ID: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  OPENCODE_API_KEY: "opencode",
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  OPENROUTER_API_KEY: "openrouter",
+  GEMINI_API_KEY: "google",
+  GOOGLE_GENERATIVE_AI_API_KEY: "google",
+  XAI_API_KEY: "xai",
+  GROQ_API_KEY: "groq",
+  MISTRAL_API_KEY: "mistral",
+  DEEPSEEK_API_KEY: "deepseek",
+  TOGETHER_API_KEY: "togetherai",
+  CEREBRAS_API_KEY: "cerebras",
+  HF_TOKEN: "huggingface",
+});
+
 /**
  * Volatile probe telemetry explicitly EXCLUDED from `snapshotHash`.
  */
@@ -248,6 +267,9 @@ export const hostEffectiveTelemetrySchema = lazySchema(() =>
       .optional(),
     /** No managed build exists on this host, so PATH is the default. */
     unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    /** Key slots on a Personal host, split by ownership for the team move review. */
+    storedKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    personalKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     detectedVersions: z.record(
       z.string().min(1).max(64),
       z.string().max(128).nullable(),
