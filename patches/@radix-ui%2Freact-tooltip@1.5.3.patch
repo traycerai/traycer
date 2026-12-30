@@ -1,8 +1,8 @@
 diff --git a/dist/index.js b/dist/index.js
-index 236b2cc..33b051e 100644
+index 2b9b90f..9cd86af 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -385,7 +385,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+@@ -606,7 +606,9 @@
          onEscapeKeyDown,
          onPointerDownOutside,
          onFocusOutside: (event) => event.preventDefault(),
@@ -14,10 +14,10 @@ index 236b2cc..33b051e 100644
            PopperPrimitive.Content,
            {
 diff --git a/dist/index.mjs b/dist/index.mjs
-index 0df46bc..a6db7f7 100644
+index 45c500d..f35bb7d 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -339,7 +339,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+@@ -566,7 +566,9 @@
          onEscapeKeyDown,
          onPointerDownOutside,
          onFocusOutside: (event) => event.preventDefault(),

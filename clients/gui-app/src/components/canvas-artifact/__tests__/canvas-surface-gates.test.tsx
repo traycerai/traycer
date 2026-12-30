@@ -154,7 +154,7 @@ vi.mock("@xyflow/react", async () => {
     Background: () => null,
     // Board headers counter-scale by the viewport zoom; jsdom has no
     // viewport, so every read sees the identity transform.
-    useStore: (selector: (state: { transform: number[] }) => number) =>
+    useViewportStore: (selector: (state: { transform: number[] }) => number) =>
       selector({ transform: [0, 0, 1] }),
     NodeToolbar: (props: { children: ReactNode }) => props.children,
     Position: { Top: "top" },

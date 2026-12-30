@@ -72,6 +72,7 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   timestamps: { shown: "shown" },
   // Every composer element that can fold ships as its chip, which keeps every
   // verb the full row has. Detailed spells them out.
+  messageQueue: { size: "chip" },
   runningAgents: { shown: "shown", size: "chip" },
   changedFiles: { shown: "shown", size: "chip" },
   background: { shown: "shown", size: "chip" },
@@ -196,6 +197,7 @@ const DETAILED_VALUES: LayoutValues = {
   },
   toolActivity: { size: "full" },
   thinking: { shown: "shown", size: "full" },
+  messageQueue: { size: "full" },
   runningAgents: { shown: "shown", size: "full" },
   changedFiles: { shown: "shown", size: "full" },
   background: { shown: "shown", size: "full" },
@@ -226,6 +228,7 @@ export function effectiveLayoutValues(
     toolActivity: { ...base.toolActivity, ...overrides.toolActivity },
     thinking: { ...base.thinking, ...overrides.thinking },
     timestamps: { ...base.timestamps, ...overrides.timestamps },
+    messageQueue: { ...base.messageQueue, ...overrides.messageQueue },
     runningAgents: { ...base.runningAgents, ...overrides.runningAgents },
     changedFiles: { ...base.changedFiles, ...overrides.changedFiles },
     background: { ...base.background, ...overrides.background },

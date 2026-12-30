@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import {
   NO_SANDBOX_CONTROLS,
@@ -7,7 +8,7 @@ import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { SandboxPolicyTarget } from "@traycer/protocol/host/sandbox-egress";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   sandboxConfigurationOf,
@@ -428,6 +429,7 @@ export function SandboxHeaderNotices(props: {
 export function SandboxDetailsMissing(props: {
   readonly state: HostSandboxState | null;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const list = useSandboxList();
   const listed = list.data !== undefined && list.data !== null;
   if (!listed && !list.isError) {
@@ -465,7 +467,11 @@ export function SandboxDetailsMissing(props: {
         size="sm"
         disabled={list.isFetching}
         data-testid="sandbox-card-details-reload"
-        onClick={() => void list.refetch()}
+        onClick={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            list.refetch(),
+          )
+        }
       >
         {list.isFetching ? (
           <AgentSpinningDots
@@ -1509,6 +1515,7 @@ function SandboxRepairAction(props: {
     "host.sandbox.repairGuestConfiguration",
   );
   const repair = useSandboxRepairGuestConfiguration();
+  const queryClient = useQueryClient();
   const list = useSandboxList();
   if (!supported || props.guestConfigured !== false) return null;
   return (
@@ -1531,7 +1538,11 @@ function SandboxRepairAction(props: {
                     `Sandbox setup is still failing. ${sandboxGuestConfigFailureReason(result.guestConfigFailureReason, props.canStop)}`,
                   );
                 }
-                void list.refetch();
+                void withListTrigger(
+                  queryClient,
+                  "sandbox-query:mutation",
+                  () => list.refetch(),
+                );
               },
             },
           );

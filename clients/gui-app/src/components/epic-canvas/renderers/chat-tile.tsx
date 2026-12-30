@@ -9882,15 +9882,13 @@ function useChatTileSessionViewModel(
     );
   }, [legacyPauseSkeleton, state.queue.items, userMessageIds]);
   const heldSends = useMemo(() => {
-    if (!steerByDefault) return null;
+    if (!foldServiceMessages) return null;
     return heldPromptActions(
       state.queue,
-      foldServiceMessages,
       queueStages.inFlight,
       canAct && !isCopy ? cancelQueuedItem : null,
     );
   }, [
-    steerByDefault,
     foldServiceMessages,
     state.queue,
     canAct,

@@ -153,8 +153,9 @@ export function isBoardOnShow(
 ): boolean {
   if (view === null) return true;
   if (view.play) return view.playedBoard === path;
-  const placed = view.placedBoards.get(path);
-  return placed === undefined || placed.page === view.page;
+  // An html artifact places no boards. On a canvas, one without a place is gone.
+  if (view.page === null) return true;
+  return view.placedBoards.get(path)?.page === view.page;
 }
 
 /**

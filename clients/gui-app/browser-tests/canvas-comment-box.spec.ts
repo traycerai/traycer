@@ -36,6 +36,7 @@ import {
   wheelsDelivered,
   type Box,
   type Point,
+  waitForRepaint,
 } from "./support/fixtures.ts";
 import {
   holdAnswers,
@@ -364,6 +365,18 @@ async function listName(page: Page, top: number): Promise<void> {
       list.append(before, name, after);
       list.scrollTop = to;
     }, top);
+}
+
+/** Shows or hides the list of comments, which moves every board aside. */
+async function showSidebar(page: Page, shown: boolean): Promise<void> {
+  await page.evaluate(
+    (open) => (window as ProbeWindow).__playProbe?.showCommentsSidebar(open),
+    shown,
+  );
+  await expect(
+    page.getByRole("complementary", { name: "Comments sidebar" }),
+  ).toHaveCount(shown ? 1 : 0);
+  await waitForRepaint(page);
 }
 
 /** How far board A's name reaches out of its list, in its page's pixels. */
@@ -917,6 +930,7 @@ test.describe("the box's label", () => {
       expect(await nameOutOfList(page)).toBeGreaterThan(0);
       await waitForViewportSteady(page);
       const drawn = await boxOf(page.locator(BOARD_A_FRAME));
+      await waitForRepaint(page);
 
       await label(page).click();
 
@@ -1061,11 +1075,7 @@ test.describe("the box's label", () => {
   test("stays on the thread opened on another board before the commented board's page answered a press on the line", async ({
     page,
   }) => {
-    await pressLineWhileAHolds(page, () =>
-      page.evaluate(() =>
-        (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-      ),
-    );
+    await pressLineWhileAHolds(page, () => showSidebar(page, true));
     await page
       .getByRole("complementary", { name: "Comments sidebar" })
       .getByRole("button", { name: /^Pin 2, / })
@@ -1220,6 +1230,90 @@ test.describe("the box's label", () => {
       await expect(page.locator('iframe[title="A"]')).toBeHidden();
       await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
     });
+
+  /** Plays board A and stops it: its page then stays loaded off show too. */
+  async function keepBoardA(page: Page): Promise<void> {
+    const play = page.getByRole("button", { name: "Play A on canvas" });
+    await play.click();
+    await page.getByRole("button", { name: "Stop A (Escape)" }).click();
+    await expect(play).toHaveCount(1);
+  }
+
+  /** A press on board A's name, up to the description its comment waits for. */
+  async function pressNameAndHoldItsDescription(page: Page): Promise<void> {
+    await holdBoardAnswers(page, "textSnapshot", "A");
+    const at = await pointOnBoard(page, "A", NAME);
+    await page.mouse.click(at.x, at.y);
+    await waitForHeldAnswer(page);
+  }
+
+  // Turning the canvas lets go of what was selected on the board, and its page
+  // has yet to describe what the box would be about.
+  test("opens no box for a board that a teammate moves to another page while its page describes what was pressed", async ({
+    page,
+  }) => {
+    await installAnswerHold(page);
+    await serveBoardsFromPage(page, "");
+    await page.goto(`${fixture("canvas-play")}?threeBoards`);
+    await page.waitForFunction(
+      () => (window as ProbeWindow).__playProbe?.ready === true,
+    );
+    await expect(board(page, "A").locator(NAME)).toHaveText("A");
+    await keepBoardA(page);
+    await commentsToggle(page).click();
+    await pressNameAndHoldItsDescription(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.changeAsTeammate({
+        boards: { "boards/a.html": { page: "page-2" } },
+        order: ["boards/a.html", "boards/b.html", "boards/c.html"],
+      }),
+    );
+    await expect(page.locator(BOARD_A_FRAME)).toBeHidden();
+
+    await releaseAnswers(page);
+
+    // Another board's page answers after: the app is done with A's by then.
+    await hoverUntilOutlined(page, page, () => boxOnBoard(page, "C", NAME));
+    await expect(commentBox(page)).toHaveCount(0);
+  });
+
+  test("asks nothing, and keeps the comment being written, when a board pressed before its line turned the canvas is described after", async ({
+    page,
+  }) => {
+    await installAnswerHold(page);
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await openTwoPagedCanvas(page);
+    await openOnSecondPage(page);
+    await pickOnBoard(page, page, "B", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    await turnTo(page, "Page");
+    await keepBoardA(page);
+    await commentsToggle(page).click();
+    // Board B's page is asked for again as the canvas turns back to it. Kept
+    // from the app, it has nothing to say before board A's page does.
+    const waiting: (() => void)[] = [];
+    await page.route(/\/b\.html/, async (route) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      await route.fallback();
+    });
+    await pressNameAndHoldItsDescription(page);
+    await label(page).click();
+    await expect(page.locator(BOARD_A_FRAME)).toBeHidden();
+
+    await releaseAnswers(page);
+    await expect.poll(() => waiting.length).toBeGreaterThan(0);
+    for (const serve of waiting) serve();
+
+    // B's page is up well after the app is done with A's answer.
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    expect(asked).toEqual([]);
+    await expect(field(page)).toHaveText(WORDS);
+  });
 
   // The first comment on an element with no id writes one into its live page,
   // and a board that is not on show has none: the comment waits for the person.
@@ -1532,9 +1626,7 @@ test.describe("the box's label", () => {
   }) => {
     // Full view is left on board C, over a canvas on the second page.
     await walkBothPagesInFullView(page);
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
 
     // Board A's, on the first page.
     await page
@@ -1701,9 +1793,7 @@ test.describe("the box's label", () => {
     await installAnswerHold(page);
     await serveBoardsFromPage(page, NAME_BELOW_THE_FOLD);
     await loadCanvas(page, "");
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
     await pickOnBoard(page, page, "A", TOKEN);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
@@ -1743,9 +1833,7 @@ test.describe("the box's label", () => {
     page,
   }) => {
     await openCanvas(page, "?savesInBackground");
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
     const sidebar = page.getByRole("complementary", {
       name: "Comments sidebar",
     });
@@ -2784,16 +2872,6 @@ test.describe("the box through a change of layout", () => {
     await page.mouse.down();
     await page.mouse.move(x + by, 800, { steps: 15 });
     await page.mouse.up();
-  }
-
-  async function showSidebar(page: Page, shown: boolean): Promise<void> {
-    await page.evaluate(
-      (open) => (window as ProbeWindow).__playProbe?.showCommentsSidebar(open),
-      shown,
-    );
-    await expect(
-      page.getByRole("complementary", { name: "Comments sidebar" }),
-    ).toHaveCount(shown ? 1 : 0);
   }
 
   for (const layout of [
