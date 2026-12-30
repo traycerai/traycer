@@ -126,9 +126,9 @@ async function jumpToRow(
 }
 
 /**
- * The list keeps rows from the previous two commits. Jump to three distinct
- * ranges away from `gone` so its removal never depends on another render
- * when scrolling stops.
+ * The list keeps rows from the previous two commits. Scroll events can get
+ * ahead of React, so each of the three jumps must draw a previously absent
+ * row before the next jump can start.
  */
 async function scrollFar(
   scroller: Locator,
@@ -137,7 +137,10 @@ async function scrollFar(
   gone: Locator,
 ): Promise<void> {
   for (const index of indexes) {
+    const target = list.locator(`:scope > [data-index="${String(index)}"]`);
+    await expect(target).toHaveCount(0);
     await jumpToRow(scroller.page(), scroller, list, index);
+    await expect(target).toBeAttached();
   }
   await expect(gone).toHaveCount(0);
 }
@@ -339,7 +342,7 @@ test("Tab into a long list from outside it lands on its first or last file", asy
   await scrollFar(
     scroller,
     list,
-    [300, 250, 200],
+    [400, 350, 150],
     row(page, "big/module-00490.ts"),
   );
   await page.keyboard.press("Shift+Tab");
