@@ -1757,29 +1757,40 @@ function collectSourceSnapshotRows(
   const keepConnector = (
     id: string,
     name: string,
-    enabled: boolean | null,
+    before: boolean | null,
+    after: boolean | null,
   ): void => {
-    emit(
-      "keep",
-      "machine_connector",
-      `xconn:${id}::${name}`,
-      id,
-      enabled === false ? `${name} · Off` : name,
-      enabled === null ? null : onOff(enabled),
+    rows.push(
+      makeRow(
+        "keep",
+        "machine_connector",
+        `xconn:${id}::${name}`,
+        id,
+        after === false ? `${name} · Off` : name,
+        before === null ? null : onOff(before),
+        after === null ? null : onOff(after),
+      ),
     );
   };
+  const effectiveSwitches = new Map<string, boolean>();
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
-      if (
-        activeHarnesses.some(
-          (id) => s.enabledByHarness[id] === true && remains(id, s.name),
-        )
-      )
-        continue;
+      const providers = mode === "depart" ? harnesses : activeHarnesses;
+      const leaving: string[] = [];
+      for (const id of providers) {
+        if (!Object.hasOwn(s.enabledByHarness, id)) continue;
+        if (activeSet.has(id) && remains(id, s.name)) {
+          if (mode === "keep")
+            effectiveSwitches.set(`${id}:${s.name}`, s.enabledByHarness[id]);
+        } else {
+          leaving.push(id);
+        }
+      }
+      if (leaving.length === 0) continue;
       const { label, state } = sharedItemDisplay(
         s.name,
         s.enabledByHarness,
-        mode === "depart" ? harnesses : activeHarnesses,
+        leaving,
       );
       emit("depart", "connector", `conn:${s.name}`, null, label, state);
       continue;
@@ -1803,11 +1814,11 @@ function collectSourceSnapshotRows(
       mode === "keep" &&
       activeSet.has(id)
     ) {
-      keepConnector(
-        id,
-        name,
-        s.sourceLabel === "host_override" ? null : s.enabled,
-      );
+      const enabled = s.sourceLabel === "host_override" ? null : s.enabled;
+      keepConnector(id, name, enabled, enabled);
+    } else if (mode === "keep") {
+      // Machine entries sort after shared entries of the same name.
+      effectiveSwitches.set(`${id}:${name}`, s.enabled);
     }
   }
   if (mode === "keep" && native) {
@@ -1815,7 +1826,12 @@ function collectSourceSnapshotRows(
       const bag = native[id];
       if (!bag) continue;
       for (const name of Object.keys(bag).sort(compareCodeUnits))
-        keepConnector(id, name, bag[name]);
+        keepConnector(
+          id,
+          name,
+          effectiveSwitches.get(`${id}:${name}`) ?? bag[name],
+          bag[name],
+        );
     }
   }
 

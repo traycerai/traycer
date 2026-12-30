@@ -115,7 +115,7 @@ export function ProvidersLayout({
     requestAnimationFrame(() =>
       detail.current
         ?.querySelector<HTMLElement>(
-          '[role="tab"][aria-selected="true"],[aria-label="Section"]',
+          ':is([role="tab"][aria-selected="true"],[aria-label="Section"]):not([inert] *)',
         )
         ?.focus(),
     );

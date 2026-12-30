@@ -362,6 +362,23 @@ test.describe("desktop window", () => {
     await expect(section).toHaveText("Account");
   });
 
+  test("Enter on the Cursor provider row focuses the Section control when tabs overflow", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 828, height: 936 });
+    await openLocal(page, "providers");
+    const modal = frame(page);
+    const cursor = modal.locator('[data-settings-provider-id="cursor"]');
+    const section = modal.getByRole("combobox", {
+      name: "Section",
+      exact: true,
+    });
+    await cursor.focus();
+    await page.keyboard.press("Enter");
+    await expect(section).toBeVisible();
+    await expect(section).toBeFocused();
+  });
+
   test("the Worktrees list ends at the bottom of the Settings pane", async ({
     page,
   }) => {
