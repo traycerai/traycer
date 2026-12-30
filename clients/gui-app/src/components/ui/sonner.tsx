@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
-import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -198,9 +197,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
-        section.querySelector(
-          `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
-        ) !== null,
+        section.querySelector("[data-move-invitation]") !== null,
       );
       setOfferHidden(
         section.querySelector('[data-offer-behind="true"]') !== null,
