@@ -12861,8 +12861,10 @@ function buildChatSessionStore(
     };
     const countCachedPage = (): void => {
       cachedPages += 1;
+      const countedOn = connectionEpoch;
       cachedPagesTimer ??= window.setTimeout(() => {
-        const owed = cachedReadOwed;
+        // On another connection, its first snapshot plans the reads.
+        const owed = cachedReadOwed && connectionEpoch === countedOn;
         endCachedPages();
         if (owed) requestPlannedHydration();
       }, 0);
@@ -17774,8 +17776,6 @@ function buildChatSessionStore(
       lostConnection: boolean,
     ) {
       if (!lostConnection) return false;
-      // The next snapshot plans its own reads.
-      endCachedPages();
       const revoked =
         close?.code === "EPIC_ACCESS_DENIED" ||
         isUnauthorizedClose(event.status, event.reason);

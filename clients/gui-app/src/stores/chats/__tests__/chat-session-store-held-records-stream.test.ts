@@ -63,6 +63,7 @@ interface StreamHarness extends HeldRecordsPort {
   readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
   readonly deliverLegacySnapshot: () => void;
   readonly reconnect: () => void;
+  readonly replaceStream: () => void;
 }
 
 /**
@@ -117,7 +118,7 @@ function createStreamHarness(minor: number): StreamHarness {
       };
     },
   });
-  const session = fake.sessions[0];
+  let session = fake.sessions[0];
   session.negotiatedSchemaVersion = { major: 1, minor };
   session.emitStatus("open");
   const negotiated = { major: 1, minor };
@@ -129,8 +130,8 @@ function createStreamHarness(minor: number): StreamHarness {
   return {
     handle,
     requests: (): readonly ChatLoadRangeRequest[] =>
-      session
-        .framesOfKind("loadRange")
+      fake.sessions
+        .flatMap((stream) => stream.framesOfKind("loadRange"))
         .map((frame) => chatLoadRangeRequestSchema.parse(frame.request)),
     deliverSnapshot: emit,
     deliverSkeleton: emit,
@@ -138,6 +139,13 @@ function createStreamHarness(minor: number): StreamHarness {
     deliverRange: emit,
     reconnect: () => {
       session.emitStatus("reconnecting");
+      session.emitStatus("open");
+    },
+    replaceStream: () => {
+      handle.store.getState().retryKeepingTranscript();
+      expect(fake.sessions).toHaveLength(2);
+      session = fake.sessions[1];
+      session.negotiatedSchemaVersion = negotiated;
       session.emitStatus("open");
     },
     deliverLegacySnapshot: () => {
@@ -470,25 +478,31 @@ describe("scrolling a windowed chat", () => {
     },
   );
 
-  it("leaves the pending read to the next snapshot when the connection is lost", () => {
-    const { harness, chat, report, ranges } = cachedChat(1);
-    for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
-    report(row(1));
-    harness.reconnect();
-    vi.advanceTimersByTime(0);
-    expect(ranges()).toEqual([[1, 15]]);
-    const next = snapshotOf(chat, 220);
-    harness.deliverSnapshot(
-      inIndex("focused", {
-        ...next,
-        snapshot: { ...next.snapshot, transcriptEpoch: 2 },
-      }),
-    );
-    harness.deliverSkeleton(
-      hostSkeleton(chat, 2, { fromOrdinal: 0, toOrdinal: 240 }),
-    );
-    expect(ranges().slice(1)).toEqual([[0, 0]]);
-  });
+  it.each([
+    { how: "is lost", change: "reconnect" },
+    { how: "is replaced", change: "replaceStream" },
+  ] as const)(
+    "leaves the pending read to the next snapshot when the connection $how",
+    ({ change }) => {
+      const { harness, chat, report, ranges } = cachedChat(1);
+      for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
+      report(row(1));
+      harness[change]();
+      vi.advanceTimersByTime(0);
+      expect(ranges()).toEqual([[1, 15]]);
+      const next = snapshotOf(chat, 220);
+      harness.deliverSnapshot(
+        inIndex("focused", {
+          ...next,
+          snapshot: { ...next.snapshot, transcriptEpoch: 2 },
+        }),
+      );
+      harness.deliverSkeleton(
+        hostSkeleton(chat, 2, { fromOrdinal: 0, toOrdinal: 240 }),
+      );
+      expect(ranges().slice(1)).toEqual([[0, 0]]);
+    },
+  );
 
   it("settles its reads when the next host sends the whole chat", () => {
     const { harness, state } = reportElevenGaps();

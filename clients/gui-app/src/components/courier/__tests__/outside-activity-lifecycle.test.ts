@@ -695,15 +695,19 @@ it.each([
       };
     };
     const asked = "placeholderassistant:turn";
+    // Its message was loaded before the reply ever was.
     const hook = renderHook(useView, {
-      initialProps: holding([1, "turn"], [2, "tail"]),
+      initialProps: holding([0, "before"], [2, "tail"]),
     });
+    hook.rerender(holding([1, "turn"], [2, "tail"]));
     hook.rerender(holding([2, "tail"]));
     expect(hook.result.current.list).not.toContain(asked);
-    hook.rerender(holding([0, "before"], [2, "tail"]));
-    expect(hook.result.current.list).toContain(asked);
-    // Loaded without its message again, it does not ask a second time.
-    hook.rerender(holding([1, "turn"], [2, "tail"]));
+    // Never loaded together, the two do not take turns forever.
+    for (let reload = 0; reload < 3; reload += 1) {
+      hook.rerender(holding([0, "before"], [2, "tail"]));
+      expect(hook.result.current.list).toContain(asked);
+      hook.rerender(holding([1, "turn"], [2, "tail"]));
+    }
     hook.rerender(holding([0, "before"], [2, "tail"]));
     expect(hook.result.current.list).not.toContain(asked);
   },

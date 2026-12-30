@@ -41,6 +41,12 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 const MAX_REMEMBERED_OMITTED_ROWS = 4000;
 
 /**
+ * How often a row is loaded again for one outside message. Memory pressure can
+ * drop that message as the row arrives, and the two must not take turns forever.
+ */
+const MAX_RELOADS_PER_OUTSIDE_MESSAGE = 3;
+
+/**
  * Remembers settled rows that the bot-view projection dropped on their own
  * (`projectCourierTranscript` / `withholdPersonReactionRows`), keyed by row id
  * and the skeleton `bodyDigest` observed on a fresh unfenced span.
@@ -55,8 +61,8 @@ const MAX_REMEMBERED_OMITTED_ROWS = 4000;
  * row. A row hidden because it was exchanged with a chat outside
  * `exchangePeers` reloads once that chat joins them, and only that row does.
  * A row whose turn holds other changes of the bot's workers than it did then
- * reloads once as well: one of them can be drawn in it. So does a row whose
- * text can be the last words on an outside message that loaded after it.
+ * reloads once as well: one of them can be drawn in it. A row whose text can
+ * be the last words on an outside message reloads when that message is loaded.
  *
  * The remembered set outlives a new epoch and the void before it: rows are
  * keyed by id, not ordinal, and a body that changed with the epoch has a new
@@ -156,8 +162,10 @@ interface RememberedOmittedRow {
   readonly undrawnChatIds: readonly string[];
   /** The workers' changes its turn held ({@link turnChangesKey}). */
   readonly turnChanges: string;
-  /** The outside messages not seen finished that could have a text of it drawn. */
-  readonly awaitedOutside: readonly string[];
+  /** The reloads left for each outside message that can have a text of it drawn. */
+  readonly outsideReloads: ReadonlyMap<string, number>;
+  /** The number of the observation that remembered it. */
+  readonly observation: number;
 }
 
 function rememberOmittedRow(
@@ -176,13 +184,37 @@ function rememberOmittedRow(
 
 export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
   const rememberedByRowId = new Map<string, RememberedOmittedRow>();
-  // Kept once seen, so a row and its outside message that are never loaded
-  // together do not take turns reloading.
-  const seenFinishedOutside = new Set<string>();
+  let observation = 0;
+  const lastFinishedOutside = new Map<string, number>();
   let lastFencedMap: ReadonlyMap<number, string> | null = null;
   let fencedRowIds: ReadonlySet<string> | null = null;
   let lastWithheldMap: ReadonlyMap<number, string> | null = null;
   let withheldProofRowIds: ReadonlySet<string> | null = null;
+
+  // Loaded next to its outside message, a row that still draws nothing has
+  // nothing more to learn from it.
+  const outsideReloadsOf = (
+    message: ChatMessage,
+    entry: RowSkeletonEntry,
+  ): ReadonlyMap<string, number> => {
+    const remembered = rememberedByRowId.get(entry.rowId);
+    const known =
+      remembered?.bodyDigest === entry.bodyDigest ? remembered : undefined;
+    const reloadsLeft = (key: string): number => {
+      const finishedAt = lastFinishedOutside.get(key) ?? 0;
+      if (finishedAt === observation) return 0;
+      const left = known?.outsideReloads.get(key);
+      if (known === undefined || left === undefined)
+        return MAX_RELOADS_PER_OUTSIDE_MESSAGE;
+      return finishedAt > known.observation ? Math.max(0, left - 1) : left;
+    };
+    return new Map(
+      outsideKeysOfTexts(message, outsideTargetOf(entry)).map((key) => [
+        key,
+        reloadsLeft(key),
+      ]),
+    );
+  };
 
   const isRowFenced = (
     transcript: TranscriptWindow,
@@ -218,8 +250,9 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
         cut,
       } = input;
       if (transcript === null || transcript.invalidated) return;
+      observation += 1;
       for (const key of finishedOutsideKeys(messages))
-        seenFinishedOutside.add(key);
+        lastFinishedOutside.set(key, observation);
       const keptIds = new Set(keptBeforeJoin.map((row) => row.id));
       const ordinals = skeletonOrdinalByRowId(transcript.skeleton);
       const greetingEndOrdinal = greetingBoundaryOrdinal(transcript, ordinals);
@@ -258,10 +291,8 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
             (chatId) => !exchangePeers.has(chatId),
           ),
           turnChanges: turnChangesKey(workerChanges, entry),
-          awaitedOutside: outsideKeysOfTexts(
-            message,
-            outsideTargetOf(entry),
-          ).filter((key) => !seenFinishedOutside.has(key)),
+          outsideReloads: outsideReloadsOf(message, entry),
+          observation,
         });
       }
     },
@@ -287,7 +318,9 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
         !remembered.undrawnChatIds.some((chatId) =>
           exchangePeers.has(chatId),
         ) &&
-        !remembered.awaitedOutside.some((key) => finishedOutside.has(key)) &&
+        ![...remembered.outsideReloads].some(
+          ([key, left]) => left > 0 && finishedOutside.has(key),
+        ) &&
         remembered.turnChanges === turnChangesKey(workerChanges, entry)
       );
     },
