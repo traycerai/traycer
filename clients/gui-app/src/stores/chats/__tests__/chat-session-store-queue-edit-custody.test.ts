@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type {
-  ChatQueuedPromptItem,
-  ChatRunSettings,
-  ChatSubscribeClientFrame,
+import {
+  OTHER_PERSON_IN_CUT_CODE,
+  type ChatQueuedPromptItem,
+  type ChatRunSettings,
+  type ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
@@ -1302,6 +1303,51 @@ describe("the host's own notice after a refused queue-edit frame", () => {
     expect(
       state.errorNotices.filter((n) => n.code === "QUEUE_ITEM_NOT_FOUND"),
     ).toEqual([]);
+  });
+
+  it("tells the person once that someone else wrote the message, with their text back", () => {
+    harness = openWithQueuedRow();
+    const reason = "Someone else wrote this message, so it can't be edited.";
+    const { editActionId, followUpActionId } = submitEdit(
+      harness,
+      "save",
+      SETTINGS,
+      [],
+    );
+
+    ackWithCode(harness, {
+      clientActionId: editActionId,
+      action: "queueEdit",
+      status: "rejected",
+      reason,
+      code: OTHER_PERSON_IN_CUT_CODE,
+    });
+    harness.callbacks().onErrorNotice({
+      kind: "errorNotice",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      notice: {
+        code: OTHER_PERSON_IN_CUT_CODE,
+        message: reason,
+        severity: "warning",
+        clientActionId: editActionId,
+      },
+    });
+    ack(harness, {
+      clientActionId: followUpActionId,
+      action: "queueSettingsUpdate",
+      status: "accepted",
+    });
+
+    const store = harness.handle.store;
+    expect(store.getState().failedSendRestoration?.content).toEqual(EDITED);
+    store.getState().ackFailedSendRestoration(editActionId);
+    expect(store.getState().errorNotices.map(({ message }) => message)).toEqual(
+      [
+        "Your edit to a queued message was not saved (Someone else wrote this message, so it can't be edited). The edited text is back in the composer as an unsent draft. Nothing was sent again.",
+      ],
+    );
   });
 
   it("still appends the same notice for an action id that belongs to no queue-edit record", () => {
