@@ -39,7 +39,7 @@ Hover a message to see its actions. On a touch screen, tap the message in Focuse
 | **Read reply aloud** | Detailed | Reads a finished reply. See [below](#read-replies-aloud). |
 | **Fork conversation** | Detailed | Starts a new conversation from a finished reply. See [Forking](#forking). |
 
-You can edit or delete only your own messages, when no turn is running and nobody else has written after them.
+You can edit or delete only your own messages, when no turn is running and nobody else has written after them. Messages waiting in the [queue](/bots/message-queue) stay there and are still sent, so delete the ones you no longer want.
 
 When a reply ends with suggested next steps, click one to send it as your next message.
 
@@ -47,7 +47,7 @@ When a reply ends with suggested next steps, click one to send it as your next m
 
 Editing a message clears everything after it. If files changed since then, Traycer asks **Submit from a previous message?**
 
-- **Revert** puts files back as they were before that message. Clear **Also revert N artifacts** to keep artifact changes.
+- **Revert** puts files back as they were before that message. Later edits to those files are lost, including your own. Clear **Also revert N artifacts** to keep artifact changes.
 - **Don't revert** keeps the files as they are.
 
 To restore files without changing the conversation, see [Undo a turn](/bots/undo-a-turn).
@@ -126,7 +126,7 @@ Chips above the message box show what is going on. Many show only an icon and a 
 | Panel | What it shows |
 | --- | --- |
 | **Message queue** | Messages waiting to be sent. See [Message queue](/bots/message-queue). |
-| **Files changed** | Every file the bot changed. See [Undo a turn](/bots/undo-a-turn#undo-all-of-a-bots-changes). |
+| **Files changed** | Files the bot edited in this conversation. See [Undo a turn](/bots/undo-a-turn#undo-all-of-a-bots-changes). |
 | **Workers** | Workers that are running, each with a way to stop it. Failed ones have a count of their own. See [Threads and workers](/bots/threads-and-workers#ask-for-a-worker). |
 | **Background** | Commands, monitors, scheduled wakes, and other background work. You can stop most of it here. |
 | **Pull requests** | The conversation's pull requests and their checks. Click one to open it. |
@@ -136,7 +136,7 @@ Chips above the message box show what is going on. Many show only an icon and a 
 
 To hide a panel or show it as a full row, use [Layout settings](/settings/appearance#layout).
 
-Click the stop button in the message box to end the current turn. If workers are running, Traycer asks whether to stop them too: choose **Stop all**, or **Only this bot** (**Only this thread** in a thread) to leave them working. After a plain stop, the next message in the [queue](/bots/message-queue#manage-queued-messages) is sent.
+Click the stop button in the message box to end the current turn. On a phone, confirm with **Stop**. If workers are running, Traycer asks whether to stop them too: choose **Stop all**, or **Only this bot** (**Only this thread** in a thread) to leave them working. After a plain stop, the next message in the [queue](/bots/message-queue#manage-queued-messages) is sent.
 
 A job that Claude Code schedules lasts only as long as its session, which ends about ten minutes after the last activity. Ask Claude to cancel it. For work that should keep running on a schedule, use [Triggers and schedules](/bots/triggers-and-schedules).
 
