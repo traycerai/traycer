@@ -36,7 +36,6 @@ const pluginMocks = vi.hoisted(() => ({
     workspaceRoot: string | null;
     enabled: boolean;
   }>,
-  mutate: vi.fn(),
   mutateCalls: [] as Array<{
     providerId: string;
     scope: ProviderNativeScope;
@@ -127,21 +126,15 @@ vi.mock("@/hooks/providers/use-providers-plugins-list-query", () => ({
 
 vi.mock("@/hooks/providers/use-providers-plugins-mutate-mutation", () => ({
   useProvidersPluginsMutate: () => ({
-    mutate: (
-      variables: {
-        providerId: string;
-        scope: ProviderNativeScope;
-        workspaceRoot: string | null;
-        mutation: ProvidersPluginsMutateAction;
-        suppressToast: boolean | undefined;
-      },
-      opts: {
-        onSuccess: () => void;
-        onError: (err: { message: string }) => void;
-      },
-    ) => {
+    mutateAsync: (variables: {
+      providerId: string;
+      scope: ProviderNativeScope;
+      workspaceRoot: string | null;
+      mutation: ProvidersPluginsMutateAction;
+      suppressToast: boolean | undefined;
+    }) => {
       pluginMocks.mutateCalls.push(variables);
-      pluginMocks.mutate(variables, opts);
+      return Promise.resolve();
     },
     isPending: pluginMocks.mutateIsPending,
   }),
@@ -260,7 +253,6 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
   beforeEach(() => {
     pluginMocks.plugins = [];
     pluginMocks.listCalls = [];
-    pluginMocks.mutate.mockReset();
     pluginMocks.mutateCalls = [];
     pluginMocks.mutateIsPending = false;
     resetNativeScopeTestMocks();
@@ -379,12 +371,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     ]);
   });
 
-  it("shows the qualified next-message hint only when the host advertises it", () => {
-    pluginMocks.mutate.mockImplementation(
-      (_variables: unknown, callbacks: { onSuccess: () => void }) => {
-        callbacks.onSuccess();
-      },
-    );
+  it("shows the qualified next-message hint only when the host advertises it", async () => {
     const base = defaultMultiScopeCaps();
     const plugins = base.nativeCapabilities.plugins;
     if (plugins === null) throw new Error("plugin fixture missing");
@@ -402,7 +389,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
     expect(
-      screen.getByText(/Open agents that use this plugin setup/),
+      await screen.findByText(/Open agents that use this plugin setup/),
     ).toBeDefined();
     unmount();
 
@@ -412,15 +399,10 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(await screen.findByText(/Restart the provider agent/)).toBeDefined();
   });
 
-  it("shows the restart notice after a successful mutation when an older host omits the next-message field", () => {
-    pluginMocks.mutate.mockImplementation(
-      (_variables: unknown, callbacks: { onSuccess: () => void }) => {
-        callbacks.onSuccess();
-      },
-    );
+  it("shows the restart notice after a successful mutation when an older host omits the next-message field", async () => {
     const base = defaultMultiScopeCaps();
     const plugins = base.nativeCapabilities.plugins;
     if (plugins === null) throw new Error("plugin fixture missing");
@@ -446,7 +428,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(await screen.findByText(/Restart the provider agent/)).toBeDefined();
     expect(
       screen.queryByText(/Open agents that use this plugin setup/),
     ).toBeNull();

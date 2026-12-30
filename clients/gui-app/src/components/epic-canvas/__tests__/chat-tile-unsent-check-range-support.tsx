@@ -7,6 +7,7 @@ import {
   rangeOf,
   rowSkeletonOf,
 } from "@/stores/chats/__tests__/paged-chat-frames";
+import { setLegendListComposerDockHeight } from "@/components/chat/__tests__/legend-list-test-environment";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { chatSendConfirmed } from "@/stores/chats/chat-session-store";
 import { HOST_ID } from "./chat-tile-evicted-send-mock-state";
@@ -34,6 +35,8 @@ installDeliveryFixture();
 const warning = "Couldn't check whether this was sent.";
 
 export async function reconnectWithOlderMessage(waitForGrant: boolean) {
+  // The older message is asked for because its row is on screen.
+  setLegendListComposerDockHeight(120);
   const source = TEAM_CREATOR_CHAT_SOURCE;
   await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, source);
   const stream = streams[0];

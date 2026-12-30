@@ -47,6 +47,7 @@ import {
 } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -127,7 +128,6 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
-const WORKER = VIEW === "activity" && LONG ? "invite-worker" : null;
 /**
  * `&provider=jira`: the same conversation with people on a Jira issue.
  * `&service=discord`: in a Discord server.
@@ -333,7 +333,6 @@ function comment(index: number, message: Said, access: string): ChatMessage {
     ...row,
     externalMessage: {
       ...externalMessage,
-      ...(WORKER && { workerAnswer: { chatId: WORKER, sendId: "response" } }),
       sender: {
         ...externalMessage.sender,
         provider: "github",
@@ -663,7 +662,6 @@ function askTranscript(state: string): ChatMessage[] {
 
 /** Why the bot needs somebody in each state its row in Teams is drawn in. */
 const TEAMS_NEEDS: Readonly<Record<string, BotServiceNeed["reason"]>> = {
-  removed: "removed",
   pick: "approved",
   approved: "approved",
   "each-approved": "approved",
@@ -876,8 +874,7 @@ function slackApp(): SlackAppState {
   if (ASK_STATE === "approval") {
     return { state: "waiting", installKey: INSTALL_KEY };
   }
-  // A bot removed in Slack is not in it any more.
-  if (ASK_STATE !== null || VIEW === "lines") {
+  if (ASK_STATE !== null) {
     return { state: "none", refusal: null };
   }
   return {
@@ -889,7 +886,6 @@ function slackApp(): SlackAppState {
 }
 
 function jiraApp(): JiraAppState {
-  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
   if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
   return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
 }
@@ -922,7 +918,6 @@ function service(): ChatService {
       requestText: "Please let me change the connectors of Acme Team.",
     };
   }
-  if (VIEW === "lines") return { ...base, removed: true };
   if (VIEW === "lines-permissions") {
     return { ...base, permissions: "needs_request" };
   }
@@ -1074,15 +1069,8 @@ const SESSION = openFixtureSessionAtHost(
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
   chats: {
-    allIds: WORKER ? [CHAT_ID, WORKER] : [CHAT_ID],
+    allIds: [CHAT_ID],
     byId: {
-      ...(WORKER && {
-        [WORKER]: chatProjection(WORKER, {
-          title: "CheckoutReliabilityAndInternationalBillingEscalationsWorker",
-          hostId: HOST_ID,
-          chatKind: "agent",
-        }),
-      }),
       [CHAT_ID]: chatProjection(CHAT_ID, {
         title: "Reviewer",
         hostId: HOST_ID,
@@ -1163,13 +1151,13 @@ if (TEAMS_STATE !== null) {
       reason: TEAMS_NEEDS[TEAMS_STATE],
     },
   ]);
-} else if (VIEW.startsWith("lines")) {
+} else if (VIEW === "lines-permissions") {
   setBotServiceNeeds(EPIC_ID, [
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       provider: SERVICE === "jira" ? "atlassian" : SERVICE,
-      reason: VIEW === "lines" ? "removed" : "permissions",
+      reason: "permissions",
     },
   ]);
 }
@@ -1218,6 +1206,15 @@ const SCOPE = {
   hostVersion: null,
   client: null,
   imageWaitsFor: null,
+};
+const COURIER_SCOPE = {
+  taskId: "task-outside",
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  botChatId: CHAT_ID,
+  botName: "Reviewer",
+  botTitle: null,
+  canCreateThread: false,
 };
 
 if (VIEW === "lists") {
@@ -1391,12 +1388,14 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
   );
   return (
     <ActivityGroupOpenStoreProvider store={null}>
-      <OutsideActivityView
-        node={node}
-        line={line}
-        onFilter={(filter) => setNode({ ...node, filter })}
-        onDemand={() => () => undefined}
-      />
+      <CourierChatScopeContext value={COURIER_SCOPE}>
+        <OutsideActivityView
+          node={node}
+          line={line}
+          onFilter={(filter) => setNode({ ...node, filter })}
+          onDemand={() => () => undefined}
+        />
+      </CourierChatScopeContext>
     </ActivityGroupOpenStoreProvider>
   );
 }

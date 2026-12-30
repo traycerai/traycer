@@ -91,45 +91,41 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
 
-  const [containerSize, setContainerSize] = useState<ContainerSize | null>(
-    null,
-  );
-  // The library reports every transform it applies EXCEPT the initial one,
-  // so `null` here means "still at the fit we mounted with" and the readout
-  // and pressed states read `initial` instead.
+  const [initialSize, setInitialSize] = useState<ContainerSize | null>(null);
+  const [currentSize, setCurrentSize] = useState<ContainerSize | null>(null);
   const [reported, setReported] = useState<AppliedTransform | null>(null);
 
-  // Callback ref measures the wrapper synchronously when React attaches it.
-  // Setting state from a ref callback bypasses the fire-before-init race
-  // we hit with useLayoutEffect: by gating TransformWrapper on
-  // `containerSize !== null`, the library mounts already knowing the right
-  // initial transform - no flash, no imperative setTransform.
+  // Mount the wrapper already fitted. Resizing changes the fit target, not
+  // the transform the library actually applied (including a manual zoom).
   const setContainerEl = useCallback((el: HTMLElement | null) => {
     containerRef.current = el;
     if (el === null) return;
     const rect = el.getBoundingClientRect();
-    setContainerSize({ width: rect.width, height: rect.height });
+    setInitialSize(rect);
+    setCurrentSize(rect);
+    const observer = new ResizeObserver(([entry]) =>
+      setCurrentSize(entry.contentRect),
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
-  const initial = useMemo(
-    () =>
-      containerSize === null
-        ? null
-        : fitTransformFor(
-            containerSize.width,
-            containerSize.height,
-            intrinsic.width,
-            intrinsic.height,
-          ),
-    [containerSize, intrinsic],
+  const fitFor = useCallback(
+    (size: ContainerSize) =>
+      fitTransformFor(
+        size.width,
+        size.height,
+        intrinsic.width,
+        intrinsic.height,
+      ),
+    [intrinsic],
   );
+  const initial = initialSize === null ? null : fitFor(initialSize);
   const transform = reported ?? initial;
-  // Derived from the live transform, never a flag a gesture could leave
-  // stale: a pinch that lands back on the fit reads as fitted.
   const isFitted =
     transform !== null &&
-    initial !== null &&
-    transformMatchesFit(transform, initial);
+    currentSize !== null &&
+    transformMatchesFit(transform, fitFor(currentSize));
   const isActualSize =
     transform !== null && Math.abs(transform.scale - 1) < SCALE_EPSILON;
   const scale = transform?.scale ?? 1;
@@ -148,37 +144,33 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
       zoomInstanceTo(instance, percent / 100, ANIMATION_MS);
   }, []);
 
-  const handleFit = useCallback((): void => {
-    const ref = transformRef.current;
-    if (ref === null || initial === null) return;
-    ref.setTransform(
-      initial.positionX,
-      initial.positionY,
-      initial.scale,
-      ANIMATION_MS,
-    );
-  }, [initial]);
-
-  const handleActualSize = useCallback((): void => {
-    const ref = transformRef.current;
-    const size = containerSize;
-    if (ref === null || size === null) return;
-    const next = actualSizeTransformFor(
-      size.width,
-      size.height,
-      intrinsic.width,
-      intrinsic.height,
-    );
-    ref.setTransform(next.positionX, next.positionY, next.scale, ANIMATION_MS);
-  }, [containerSize, intrinsic]);
-
-  const handleDoubleClick = useCallback((): void => {
-    if (isFitted) {
-      handleActualSize();
-      return;
-    }
-    handleFit();
-  }, [isFitted, handleActualSize, handleFit]);
+  const applyZoom = useCallback(
+    (action: "fit" | "actual" | "toggle"): void => {
+      const ref = transformRef.current;
+      const el = containerRef.current;
+      if (ref === null || el === null) return;
+      const size = el.getBoundingClientRect();
+      const fit = fitFor(size);
+      const actual =
+        action === "actual" ||
+        (action === "toggle" && transformMatchesFit(ref.instance.state, fit));
+      const next = actual
+        ? actualSizeTransformFor(
+            size.width,
+            size.height,
+            intrinsic.width,
+            intrinsic.height,
+          )
+        : fit;
+      ref.setTransform(
+        next.positionX,
+        next.positionY,
+        next.scale,
+        ANIMATION_MS,
+      );
+    },
+    [fitFor, intrinsic],
+  );
 
   return (
     <section
@@ -227,7 +219,7 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
             contentStyle={{ cursor: "grab" }}
           >
             <div
-              onDoubleClick={handleDoubleClick}
+              onDoubleClick={() => applyZoom("toggle")}
               // Lock the slot to the SVG's natural viewBox dimensions so
               // mermaid's own `width="100%"` does not collapse to the
               // browser's 300x150 default inside the library's
@@ -259,9 +251,9 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
           onZoomTo={handleZoomTo}
           fitKind="screen"
           fitActive={isFitted}
-          onFit={handleFit}
+          onFit={() => applyZoom("fit")}
           actualSizeActive={isActualSize}
-          onActualSize={handleActualSize}
+          onActualSize={() => applyZoom("actual")}
           stepGroupClassName={undefined}
           anchorGroupClassName={undefined}
         />

@@ -7,11 +7,13 @@ import {
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostMutationWithResponseTimeout } from "@/hooks/host/use-host-query";
+import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -40,6 +42,7 @@ import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { clearMoveDestinationPick } from "@/stores/worktree/worktree-intent-staging-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -184,6 +187,49 @@ function isKindUnstated(error: HostRpcError): boolean {
   );
 }
 
+function movePreview(
+  epicId: string,
+  chatId: string,
+  sourceHostId: string,
+  tileInstanceId: string | undefined,
+) {
+  // An owner's cloud copy is scoped to the pane that opened it.
+  const registry = getChatSessionRegistry();
+  const tile =
+    tileInstanceId === undefined
+      ? null
+      : registry.peek(epicId, { chatId, tileInstanceId }, sourceHostId);
+  const sourceHandle = tile ?? registry.peek(epicId, chatId, sourceHostId);
+  if (!sourceHandle) {
+    return {
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      carriedSettings: null,
+    };
+  }
+  // The rows on screen are carried: those of the view the chat is shown in,
+  // or the session's while that view is still loading behind them.
+  const shown = transcriptIndexToOpen({
+    epicId,
+    chatId,
+    hostId: sourceHostId,
+  });
+  const shownState = sourceHandle.transcripts?.storeOf(shown).getState();
+  const session = sourceHandle.store.getState();
+  const sourceState = shownState?.snapshotLoaded ? shownState : session;
+  return {
+    // The transcript view beside the session does not own the picker.
+    carriedSettings: session.snapshotLoaded
+      ? (session.currentComposerSettings ?? session.chat?.settings ?? null)
+      : null,
+    carriedMessages: sourceState.snapshotLoaded ? sourceState.messages : null,
+    carriedTranscriptWindow:
+      sourceState.snapshotLoaded && sourceState.transcriptWindow.rowCount > 0
+        ? sourceState.transcriptWindow
+        : null,
+  };
+}
+
 /**
  * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
  * asks the chat's host to hand it over and takes the saved copy when nobody
@@ -196,9 +242,11 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly sourceTileInstanceId?: string | undefined;
   readonly publicId?: string | null | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
+  readonly worktreeIntent: WorktreeIntent | undefined;
   /** A refusal's words, for a move whose dialog is gone when it is refused. */
   readonly refusalMessage: (refusal: ChatMoveRefusal) => string;
   readonly onClose: () => void;
@@ -207,11 +255,13 @@ export function useChatMove(args: {
   readonly waking: boolean;
   readonly moving: boolean;
   readonly refusal: ChatMoveRefusal | null;
+  readonly rejectedFolders: boolean;
 } {
   const {
     epicId,
     chatId,
     sourceHostId,
+    sourceTileInstanceId,
     publicId: sourcePublicId,
     name,
     target,
@@ -227,7 +277,7 @@ export function useChatMove(args: {
   const noun = chatNoun(useChatTitleKind(chatId));
   const [refusal, setRefusal] = useState<ChatMoveRefusal | null>(null);
   const [waking, setWaking] = useState(false);
-  const startRef = useRef<(() => void) | null>(null);
+  const [rejectedHost, setRejectedHost] = useState<string | null>(null);
   // `null` once the dialog is gone, which a move outlives.
   const dialogRef = useRef<{ readonly close: () => void } | null>(null);
   useLayoutEffect(() => {
@@ -243,19 +293,33 @@ export function useChatMove(args: {
     if (dialogRef.current === null) toast(refusalMessage(reason));
     else setRefusal(reason);
   };
-  const mutation = useHostMutation({
+  const mutation = useHostMutationWithResponseTimeout({
     client: targetClient,
     method: "chat.continueHere",
+    signalFor: null,
+    responseTimeoutMs: ({ worktreeIntent }) =>
+      worktreeIntent?.entries.some((entry) => entry.kind === "worktree")
+        ? HOST_METHOD_POLL_TABLE["chat.continueHere"].joinResponseTimeoutMs
+        : null,
     mapVariables: (variables: {
       readonly operationId: string;
       readonly press: number;
+      readonly worktreeIntent: WorktreeIntent | undefined;
+      readonly retry: () => void;
       readonly publicId: string | null;
     }) => ({
       epicId,
       chatId,
       operationId: variables.operationId,
       force: false,
+      ...(variables.worktreeIntent === undefined
+        ? {}
+        : { worktreeIntent: variables.worktreeIntent }),
     }),
+    requiredHostMethodVersion: ({ worktreeIntent }) =>
+      worktreeIntent === undefined
+        ? null
+        : { method: "chat.continueHere", version: { major: 1, minor: 3 } },
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
       // A Give can close the source session before the reply arrives.
@@ -378,6 +442,15 @@ export function useChatMove(args: {
         ) {
           return;
         }
+        if (
+          error.code === "E_INVALID_ARGUMENT" &&
+          variables.worktreeIntent !== undefined &&
+          dialogRef.current !== null
+        ) {
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
+          setRejectedHost(targetHostId);
+          return;
+        }
         if (isUnservedMethodCode(error.code)) {
           refuse("not-taken", variables.operationId);
           return;
@@ -406,74 +479,66 @@ export function useChatMove(args: {
           targetHostId: targetHostId ?? sourceHostId,
           targetLabel,
           errorMessage: inlineErrorMessage,
-          retry: startRef.current,
+          retry: variables.retry,
         });
         dialogRef.current?.close();
       },
     },
   });
   const { mutate, isPending } = mutation;
-  const start = useCallback(() => {
-    if (targetHostId === null) return;
-    evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
-    // An id is sent once: a press after a lost answer is a new request.
-    const operationId = crypto.randomUUID();
-    const sourceHandle = getChatSessionRegistry().peek(
-      epicId,
+  const start = useCallback(
+    function sendMove() {
+      if (targetHostId === null) return;
+      // After a reload the task may still list the destination as owner
+      // from an earlier stay. The move starts from the tab's bound host.
+      clearMoveDestinationPick({ epicId, chatId, targetHostId });
+      evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
+      // An id is sent once: a press after a lost answer is a new request.
+      const operationId = crypto.randomUUID();
+      const press = beginChatLiveMove({
+        epicId,
+        chatId,
+        operationId,
+        sourceHostId,
+        targetHostId,
+        targetLabel,
+        ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
+        retry: sendMove,
+      });
+      resolveCurrentChatOwnerHostId({
+        queryClient,
+        epicId,
+        chatId,
+        staleHostId: sourceHostId,
+        ownerUserId: undefined,
+        publicId: sourcePublicId,
+      });
+      setRejectedHost(null);
+      mutate({
+        operationId,
+        press,
+        publicId: sourcePublicId ?? null,
+        worktreeIntent: args.worktreeIntent,
+        retry: sendMove,
+      });
+    },
+    [
+      args.worktreeIntent,
       chatId,
+      epicId,
+      mutate,
+      queryClient,
       sourceHostId,
-    );
-    // The rows on screen are carried: those of the view the chat is shown in,
-    // or the session's while that view is still loading behind them.
-    const shown = transcriptIndexToOpen({
-      epicId,
-      chatId,
-      hostId: sourceHostId,
-    });
-    const shownState =
-      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
-    const sourceState =
-      shownState?.snapshotLoaded === true
-        ? shownState
-        : (sourceHandle?.store.getState() ?? null);
-    const press = beginChatLiveMove({
-      epicId,
-      chatId,
-      operationId,
-      sourceHostId,
+      sourcePublicId,
+      sourceTileInstanceId,
       targetHostId,
       targetLabel,
-      carriedMessages:
-        sourceState?.snapshotLoaded === true ? sourceState.messages : null,
-      carriedTranscriptWindow:
-        sourceState?.snapshotLoaded === true &&
-        sourceState.transcriptWindow.rowCount > 0
-          ? sourceState.transcriptWindow
-          : null,
-      retry: () => startRef.current?.(),
-    });
-    resolveCurrentChatOwnerHostId({
-      queryClient,
-      epicId,
-      chatId,
-      staleHostId: sourceHostId,
-      ownerUserId: undefined,
-      publicId: sourcePublicId,
-    });
-    mutate({ operationId, press, publicId: sourcePublicId ?? null });
-  }, [
-    chatId,
-    epicId,
-    mutate,
-    queryClient,
-    sourceHostId,
-    sourcePublicId,
-    targetHostId,
-    targetLabel,
-  ]);
+    ],
+  );
+  const currentTarget = useRef(targetHostId);
   useLayoutEffect(() => {
-    startRef.current = start;
-  }, [start]);
+    currentTarget.current = targetHostId;
+  }, [targetHostId]);
   const move = useCallback(() => {
     if (target === null) return;
     if (hostAnswersNow(target)) {
@@ -486,9 +551,14 @@ export function useChatMove(args: {
     void wakeSandboxOnPickAndReach(target, wait.signal).then((reached) => {
       if (wait.signal.aborted) return;
       setWaking(false);
-      // The latest press: the row was read again while the host woke.
-      if (reached) startRef.current?.();
+      if (reached && currentTarget.current === target.hostId) start();
     });
   }, [start, target]);
-  return { move, waking, moving: isPending, refusal };
+  return {
+    move,
+    waking,
+    moving: isPending,
+    refusal,
+    rejectedFolders: rejectedHost !== null && rejectedHost === targetHostId,
+  };
 }

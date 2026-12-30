@@ -1,4 +1,4 @@
-import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
+import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   queryOptions,
@@ -131,20 +131,23 @@ export function HostSettingsDetailPane(props: {
   const localRecoveryZone = useEmptyAccountLocalRecoveryZone(scope, management);
   const unresolved = scope.host === null || scope.status === "vanished";
 
-  const listNavigation = useHostsListNavigation();
+  const listNavigation = use(HostsListNavigationContext);
   const body = renderOverviewBody({
-    hasList: listNavigation !== null,
+    hasList: listNavigation,
     scope,
     unresolved,
     compact,
     hasLocalBridge: management !== null && scopedIsLocalMachine,
     localRecoveryZone,
-    onLocalDoctorFix: (issue, onApplied) =>
-      localDoctorFix.mutate(issue, {
-        onSuccess: (outcome) => {
+    onLocalDoctorFix: (issue, onApplied) => {
+      void localDoctorFix.mutateAsync(issue).then(
+        (outcome) => {
           if (outcome.applied) onApplied();
         },
-      }),
+        // The mutation reports failures. Only applied repairs change the report.
+        () => undefined,
+      );
+    },
     localDoctorFixPendingCode: localDoctorFix.isPending
       ? localDoctorFix.variables.code
       : null,

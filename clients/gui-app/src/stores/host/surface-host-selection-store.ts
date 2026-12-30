@@ -342,7 +342,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
     throw new Error("surface host selection store needs a JSON storage");
   }
   // This instance's last known map - the base of the three-way rule. Seeded
-  // on hydration, replaced on every write.
+  // on hydration, advanced only once a browser write succeeds.
   let base: SurfaceSelectionMap = {};
   return {
     getItem: (name) => {
@@ -350,7 +350,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       if (stored !== null && "then" in stored) {
         throw new Error("surface host selection storage must be synchronous");
       }
-      if (stored !== null) base = { ...stored.state.selections };
+      base = { ...stored?.state.selections };
       return stored;
     },
     setItem: (name, value) => {
@@ -387,17 +387,18 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       for (const surfaceKey of Object.keys(base)) {
         if (!(surfaceKey in own)) changes.push({ surfaceKey, hostId: null });
       }
-      base = { ...own };
       if (changes.length === 0) return;
       accountPreferenceStorage.setPins({
         name,
         version: value.version ?? CURRENT_PERSIST_VERSION,
         changes,
       });
+      base = { ...own };
     },
     removeItem: (name) => {
+      const result = inner.removeItem(name);
       base = {};
-      return inner.removeItem(name);
+      return result;
     },
   };
 }
@@ -445,18 +446,20 @@ export const useSurfaceHostSelectionStore =
             .dropTerminalRequestOnSelection(surfaceKey, selection);
           const current = get().selections;
           const existing = current[surfaceKey];
+          if ((existing ?? null) === selection) {
+            if (selection !== null) announceSurfaceHostPick(surfaceKey);
+            // Run the browser diff even on a repeat after a failed write.
+            // The same state object keeps store subscribers quiet.
+            if (!desktopPreferencesBridged()) set(get());
+            return;
+          }
           if (selection === null) {
-            if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
             withPreferenceOperation(
               { kind: "pin-set", surfaceKey, hostId: null },
               () => set({ selections: next }),
             );
-            return;
-          }
-          if (existing === selection) {
-            announceSurfaceHostPick(surfaceKey);
             return;
           }
           withPreferenceOperation(

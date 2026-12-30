@@ -10,6 +10,7 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import {
   WIRE_PHASE_ID,
   mountConnectorReturns,
+  offerPagerDuty,
   wireEnvelope,
 } from "./connector-return-runtime-test-support";
 import {
@@ -50,6 +51,7 @@ async function refusedPage(
   button: "Connect" | "Reconnect",
   refusal: Readonly<Record<string, unknown>>,
 ): Promise<{ readonly openAgain: () => void }> {
+  if (button === "Connect") offerPagerDuty();
   const harness = mountServiceRows("editor", () => services);
   const { runtime, wire } = await mountConnectorReturns(harness, {
     attempt: (call, operation) =>

@@ -14,7 +14,7 @@ export function useFoldedOutsideRows(input: {
   readonly view: "focused" | "worker" | undefined;
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
-  readonly activityReplies?: TranscriptWindow["activityReplies"];
+  readonly checkingPosts?: TranscriptWindow["checkingPosts"];
   readonly skeleton: TranscriptWindow["skeleton"] | undefined;
   readonly carried?: TranscriptWindow["skeleton"];
   readonly awaitingIndex?: boolean;
@@ -24,7 +24,7 @@ export function useFoldedOutsideRows(input: {
     view,
     rows,
     turnEvents,
-    activityReplies,
+    checkingPosts,
     skeleton,
     openStore,
     carried,
@@ -39,7 +39,7 @@ export function useFoldedOutsideRows(input: {
             focused: view === "focused",
             rows,
             turnEvents,
-            activityReplies,
+            checkingPosts,
             skeleton: skeleton ?? [],
             carried,
             awaitingIndex,
@@ -56,7 +56,7 @@ export function useFoldedOutsideRows(input: {
       view,
       rows,
       turnEvents,
-      activityReplies,
+      checkingPosts,
       skeleton,
       opened,
       project,

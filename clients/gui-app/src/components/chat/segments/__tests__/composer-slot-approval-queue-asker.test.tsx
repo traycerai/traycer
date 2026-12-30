@@ -297,6 +297,21 @@ function asker(): string | null {
 }
 
 describe("the asker on a card that holds the turn", () => {
+  it("uses the live approval time while the turn's events are still loading", () => {
+    runTurn(
+      [fromDiscord("m-1", "Priya K", 1), fromDiscord("m-2", "Dan Kim", 3)],
+      "m-1",
+      null,
+    );
+    session.handle.store.setState({
+      approvalTimes: new Map([
+        ["approval-1", { turnId: "turn-1", timestamp: 2 }],
+      ]),
+    });
+    showCommandCard();
+    expect(asker()).toBe("Priya K asked for it in #web");
+  });
+
   it("names who asked for the command", () => {
     runTurn([fromDiscord("m-1", "Priya K", 1)], "m-1", "turn-1");
     showCommandCard();

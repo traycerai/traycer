@@ -33,6 +33,8 @@ export interface HeldIndexRange {
   readonly count: number;
   /** The revision these rows were read at. */
   readonly revision: EpicIndexRevision;
+  /** The page request generation that answered this range. */
+  readonly pageGeneration?: number;
   /** Total and leading folders read at this range's revision. */
   readonly total: number;
   readonly folders: number;
@@ -71,6 +73,11 @@ export interface IndexLevel {
    * nothing until the lane answers.
    */
   readonly revision: EpicIndexRevision | null;
+  /** Revision whose coordinates account for this paged level's total. */
+  readonly totalRevision?: string;
+  readonly published?: number;
+  /** Whether a cached total answers the latest requested view. */
+  readonly totalsCurrent?: boolean;
   /** The latest total the lane stated, `null` before any. */
   readonly total: number | null;
   /** The number of leading folder rows at the latest stated total. */
@@ -93,7 +100,10 @@ export type DrawnPinAnswer =
       /** Present only on an answer at the `content` grade. */
       readonly content: EpicIndexContent | null;
     }
-  | { readonly state: "deleted"; readonly marker: EpicIndexDeletedArtifact }
+  | {
+      readonly state: "deleted";
+      readonly marker: EpicIndexDeletedArtifact | null;
+    }
   | { readonly state: "unknownId" };
 
 /** A pin's receipt, including one that gives no evidence about the artifact. */
@@ -121,6 +131,10 @@ export interface IndexPin {
   readonly answeredUnder: number | null;
   /** The last drawable answer, kept while the pin waits or answers held. */
   readonly previous: DrawnPinAnswer | null;
+  /** Deletion evidence survives a later live answer on this pin. */
+  readonly lastDeletedAt?: number;
+  /** The publication of the most recent named page deletion for this pin. */
+  readonly lastDeletionPublication?: number;
   /**
    * The latest content with references the pin was answered at the
    * `content` grade, kept across a later `unavailable` until an answer with
@@ -133,6 +147,9 @@ export interface IndexPin {
 
 export interface ArtifactIndexState {
   readonly connection: StreamConnectionStatus;
+  /** A page read was refused and will not retry without a new request. */
+  readonly pageReadUnavailable?: boolean;
+  readonly landingReadExhausted?: boolean;
   readonly authorityEpoch: string | null;
   /**
    * Whether the serving computer holds the task's index as confirmed, as the
@@ -989,6 +1006,8 @@ export function applyIndexPinAnswer(
   const pin = indexPinOf(state, artifactId);
   if (pin === null) return state;
   const mapped = answerOf(answer, grade);
+  const lastDeletedAt =
+    answer.state === "deleted" ? answer.marker.deletedAt : pin.lastDeletedAt;
   return {
     ...state,
     pins: {
@@ -999,6 +1018,7 @@ export function applyIndexPinAnswer(
         answeredGrade: grade,
         answeredUnder: presentConfirmation(state),
         previous: mapped.state === "held" ? pin.previous : mapped,
+        ...(lastDeletedAt === undefined ? {} : { lastDeletedAt }),
         retainedContent: retainedContentAfter(pin, mapped, grade),
       },
     },

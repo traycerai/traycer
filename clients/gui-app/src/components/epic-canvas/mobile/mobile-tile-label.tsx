@@ -4,6 +4,7 @@ import {
   TabIcon,
   WorkerTabIcon,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { useChatFirstPaintTitle } from "@/components/epic-canvas/canvas/use-saved-tile-label";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
@@ -37,6 +38,8 @@ import type {
 export interface MobileTileLabelParts {
   readonly icon: ReactNode;
   readonly title: string;
+  readonly titlePending: boolean;
+  readonly saveableTitle: string;
   /**
    * What the title leaves out: a browser's address, or the program running in
    * a terminal the person named; `null` for every other tile.
@@ -191,12 +194,18 @@ function TileLabelBody(props: {
     epicId,
     tile.hostId,
   );
-  const title =
+  const resolvedTitle =
     browserPresentation?.title ??
     terminalTabDisplayTitle(
       terminalControl,
       conversationTitle ?? fallbackDisplayTitle.display,
     );
+  const firstPaint = useChatFirstPaintTitle(
+    epicId,
+    tile,
+    resolvedTitle,
+    titleOwner.withheld ? "withheld" : "live",
+  );
   return props.children({
     icon: (
       <MobileTileIcon
@@ -219,7 +228,9 @@ function TileLabelBody(props: {
         }
       />
     ),
-    title,
+    title: firstPaint.title,
+    titlePending: firstPaint.pending,
+    saveableTitle: conversationTitle ?? fallbackDisplayTitle.saveable,
     detail:
       browserPresentation === null
         ? (terminalControl?.hiddenProcessName ?? null)

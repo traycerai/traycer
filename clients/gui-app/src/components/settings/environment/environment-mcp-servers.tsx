@@ -17,6 +17,7 @@ import {
   useConnectorPageUsage,
   type ConnectorUsageRead,
 } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -40,6 +41,7 @@ import { ConnectorMark } from "@/components/settings/environment/connector-mark"
 import {
   CONNECTOR_CATALOGUE,
   connectorCatalogueName,
+  connectorOffered,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
@@ -130,6 +132,10 @@ import {
   type JiraBotAsked,
 } from "./jira-bots";
 import {
+  useFollowedJiraRow,
+  useJiraBotsWaiting,
+} from "./use-jira-bots-waiting";
+import {
   botsStopping,
   attemptFailure,
   availableConnectorName,
@@ -170,7 +176,6 @@ import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
-  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -181,7 +186,6 @@ import {
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
-import { reachedServer } from "./connector-reach";
 import { McpToolPolling } from "./connector-tool-reads";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
@@ -1266,7 +1270,10 @@ function EnvironmentMcpServers({
     name,
   );
   const listedTeams = teamsForList(allListings, teamsRead);
-  const listings = ownAppsListings(allListings, teamsRead.connection);
+  const { listings, ...jiraBots } = useJiraBotsWaiting(
+    ownAppsListings(allListings, teamsRead.connection),
+    { environmentId, canEdit, windowOpen: jiraAsked !== null },
+  );
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
     canEdit,
@@ -1274,6 +1281,11 @@ function EnvironmentMcpServers({
     usage,
   });
   const savedRow = useSavedRow(listings, search, setSearch);
+  useFollowedJiraRow(
+    listings,
+    { open: jiraAsked !== null, settling: jiraBots.settling },
+    (key) => savedRow.note({ key }, null),
+  );
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1855,7 +1867,11 @@ function EnvironmentMcpServers({
           name={name}
           environmentId={environmentId}
           services={services}
-          rows={combined.rows}
+          rows={combined.rows.filter(
+            ({ catalogueId }) =>
+              connectorOffered(catalogueId) ||
+              listings.some((listing) => listing.catalogueId === catalogueId),
+          )}
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
@@ -1930,8 +1946,11 @@ function EnvironmentMcpServers({
       });
     },
     onAddToTeam: openedAddToTeam,
-    onAddJiraBot: ({ key }: ConnectorListing, opener: HTMLElement): void =>
-      setJiraAsked({ key, opener }),
+    onAddJiraBot: (
+      { key }: ConnectorListing,
+      opener: HTMLElement,
+      goesOnWith: JiraAppBot | null,
+    ): void => setJiraAsked({ key, opener, goesOnWith }),
     teams,
   };
   return (
@@ -1967,44 +1986,32 @@ function EnvironmentMcpServers({
             }
             providers={providers}
           />
-          <McpToolPolling
-            providers={askedProviders(listings, reachProviders)}
-          />
-          <EnvironmentConnectorList
-            onSuggest={(suggestion) => {
-              setSearch(suggestion);
-              searchRef.current?.focus();
-            }}
-            page={settings}
-            services={services}
-            listings={listings}
-            github={githubListing}
-            addingKey={addingKey}
-            offersServices={!combinedUnavailable}
-            teams={listedTeams}
-            saved={savedRow.count}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <McpToolPolling providers={reachProviders} listings={listings}>
+            <EnvironmentConnectorList
+              onSuggest={(suggestion) => {
+                setSearch(suggestion);
+                searchRef.current?.focus();
+              }}
+              page={settings}
+              services={services}
+              listings={listings}
+              github={githubListing}
+              addingKey={addingKey}
+              offersServices={!combinedUnavailable}
+              teams={listedTeams}
+              jiraAwaited={jiraBots.awaited}
+              saved={savedRow.count}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+          </McpToolPolling>
           {writeDialogs}
         </ReadConnectorList>
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
   );
-}
-
-/** The providers some row asks whether its server answers. */
-function askedProviders(
-  listings: readonly ConnectorListing[],
-  providers: readonly ProviderId[],
-): readonly ProviderId[] {
-  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
-  const asked = new Set(
-    servers.flatMap((server) => providersUsing(server, providers)),
-  );
-  return providers.filter((provider) => asked.has(provider));
 }
 
 /** The list once its servers are read, settled while nothing is on its way. */

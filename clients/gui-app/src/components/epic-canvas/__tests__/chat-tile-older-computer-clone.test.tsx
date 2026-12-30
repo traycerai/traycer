@@ -398,7 +398,7 @@ it.each([
         await actions.findByRole("button", { name: "Change host" }),
       );
       expect(
-        await screen.findByRole("dialog", { name: "Change host" }),
+        await screen.findByRole("dialog", { name: "Move bot" }),
       ).toBeTruthy();
       expect(target.requests).toEqual([]);
       return;

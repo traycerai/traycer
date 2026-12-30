@@ -1375,6 +1375,29 @@ describe("destroySandboxViaHttp", () => {
 });
 
 describe("patchSandboxViaHttp", () => {
+  it.each([
+    [204, "ok"],
+    [200, "network-error"],
+    [409, "refused"],
+  ] as const)("checks Hide acknowledgement %s", async (status, kind) => {
+    const request = {
+      hideDiskWarningForStopId: "stop-a",
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+    };
+    const fetchMock = stubFetch(async () =>
+      status === 204
+        ? new Response(null, { status })
+        : jsonResponse(status, { code: "sandbox_transition_conflict" }),
+    );
+    expect(
+      (await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request)).kind,
+    ).toBe(kind);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(
+      request,
+    );
+  });
   it("PATCHes the sandbox with the request as its body", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
     const request = {
@@ -4019,7 +4042,12 @@ describe("the IAP proxy credential", () => {
       jsonResponse(200, { sandboxes: [] }),
     );
 
-    await listSandboxesViaHttp(BASE, BEARER, PROXY_TOKEN);
+    await listSandboxesViaHttp(
+      BASE,
+      BEARER,
+      PROXY_TOKEN,
+      "sandbox-page:user-action",
+    );
 
     const headers = fetchMock.mock.calls[0][1]?.headers as Record<
       string,
@@ -4028,6 +4056,7 @@ describe("the IAP proxy credential", () => {
     expect(headers).toEqual({
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4064,6 +4093,7 @@ describe("the IAP proxy credential", () => {
 
     expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
     });
   });

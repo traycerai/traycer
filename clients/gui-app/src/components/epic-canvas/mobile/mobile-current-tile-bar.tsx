@@ -10,6 +10,7 @@ import {
   MobileTileLabel,
   type MobileTileLabelParts,
 } from "@/components/epic-canvas/mobile/mobile-tile-label";
+import { useRecordTitleWriteThrough } from "@/components/epic-canvas/canvas/use-record-title-write-through";
 import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
 import { useTileTitleRename } from "@/components/epic-canvas/mobile/use-tile-title-rename";
@@ -140,6 +141,7 @@ function MobileCurrentTileBarBody(
     wake: isChat ? chatSync.wake : null,
   });
 
+  useRecordTitleWriteThrough(tile, epicId, tabId, label.saveableTitle);
   if (props.inHeader) {
     return (
       <MobileFrontTabInHeader
@@ -148,6 +150,7 @@ function MobileCurrentTileBarBody(
         tile={tile}
         icon={label.icon}
         title={label.title}
+        titlePending={label.titlePending}
         terminalControl={label.terminalControl}
         terminalHostClient={label.terminalHostClient}
       />
@@ -156,8 +159,6 @@ function MobileCurrentTileBarBody(
   // The assistant's own chat: its avatar opens the bot's settings.
   const hasAvatarMenu = assistantTask && isChat && chatTitleKind === "bot";
   const icon = hasAvatarMenu ? null : label.icon;
-  const titleClassName =
-    "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
   const chatId = tileChatId(tile);
   return (
     <TileBarFrame
@@ -175,23 +176,28 @@ function MobileCurrentTileBarBody(
           {onSwitch === null ? (
             <>
               {icon}
-              <MobileTileTitleField
-                // Per tile: a draft must never commit to the tile selected next.
-                key={tile.instanceId}
-                epicId={epicId}
-                tabId={tabId}
-                tile={tile}
-                title={label.title}
-                terminalControl={label.terminalControl}
-                terminalHostClient={label.terminalHostClient}
-                className={titleClassName}
-              />
+              {label.titlePending ? (
+                <MobileTileTitleText title="" pending />
+              ) : (
+                <MobileTileTitleField
+                  // Per tile: a draft must never commit to the tile selected next.
+                  key={tile.instanceId}
+                  epicId={epicId}
+                  tabId={tabId}
+                  tile={tile}
+                  title={label.title}
+                  terminalControl={label.terminalControl}
+                  terminalHostClient={label.terminalHostClient}
+                  className={MOBILE_TITLE_CLASS}
+                />
+              )}
             </>
           ) : (
             <PaneTitleButton
               onSwitch={onSwitch}
               icon={icon}
               title={label.title}
+              titlePending={label.titlePending}
             />
           )}
           <div
@@ -313,10 +319,49 @@ function MobileTileTitleField(props: {
   );
 }
 
+const MOBILE_TITLE_CLASS =
+  "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
+
+export function MobileTileTitleText(p: {
+  readonly title: string;
+  readonly pending?: boolean;
+  readonly inline?: boolean;
+}): ReactNode {
+  if (!p.pending) {
+    return (
+      <span
+        data-testid="mobile-current-tile-title"
+        className={MOBILE_TITLE_CLASS}
+      >
+        {p.title}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-slot="skeleton"
+      data-testid="mobile-current-tile-title"
+      aria-busy="true"
+      className={
+        p.inline
+          ? "inline-flex h-5 min-w-0 items-center"
+          : "inline-flex h-5 min-w-0 flex-1 items-center"
+      }
+    >
+      <span
+        aria-hidden="true"
+        className="h-3.5 w-24 max-w-full animate-pulse rounded-sm bg-foreground/10"
+      />
+      <span className="sr-only">Loading chat</span>
+    </span>
+  );
+}
+
 export function PaneTitleButton(props: {
   readonly onSwitch: (() => void) | undefined;
   readonly icon: ReactNode;
   readonly title: string;
+  readonly titlePending?: boolean;
 }) {
   return (
     <Button
@@ -332,12 +377,7 @@ export function PaneTitleButton(props: {
       onClick={props.onSwitch}
     >
       {props.icon}
-      <span
-        data-testid="mobile-current-tile-title"
-        className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground"
-      >
-        {props.title}
-      </span>
+      <MobileTileTitleText title={props.title} pending={props.titlePending} />
     </Button>
   );
 }

@@ -14,6 +14,7 @@
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { useOpenerRows } from "@/components/command-palette/opener-rows";
+import { useCommandRowLeavesUnselected } from "@/components/ui/use-command-row-leaves-unselected";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 
@@ -36,18 +37,10 @@ export function PaletteItemRow({
     return () => rowsChanged?.();
   });
 
-  // The pane opener owns its selection. When the row cmdk marks selected
-  // unmounts, cmdk selects its first row and focuses its own input, which
-  // would pull typing out of whichever split pane has it. A leaving row is
-  // therefore never marked selected; a remount restores the mark cmdk set.
-  React.useLayoutEffect(() => {
-    if (!inOpener) return;
-    const node = rowRef.current;
-    if (node?.getAttribute("data-selected") === "true") {
-      node.setAttribute("aria-selected", "true");
-    }
-    return () => node?.setAttribute("aria-selected", "false");
-  }, [inOpener]);
+  // The pane opener owns its selection. cmdk's pick for a row that left would
+  // also focus cmdk's own input, which would pull typing out of whichever
+  // split pane has it.
+  useCommandRowLeavesUnselected(rowRef, inOpener);
 
   return (
     <CommandPrimitive.Item

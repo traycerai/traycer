@@ -37,9 +37,8 @@ export function chatOnHostKey(hostId: string, chatId: string): string {
 
 /**
  * Whether the viewer's own list shows the chat. A team's computer that serves
- * the task records every member's chats, which the cloud list still gives to
- * the member who started each. A team's chat the viewer started is in that
- * list only once it is recorded, which can be long after the cloud has it.
+ * the task records every member's chats. A team's chat is in that list only
+ * once it is recorded, which can be long after the cloud has it.
  */
 function inOwnList(
   chat: CloudChatSummaryV14,

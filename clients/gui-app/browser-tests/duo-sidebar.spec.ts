@@ -5,7 +5,8 @@ import { swipeHorizontally } from "./support/touch.ts";
 /**
  * The open iPhone Duo on its side: 952 x 669 with an 84pt status column. The
  * sidebar is hidden, and its button or an edge swipe docks it. Beside a second
- * tile, which leaves it no room, both slide it over.
+ * tile, which leaves it no room, both slide it over. Held upright it shows one
+ * tile, so there both always dock it.
  */
 test.use({
   viewport: { width: 952, height: 669 },
@@ -22,20 +23,30 @@ const REST_S = 0.2;
 /** In the content beside the sidebar, below the edge's middle. */
 const BESIDE_EDGE = { x: 10, y: 440 };
 
-/** Turns the screen, whose clock column is at the right only on its side. */
+/** Turns the screen: the clock's column at the right is a strip at the top upright. */
 async function turn(page: Page, upright: boolean): Promise<void> {
   await page.evaluate(
-    (inset) => {
-      document.documentElement.style.setProperty(
-        "--safe-area-inset-right",
-        inset,
-      );
+    ({ right, top }) => {
+      const { style } = document.documentElement;
+      style.setProperty("--safe-area-inset-right", right);
+      style.setProperty("--safe-area-inset-top", top);
     },
-    upright ? "0px" : "84px",
+    upright ? { right: "0px", top: "82px" } : { right: "84px", top: "0px" },
   );
   await page.setViewportSize(
     upright ? { width: 669, height: 952 } : { width: 952, height: 669 },
   );
+}
+
+/** Gives the page an upright iPad's screen, which has no clock column. */
+async function becomeUprightIpad(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-right",
+      "0px",
+    );
+  });
+  await page.setViewportSize({ width: 744, height: 1133 });
 }
 
 /** Shows a second tile, which leaves the docked sidebar no room, or takes it away. */
@@ -105,7 +116,7 @@ test.beforeEach(async ({ page }) => {
   await expect(showButton(page)).toBeVisible();
 });
 
-test("the button docks the sidebar and only the button hides it", async ({
+test("the button docks the sidebar, which stays through a task pick and swipes until its collapse button is tapped", async ({
   page,
 }, testInfo) => {
   expect(await contentWidth(page)).toBe(868);
@@ -157,6 +168,36 @@ test("a finger widens the docked sidebar, and the width is kept", async ({
   await expect(showButton(page)).toBeVisible();
   await showButton(page).tap();
   await expect.poll(() => stripWidth(page)).toBe(400);
+});
+
+test("a finger dragged well past the minimum puts the sidebar away, and it comes back at its width", async ({
+  page,
+}, testInfo) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+
+  const releaseAtMinimum = await holdSidebarEdge(page, BESIDE_EDGE, -80);
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  await expect(strip(page)).toHaveCSS("opacity", "1");
+  await releaseAtMinimum();
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  await expect(strip(page)).toBeInViewport();
+  await expect(showButton(page)).toHaveCount(0);
+  expect(await contentWidth(page)).toBe(676);
+
+  const releaseFarPast = await holdSidebarEdge(page, BESIDE_EDGE, -200);
+  await expect(strip(page)).toHaveCSS("opacity", "0.5");
+  expect(await stripWidth(page)).toBe(192);
+  await page.screenshot({ path: testInfo.outputPath("dimmed.png") });
+  await releaseFarPast();
+  await expect(showButton(page)).toBeVisible();
+  await expect.poll(() => contentWidth(page)).toBe(868);
+
+  await showButton(page).tap();
+  await expect(strip(page)).toBeInViewport();
+  await expect(strip(page)).toHaveCSS("opacity", "1");
+  await expect.poll(() => stripWidth(page)).toBe(192);
+  expect(await contentWidth(page)).toBe(676);
 });
 
 test("a finger that lands on the rows' side of the edge's middle still drags it", async ({
@@ -226,6 +267,18 @@ test("a swipe docks the sidebar beside the content, as the button does", async (
   await expect(showButton(page)).toBeVisible();
 });
 
+test("held upright, a swipe docks the sidebar beside the content too", async ({
+  page,
+}, testInfo) => {
+  await turn(page, true);
+  await expect(showButton(page)).toBeVisible();
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(strip(page)).toBeInViewport();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await contentWidth(page)).toBe(669 - 240);
+  await page.screenshot({ path: testInfo.outputPath("swiped-upright.png") });
+});
+
 test("beside a second tile, a swipe carries the sidebar over the content and a task pick closes it", async ({
   page,
 }, testInfo) => {
@@ -275,6 +328,61 @@ test("beside a second tile, a swipe carries the sidebar over the content and a t
   await expect(showButton(page)).toBeVisible();
 });
 
+for (const ipad of [true, false]) {
+  test(`slid over the content ${ipad ? "on an upright iPad" : "beside a second tile"}, the sidebar is as wide as the phone's menu, whatever its docked width`, async ({
+    page,
+  }, testInfo) => {
+    await showButton(page).tap();
+    await expect.poll(() => stripWidth(page)).toBe(240);
+    await (
+      await holdSidebarEdge(page, BESIDE_EDGE, -40)
+    )();
+    await expect.poll(() => stripWidth(page)).toBe(200);
+    await page.getByTestId("side-tab-strip-collapse").tap();
+    await expect(showButton(page)).toBeVisible();
+    if (ipad) await becomeUprightIpad(page);
+    else await setSecondTile(page, true);
+
+    await swipeHorizontally(page, 8, 200, 400);
+    await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+    await page.screenshot({ path: testInfo.outputPath("over.png") });
+    // `max-w-sm`, less the panel's own border.
+    const menuWidth = await page.evaluate(
+      () =>
+        24 *
+        Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    expect(await stripWidth(page)).toBe(menuWidth - 1);
+    await expect(
+      strip(page).getByTestId("phone-strip-resize-handle"),
+    ).toHaveCount(0);
+    if (ipad) {
+      await expect(
+        strip(page).getByTestId("side-strip-new-task"),
+      ).toBeVisible();
+      // The inset under the strip shows the panel's ground. The page's `md:`
+      // styles clear the strip's own in the wider frame.
+      const grounds = await drawer(page).evaluate((panel) =>
+        [panel, panel.querySelector('[data-testid="side-tab-strip"]')].map(
+          (node) => node && getComputedStyle(node).backgroundColor,
+        ),
+      );
+      expect(grounds[0]).toBe(grounds[1]);
+    }
+
+    // Docked again, it has the person's width.
+    await page.getByTestId("side-tab-strip-collapse").tap();
+    await expect(drawer(page)).toHaveAttribute(
+      "data-overlay-surface",
+      "closed",
+    );
+    if (ipad) await turn(page, false);
+    else await setSecondTile(page, false);
+    await showButton(page).tap();
+    await expect.poll(() => stripWidth(page)).toBe(200);
+  });
+}
+
 test("a turn upright under the finger leaves the sidebar closed on the way back", async ({
   page,
 }) => {
@@ -315,8 +423,8 @@ test("New Task is on the rail in both states, once", async ({ page }) => {
     expect(box.x).toBeGreaterThanOrEqual(868);
   }
   await turn(page, true);
-  await expect(rail).toHaveCount(0);
-  await expect(strip(page).getByTestId("side-strip-new-task")).toBeVisible();
+  await expect(newTask).toHaveCount(1);
+  await expect(rail.getByTestId("side-strip-new-task")).toBeInViewport();
 });
 
 test("a second tile hides the docked sidebar, and the button slides it over", async ({

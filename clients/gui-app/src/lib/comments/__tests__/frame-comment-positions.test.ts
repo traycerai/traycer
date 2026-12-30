@@ -73,8 +73,8 @@ describe("frameCommentStatus", () => {
 
 describe("deriveFrameCommentPositions", () => {
   const boards = [
-    { path: "index.html", source: new HtmlSource(BOARD) },
-    { path: "about.html", source: new HtmlSource(BOARD) },
+    { path: "index.html", source: new HtmlSource(BOARD), reading: false },
+    { path: "about.html", source: new HtmlSource(BOARD), reading: false },
   ];
 
   it("pins an artifact thread at position 0", () => {
@@ -82,6 +82,7 @@ describe("deriveFrameCommentPositions", () => {
       [frameThread("whole", { anchorKind: "artifact" })],
       boards,
       new Set(),
+      new Map(),
     );
     expect(positions.get("whole")).toBe(0);
   });
@@ -97,6 +98,7 @@ describe("deriveFrameCommentPositions", () => {
       ],
       boards,
       new Set(),
+      new Map(),
     );
     expect(positions.get("title")).toBe(BOARD.indexOf("<h1"));
   });
@@ -117,6 +119,7 @@ describe("deriveFrameCommentPositions", () => {
       ],
       boards,
       new Set(),
+      new Map(),
     );
     expect(positions.get("late-board")).toBeGreaterThan(
       positions.get("early-board") ?? Number.POSITIVE_INFINITY,
@@ -139,6 +142,144 @@ describe("deriveFrameCommentPositions", () => {
       ],
       boards,
       new Set(),
+      new Map(),
+    );
+    expect(positions.size).toBe(0);
+  });
+
+  it("names as unread a thread on a board being read, and not one whose element a read board lacks", () => {
+    const element = (artboard: string, elementId: string) => ({
+      anchorKind: "element" as const,
+      artboard,
+      elementId,
+    });
+    const { positions, unread } = deriveFrameCommentPositions(
+      [
+        frameThread("waiting", element("reading.html", "title")),
+        frameThread("removed", element("index.html", "gone")),
+      ],
+      [
+        { path: "reading.html", source: null, reading: true },
+        { path: "index.html", source: new HtmlSource(BOARD), reading: false },
+      ],
+      new Set(),
+      new Map(),
+    );
+
+    expect([...(unread ?? [])]).toEqual(["waiting"]);
+    expect(positions.size).toBe(0);
+  });
+
+  it("positions a reader's quote where its text starts in the file", () => {
+    const { positions } = deriveFrameCommentPositions(
+      [
+        frameThread("quote", {
+          anchorKind: "artifact",
+          artboard: "about.html",
+          quotedText: "Ship it",
+          before: "Launch plan ",
+          after: "",
+        }),
+      ],
+      boards,
+      new Set(),
+      new Map(),
+    );
+    expect(positions.get("quote")).toBe(10_000_000 + BOARD.indexOf("Ship it"));
+  });
+
+  const onBoardSpot = frameThread("spot", {
+    anchorKind: "canvas-point",
+    board: "about.html",
+    boardX: 150,
+    boardY: 40,
+  });
+  const placed = (w: number) =>
+    new Map([["about.html", { page: "", frame: { x: 0, y: 0, w, h: 100 } }]]);
+
+  it("sorts a spot of a board with that board", () => {
+    const { positions } = deriveFrameCommentPositions(
+      [onBoardSpot],
+      boards,
+      new Set(),
+      placed(200),
+    );
+    expect(positions.get("spot")).toBe(10_000_000);
+  });
+
+  it.each([
+    { why: "too narrow for it now", placedBoards: placed(100) },
+    { why: "that is gone", placedBoards: new Map() },
+  ])("gives no position to a spot of a board $why", ({ placedBoards }) => {
+    const { positions } = deriveFrameCommentPositions(
+      [onBoardSpot],
+      boards,
+      new Set(),
+      placedBoards,
+    );
+    expect(positions.size).toBe(0);
+  });
+
+  it.each([
+    { text: "Everyone is on line today.", positioned: true },
+    { text: "Everyone is online today.", positioned: false },
+  ])(
+    "positions a quoted word only while it stands alone: $text",
+    ({ text, positioned }) => {
+      const { positions } = deriveFrameCommentPositions(
+        [
+          frameThread("quote", {
+            anchorKind: "artifact",
+            artboard: "index.html",
+            quotedText: "line",
+            before: "Everyone is on ",
+            after: " today.",
+          }),
+        ],
+        [
+          {
+            path: "index.html",
+            source: new HtmlSource(`<p>${text}</p>`),
+            reading: false,
+          },
+        ],
+        new Set(),
+        new Map(),
+      );
+
+      expect(positions.has("quote")).toBe(positioned);
+    },
+  );
+
+  it.each([
+    {
+      why: "whose words the page no longer has",
+      data: {
+        artboard: "index.html",
+        quotedText: "Retire plan",
+        before: "",
+        after: "",
+      },
+    },
+    {
+      why: "on a page that is gone",
+      data: {
+        artboard: "elsewhere.html",
+        quotedText: "Ship it",
+        before: "",
+        after: "",
+      },
+    },
+    {
+      why: "that names only its page",
+      data: { artboard: "index.html", quotedText: "Ship it" },
+    },
+  ])("gives no position to a reader's quote $why", ({ data }) => {
+    const { positions } = deriveFrameCommentPositions(
+      [frameThread("quote", { anchorKind: "artifact", ...data })],
+      boards,
+      new Set(),
+      new Map(),
     );
     expect(positions.size).toBe(0);
   });
@@ -223,6 +364,7 @@ describe("deriveFrameCommentPositions over one shared parse of each board", () =
     const boards = texts.map(({ path, text }) => ({
       path,
       source: text === null ? null : new HtmlSource(text),
+      reading: false,
     }));
     const expected = positionsFromFreshParses(threads, texts);
     expect(expected.map(([threadId]) => threadId)).toEqual([
@@ -235,11 +377,13 @@ describe("deriveFrameCommentPositions over one shared parse of each board", () =
     ]);
 
     expect([
-      ...deriveFrameCommentPositions(threads, boards, new Set()).positions,
+      ...deriveFrameCommentPositions(threads, boards, new Set(), new Map())
+        .positions,
     ]).toEqual(expected);
     // Again, over trees that have now been read and looked through.
     expect([
-      ...deriveFrameCommentPositions(threads, boards, new Set()).positions,
+      ...deriveFrameCommentPositions(threads, boards, new Set(), new Map())
+        .positions,
     ]).toEqual(expected);
   });
 });

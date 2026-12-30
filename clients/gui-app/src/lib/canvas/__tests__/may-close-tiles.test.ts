@@ -10,7 +10,10 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
+import {
+  STILL_BEING_SENT_QUESTION,
+  UNANSWERED_SAVE_QUESTION,
+} from "@/components/comments/__tests__/comment-submit-test-support";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   dispatchAction,
@@ -50,6 +53,20 @@ const WORDS = {
     {
       type: "paragraph",
       content: [{ type: "text", text: "half a thought" }],
+    },
+  ],
+};
+
+/** A draft with one send of the words whose answer never came. */
+const UNANSWERED: Partial<AnchoredCommentDraft> = {
+  submissions: [
+    {
+      epicId: EPIC_ID,
+      artifactType: "canvas",
+      artifactId: "canvas-1",
+      content: WORDS,
+      quotedText: "",
+      anchor: { kind: "artifact" },
     },
   ],
 };
@@ -215,23 +232,45 @@ describe("the phone's close of a tile", () => {
     expect(openTiles(tabId)).toEqual(["left", "right"]);
   });
 
-  // An element sent to a bot on its own has no words, and can still be lost.
+  // An element sent to a bot on its own has no words, and can still be lost. So
+  // can a comment whose save was never answered, whatever the box holds now.
   it.each([
-    { words: "typed", patch: { submitting: true } },
-    { words: "none", patch: { content: undefined, submitting: true } },
+    {
+      when: "while the comment is being sent",
+      words: "typed",
+      patch: { submitting: true },
+      question: STILL_BEING_SENT_QUESTION,
+    },
+    {
+      when: "while the comment is being sent",
+      words: "none",
+      patch: { content: undefined, submitting: true },
+      question: STILL_BEING_SENT_QUESTION,
+    },
+    {
+      when: "after a save with no answer",
+      words: "typed",
+      patch: UNANSWERED,
+      question: UNANSWERED_SAVE_QUESTION,
+    },
+    {
+      when: "after a save with no answer",
+      words: "none",
+      patch: { ...UNANSWERED, content: undefined },
+      question: UNANSWERED_SAVE_QUESTION,
+    },
   ])(
-    "asks in its own sentence while the comment is being sent, with words $words",
-    ({ patch }) => {
+    "asks in its own sentence $when, with words $words",
+    ({ patch, question }) => {
       const tabId = seedTab(MIDDLE);
       writeOnPage(MIDDLE.instanceId, patch);
       const confirm = answerDiscardQuestion(false);
 
       closeTaskTile(EPIC_ID, tabId, MIDDLE.instanceId);
 
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(
-        STILL_BEING_SENT_QUESTION,
-      );
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(question);
       expect(openTiles(tabId)).toEqual(["left", "middle", "right"]);
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
 
       confirm.mockReturnValue(true);
       closeTaskTile(EPIC_ID, tabId, MIDDLE.instanceId);
@@ -248,6 +287,11 @@ describe("a preview tab a comment is written in", () => {
     {
       words: "none, being sent",
       patch: { content: undefined, submitting: true },
+      left: ["left", "right"],
+    },
+    {
+      words: "none, after a save with no answer",
+      patch: { ...UNANSWERED, content: undefined },
       left: ["left", "right"],
     },
   ])(

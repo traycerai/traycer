@@ -233,6 +233,7 @@ const usageClient =
                   settledAmountMc: 1250,
                   awakeMinutes: 35,
                   suspendedMinutes: 8,
+                  label: null,
                   lifetimeAwakeMinutes: 900,
                   days: [],
                 })),

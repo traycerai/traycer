@@ -109,6 +109,9 @@ export const RunnerHostInvoke = {
   cancelSandboxSetupBuild: "runnerHost:sandboxes:setup:cancel",
   useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
+  prepareSandboxList: "runnerHost:sandboxes:list:prepare",
+  sendSandboxList: "runnerHost:sandboxes:list:send",
+  finishSandboxList: "runnerHost:sandboxes:list:finish",
   // The environment directory (`/api/environments`), same reason.
   listEnvironments: "runnerHost:environments:list",
   // The account's auto-approve policy (`/api/traycer/auto-policy`), same reason.
@@ -451,6 +454,9 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:freePortAndRestartIfIdle",
   traycerDoctorRepairQueued: "runnerHost:traycer:doctorRepairQueued",
   traycerCliManifestRead: "runnerHost:traycer:cli:manifestRead",
+  traycerHostStartStatus: "runnerHost:traycer:host:startStatus",
+  traycerHostStartStopped: "runnerHost:traycer:host:startStopped",
+  traycerHostOpenLoginItems: "runnerHost:traycer:host:openLoginItems",
   // Separate from `host:restart` because the lane refusal must be ATOMIC with
   // the submission: main tests the exclusive mutation lane and enqueues in one
   // synchronous stretch, which a renderer reading status and then submitting

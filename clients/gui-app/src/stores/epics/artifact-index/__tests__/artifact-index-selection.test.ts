@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
   epicIndexSelectionPositionKey,
-  epicIndexSummarizeSubtreesRequestSchema,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
 import { epicIndexExportSelectionOpenRequestSchemaV10 } from "@traycer/protocol/host/epic/index-export";
@@ -12,7 +10,6 @@ import {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   artifactIndexAllSelected,
-  artifactIndexOnlySelected,
   artifactIndexSelectedCount,
   artifactIndexSelectionReducer as reduce,
   createArtifactIndexSelection,
@@ -24,11 +21,6 @@ const EPIC = "epic-selection";
 const ROOT: EpicIndexPosition = { kind: "root" };
 const ROOT_KEY = epicIndexSelectionPositionKey(ROOT);
 const ROOT_CHAIN = [ROOT_KEY];
-const CURSOR = "\0".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH);
-
-function summary(selection: EpicIndexSelection) {
-  return { epicId: EPIC, selection, cursor: CURSOR };
-}
 
 function exported(selection: EpicIndexSelection) {
   return {
@@ -72,7 +64,7 @@ function inLayout(
 }
 
 describe("artifact index selection", () => {
-  it("accepts a toggle at the full continuation limit and preserves every indicator after a refusal", () => {
+  it("accepts a toggle at the export request limit and preserves every indicator after a refusal", () => {
     const initial = reduce(
       createArtifactIndexSelection(EPIC),
       inLayout([rootLevel(24_000)], new Map()),
@@ -81,7 +73,7 @@ describe("artifact index selection", () => {
     const padding =
       EPIC_INDEX_PIN_FRAME_TARGET_BYTES -
       size(
-        summary({
+        exported({
           positions: [],
           include: [prototype],
           exclude: [],
@@ -90,14 +82,9 @@ describe("artifact index selection", () => {
     const id = prototype + "x".repeat(padding);
     const exact = reduce(initial, { type: "toggle", id, chain: ROOT_CHAIN });
 
-    expect(size(summary(exact.selection))).toBe(
+    expect(size(exported(exact.selection))).toBe(
       EPIC_INDEX_PIN_FRAME_TARGET_BYTES,
     );
-    expect(
-      epicIndexSummarizeSubtreesRequestSchema.safeParse(
-        summary(exact.selection),
-      ).success,
-    ).toBe(true);
     expect(
       epicIndexExportSelectionOpenRequestSchemaV10.safeParse(
         exported(exact.selection),
@@ -106,7 +93,7 @@ describe("artifact index selection", () => {
 
     const oversizedId = id + "x";
     expect(
-      size(summary({ positions: [], include: [oversizedId], exclude: [] })),
+      size(exported({ positions: [], include: [oversizedId], exclude: [] })),
     ).toBe(EPIC_INDEX_PIN_FRAME_TARGET_BYTES + 1);
     expect(
       reduce(initial, { type: "toggle", id: oversizedId, chain: ROOT_CHAIN }),
@@ -121,7 +108,6 @@ describe("artifact index selection", () => {
     expect(isArtifactIndexRowSelected(refused, "second", ROOT_KEY)).toBe(false);
     expect(isArtifactIndexRowSelected(refused, id, ROOT_KEY)).toBe(true);
     expect(artifactIndexSelectedCount(refused)).toBe(1);
-    expect(artifactIndexOnlySelected(refused, 1)).toEqual({ artifactId: id });
     expect(artifactIndexAllSelected(refused)).toBe(false);
   });
 
@@ -131,7 +117,7 @@ describe("artifact index selection", () => {
     const padding =
       EPIC_INDEX_PIN_FRAME_TARGET_BYTES -
       size(
-        summary({
+        exported({
           positions: [position, ROOT],
           include: [],
           exclude: [],
@@ -167,14 +153,9 @@ describe("artifact index selection", () => {
     );
     const exact = reduce(atLimit, { type: "selectAll" });
 
-    expect(size(summary(exact.selection))).toBe(
+    expect(size(exported(exact.selection))).toBe(
       EPIC_INDEX_PIN_FRAME_TARGET_BYTES,
     );
-    expect(
-      epicIndexSummarizeSubtreesRequestSchema.safeParse(
-        summary(exact.selection),
-      ).success,
-    ).toBe(true);
     expect(
       epicIndexExportSelectionOpenRequestSchemaV10.safeParse(
         exported(exact.selection),
@@ -186,7 +167,7 @@ describe("artifact index selection", () => {
 
     expect(
       size(
-        summary({ positions: [overPosition, ROOT], include: [], exclude: [] }),
+        exported({ positions: [overPosition, ROOT], include: [], exclude: [] }),
       ),
     ).toBe(EPIC_INDEX_PIN_FRAME_TARGET_BYTES + 1);
     const over = reduce(
@@ -217,7 +198,6 @@ describe("artifact index selection", () => {
     expect(artifactIndexSelectedCount(loading)).toBe(2);
     expect(fresh.selection).toBe(selected.selection);
     expect(artifactIndexSelectedCount(fresh)).toBe(1);
-    expect(artifactIndexOnlySelected(fresh, 1)).toEqual({ position: ROOT });
   });
 
   it("retains an expanded level's count until its new subscription can draw it again", () => {
@@ -263,7 +243,6 @@ describe("artifact index selection", () => {
       chain: ROOT_CHAIN,
     });
     expect(artifactIndexSelectedCount(excluded)).toBe(1);
-    expect(artifactIndexOnlySelected(excluded, 1)).toBeNull();
   });
 
   it("drops a formerly expanded branch when the current opener confirms it is empty", () => {

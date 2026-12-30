@@ -131,7 +131,7 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
   "epic.updateChatProfile":
     "documented fire-and-forget, same convention as epic.updateChatRunSettings (use-epic-chat-mutations.ts)",
   "epic.listChatRecords":
-    "reachable from two reads with no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts), and useEpicDiscardCreatedIfEmpty's emptiness read, where an E_HOST_UNSUPPORTED rejects as a failed read that keeps the Task (use-epic-batch-delete-mutation.ts)",
+    "no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts)",
   "chat.continueHere":
     "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
   "epic.reparentChat":
@@ -206,7 +206,6 @@ const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
   "agent.selectionGuide.setGlobal",
   "agent.stop",
   "editor.openPaths",
-  "epic.batchDelete",
   "epic.batchUpdateRoles",
   "epic.create",
   "epic.createArtifact",

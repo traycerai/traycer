@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useRef, type MouseEvent, type ReactNode } from "react";
 import { Copy, Trash2 } from "lucide-react";
 
 import { ComposerContentPreview } from "@/components/chat/composer/composer-content-preview";
@@ -7,16 +7,11 @@ import { CommandItem } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCommandRowLeavesUnselected } from "@/components/ui/use-command-row-leaves-unselected";
 import type { AnalyticsDraftInput } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useRelativeTimestamp } from "@/lib/relative-time";
-
-/**
- * Marks a row element for the list's keyboard scroll-into-view. The control
- * reads it back through `dataset.draftRowId`, so the two spellings of the same
- * attribute live next to each other.
- */
-export const DRAFT_ROW_SELECTOR = "[data-draft-row-id]";
 
 interface DraftRowProps {
   readonly row: DraftInventoryRow;
@@ -51,8 +46,12 @@ export function DraftRow(props: DraftRowProps) {
     deleteDisabledReason,
   } = props;
   const relative = useRelativeTimestamp(row.lastTouchedAt);
+  const itemRef = useRef<HTMLDivElement | null>(null);
+  // Deleting a draft highlights the one beside it, which is the list's to say.
+  useCommandRowLeavesUnselected(itemRef, true);
   return (
     <CommandItem
+      ref={itemRef}
       value={row.id}
       data-draft-row-id={row.id}
       className="group/draft-row flex cursor-pointer flex-col items-stretch gap-0.5 overflow-hidden [&>svg:last-child]:hidden"
@@ -159,11 +158,14 @@ export function DraftRowTrailing(props: {
     // paints, and hit-tests, above the in-flow layer it shares the cell with,
     // so the faded timestamp sat over the revealed `Delete` and its click
     // opened the row instead, and the faded keys sat over the timestamp.
+    //
+    // `row-hover=hidden` is the list under its own keys (`rowHover` on
+    // `Command`): a resting mouse must not show keys that act on another row.
     <span className="grid shrink-0 items-center justify-items-end">
-      <span className="col-start-1 row-start-1 tabular-nums transition-opacity group-hover/draft-row:pointer-events-none group-hover/draft-row:opacity-0 group-data-[selected=true]/draft-row:pointer-events-none group-data-[selected=true]/draft-row:opacity-0">
+      <span className="col-start-1 row-start-1 tabular-nums transition-opacity group-not-data-[row-hover=hidden]/command:group-hover/draft-row:pointer-events-none group-not-data-[row-hover=hidden]/command:group-hover/draft-row:opacity-0 group-data-[selected=true]/draft-row:pointer-events-none group-data-[selected=true]/draft-row:opacity-0">
         {relative}
       </span>
-      <span className="group/draft-keys pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/draft-row:pointer-events-auto group-hover/draft-row:opacity-100 group-data-[selected=true]/draft-row:pointer-events-auto group-data-[selected=true]/draft-row:opacity-100">
+      <span className="group/draft-keys pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-not-data-[row-hover=hidden]/command:group-hover/draft-row:pointer-events-auto group-not-data-[row-hover=hidden]/command:group-hover/draft-row:opacity-100 group-data-[selected=true]/draft-row:pointer-events-auto group-data-[selected=true]/draft-row:opacity-100">
         <DraftRowKeyButton
           label="Open draft"
           word="Open"
@@ -265,7 +267,13 @@ function DraftRowIconButton(props: {
       className="pointer-events-auto inline-flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
       // cmdk selects the highlighted row on any Enter that bubbles to its root
       // and cancels the native click; keep the key here so the button acts.
-      onKeyDown={(event) => event.stopPropagation()}
+      // The arrows are the list's from here too.
+      onKeyDown={(event) => {
+        // Delete hands the focus to the next row's: one press, one draft.
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
+        const key = listNavigationKey(event);
+        if (key !== "ArrowDown" && key !== "ArrowUp") event.stopPropagation();
+      }}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();

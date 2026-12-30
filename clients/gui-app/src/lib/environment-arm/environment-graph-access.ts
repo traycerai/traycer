@@ -76,6 +76,7 @@ export function attachEnvironmentGraph(feed: EnvironmentFeed): void {
 /** Asks for something of the feed. A refusal is told to all that watch it. */
 export async function askEnvironmentGraph<Answer>(
   feed: EnvironmentFeed,
+  signal: AbortSignal,
   ask: () => Promise<Answer>,
 ): Promise<Answer> {
   const grant = environmentGraphGrant(feed);
@@ -84,6 +85,7 @@ export async function askEnvironmentGraph<Answer>(
   } catch (error) {
     // With a door state it is a host that refuses the app, not the person.
     if (
+      !signal.aborted &&
       error instanceof HostRpcError &&
       error.code === "FORBIDDEN" &&
       hostRefusalOf(error) === null

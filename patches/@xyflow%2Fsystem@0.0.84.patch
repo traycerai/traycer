@@ -1,0 +1,150 @@
+diff --git a/dist/esm/index.js b/dist/esm/index.js
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -2858,14 +2858,28 @@
+         }
+     };
+ }
++/** The viewport of an event for the app, remembered until the app hands it back. */
++function reportViewport(zoomPanValues, event) {
++    const viewport = transformToViewport(event.transform);
++    if (!event.sourceEvent?.sync) {
++        const { reported } = zoomPanValues;
++        reported.push(viewport);
++        // Without a controlled viewport nothing is handed back to clear these.
++        if (reported.length > 256) {
++            reported.shift();
++        }
++    }
++    return viewport;
++}
+ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onTransformChange, onPanZoom, }) {
+     return (event) => {
+         zoomPanValues.usedRightMouseButton = !!(onPaneContextMenu && isRightClickPan(panOnDrag, zoomPanValues.mouseButton ?? 0));
++        const viewport = reportViewport(zoomPanValues, event);
+         if (!event.sourceEvent?.sync) {
+             onTransformChange([event.transform.x, event.transform.y, event.transform.k]);
+         }
+         if (onPanZoom && !event.sourceEvent?.internal) {
+-            onPanZoom?.(event.sourceEvent, transformToViewport(event.transform));
++            onPanZoom?.(event.sourceEvent, viewport);
+         }
+     };
+ }
+@@ -2884,7 +2898,7 @@
+         zoomPanValues.usedRightMouseButton = false;
+         onDraggingChange(false);
+         if (onPanZoomEnd) {
+-            const viewport = transformToViewport(event.transform);
++            const viewport = reportViewport(zoomPanValues, event);
+             zoomPanValues.prevViewport = viewport;
+             clearTimeout(zoomPanValues.timerId);
+             zoomPanValues.timerId = setTimeout(() => {
+@@ -2968,6 +2982,7 @@
+         timerId: undefined,
+         panScrollTimeout: undefined,
+         isPanScrolling: false,
++        reported: [],
+     };
+     const bbox = domNode.getBoundingClientRect();
+     /*
+@@ -3118,9 +3133,21 @@
+         if (d3Selection) {
+             const nextTransform = viewportToTransform(viewport);
+             const currentTransform = d3Selection.property('__zoom');
+-            if (currentTransform.k !== viewport.zoom ||
+-                currentTransform.x !== viewport.x ||
+-                currentTransform.y !== viewport.y) {
++            const { reported } = zoomPanValues;
++            if (currentTransform.k === viewport.zoom &&
++                currentTransform.x === viewport.x &&
++                currentTransform.y === viewport.y) {
++                reported.length = 0;
++                return;
++            }
++            /*
++             * A controlled viewport comes back an effect late. When a gesture has moved on by then,
++             * the late one would take d3-zoom back, and the gesture would carry on from there.
++             * Only the very object that was reported counts: the app can ask for equal coordinates.
++             */
++            const echo = reported.indexOf(viewport);
++            reported.splice(0, echo === -1 ? reported.length : echo + 1);
++            if (reported.length === 0) {
+                 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+                 // @ts-ignore
+                 d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });
+diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
+--- a/dist/esm/index.mjs
++++ b/dist/esm/index.mjs
+@@ -2858,14 +2858,28 @@
+         }
+     };
+ }
++/** The viewport of an event for the app, remembered until the app hands it back. */
++function reportViewport(zoomPanValues, event) {
++    const viewport = transformToViewport(event.transform);
++    if (!event.sourceEvent?.sync) {
++        const { reported } = zoomPanValues;
++        reported.push(viewport);
++        // Without a controlled viewport nothing is handed back to clear these.
++        if (reported.length > 256) {
++            reported.shift();
++        }
++    }
++    return viewport;
++}
+ function createPanZoomHandler({ zoomPanValues, panOnDrag, onPaneContextMenu, onTransformChange, onPanZoom, }) {
+     return (event) => {
+         zoomPanValues.usedRightMouseButton = !!(onPaneContextMenu && isRightClickPan(panOnDrag, zoomPanValues.mouseButton ?? 0));
++        const viewport = reportViewport(zoomPanValues, event);
+         if (!event.sourceEvent?.sync) {
+             onTransformChange([event.transform.x, event.transform.y, event.transform.k]);
+         }
+         if (onPanZoom && !event.sourceEvent?.internal) {
+-            onPanZoom?.(event.sourceEvent, transformToViewport(event.transform));
++            onPanZoom?.(event.sourceEvent, viewport);
+         }
+     };
+ }
+@@ -2884,7 +2898,7 @@
+         zoomPanValues.usedRightMouseButton = false;
+         onDraggingChange(false);
+         if (onPanZoomEnd) {
+-            const viewport = transformToViewport(event.transform);
++            const viewport = reportViewport(zoomPanValues, event);
+             zoomPanValues.prevViewport = viewport;
+             clearTimeout(zoomPanValues.timerId);
+             zoomPanValues.timerId = setTimeout(() => {
+@@ -2968,6 +2982,7 @@
+         timerId: undefined,
+         panScrollTimeout: undefined,
+         isPanScrolling: false,
++        reported: [],
+     };
+     const bbox = domNode.getBoundingClientRect();
+     /*
+@@ -3118,9 +3133,21 @@
+         if (d3Selection) {
+             const nextTransform = viewportToTransform(viewport);
+             const currentTransform = d3Selection.property('__zoom');
+-            if (currentTransform.k !== viewport.zoom ||
+-                currentTransform.x !== viewport.x ||
+-                currentTransform.y !== viewport.y) {
++            const { reported } = zoomPanValues;
++            if (currentTransform.k === viewport.zoom &&
++                currentTransform.x === viewport.x &&
++                currentTransform.y === viewport.y) {
++                reported.length = 0;
++                return;
++            }
++            /*
++             * A controlled viewport comes back an effect late. When a gesture has moved on by then,
++             * the late one would take d3-zoom back, and the gesture would carry on from there.
++             * Only the very object that was reported counts: the app can ask for equal coordinates.
++             */
++            const echo = reported.indexOf(viewport);
++            reported.splice(0, echo === -1 ? reported.length : echo + 1);
++            if (reported.length === 0) {
+                 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+                 // @ts-ignore
+                 d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });

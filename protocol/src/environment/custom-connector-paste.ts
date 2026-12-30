@@ -659,6 +659,33 @@ export function webAddress(text: string): string | null {
   return url !== null && isAddress(url) ? url : null;
 }
 
+/** A space may split a host or start instructions after a complete address.
+ * For a single-label host, only a key distinguishes the latter. */
+export function invalidAddress(text: string): boolean {
+  const [word = ""] = text.split(/\s/, 1);
+  const first = word.replace(/[:,;.)]+$/, "");
+  if (
+    !/^(?:https?:|[a-z][\w+.-]+:\/\/|(?:localhost|[\w.-]+\.[\w-]+):)/i.test(
+      first,
+    ) &&
+    !isBareSite(first) &&
+    !LOCAL_SITE.test(first)
+  )
+    return false;
+  // URL silently repairs extra slashes and backslashes.
+  if (/^https?:\/\/\//i.test(first) || first.includes("\\")) return true;
+  const address = webAddress(first);
+  if (address === null) return true;
+  if (word === text) return false;
+  const { hostname } = new URL(address);
+  // URL normalizes IPv4 to dotted decimal and encloses IPv6 in brackets.
+  return (
+    !hostname.includes(".") &&
+    hostname !== "localhost" &&
+    !hostname.startsWith("[")
+  );
+}
+
 /** Splits a command line as a shell would, without running or expanding any of it. */
 export function commandWords(line: string): readonly string[] {
   return commandWordsAt(line.replace(/\\\r\n/g, "\\\n")).map(

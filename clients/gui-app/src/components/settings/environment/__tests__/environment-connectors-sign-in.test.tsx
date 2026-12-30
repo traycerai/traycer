@@ -64,7 +64,10 @@ import {
   standingOf,
   waitForOffer,
 } from "./connector-list-test-support";
-import { press } from "./environment-connectors-plain-row-support";
+import {
+  catalogueEntryById,
+  press,
+} from "./environment-connectors-plain-row-support";
 
 /** Waits for the row of a connector someone added to offer Remove. */
 async function offersRemove(name: string): Promise<void> {
@@ -175,13 +178,9 @@ async function expectFailedListGateThenRecovery(
 }
 
 describe("Connector sign-in", () => {
-  it("keeps a query-bearing custom URL separate and suffixes a colliding native name", async () => {
+  it.each(["notion", "vercel"])("prepares %s on collision", async (id) => {
     negotiateMethods(ALL_METHODS);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "notion",
-    );
-    if (entry === undefined)
-      throw new Error("Notion is missing from the catalogue.");
+    const entry = catalogueEntryById(id);
     const custom = declaredServer({
       serverId: "srv-custom-query",
       name: entry.id,
@@ -198,7 +197,7 @@ describe("Connector sign-in", () => {
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "notion",
+            catalogueId: entry.id,
             tools: {
               status: "disconnected",
               serverId: createdCatalogue ? createdId : null,
@@ -253,9 +252,9 @@ describe("Connector sign-in", () => {
     const { wire, runtime } = await mountConnectorReturns(harness, {});
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await waitFor(() => expectTile("Notion"));
+    await waitFor(() => expectTile(entry.name));
     const requestStart = harness.cloudRequests.length;
-    await press("Notion", "Connect");
+    await press(entry.name, "Connect");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(createBody).toMatchObject({
@@ -274,11 +273,14 @@ describe("Connector sign-in", () => {
     expect(wire.prepares().at(0)?.body).toMatchObject({
       purpose: "tools",
       selection: {
-        catalogueId: "notion",
+        catalogueId: entry.id,
         part: "tools",
         serverId: createdId,
         actionSnapshot: {
-          tools: { serverId: createdId, updatedAt: "2026-12-12T08:31:00.000Z" },
+          tools: {
+            serverId: createdId,
+            updatedAt: "2026-12-12T08:31:00.000Z",
+          },
           install: null,
         },
       },

@@ -2,6 +2,7 @@ import type { ReactNode, Ref } from "react";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import {
+  COURIER_DOTS_INSET,
   COURIER_PERSON_BUBBLE_WIDTH,
   COURIER_PERSON_FILL,
   CourierBotBubble,
@@ -19,7 +20,12 @@ export function CourierThreadStartMessage(props: {
     <section
       ref={ref}
       aria-label="Message this thread starts from"
-      className={cn("flex flex-col", className)}
+      className={cn(
+        "flex flex-col",
+        // In line with the person's own messages in the thread below it.
+        message.from === "person" && COURIER_DOTS_INSET,
+        className,
+      )}
     >
       {message.from === "bot" ? (
         <CourierBotBubble

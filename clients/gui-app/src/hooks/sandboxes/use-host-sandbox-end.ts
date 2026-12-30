@@ -1,15 +1,14 @@
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { DeadTileReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
 import { sandboxDestroyedLine } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 /**
- * How a tile's sandbox host ended, when a person ended it: stopped (or
- * stopping), from its directory entry, or destroyed by a member, with the
- * line saying who and when. `null` for any other host, or one that went away
- * on its own.
+ * A confirmed destruction supersedes the local press, even when the
+ * server named no actor. Otherwise a stopped host keeps its directory state.
  */
 export type HostSandboxEnd =
   | { readonly kind: "stopped" }
@@ -19,7 +18,9 @@ export type HostSandboxEnd =
 export function useHostSandboxEnd(hostId: string): HostSandboxEnd {
   const entry = useHostDirectoryEntry(hostId);
   const ended = useEndedSandboxHost(hostId);
+  const confirmed = useConfirmedSandboxLine(hostId);
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  if (confirmed !== null) return { kind: "destroyed", line: confirmed };
   if (ended !== null) {
     return {
       kind: "destroyed",

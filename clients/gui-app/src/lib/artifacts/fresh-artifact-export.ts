@@ -1,3 +1,4 @@
+import type { ImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import {
   abortCauseOf,
   composeRequestAbort,
@@ -29,8 +30,10 @@ import {
   ArtifactExportReadDeferred,
   type IndexedArtifactExport,
 } from "./index-artifact-export";
+import type { ArtifactImageReader } from "./artifact-export";
 
 interface ExportPeer {
+  readonly imageReader: (signal: AbortSignal) => ArtifactImageReader;
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
@@ -82,7 +85,55 @@ export function captureArtifactExportPeer(
       for (const stop of release) stop();
     };
   };
-  return { stream, viewerIsCurrent, isCurrent, watch };
+  const imageReader = (signal: AbortSignal): ArtifactImageReader => {
+    let remaining = UNARY_RESPONSE_TIMEOUT_MS;
+    // Only misses spend the shared host budget. Cached pictures can still
+    // load after an earlier download has exhausted it.
+    const limitHostRead =
+      (read: ImageBytesFetcher): ImageBytesFetcher =>
+      async (hash, caller) => {
+        if (remaining <= 0) throw new Error("Attachment download timed out.");
+        const started = performance.now();
+        const budget = composeRequestAbort(caller, remaining);
+        try {
+          return await untilAborted(read(hash, budget.signal), budget.signal);
+        } finally {
+          budget.clear();
+          remaining = budget.signal.aborted
+            ? 0
+            : Math.max(0, remaining - (performance.now() - started));
+        }
+      };
+    return async (artifactId, hash) => {
+      const { epicImageFetcher } =
+        await import("@/lib/attachments/use-attachment-blob-src");
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new Error("The export was interrupted.");
+      const reader = epicImageFetcher(
+        handle,
+        {
+          hostId: host,
+          epicId: handle.epicId,
+          artifactId,
+          client: requester,
+          hostVersion: null,
+          imageWaitsFor: null,
+        },
+        context.identity.userId,
+        { identitySignal: context.abortSignal, limitHostRead },
+      );
+      const deadline = composeRequestAbort(
+        signal,
+        remaining + UNARY_RESPONSE_TIMEOUT_MS,
+      );
+      try {
+        return await reader.fetch(hash, deadline.signal);
+      } finally {
+        deadline.clear();
+      }
+    };
+  };
+  return { stream, viewerIsCurrent, isCurrent, watch, imageReader };
 }
 
 /**

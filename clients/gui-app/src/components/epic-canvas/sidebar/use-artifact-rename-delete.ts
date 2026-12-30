@@ -1,6 +1,8 @@
-import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
+import {
+  useArtifactRowDelete,
+  useArtifactRowDeletePending,
+} from "@/hooks/epic/use-artifact-row-delete";
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
   useRef,
@@ -9,32 +11,22 @@ import {
   type RefObject,
 } from "react";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
-import {
-  useEpicDeleteArtifact,
-  useEpicRenameArtifact,
-} from "@/hooks/epic/use-epic-node-mutations";
+import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import {
   artifactRenameRefused,
   useOpenedArtifact,
 } from "@/hooks/epic/use-opened-artifact";
 import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
-import {
-  useArtifactIndexDisplaySession,
-  useArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   findOpenArtifactInTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
-import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
-/** An artifact row's inline rename and its confirmed delete. */
+/** An artifact row's inline rename and delete. */
 export interface ArtifactRenameDelete {
   readonly isRenaming: boolean;
   /** A rename is out, and the editor opens again if it is refused. */
@@ -50,11 +42,6 @@ export interface ArtifactRenameDelete {
     event: KeyboardEvent<HTMLInputElement>,
   ) => void;
   readonly performDelete: () => void;
-  readonly confirmDelete: () => void;
-  readonly confirmDeleteOpen: boolean;
-  /** First-open latch: see the note beside `deleteDialogEverOpened`. */
-  readonly renderDeleteDialog: boolean;
-  readonly changeConfirmDeleteOpen: (open: boolean) => void;
   readonly deletePending: boolean;
   /** A rename of this artifact is in flight: the menu's Rename waits for it. */
   readonly renameBusy: boolean;
@@ -73,23 +60,11 @@ export function useArtifactRenameDelete(args: {
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasTabFocusTarget,
   );
-  const markArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.markArtifactSelfDeleted,
-  );
-  const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const epicHandle = useOpenEpicHandle();
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const indexSession = useArtifactIndexDisplaySession();
-  // The index dialog owns the checked delete. This hook owns the tree write.
-  const deleteBlocked = useArtifactIndexSession() !== null;
-  // The artifacts the person confirmed the delete against, read only while
-  // the dialog is open.
-  const confirmedArtifacts = useEpicStore((state: OpenEpicState) =>
-    confirmDeleteOpen && !deleteBlocked ? state.artifacts : null,
-  );
 
   const {
     isOpen: isRenaming,
@@ -110,23 +85,6 @@ export function useArtifactRenameDelete(args: {
   });
   // The write queue takes a whole-list rename whatever the connection.
   const renameHeld = indexSession !== null && !canMutate;
-
-  // Mount the delete dialog on FIRST open and keep it mounted thereafter,
-  // rather than rendering it for every row unconditionally.
-  //
-  // Radix already keeps the dialog CONTENT unmounted while closed, but
-  // `ConfirmDestructiveDialog` itself still ran on every row render - forty
-  // rows' worth, during bursts nobody clicked, and ~105ms of self time in the
-  // burst profile. The latch is what makes gating safe: unmounting the moment
-  // `open` goes false would tear the dialog out from under Radix's exit
-  // transition. Rows never asked to delete anything - all of them, during a
-  // burst or a cold open - never pay for it.
-  const [deleteDialogEverOpened, setDeleteDialogEverOpened] = useState(false);
-  const changeConfirmDeleteOpen = useCallback((open: boolean) => {
-    if (open) setDeleteDialogEverOpened(true);
-    setConfirmDeleteOpen(open);
-  }, []);
-  const deletePending = deleteArtifact.isPending;
 
   const startRename = useCallback(() => {
     if (
@@ -218,54 +176,27 @@ export function useArtifactRenameDelete(args: {
     [commitRename, setRenaming],
   );
 
-  const performDelete = () => {
-    if (!canMutate) return;
-    changeConfirmDeleteOpen(true);
-  };
-
-  const confirmDelete = () => {
-    // The confirm button is disabled then; a keyboard submit is not the button.
-    if (
-      deleteBlocked ||
-      !projectionHasCurrentArtifactMembership(epicHandle.store.getState())
-    )
-      return;
-    const selfDeletedIds = artifactSubtreeIds(
-      confirmedArtifacts ?? epicHandle.store.getState().artifacts,
-      nodeId,
-    );
-    const cards = beginArtifactDeletionCards(tabId, selfDeletedIds, epicHandle);
-    const handleDeleteSuccess = () => {
-      cards.acknowledge().forEach(markArtifactSelfDeleted);
-      changeConfirmDeleteOpen(false);
+  const deletePending = useArtifactRowDeletePending(nodeId);
+  const { remove } = useArtifactRowDelete({
+    epicId,
+    tabId,
+    artifactId: nodeId,
+    onDeleted: () => {
       const found = findOpenArtifactInTab(tabId, nodeId);
-      if (found !== null) {
-        navigateNested(
-          epicId,
-          tabId,
-          () =>
-            prepareCloseCanvasTabFocusTarget(
-              tabId,
-              found.paneId,
-              found.instanceId,
-            ),
-          "user",
-        );
-      }
-    };
-    deleteArtifact.mutate(
-      {
+      if (found === null) return;
+      navigateNested(
         epicId,
-        artifactId: nodeId,
-        ...captureDeleteConfirmation({
-          taskId: epicId,
-          artifactId: nodeId,
-          artifacts: confirmedArtifacts,
-        }),
-      },
-      { onSuccess: handleDeleteSuccess, onError: cards.release },
-    );
-  };
+        tabId,
+        () =>
+          prepareCloseCanvasTabFocusTarget(
+            tabId,
+            found.paneId,
+            found.instanceId,
+          ),
+        "user",
+      );
+    },
+  });
 
   return {
     isRenaming,
@@ -277,11 +208,9 @@ export function useArtifactRenameDelete(args: {
     startRename,
     commitRename,
     handleRenameKeyDown,
-    performDelete,
-    confirmDelete,
-    confirmDeleteOpen,
-    renderDeleteDialog: confirmDeleteOpen || deleteDialogEverOpened,
-    changeConfirmDeleteOpen,
+    performDelete: () => {
+      if (canMutate) remove();
+    },
     deletePending,
     renameBusy: renameArtifact.isPending,
   };

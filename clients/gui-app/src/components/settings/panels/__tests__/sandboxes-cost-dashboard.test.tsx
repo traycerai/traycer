@@ -15,9 +15,10 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  RequestOfMethod,
-  ResponseOfMethod,
+import {
+  HostRpcError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { SandboxesCostDashboard } from "@/components/settings/panels/sandboxes-cost-dashboard";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
@@ -56,13 +57,14 @@ type ResourceRequest = RequestOfMethod<
 
 const mocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
+  activeHostId: null as string | null,
   openSettings: vi.fn<SystemTabModalApi["openSettings"]>(),
 }));
 
 vi.mock("@/hooks/usage-analytics/use-account-usage-client", () => ({
   useAccountUsageClient: () => ({
     client: mocks.client,
-    activeHostId: mockLocalHostEntry.hostId,
+    activeHostId: mocks.activeHostId,
     viaPool: false,
     cloudAuthorized: true,
     needsPool: false,
@@ -100,6 +102,7 @@ function chargedRow(
     settledAmountMc: charges.reduce((sum, [, amount]) => sum + amount, 0),
     awakeMinutes: 35,
     suspendedMinutes: 8,
+    label: null,
     lifetimeAwakeMinutes: 900,
     days: charges.map(([date, settledAmountMc]) => ({
       date,
@@ -125,7 +128,10 @@ const host = {
   requests: [] as SummaryRequest[],
   resourceRequests: [] as ResourceRequest[],
   coverage: "complete" as SummaryResponse["coverage"],
+  /** While set, the window that answers as unavailable whatever `coverage` says. */
+  unavailableWindowDays: null as number | null,
   answering: true,
+  refusing: false,
   rows: chargedRows,
   /** How far behind the clock an answer's window ends. */
   answerAgeMs: 0,
@@ -142,9 +148,22 @@ function summaryAnswer(
   const answer = (): SummaryResponse =>
     sandboxUsageAnswer(request, {
       window: { fromAtMs: 0, toAtMs: Date.now() + 1 - host.answerAgeMs },
-      coverage: host.coverage,
+      coverage:
+        request.windowDays === host.unavailableWindowDays
+          ? "unavailable"
+          : host.coverage,
       sandboxes: host.rows(request.windowDays),
     });
+  if (host.refusing)
+    return Promise.reject(
+      new HostRpcError({
+        code: "FORBIDDEN",
+        message: "Access denied",
+        requestId: "sandbox-read",
+        method: "host.usage.sandboxSummary",
+        fatalDetails: null,
+      }),
+    );
   return host.gate === null ? answer() : host.gate.then(answer);
 }
 
@@ -274,13 +293,16 @@ beforeEach(() => {
     requests: [],
     resourceRequests: [],
     coverage: "complete",
+    unavailableWindowDays: null,
     answering: true,
+    refusing: false,
     rows: chargedRows,
     answerAgeMs: 0,
     gate: null,
     roster: [],
   });
   mocks.client = hostClient();
+  mocks.activeHostId = mockLocalHostEntry.hostId;
   mocks.openSettings.mockReset();
   clearEChartsMockInstances();
   clearUsagePageRequest();
@@ -424,7 +446,6 @@ describe("Settings › Sandboxes cost card", () => {
     renderPage(WITH_SANDBOXES);
     await screen.findByText("Sandbox usage unavailable.");
     expect(screen.queryByTestId("sandboxes-cost-total")).toBeNull();
-    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
     expect(screen.queryByText("Highest charges")).toBeNull();
     expect(screen.queryByTestId("sandboxes-cost-see-all")).toBeNull();
 
@@ -435,6 +456,76 @@ describe("Settings › Sandboxes cost card", () => {
 
     await findTotal("$1.75");
     expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(screen.getByText("Highest charges")).toBeDefined();
+  });
+
+  it("keeps the window picker on the unavailable line, so another period can be read", async () => {
+    host.unavailableWindowDays = 90;
+    const user = userEvent.setup();
+    renderPage(WITH_SANDBOXES);
+    await findTotal("$1.75");
+
+    await user.click(screen.getByRole("tab", { name: "90 days" }));
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.getByRole("tablist", { name: "Window" })).toBeDefined();
+    expect(screen.queryByTestId("sandboxes-cost-total")).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "7 days" }));
+
+    await findTotal("$1.75");
+    expect(screen.getByText("Highest charges")).toBeDefined();
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+  });
+
+  it("omits the window picker on the unavailable line when no host can read usage", async () => {
+    mocks.client = null;
+    mocks.activeHostId = null;
+    renderPage(WITH_SANDBOXES);
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+  });
+
+  it("omits the window picker on the unavailable line when the host requester is unbound", async () => {
+    mocks.client = hostClient().createRequesterForHostId(null);
+    mocks.activeHostId = null;
+    renderPage(WITH_SANDBOXES);
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(screen.queryByRole("tablist", { name: "Window" })).toBeNull();
+    expect(host.requests).toHaveLength(0);
+  });
+
+  it("keeps the unavailable line and a busy Retry while a refused first read is read again", async () => {
+    host.refusing = true;
+    const user = userEvent.setup();
+    renderPage(WITH_SANDBOXES);
+    const retry = await screen.findByRole("button", {
+      name: "Retry sandbox usage",
+    });
+
+    const gate = Promise.withResolvers<void>();
+    host.refusing = false;
+    host.gate = gate.promise;
+    const before = host.requests.length;
+    await user.click(retry);
+    await waitFor(() => expect(host.requests).toHaveLength(before + 1));
+
+    expect(screen.getByRole("button", { name: "Retry sandbox usage" })).toBe(
+      retry,
+    );
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByTestId("sandboxes-cost-chart-loading")).toBeNull();
+    expect(screen.queryByTestId("sandboxes-cost-total-loading")).toBeNull();
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await findTotal("$1.75");
     expect(screen.getByText("Highest charges")).toBeDefined();
   });
 
@@ -468,39 +559,58 @@ describe("Settings › Sandboxes cost card", () => {
     ]);
   });
 
-  it("names a sandbox the list no longer holds from the account's roster", async () => {
-    host.rows = () => [
-      chargedRow("sbx-gone", [
-        [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
-      ]),
+  /** Today's one charge of $0.90, under this label. */
+  function oneCharge(
+    sandboxId: string,
+    label: string | null,
+  ): () => SummaryRow[] {
+    return () => [
+      {
+        ...chargedRow(sandboxId, [
+          [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
+        ]),
+        label,
+      },
     ];
-    host.roster = [{ sandboxId: "sbx-gone", label: "Setup build" }];
+  }
+
+  it.each([
+    { where: "on the desktop", mobile: false },
+    { where: "in the installed mobile app", mobile: true },
+  ])(
+    "names a destroyed sandbox from the answer $where, reading no resources",
+    async ({ mobile }) => {
+      setMobileApp(mobile);
+      host.rows = oneCharge("sbx-gone", "Setup build");
+      host.roster = [{ sandboxId: "sbx-gone", label: "Roster name" }];
+
+      const queryClient = renderPage(WITH_SANDBOXES);
+
+      expect(
+        await screen.findByRole("button", { name: "Setup build" }),
+      ).toBeDefined();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(host.resourceRequests).toHaveLength(0);
+    },
+  );
+
+  it("names a listed sandbox as it is named now, not by the answer's label", async () => {
+    host.rows = oneCharge("sbx-a", "Earlier name");
 
     renderPage(WITH_SANDBOXES);
 
-    expect(
-      await screen.findByRole("button", { name: "Setup build" }),
-    ).toBeDefined();
-    expect(host.resourceRequests.at(-1)).toMatchObject({
-      scope: { kind: "owner", owner: { kind: "mine" } },
-    });
+    expect(await screen.findByRole("button", { name: "Alpha" })).toBeDefined();
+    expect(screen.queryByText("Earlier name")).toBeNull();
   });
 
-  it("reads no resources and leaves a destroyed sandbox unnamed in the installed mobile app", async () => {
-    setMobileApp(true);
-    host.rows = () => [
-      chargedRow("sbx-gone", [
-        [lastNCalendarDays(1, getViewerTimeZone(), Date.now())[0], 900],
-      ]),
-    ];
-    host.roster = [{ sandboxId: "sbx-gone", label: "Setup build" }];
+  it("calls a sandbox with no name Sandbox, as plain text", async () => {
+    host.rows = oneCharge("sbx-gone", null);
 
     renderPage(WITH_SANDBOXES);
 
     await findTotal("$0.90");
-    expect(host.resourceRequests).toHaveLength(0);
-    expect(screen.getByText("Unavailable")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Setup build" })).toBeNull();
+    expect(screen.getByText("Sandbox")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sandbox" })).toBeNull();
   });
 
   it("withholds the Today bar across local midnight until the new day answers", async () => {

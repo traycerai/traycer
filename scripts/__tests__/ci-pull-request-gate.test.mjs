@@ -769,7 +769,7 @@ describe("a job that narrows a push run compares against the last green push", (
     );
   });
 
-  it("browser-regressions.yml: the filter reads the answer from the step's output", () => {
+  it("browser-regressions.yml: the filter reads the answer from the step's output and shards are contiguous 1..N", () => {
     const { workflow } = workflows.find(
       ({ file }) => file === "browser-regressions.yml",
     );
@@ -781,6 +781,11 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(finder.run).toContain('echo "sha=${base}" >> "$GITHUB_OUTPUT"');
     const filter = job.steps.find((step) => step.id === "filter");
     expect(filter.env.PUSH_BASE).toBe("${{ steps.base.outputs.sha }}");
+    const shards = workflow.jobs.browser.strategy.matrix.shard;
+    expect(shards.length).toBeGreaterThan(1);
+    expect(shards).toEqual(
+      Array.from({ length: shards.length }, (_unused, index) => index + 1),
+    );
   });
 });
 
@@ -810,9 +815,12 @@ describe("no workflow filters its own push trigger by path", () => {
 // escapes the same way.
 describe("every path list a CI decision reads from git diff", () => {
   // A comment may name the command it explains, so only real statements count.
+  // A staged list is a local commit's: a CI checkout stages nothing to read.
   const PATH_LIST_DIFF = /git diff[^|)]*--name-only/;
   const isStatement = (line) =>
-    PATH_LIST_DIFF.test(line) && !line.trim().startsWith("#");
+    PATH_LIST_DIFF.test(line) &&
+    !line.trim().startsWith("#") &&
+    !line.includes("git diff --cached ");
   const sites = [];
   for (const { file, workflow } of workflows) {
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
@@ -937,6 +945,54 @@ describe("test.yml `tests`", () => {
     expect(job.steps[0].run).toContain(
       'if [ "$PROOF_REQUESTED" = true ]; then test "$PROOF_RESULT" = success; fi',
     );
+  });
+
+  it("keeps every sharded project's rows contiguous 1..N, covers the react-compiler leg, and gives every row a unique cache_key", () => {
+    const rows = workflow.jobs.test.strategy.matrix.include;
+    const shardedProjects = [
+      "traycer-clients-gui-app",
+      "@traycer-clients/traycer-cli",
+    ];
+    const cacheKeys = rows.map((row) => row.cache_key);
+    expect(cacheKeys.every(Boolean)).toBe(true);
+    expect(new Set(cacheKeys).size).toBe(rows.length);
+
+    expect(
+      rows.filter((row) => row.test_args === "-- --react-compiler"),
+    ).toMatchObject([{ project: "traycer-clients-gui-app" }]);
+
+    const shardsByProject = new Map();
+    for (const row of rows) {
+      const arg = String(row.test_args ?? "");
+      if (arg === "-- --react-compiler") continue;
+      if (!shardedProjects.includes(row.project) && !arg.includes("--shard")) {
+        continue;
+      }
+      const match = /^-- --shard=(\d+)\/(\d+)$/.exec(arg);
+      expect(match, `${row.project}: ${arg}`).not.toBeNull();
+      const list = shardsByProject.get(row.project) ?? [];
+      list.push({ index: Number(match[1]), total: Number(match[2]) });
+      shardsByProject.set(row.project, list);
+    }
+    expect([...shardsByProject.keys()].sort()).toEqual(
+      [...shardedProjects].sort(),
+    );
+    for (const [project, entries] of shardsByProject) {
+      const total = entries[0].total;
+      expect(total, project).toBeGreaterThan(1);
+      expect(
+        entries.map((entry) => entry.total),
+        project,
+      ).toEqual(Array.from({ length: total }, () => total));
+      expect(
+        entries.map((entry) => entry.index).sort((a, b) => a - b),
+        project,
+      ).toEqual(Array.from({ length: total }, (_unused, i) => i + 1));
+    }
+    const unsharded = rows
+      .filter((row) => !shardedProjects.includes(row.project))
+      .map((row) => row.project);
+    expect(new Set(unsharded).size).toBe(unsharded.length);
   });
 });
 

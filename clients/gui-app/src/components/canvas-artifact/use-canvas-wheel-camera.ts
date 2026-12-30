@@ -82,6 +82,7 @@ export function useCanvasWheelCamera({
   stageRef,
   zoomLayers,
   suspended,
+  viewport: asked,
   onMove,
   onSettle,
   onSeen,
@@ -97,6 +98,8 @@ export function useCanvasWheelCamera({
   readonly zoomLayers: () => readonly HTMLElement[];
   /** Something else owns the viewport: queued moves are dropped unapplied. */
   readonly suspended: boolean;
+  /** The viewport React Flow has been asked to draw. */
+  readonly viewport: Viewport;
   readonly onMove: (viewport: Viewport) => void;
   /** The gesture has been quiet long enough to pick the live boards again. */
   readonly onSettle: (viewport: Viewport) => void;
@@ -251,6 +254,15 @@ export function useCanvasWheelCamera({
     zooming.current = false;
     releaseLayer();
   }, [suspended, dropQueued, onMove, releaseLayer]);
+
+  // A move that took over can ask for the very viewport React Flow has drawn,
+  // such as a new page at the view the canvas opened with. Nothing is drawn
+  // again then, so there is no `onShown` for the layer to let go at.
+  useLayoutEffect(() => {
+    if (zooming.current || held.current === null || shown.current === null)
+      return;
+    if (sameViewport(asked, shown.current)) releaseLayer();
+  }, [asked, releaseLayer]);
 
   const awaitQuiet = useCallback(
     (zoom: boolean): void => {

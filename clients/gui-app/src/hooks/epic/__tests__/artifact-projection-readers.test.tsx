@@ -94,8 +94,8 @@ const PRESENTATION =
 describe("who can comment on an artifact read from the projection", () => {
   it.each([
     { what: "a Markdown artifact", kind: "spec" as const, readers: true },
-    { what: "a page", kind: "html" as const, readers: false },
-    { what: "a canvas", kind: "canvas" as const, readers: false },
+    { what: "a page", kind: "html" as const, readers: true },
+    { what: "a canvas", kind: "canvas" as const, readers: true },
   ])(
     "offers comments on $what, and takes readers': $readers",
     ({ kind, readers }) => {

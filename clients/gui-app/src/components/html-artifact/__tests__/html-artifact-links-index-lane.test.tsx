@@ -23,7 +23,13 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   useIndexPagePlacement,
   type PagePlacement,
@@ -51,6 +57,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
 import { HtmlArtifactLinks } from "../html-artifact-links";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
 const EPIC_ID = "epic-html-link";
 const OTHER_EPIC_ID = "epic-html-link-other";
@@ -409,6 +416,44 @@ afterEach(() => {
 
 describe("a link in an html artifact page, on a task read through the index lane", () => {
   describe("opening the destination", () => {
+    it("keeps the source page's preview when the indexed link opens another artifact", async () => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Links");
+      const open: EpicTileNavigation["openTile"] = (intent, provenance) =>
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance,
+        });
+      open(
+        tileIntent(
+          {
+            id: "a1",
+            instanceId: "instance-page",
+            type: "html",
+            name: "Page",
+            hostId: TILE_HOST_ID,
+          },
+          { tabId },
+          "single",
+          "direct_ui",
+        ),
+        "user",
+      );
+      const openArtifacts = () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]
+            ?.tilesByInstanceId ?? {},
+        ).map((tile) => tile?.id);
+      expect(openArtifacts()).toEqual(["a1"]);
+      spies.openTile.mockImplementationOnce(open);
+      answerPaths({ [SIBLING]: pageArtifact("preview-destination", "html") });
+      await mountWith({ ...FIRST_PAGE, viewTabId: tabId });
+
+      click(SIBLING_LINK);
+      await openedOnce();
+
+      expect(openArtifacts()).toEqual(["a1", "preview-destination"]);
+    });
+
     it.each([
       {
         name: "a relative entry document",

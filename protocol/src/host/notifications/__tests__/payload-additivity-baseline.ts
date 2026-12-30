@@ -1302,7 +1302,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       },
       artifactType: {
         type: "string",
-        enum: ["spec", "ticket", "story", "review"],
+        enum: ["spec", "ticket", "story", "review", "html", "canvas", "file"],
       },
       artifactId: {
         type: "string",
@@ -1340,7 +1340,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       },
       artifactType: {
         type: "string",
-        enum: ["spec", "ticket", "story", "review"],
+        enum: ["spec", "ticket", "story", "review", "html", "canvas", "file"],
       },
       artifactId: {
         type: "string",
@@ -1378,7 +1378,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       },
       artifactType: {
         type: "string",
-        enum: ["spec", "ticket", "story", "review"],
+        enum: ["spec", "ticket", "story", "review", "html", "canvas", "file"],
       },
       artifactId: {
         type: "string",
@@ -1416,7 +1416,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       },
       artifactType: {
         type: "string",
-        enum: ["spec", "ticket", "story", "review"],
+        enum: ["spec", "ticket", "story", "review", "html", "canvas", "file"],
       },
       artifactId: {
         type: "string",

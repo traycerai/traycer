@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
 import { useEffect, type ReactNode } from "react";
@@ -62,9 +63,11 @@ function recoverRegisteredHostsQuery(
   if (query === undefined || !query.isActive()) return null;
   const reask = (): void => {
     if (isCurrent() && query.isActive() && query.state.status === "error") {
-      void queryClient.refetchQueries(
-        { queryKey: key, exact: true, type: "active" },
-        { cancelRefetch: false },
+      void withListTrigger(queryClient, "registry-query:retry", () =>
+        queryClient.refetchQueries(
+          { queryKey: key, exact: true, type: "active" },
+          { cancelRefetch: false },
+        ),
       );
     }
   };

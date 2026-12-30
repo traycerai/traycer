@@ -473,6 +473,48 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     },
   );
 
+  it.each([
+    [CHAT_HOST_ID, "deleted", 0],
+    [CHAT_HOST_ID, "revoked", 0],
+    ["another-host", "deleted", 1],
+  ] as const)(
+    "handles %s reporting a chat %s before its stream closes",
+    (host, reason, expected) => {
+      const { handle, retry } = buildParkableSession();
+      __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+      handleHostIds.set(handle, CHAT_HOST_ID);
+      recordNegotiatedHostManifest(CHAT_HOST_ID, {
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      });
+      const chat = acquireChatLease(CHAT_ID);
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          ownerUserId: VIEWER_ID,
+          originHostId: host,
+          ownerEpoch: 0,
+          reason,
+        },
+      ]);
+      expect(
+        handle.store.getState().chatRetractions[CHAT_ID]?.[host]?.[VIEWER_ID],
+      ).toBe(reason);
+      handle.store.setState({ chatMigration: finishedCheck() });
+      render(
+        <EpicSurfaceActiveContext value>
+          <BodyHarness handle={handle} fixture={fixture} />
+        </EpicSurfaceActiveContext>,
+      );
+      expect(retry).toHaveBeenCalledTimes(expected);
+    },
+  );
+
   it("waits for demand on a visible reconnect and drops a resolved check", () => {
     const { handle } = buildParkableSession();
     __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);

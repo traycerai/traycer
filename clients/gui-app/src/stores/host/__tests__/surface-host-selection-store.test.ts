@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURRENT_PERSIST_VERSION,
   surfaceHostSelectionKey,
@@ -274,4 +274,38 @@ describe("useSurfaceHostSelectionStore", () => {
       [GIT_KEY]: "host-b",
     });
   });
+
+  it.each([
+    { pick: "same", key: GIT_KEY, host: "host-b" },
+    { pick: "repeated unpin", key: GIT_KEY, host: null },
+    { pick: "different", key: TREE_KEY, host: "host-c" },
+  ])(
+    "persists the first change after a quota failure ($pick)",
+    ({ key, host }) => {
+      const { setSelection } = useSurfaceHostSelectionStore.getState();
+      if (host === null) setSelection(GIT_KEY, "host-b");
+      const first = host === null ? null : "host-b";
+      const original = window.localStorage.setItem.bind(window.localStorage);
+      const write = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === PERSIST_KEY)
+            throw new DOMException("quota", "QuotaExceededError");
+          original(name, value);
+        });
+      try {
+        expect(() => setSelection(GIT_KEY, first)).toThrow("quota");
+      } finally {
+        write.mockRestore();
+      }
+      expect(useSurfaceHostSelectionStore.getState().selections[GIT_KEY]).toBe(
+        first ?? undefined,
+      );
+
+      setSelection(key, host);
+      expect(storedSelections()).toEqual(
+        host === null ? {} : { [GIT_KEY]: "host-b", [key]: host },
+      );
+    },
+  );
 });
