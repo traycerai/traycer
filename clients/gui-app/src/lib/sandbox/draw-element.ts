@@ -133,39 +133,32 @@ export async function drawElement(
   /** What the page is laid out in: its view without its scroll bars. */
   const view = { width: root.clientWidth, height: root.clientHeight };
 
-  const box = element.getBoundingClientRect();
   if (window.scrollX !== 0) refuse("a page scrolled to the side");
-  const around = meet(
-    { left: 0, top: 0, right: view.width, bottom: view.height },
-    {
-      left: box.x - drawing.margin,
-      top: box.y - drawing.margin,
-      right: box.x + box.width + drawing.margin,
-      bottom: box.y + box.height + drawing.margin,
-    },
-  );
-  // In whole pixels, so that lines come out as sharp as they are.
-  const picture = {
-    left: Math.round(around.left),
-    top: Math.round(around.top),
-    right: Math.round(around.right),
-    bottom: Math.round(around.bottom),
+  /** An element with some of the page around it, as far as the view goes. */
+  const withMargin = (part: Element, margin: number): Area => {
+    const { left, top, right, bottom } = part.getBoundingClientRect();
+    // In whole pixels, so that lines come out as sharp as they are.
+    return {
+      left: Math.round(Math.max(0, left - margin)),
+      top: Math.round(Math.max(0, top - margin)),
+      right: Math.round(Math.min(view.width, right + margin)),
+      bottom: Math.round(Math.min(view.height, bottom + margin)),
+    };
   };
-  const size = {
-    width: picture.right - picture.left,
-    height: picture.bottom - picture.top,
-  };
+  const picture = withMargin(element, drawing.margin);
   // A part of a drawing has no box of its own to look for later.
   const placed =
     element instanceof SVGElement
       ? (element.ownerSVGElement ?? element)
       : element;
-  /** What of an element its page's view and the lists around it leave to see. */
-  const partShown = (part: Element): Area => {
+  /** Where it is looked for: what moves out of the picture has to be seen too. */
+  const surroundings = withMargin(placed, 10);
+  /** What of an element is to be seen there, by the lists around it too. */
+  const partShown = (part: Element, there: Area): Area => {
     const { left, top, right, bottom } = part.getBoundingClientRect();
     // A line in a drawing has no height of its own.
     const least = part instanceof SVGElement ? 1 : 0;
-    let shown = meet(picture, {
+    let shown = meet(there, {
       left,
       top,
       right: Math.max(right, left + least),
@@ -181,9 +174,18 @@ export async function drawElement(
     return shown;
   };
   // The drawing that a part belongs to can show where the part does not.
-  if (!drawing.isDrawn(element) || isEmpty(partShown(element)))
+  if (!drawing.isDrawn(element) || isEmpty(partShown(element, picture)))
     refuse("an element with nothing to see");
-  const shown = partShown(placed);
+  const shown = partShown(placed, surroundings);
+  const {
+    left: start,
+    top,
+    right: end,
+    bottom,
+  } = placed.getBoundingClientRect();
+  /** By the view, so that neither end tells where it stands. */
+  const isCutAtBothEnds =
+    (start < 0 && end > view.width) || (top < 0 && bottom > view.height);
 
   const nodes = Array.from(document.querySelectorAll("*"));
   const visible = nodes.filter((node) =>
@@ -200,7 +202,7 @@ export async function drawElement(
     /px|url/.test(getComputedStyle(node).filter),
   );
   const isInPicture = (node: Element): boolean =>
-    !isEmpty(meet(around, node.getBoundingClientRect())) ||
+    !isEmpty(meet(picture, node.getBoundingClientRect())) ||
     reachesFar.some((far) => far.contains(node));
   // The background of the first two is that of the whole page.
   const inPicture = new Set<Element>([
@@ -314,6 +316,14 @@ export async function drawElement(
     const marks = "highlights" in CSS ? Array.from(CSS.highlights.keys()) : [];
     if (marks.some((name) => !name.startsWith("traycer-")))
       refuse("a text that a script marked");
+    // The system can have text shown larger than the page asks for, as Android's
+    // web view does. An image has it as large as asked for.
+    const probe = document.createElement("i");
+    probe.style.setProperty("font-size", "100px", "important");
+    document.head.append(probe);
+    const textSize = Number.parseFloat(getComputedStyle(probe).fontSize);
+    probe.remove();
+    if (Math.round(textSize) !== 100) refuse("text of another size");
     const pixels = Array.from(inPicture)
       .filter((node) => node instanceof HTMLCanvasElement)
       .reduce((sum, { width, height }) => sum + width * height, 0);
@@ -814,8 +824,10 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
 
   // The image.
 
+  /** The image as far as `area` goes, in pixels of the page. */
   const paint = async (
     look: string,
+    area: Area,
     scale: number,
   ): Promise<HTMLCanvasElement> => {
     looks.textContent = `@layer look{${look}}`;
@@ -827,8 +839,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     drawn.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
     await drawn.decode();
     drawing.signal.throwIfAborted();
-    const { left, top } = picture;
-    const { width, height } = size;
+    const { left, top } = area;
+    const [width, height] = [area.right - left, area.bottom - top];
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
@@ -914,6 +926,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       `visibility:visible!important;opacity:1!important;background:${colour}!important;color:transparent!important;box-shadow:inset 0 0 0 9999px ${colour}!important;outline:2px solid ${colour}!important;outline-offset:-2px!important;border-color:${colour}!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important`;
     const filled = await paint(
       `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}`,
+      surroundings,
       1,
     );
     // A style of the page could tell a part by it in the picture.
@@ -921,13 +934,13 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       copyOf.get(node)?.removeAttribute(INNERMOST);
     copyOf.get(placed)?.removeAttribute(PLACED);
     const areas = areasByColour(filled);
-    const offBy = (drawn: Area, there: Area): readonly number[] =>
-      [
-        drawn.left - (there.left - picture.left),
-        drawn.right - (there.right - picture.left),
-        drawn.top - (there.top - picture.top),
-        drawn.bottom - (there.bottom - picture.top),
-      ].map(Math.abs);
+    /** How far each side of one lies outside of its place, or less than 0. */
+    const outBy = (drawn: Area, place: Area): readonly number[] => [
+      place.left - (surroundings.left + drawn.left),
+      surroundings.left + drawn.right - place.right,
+      place.top - (surroundings.top + drawn.top),
+      surroundings.top + drawn.bottom - place.bottom,
+    ];
     const whole = Array.from(areas)
       .filter(([colour]) => colour >>> 24 > 127)
       .map(([, area]) => area)
@@ -940,15 +953,26 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
         }),
         { left: filled.width, top: filled.height, right: 0, bottom: 0 },
       );
-    if (Math.max(...offBy(whole, shown)) > 5) refuse("a box out of its place");
-    for (const { place, pixel } of innermost) {
+    if (outBy(whole, shown).some((by) => Math.abs(by) > 5))
+      refuse("a box out of its place");
+    const isOutOfPlace = (drawn: Area, place: Area): boolean => {
+      const [left, right, top, bottom] = outBy(drawn, place);
+      // Another can lie over one side of it: then less of it is seen, not more.
+      return (
+        Math.max(left, right, top, bottom) > 5 ||
+        Math.max(left, right) < -5 ||
+        Math.max(top, bottom) < -5
+      );
+    };
+    // Another can also lie over all of one.
+    const seen = innermost.flatMap(({ place, pixel }) => {
       const drawn = areas.get(pixel);
-      // Another can lie over all of it, or over one side.
-      if (drawn === undefined) continue;
-      const [left, right, top, bottom] = offBy(drawn, place);
-      if (Math.min(left, right) > 5 || Math.min(top, bottom) > 5)
-        refuse("a part out of its place");
-    }
+      return drawn === undefined ? [] : [{ drawn, place }];
+    });
+    if (seen.some(({ drawn, place }) => isOutOfPlace(drawn, place)))
+      refuse("a part out of its place");
+    if (isCutAtBothEnds && seen.length === 0)
+      refuse("a box that nothing tells the place of");
   };
 
   for (const [node, copy] of copyOf) writeElement(node, copy);
@@ -962,9 +986,13 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
   await checkPlaces();
   const background =
     colorScheme === drawing.colorScheme ? drawing.backdrop : "Canvas";
-  const longest = Math.max(size.width, size.height);
+  const longest = Math.max(
+    picture.right - picture.left,
+    picture.bottom - picture.top,
+  );
   const canvas = await paint(
     `:root{background:${background}!important}:root>foreignObject{background:${backgroundColor}!important}`,
+    picture,
     Math.min(drawing.scale, drawing.longestEdge / longest),
   );
   return canvas.toDataURL("image/png");

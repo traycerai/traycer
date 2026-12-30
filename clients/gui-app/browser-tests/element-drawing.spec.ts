@@ -2383,10 +2383,10 @@ test("of an element its page's view cuts off, the picture has the part that show
     },
   });
 
-  // A card of 600px in a view of 420px.
+  // A card of 600px in a view of 420px, with a part that tells where it stands.
   const card = await openBare(
     page,
-    `<div style="height:300px"></div><div data-tid="t" style="margin-left:40px;width:200px;height:600px;background:linear-gradient(#f00 300px,#0f0 300px)"></div><div style="height:300px"></div>`,
+    `<div style="height:300px"></div><div data-tid="t" style="margin-left:40px;width:200px;height:600px;background:linear-gradient(#f00 300px,#0f0 300px)"><div style="position:relative;top:200px;height:20px"></div></div><div style="height:300px"></div>`,
     {},
   );
   await scrollDownTo(card.frame, 390);
@@ -2555,21 +2555,25 @@ test("on a scrolled page, what the page places from its foot gets no picture, an
   });
 });
 
-test("a chart's part out of the page's view gets no picture, and one in view does", async ({
+test("a chart's part out of the page's view gets no picture, and one in view does, but none in a tall chart that the view cuts at both ends", async ({
   page,
 }) => {
+  // 600px of chart in a view of 420px: the view cuts off its foot, its head, or
+  // both, where nothing tells where the copy has it.
   const { frame, draw } = await openBare(
     page,
     `<div style="height:1000px"></div><svg style="position:absolute;left:40px;top:100px" width="400" height="600"><text data-tid="above" x="10" y="0">January</text><text data-tid="within" x="10" y="200">February</text><text data-tid="below" x="10" y="0">March</text><line data-tid="axis" x1="0" y1="250" x2="400" y2="250" stroke="#f00" stroke-width="2"/></svg>`,
     {},
   );
-  await scrollDownTo(frame, 200);
-  // One label 5px above the view, and one 5px below it.
-  for (const [tid, edge, at] of [
-    ["above", "bottom", -5],
-    ["below", "top", 425],
-  ] as const)
-    await frame.locator(`[data-tid="${tid}"]`).evaluate(
+  const answer = async (tid: string): Promise<string> =>
+    (await draw(tid, "text")) === null ? "refused" : "drawn";
+  /** Moves a label so that this edge of it is there in the view. */
+  const moveLabel = (
+    tid: string,
+    edge: "top" | "bottom",
+    at: number,
+  ): Promise<void> =>
+    frame.locator(`[data-tid="${tid}"]`).evaluate(
       (label, wanted) => {
         const off = wanted.at - label.getBoundingClientRect()[wanted.edge];
         label.setAttribute("y", String(Number(label.getAttribute("y")) + off));
@@ -2577,18 +2581,26 @@ test("a chart's part out of the page's view gets no picture, and one in view doe
       { edge, at },
     );
 
-  const answers: Record<string, string> = {};
-  for (const tid of ["above", "below", "within"])
-    answers[tid] = (await draw(tid, "text")) === null ? "refused" : "drawn";
-  expect(answers).toEqual({
-    above: "refused",
-    below: "refused",
-    within: "drawn",
-  });
+  await scrollDownTo(frame, 50);
+  await moveLabel("below", "top", 425);
+  expect({
+    below: await answer("below"),
+    within: await answer("within"),
+  }).toEqual({ below: "refused", within: "drawn" });
   // A line has no height of its own. Its picture is its length and the margin.
   expect(
     await read(page, await draw("axis", "line"), { line: inPicture(200, 0) }),
   ).toEqual({ size: size(440, 40), line: "#ff0000" });
+
+  await scrollDownTo(frame, 280);
+  await moveLabel("above", "bottom", -5);
+  expect({
+    above: await answer("above"),
+    within: await answer("within"),
+  }).toEqual({ above: "refused", within: "drawn" });
+
+  await scrollDownTo(frame, 200);
+  expect(await answer("within")).toBe("refused");
 });
 
 test("the glow that a wide blur casts into the picture is in it", async ({
@@ -2643,6 +2655,127 @@ test("a line under rows that a picture makes taller gets no picture, and one und
   expect(await long.draw("t", "div")).toBeNull();
   const short = await card(3);
   expect(await short.draw("t", "div")).not.toBeNull();
+});
+
+test("an element that stands elsewhere in the copy than on the page gets no picture, also where the picture's edge or the view's would hide it", async ({
+  page,
+}) => {
+  // A property that only a script registered is not there in the copy, where
+  // what uses it lands elsewhere. No rule of these pages sets one.
+  const registered = (name: string): string =>
+    `<script>CSS.registerProperty({name:"${name}",syntax:"<length>",inherits:false,initialValue:"40px"})</script>`;
+  const above = `${registered("--above")}<div style="height:var(--above)"></div>`;
+  const box = (width: string): string =>
+    `<div data-tid="t" style="width:${width};margin:40px auto;height:80px;background:#07c"></div>`;
+  const lines = "a line of code\n".repeat(60);
+  const rows = '<p style="margin:0;height:30px">A row</p>'.repeat(40);
+  const pages: readonly (readonly [
+    name: string,
+    tagName: string,
+    scrolledTo: number,
+    html: string,
+  ])[] = [
+    [
+      "a box wider to both sides",
+      "div",
+      0,
+      `${registered("--width")}${box("var(--width)")}`,
+    ],
+    [
+      "a part wider to one side",
+      "div",
+      0,
+      `${registered("--indent")}<div data-tid="t" style="margin:40px;width:300px;background:#eee"><div style="margin-left:var(--indent);height:40px;background:#07c"></div></div>`,
+    ],
+    [
+      "a bar of a chart that stands higher",
+      "rect",
+      0,
+      `${above}<svg width="300" height="200" style="display:block"><rect width="300" height="200" fill="#eee"/><rect data-tid="t" x="100" y="80" width="40" height="60" fill="#c40"/></svg>`,
+    ],
+    [
+      "code cut at both ends, higher",
+      "pre",
+      300,
+      `${above}<pre data-tid="t" style="margin:0;background:#eee">${lines}</pre>`,
+    ],
+    ["the box in its place", "div", 0, box("40px")],
+    [
+      "an element that fills the view",
+      "div",
+      0,
+      '<div data-tid="t" style="height:420px;background:#eee"></div>',
+    ],
+    [
+      "a card with rows, cut at both ends",
+      "div",
+      300,
+      `<div data-tid="t" style="background:#eee">${rows}</div>`,
+    ],
+  ];
+
+  const answers: Record<string, string> = {};
+  for (const [name, tagName, scrolledTo, html] of pages) {
+    const { frame, draw } = await openBare(page, html, {});
+    await scrollDownTo(frame, scrolledTo);
+    answers[name] = (await draw("t", tagName)) === null ? "refused" : "drawn";
+  }
+
+  expect(answers).toEqual({
+    "a box wider to both sides": "refused",
+    "a part wider to one side": "refused",
+    "a bar of a chart that stands higher": "refused",
+    "code cut at both ends, higher": "refused",
+    "the box in its place": "drawn",
+    "an element that fills the view": "drawn",
+    "a card with rows, cut at both ends": "drawn",
+  });
+});
+
+test("a page that shows text at another size than it asks for gets no picture, and is left as it was", async ({
+  page,
+}) => {
+  // Android's web view does that for a larger or a smaller text of the system.
+  // Only a web view does it for real, so here the page's own script says so.
+  const shownAt = (times: number): string =>
+    `<script>const read=window.getComputedStyle.bind(window);window.getComputedStyle=(...asked)=>{const style=read(...asked);return new Proxy(style,{get:(_,key)=>{const value=Reflect.get(style,key);if(key==="fontSize")return parseFloat(value)*${String(times)}+"px";return typeof value==="function"?value.bind(style):value}})}</script><div data-tid="t" style="margin:40px;width:300px;background:#eee"><p>Card</p></div>`;
+
+  const answers: Record<string, string> = {};
+  for (const times of [1, 1.15, 0.85]) {
+    const { frame, draw } = await openBare(page, shownAt(times), {});
+    const head = (): Promise<string> =>
+      frame.locator("head").evaluate((element) => element.innerHTML);
+    const before = await head();
+    answers[`at ${String(times)}`] =
+      (await draw("t", "div")) === null ? "refused" : "drawn";
+    expect(await head()).toBe(before);
+  }
+
+  expect(answers).toEqual({
+    "at 1": "drawn",
+    "at 1.15": "refused",
+    "at 0.85": "refused",
+  });
+});
+
+test("a browser set to larger text by default still gets its picture", async ({
+  page,
+}) => {
+  const { frame, draw } = await openBare(
+    page,
+    '<div data-tid="t" style="margin:40px;width:300px;background:#eee"><p>Card</p></div>',
+    {},
+  );
+  // The frame has a process of its own, which is told on its own.
+  const framed = page.frame({ url: `${OWN}/page.html` });
+  if (framed === null) throw new Error("no page is framed");
+  const browser = await page.context().newCDPSession(framed);
+  await browser.send("Page.setFontSizes", {
+    fontSizes: { standard: 24, fixed: 20 },
+  });
+  await expect(frame.locator("p")).toHaveCSS("font-size", "24px");
+
+  expect(await draw("t", "div")).not.toBeNull();
 });
 
 test("an element that a script made is drawn by the page it was picked in, and by none loaded after it", async ({
