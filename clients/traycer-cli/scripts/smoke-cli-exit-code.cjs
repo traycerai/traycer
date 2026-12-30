@@ -310,24 +310,6 @@ async function createFixture() {
     const sourceBytes = fs.readFileSync(configPath);
     const source = sourceBytes.toString("utf8");
     const sourceHash = createHash("sha256").update(sourceBytes).digest("hex");
-    const restore = () => {
-      fs.writeFileSync(configPath, sourceBytes);
-      const restoredHash = createHash("sha256")
-        .update(fs.readFileSync(configPath))
-        .digest("hex");
-      if (restoredHash !== sourceHash)
-        throw new Error("fixture config restore changed its sha256");
-    };
-    const onSignal = (code) => {
-      try {
-        cleanup();
-      } finally {
-        restore();
-        process.exit(code);
-      }
-    };
-    const onInterrupt = () => onSignal(130);
-    const onTerminate = () => onSignal(143);
     const originalBinary = fs.readFileSync(binaryPath);
     const stamped = source
       .replace(
@@ -344,47 +326,53 @@ async function createFixture() {
       !stamped.includes(origin.publicKey)
     )
       throw new Error("fixture config stamp failed");
-    process.once("SIGINT", onInterrupt);
-    process.once("SIGTERM", onTerminate);
-    try {
-      fs.writeFileSync(configPath, stamped, "utf8");
-      const {
-        bundleCjs,
-        buildSingleSeaExecutable,
-      } = require("../../../scripts/native-packaging/sea-toolchain.cjs");
-      const bundleFile = path.join(root, "fixture-bundle.cjs");
-      await bundleCjs({
-        entry: path.join(workspaceRoot, "src", "index.ts"),
-        outfile: bundleFile,
-        tsconfig: path.join(workspaceRoot, "tsconfig.json"),
-        externals: ["bun:sqlite"],
-        bannerJs: "",
-        cwd: workspaceRoot,
-        defines: {},
-        sourcemap: false,
-        plugins: [],
-        target: "node24",
-      });
-      const bundle = fs
-        .readFileSync(bundleFile, "utf8")
-        .replace(/^#![^\n]*\n/, "");
-      fs.writeFileSync(bundleFile, `"use strict";\n${bundle}`, "utf8");
-      buildSingleSeaExecutable({
-        workDir: workspaceRoot,
-        bundleFile,
-        configFile: path.join(root, "sea-config.json"),
-        blobFile: path.join(root, "sea-prep.blob"),
-        outputBinary: fixtureBinary,
-        assets: null,
-      });
-    } finally {
-      try {
-        restore();
-      } finally {
-        process.removeListener("SIGINT", onInterrupt);
-        process.removeListener("SIGTERM", onTerminate);
-      }
-    }
+    // Stamp `src/config.ts` in esbuild's loader rather than rewriting the
+    // checked-out file on disk, so concurrent `smoke:sea` and CLI Vitest runs
+    // always see the clean source tree.
+    const stampFixtureConfig = {
+      name: "stamp-fixture-config",
+      setup(build) {
+        build.onLoad({ filter: /[/\\]config\.ts$/ }, (args) =>
+          path.resolve(args.path) === configPath
+            ? { contents: stamped, loader: "ts" }
+            : null,
+        );
+      },
+    };
+    const {
+      bundleCjs,
+      buildSingleSeaExecutable,
+    } = require("../../../scripts/native-packaging/sea-toolchain.cjs");
+    const bundleFile = path.join(root, "fixture-bundle.cjs");
+    await bundleCjs({
+      entry: path.join(workspaceRoot, "src", "index.ts"),
+      outfile: bundleFile,
+      tsconfig: path.join(workspaceRoot, "tsconfig.json"),
+      externals: ["bun:sqlite"],
+      bannerJs: "",
+      cwd: workspaceRoot,
+      defines: {},
+      sourcemap: false,
+      plugins: [stampFixtureConfig],
+      target: "node24",
+    });
+    const bundle = fs
+      .readFileSync(bundleFile, "utf8")
+      .replace(/^#![^\n]*\n/, "");
+    fs.writeFileSync(bundleFile, `"use strict";\n${bundle}`, "utf8");
+    buildSingleSeaExecutable({
+      workDir: workspaceRoot,
+      bundleFile,
+      configFile: path.join(root, "sea-config.json"),
+      blobFile: path.join(root, "sea-prep.blob"),
+      outputBinary: fixtureBinary,
+      assets: null,
+    });
+    if (
+      createHash("sha256").update(fs.readFileSync(configPath)).digest("hex") !==
+      sourceHash
+    )
+      throw new Error("fixture build changed src/config.ts");
     if (!fs.readFileSync(binaryPath).equals(originalBinary))
       throw new Error("fixture build changed the ordinary SEA");
     const fixtureBytes = fs.readFileSync(fixtureBinary);

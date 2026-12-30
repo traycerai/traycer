@@ -918,65 +918,53 @@ jobs:
           bun install --frozen-lockfile
           bun run --cwd clients/desktop install-electron
           echo "executed=true" >> "$GITHUB_OUTPUT"
-      - name: Build the CLI SEA
-        run: bun run --filter @traycer-clients/traycer-cli build:sea
-      # Proves the artifact runs at all before the loop below attributes an
-      # exit code to the teardown race.
-      - name: SEA smoke
-        run: bun run --filter @traycer-clients/traycer-cli smoke:sea
-      - name: Exit-code repro loop
-        run: bun run --filter @traycer-clients/traycer-cli smoke:exit-code
-      # The only Windows run of the host-lock verifying read against a real
-      # process whose exact read is DENIED. The runner is elevated: its token
-      # holds SeDebugPrivilege, and every PowerShell the reader starts would
-      # enable it and read every process. The wrapper removes the privilege
-      # from the token this run inherits; the test fails under CI if it is
-      # still held.
-      - name: Denied-read fallback, a real denied read
-        working-directory: clients/shared
-        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File host-lock/__tests__/run-without-sedebug.ps1 bunx vitest run host-lock/__tests__/process-identity-windows-denied-read.win32.test.ts
-      # The update-recovery reader builds its open() flags from the constants
-      # the platform defines, and Windows defines none of O_NOFOLLOW,
-      # O_NONBLOCK and O_NOCTTY. This runs the real reader where they are
-      # missing: a real file must still verify and a missing one must still
-      # read as missing.
-      - name: Update-recovery reader, real Windows open flags
-        working-directory: clients/traycer-cli
-        run: bunx vitest run src/host/__tests__/update-recovery-evidence-flag-fallback-real-platform.test.ts
-      - name: Data folder migration, real Windows links
-        working-directory: clients/traycer-cli
-        run: bunx vitest run src/data-migration/engine/__tests__/copy-engine.test.ts
-      # The only Windows run of the settings lock (`config.json.lock`) against
-      # the real filesystem: the lock's create, a peer's release and the
-      # rename over `config.json`, with several processes changing settings
-      # in one home at once. No write may be lost.
-      - name: Settings lock, concurrent writers on real Windows
-        working-directory: protocol
-        run: bunx vitest run src/config/__tests__/store-lock-multiprocess.test.ts
-      # The only real run of the CLI finalize helper's Windows launch. A
-      # detached spawn there exits 0 having run no line of the script, and no
-      # stubbed test can see that: this starts a marker-only helper through
-      # the production launcher and checks it arms and outlives the process
-      # that launched it, and that a helper the CLI abandoned exits without
-      # finalizing (upgrade/finalize-helper.ts, "Launching on Windows").
-      - name: Finalize helper launch, a real PowerShell handoff
-        working-directory: clients/traycer-cli
+      # Wave 1 overlaps `build:sea` with the Windows filesystem and privilege
+      # suites that do not consume the SEA binary:
+      # - `clients/shared`: host-lock verifying read against a real process
+      #   whose exact read is DENIED (`run-without-sedebug.ps1` strips
+      #   SeDebugPrivilege from the elevated runner token);
+      # - `clients/traycer-cli`: update-recovery open() flags where O_NOFOLLOW,
+      #   O_NONBLOCK and O_NOCTTY are absent, plus real Windows link migration;
+      # - `protocol` (and `clients/desktop` when `windows-credentials-changes`
+      #   requires credential checks): `config.json.lock` multiprocess writers
+      #   and the real Windows credential store lock/WAL/watcher suites.
+      - name: Build the CLI SEA and run non-SEA Windows suites
+        shell: bash
+        env:
+          CREDENTIALS_RESULT: ${{ needs.windows-credentials-changes.result }}
+          CREDENTIALS_RUN: ${{ needs.windows-credentials-changes.outputs.run }}
+        run: |
+          protocol_suites="src/config/__tests__/store-lock-multiprocess.test.ts"
+          if [ "$CREDENTIALS_RESULT" != "success" ] || [ "$CREDENTIALS_RUN" != "false" ]; then
+            protocol_suites="$protocol_suites src/config/__tests__/credentials"
+          fi
+          legs=(
+            "bun run --filter @traycer-clients/traycer-cli build:sea"
+            "cd clients/shared && powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File host-lock/__tests__/run-without-sedebug.ps1 bunx vitest run host-lock/__tests__/process-identity-windows-denied-read.win32.test.ts"
+            "cd clients/traycer-cli && bun x vitest run src/host/__tests__/update-recovery-evidence-flag-fallback-real-platform.test.ts src/data-migration/engine/__tests__/copy-engine.test.ts"
+            "cd protocol && bun x vitest run $protocol_suites"
+          )
+          names="sea-build,denied-read,cli-fs,protocol-fs"
+          if [ "$CREDENTIALS_RESULT" != "success" ] || [ "$CREDENTIALS_RUN" != "false" ]; then
+            legs+=(
+              "cd clients/desktop && bun x vitest run src/electron-main/auth/__tests__/file-token-store.test.ts src/electron-main/auth/__tests__/file-token-store-watcher-error.test.ts"
+            )
+            names="$names,cred-desktop"
+          fi
+          ./node_modules/.bin/concurrently --kill-others-on-fail -n "$names" "${legs[@]}"
+      # Wave 2 runs the three SEA-consuming checks concurrently across the
+      # 4-vCPU runner: `smoke:sea`, `smoke:exit-code` (stamping its fixture
+      # `src/config.ts` in esbuild's loader rather than on disk), and the real
+      # detached PowerShell launch of `finalize-helper-launch.win32.test.ts`.
+      - name: Verify the CLI SEA and finalize helper
+        shell: bash
         env:
           TRAYCER_REQUIRE_WINDOWS_SEA_TESTS: "true"
-        run: bunx vitest run src/upgrade/__tests__/finalize-helper-launch.win32.test.ts
-      # The credential store against the real Windows filesystem: the lock,
-      # the write-ahead log and the rename over the credentials file, and the
-      # Desktop store's watcher on top of them. Only a change to that code or
-      # its tests runs them (`windows-credentials-changes`); a missing or
-      # failed answer runs them too.
-      - name: Credential store, real Windows files and locks (protocol)
-        if: needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false'
-        working-directory: protocol
-        run: bunx vitest run src/config/__tests__/credentials
-      - name: Credential store, real Windows files and watcher (desktop)
-        if: needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false'
-        working-directory: clients/desktop
-        run: bunx vitest run src/electron-main/auth/__tests__/file-token-store.test.ts src/electron-main/auth/__tests__/file-token-store-watcher-error.test.ts
+        run: |
+          ./node_modules/.bin/concurrently --kill-others-on-fail -n smoke-sea,smoke-exit,finalize-helper \
+            "bun run --filter @traycer-clients/traycer-cli smoke:sea" \
+            "bun run --filter @traycer-clients/traycer-cli smoke:exit-code" \
+            "cd clients/traycer-cli && bun x vitest run src/upgrade/__tests__/finalize-helper-launch.win32.test.ts"
 
       - name: Reopen the desktop browser identity in Windows Electron
         if: needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.identity != 'false'
