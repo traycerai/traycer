@@ -8,8 +8,8 @@ import type { RegionId } from "@/lib/layout/region-id";
  *
  * The line this file draws is the one that makes L-20 a type-level fact rather
  * than a promise: a preset is a complete `LayoutValues`, and `LayoutValues`
- * contains no order, no side and no host - so a density can only ever change
- * how much a region says, never where it lives. Everything positional is in
+ * contains no order, side or host. The position of actions within a message
+ * is a display choice. Placement of regions across the app belongs to
  * `layout-arrangement.ts`.
  *
  * The shapes and the per-key comparisons only. The three presets and the

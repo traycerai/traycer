@@ -26,7 +26,7 @@ describe("regionValuesHidden", () => {
 });
 
 describe("HideableRegionId (checked indirectly, since it is a compile-time type)", () => {
-  it("access, messageQueue, model and toolActivity are the only regions whose default value bag has no shown leaf", () => {
+  it("only regions without a visibility control omit the shown leaf", () => {
     const regionIds = Object.keys(
       PRESET_VALUES.default,
     ) as ReadonlyArray<RegionId>;
@@ -35,6 +35,7 @@ describe("HideableRegionId (checked indirectly, since it is a compile-time type)
     );
     expect(unhideable.sort()).toEqual([
       "access",
+      "messageButtons",
       "messageQueue",
       "model",
       "toolActivity",
@@ -56,6 +57,15 @@ describe("what each preset ships", () => {
       ),
     ).toEqual({});
   });
+
+  it.each(["default", "compact", "detailed"] as const)(
+    "puts message buttons above the message in %s",
+    (preset) => {
+      expect(effectiveLayoutValues(preset, {}).messageButtons.position).toBe(
+        "above",
+      );
+    },
+  );
 
   it("ships Slider on Default and Compact, and List on Detailed", () => {
     expect(PRESET_VALUES.default.model.reasoningControl).toBe("slider");
