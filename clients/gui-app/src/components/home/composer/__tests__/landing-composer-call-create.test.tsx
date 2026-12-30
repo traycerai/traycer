@@ -1,3 +1,8 @@
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
 import {
   mountComposer,
@@ -7,6 +12,7 @@ import {
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -42,6 +48,13 @@ const opened = vi.fn<(chat: LandingCallChat | null) => void>();
 
 beforeEach(() => {
   opened.mockReset();
+  resetNegotiatedStreamVersions();
+  recordNegotiatedStreamMethodVersions(
+    "host-test",
+    new Map([
+      ["chat.subscribe", { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }],
+    ]),
+  );
   host.realBody = true;
   useLandingDraftStore.getState().createDraftWithId("call-create-draft", null);
   markOpenedDraftAsNewTask("call-create-draft");
@@ -56,9 +69,10 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() =>
-  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true),
-);
+afterEach(() => {
+  resetNegotiatedStreamVersions();
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+});
 
 it.each([
   { text: "", name: "empty" },
@@ -103,3 +117,40 @@ it.each([
     );
   },
 );
+
+it("creates from an unbound empty box after the asynchronous Call resumes through a rerender", async () => {
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  const ready = Promise.withResolvers<void>();
+  useVoiceSessionStore.setState({
+    driver: {
+      start: vi.fn(),
+      end: vi.fn(),
+      setMuted: vi.fn(),
+      startLanding: (_draftId, empty, submit) => {
+        void ready.promise.then(() =>
+          submit({ empty, current: () => true, opened }),
+        );
+      },
+    },
+  });
+  const view = mountComposer(null, null);
+  const call = await screen.findByRole("button", { name: "Call the bot" });
+  fireEvent.click(call);
+  expect(createEpic).not.toHaveBeenCalled();
+  view.rerender(
+    <LandingComposer
+      draftId={null}
+      pendingCreateId="pending-draft"
+      initialSettings={null}
+      workspaceControls={() => null}
+    />,
+  );
+  await act(async () => {
+    ready.resolve();
+    await ready.promise;
+  });
+  await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+  expect(
+    payloadAt(createEpic.mock.calls[0]?.[0], ["chat", "initialMessage"]),
+  ).toBeNull();
+});

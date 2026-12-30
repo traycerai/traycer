@@ -1,6 +1,9 @@
 import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { LandingComposerCallContext } from "@/components/layout/voice/composer-call-context";
-import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import {
+  getNegotiatedStreamMethodVersions,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import {
   useVoiceSessionStore,
   type LandingCallSubmission,
@@ -1214,14 +1217,17 @@ function removalBlocksStagedSend(
   );
 }
 
-function supportsLandingCall(
-  version: { readonly major: number; readonly minor: number } | null,
-): boolean {
-  return (
-    version === null ||
-    version.major > 1 ||
+function landingCallSupport(
+  hostId: string | null,
+): "pending" | "supported" | "unsupported" {
+  const versions =
+    hostId === null ? null : getNegotiatedStreamMethodVersions(hostId);
+  if (versions === null) return "pending";
+  const version = versions.get("chat.subscribe");
+  return version?.major === 1 &&
     version.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
-  );
+    ? "supported"
+    : "unsupported";
 }
 
 function landingPressAvailability(input: {
@@ -1230,6 +1236,7 @@ function landingPressAvailability(input: {
   readonly hasContent: boolean;
   readonly hostId: string | null;
   readonly sandboxOpening: boolean;
+  readonly callSupported: boolean;
 }) {
   return {
     enabled: input.accountPressEnabled && input.hasContent,
@@ -1237,7 +1244,8 @@ function landingPressAvailability(input: {
     callAvailable:
       input.accountPressEnabled &&
       input.hostId !== null &&
-      !input.sandboxOpening,
+      !input.sandboxOpening &&
+      input.callSupported,
   };
 }
 
@@ -2390,17 +2398,17 @@ function ComputerLandingComposer(
     submitBlocked,
     providerError,
   });
-  const callVersion = useNegotiatedStreamMethodVersion(
-    resolvedHostId,
-    "chat.subscribe",
+  const callSupport = useSyncExternalStore(
+    subscribeNegotiatedStreamVersions,
+    () => landingCallSupport(resolvedHostId),
   );
-  const callSupported = supportsLandingCall(callVersion);
   const { enabled, canSubmit, callAvailable } = landingPressAvailability({
     accountPressEnabled,
     accountPressReady,
     hasContent: hasSubmittableContent,
     hostId: resolvedHostId,
     sandboxOpening: workspaceGate.stagedAhead,
+    callSupported: callSupport === "supported",
   });
   const watchStagedOwner = useMemo(
     () => watchLandingStageOwner(composerSurfaceKey, stagedOwnerId),
@@ -3544,13 +3552,9 @@ function ComputerLandingComposer(
       call: LandingCallSubmission | undefined,
       stage: StagedSandbox | null,
     ): boolean => {
-      if (stage !== null || !editorRef.current) return false;
-      const source =
-        runtime ??
-        (call?.empty === true
-          ? draftRuntimeRegistry.getOrHydrate(ensureBoundDraftId())
-          : null);
-      if (source === null) return false;
+      if (stage !== null || runtime === null || !editorRef.current)
+        return false;
+      const source = runtime;
       const slot = {
         surface: "landing",
         draftId: source.draftId,
@@ -3595,7 +3599,6 @@ function ComputerLandingComposer(
     },
     [
       draftWorkspace,
-      ensureBoundDraftId,
       guestProviders,
       owner,
       pressRef,
@@ -3621,10 +3624,13 @@ function ComputerLandingComposer(
         const held = holdAccountPress(heldPick.hostId, authority, call, stage);
         return call === undefined ? false : held;
       }
-      if (stage === null && resolvedHostId !== null)
-        return sendBoundDraft(authority, call);
-      if (stage === null || stage.phase === "handoff")
+      if (stage === null)
+        return resolvedHostId === null
+          ? sendWithDeadline(null, true, authority, call)
+          : sendBoundDraft(authority, call);
+      if (stage.phase === "handoff")
         return sendWithDeadline(null, true, authority, call);
+      if (call !== undefined) return false;
       const early = preparingDraft(stage)
         ? captureStagedSend(composerSurfaceKey, stage)
         : null;
@@ -3634,13 +3640,12 @@ function ComputerLandingComposer(
           () => {
             const current = readStagedSandbox(composerSurfaceKey);
             return current === null || current.phase === "handoff"
-              ? sendWithDeadline(null, true, authority, call)
+              ? sendWithDeadline(null, true, authority, undefined)
               : submitDraft({
                   capturedToolbar: null,
                   settled: null,
                   current: pressed,
                   scope: authority,
-                  call,
                 });
           },
           null,
@@ -3743,7 +3748,7 @@ function ComputerLandingComposer(
     const empty = !contentIsSubmittable(editor.getJSON());
     const authority = captureManualAuthority(true);
     const picks = buildChatRunSettings(toolbarStore.getState());
-    driver?.startLanding?.(stagedOwnerId, empty, (call) => {
+    driver?.startLanding(stagedOwnerId, empty, (call) => {
       if (
         !authority.current() ||
         (empty &&
@@ -3979,7 +3984,7 @@ function ComputerLandingComposer(
   return (
     <LandingCallScope
       draftId={stagedOwnerId}
-      supported={callSupported}
+      supported={callSupport !== "unsupported"}
       enabled={callAvailable}
       press={handleCall}
     >

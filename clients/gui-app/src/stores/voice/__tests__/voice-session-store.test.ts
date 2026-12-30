@@ -16,6 +16,7 @@ const TARGET: CallTarget = {
 };
 const DRIVER: VoiceSessionDriver = {
   start: () => undefined,
+  startLanding: () => undefined,
   end: () => undefined,
   setMuted: () => undefined,
 };

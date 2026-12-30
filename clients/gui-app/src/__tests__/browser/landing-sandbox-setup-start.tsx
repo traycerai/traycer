@@ -1,4 +1,9 @@
-import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  DEFAULT_CALLED_BOT,
+  useVoiceSessionStore,
+} from "@/stores/voice/voice-session-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -435,18 +440,22 @@ if (!callPreview)
   });
 
 if (callPreview) {
-  useLayoutStore.getState().setRegionValues("call", {
-    shown: new URLSearchParams(window.location.search).has("hideCall")
-      ? "hidden"
-      : "shown",
-  });
+  useLayoutStore.getState().setRegionValues("call", { shown: "shown" });
+  recordNegotiatedStreamMethodVersions(
+    HOST_A,
+    new Map([
+      ["chat.subscribe", { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }],
+    ]),
+  );
   useVoiceSessionStore.setState({
     availability: "live",
     driver: {
       start: () => undefined,
       startLanding: (id) =>
-        useVoiceSessionStore.getState().sessionConnecting(id, "the bot"),
-      end: () => useVoiceSessionStore.getState().sessionRefused("unavailable"),
+        useVoiceSessionStore
+          .getState()
+          .sessionConnecting(id, DEFAULT_CALLED_BOT),
+      end: () => useVoiceSessionStore.getState().sessionEnded(null),
       setMuted: () => undefined,
     },
   });

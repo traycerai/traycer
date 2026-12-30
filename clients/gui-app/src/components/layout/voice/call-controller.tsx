@@ -100,6 +100,7 @@ import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
+  DEFAULT_CALLED_BOT,
   hasOpenWordsTo,
   ownsLastCall,
   useVoiceSessionStore,
@@ -923,12 +924,7 @@ export function CallController(): ReactNode {
       // The sign-in this end is made under: a switch claims its line for this
       // one and never for a later one that moved in during the teardown.
       const signIn = store.signIn;
-      if (
-        reason === "ended" &&
-        (store.landingDraftId !== null || landingChatRef.current !== null)
-      )
-        refuseLocal("unavailable");
-      else if (reason === "ended") finishLocal(null);
+      if (reason === "ended") finishLocal(null);
       // Whatever stops the first opening before it goes live ends nothing:
       // the call never began. A change of the call's sign-in session is said
       // as that, as the dial's own checks say it.
@@ -1572,7 +1568,7 @@ export function CallController(): ReactNode {
       end("ended");
       const store = useVoiceSessionStore.getState();
       store.sessionConnecting(origin, title);
-      const { sessionToken } = useVoiceSessionStore.getState();
+      const { sessionToken, signIn } = useVoiceSessionStore.getState();
       const current = (): boolean => {
         const now = useVoiceSessionStore.getState();
         return now.phase === "connecting" && now.sessionToken === sessionToken;
@@ -1580,13 +1576,13 @@ export function CallController(): ReactNode {
       const authority = auth.captureVoiceCallAuthority();
       if (authority === null) {
         refuseLocal("unavailable");
-        return null;
+        return { current, authority, sessionToken, signIn };
       }
       callAccountRef.current = signedInAccount();
       callAuthorityRef.current = authority;
       firstOpeningRef.current = true;
       shortSessionsRef.current = 0;
-      return { current, authority };
+      return { current, authority, sessionToken, signIn };
     },
     [auth, end, refuseLocal],
   );
@@ -1647,7 +1643,7 @@ export function CallController(): ReactNode {
     async (target: CallTarget, title: string): Promise<void> => {
       if (useVoiceSessionStore.getState().availability !== "live") return;
       const call = dial(target, title);
-      if (call === null) return;
+      if (call.authority === null) return;
       openConversation();
       if (await prepareCall(call.authority, call.current, false))
         await connectEngine(call.authority);
@@ -1661,22 +1657,19 @@ export function CallController(): ReactNode {
       empty: boolean,
       submit: (submission: LandingCallSubmission) => void,
     ) => {
-      const call =
-        useVoiceSessionStore.getState().availability === "live"
-          ? dial(draftId, "the bot")
-          : null;
-      if (call === null) {
+      if (useVoiceSessionStore.getState().availability !== "live") {
         if (!empty)
           submit({ empty, current: () => false, opened: () => undefined });
         return;
       }
-      setShellVoiceLive(true);
+      const call = dial(draftId, DEFAULT_CALLED_BOT);
+      if (call.authority !== null) setShellVoiceLive(true);
       let chat: LandingCallChat | null = null;
       let prepared = false;
       const replay = (): void => {
         if (!prepared || chat === null || !call.current()) return;
         landingChatRef.current = chat;
-        useVoiceSessionStore.getState().bindLandingChat(chat.target);
+        useVoiceSessionStore.setState({ focus: chat.target });
         landingReadyTimerRef.current = window.setTimeout(() => {
           if (call.current()) refuseLocal("unavailable");
         }, CALL_AWAY_LIMIT_MS);
@@ -1686,18 +1679,30 @@ export function CallController(): ReactNode {
         empty,
         current: call.current,
         opened: (destination: LandingCallChat | null) => {
-          if (chat !== null || !call.current()) return;
+          if (chat !== null) return;
+          const state = useVoiceSessionStore.getState();
+          const current = call.current();
+          const refused =
+            state.sessionToken === call.sessionToken + 1 &&
+            state.refusal !== null &&
+            state.signIn === call.signIn;
+          if (state.landingDraftId !== draftId || (!current && !refused))
+            return;
           if (destination === null) {
-            refuseLocal("unavailable");
+            if (current) refuseLocal("unavailable");
             return;
           }
           chat = destination;
+          state.placeLandingChat(destination.target);
           replay();
         },
       };
-      const preparing = prepareCall(call.authority, call.current, empty);
+      const preparing =
+        call.authority === null
+          ? null
+          : prepareCall(call.authority, call.current, empty);
       if (!empty) submit(submission);
-      void preparing.then((allowed) => {
+      void preparing?.then((allowed) => {
         if (!allowed || !call.current()) return;
         prepared = true;
         if (empty) submit(submission);
@@ -1865,7 +1870,7 @@ function landingChatReadiness(
 
 /** The called bot's name, as the call's own lines say it. */
 function calledName(): string {
-  return useVoiceSessionStore.getState().callTitle ?? "the bot";
+  return useVoiceSessionStore.getState().callTitle ?? DEFAULT_CALLED_BOT;
 }
 
 /**

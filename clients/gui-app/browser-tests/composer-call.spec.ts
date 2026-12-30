@@ -390,11 +390,10 @@ for (const width of [1280, 390]) {
     await call.click();
     await expect(page.getByTestId("composer-call-end")).toBeVisible();
     await page.getByTestId("composer-call-end").click();
-    await expect(page.getByTestId("voice-outcome-line")).toHaveText(
-      "Call did not start. Try again in a moment.",
-    );
+    await expect(call).toBeVisible();
+    await expect(sendButton).toBeVisible();
+    await expect(page.getByTestId("voice-outcome-line")).toHaveCount(0);
 
-    await page.getByTestId("voice-outcome-dismiss").click();
     await page.evaluate("window.__landingSandboxSetupStart.hideCall()");
     await expect(sendButton).toBeVisible();
     await expect(call).toHaveCount(0);

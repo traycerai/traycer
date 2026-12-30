@@ -34,6 +34,7 @@ import { captionSpeaker } from "@/lib/voice/call";
 import { callStateWord } from "@/lib/voice/call-state-word";
 import { useReportCallInBox } from "@/stores/voice/call-bar-on-screen-store";
 import {
+  DEFAULT_CALLED_BOT,
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
@@ -94,7 +95,7 @@ export function ComposerCallButton(): ReactNode {
   if (landing !== null)
     return (
       <CallButton
-        botName="the bot"
+        botName={DEFAULT_CALLED_BOT}
         press={landing.enabled ? landing.press : null}
       />
     );

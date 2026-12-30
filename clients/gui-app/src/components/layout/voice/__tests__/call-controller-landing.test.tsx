@@ -13,7 +13,10 @@ import {
   tearDownCall,
   world,
 } from "./call-controller-harness";
-import { act } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -24,13 +27,30 @@ import {
   type LandingCallSubmission,
 } from "@/stores/voice/voice-session-store";
 
+function OpenedChat() {
+  useFollowedChatSessionHandle(CALL.epicId, CALL.chatId, CALL.hostId);
+  return null;
+}
+
+async function releaseChat(): Promise<void> {
+  render(
+    <RunnerHostProvider runnerHost={world().runner}>
+      <QueryClientProvider client={world().queryClient}>
+        <OpenedChat />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
+  );
+  await settle();
+  openChat(chat(CALL.chatId));
+  await settle();
+}
+
 beforeEach(setUpCall);
 afterEach(tearDownCall);
 
 it("waits for the chat before minting and sends the first spoken message with landing model, access and computer", async () => {
   const submit = vi.fn<(call: LandingCallSubmission) => void>();
   const start = driver().startLanding;
-  if (start === undefined) throw new Error("Expected landing call driver");
   chat(CALL.chatId).autoOpen = false;
   chat(CALL.chatId).spokenSendSupported = true;
   act(() => start("draft-1", true, submit));
@@ -57,25 +77,40 @@ it("waits for the chat before minting and sends the first spoken message with la
   ]);
 });
 
-it("does not mint when a landing call is given up before the chat is ready", async () => {
-  const submit = vi.fn<(call: LandingCallSubmission) => void>();
-  const start = driver().startLanding;
-  if (start === undefined) throw new Error("Expected landing call driver");
-  chat(CALL.chatId).autoOpen = false;
-  chat(CALL.chatId).spokenSendSupported = true;
-  act(() => start("draft-1", true, submit));
-  await settle();
-  act(() =>
-    submit.mock.calls[0][0].opened({ target: CALL, emptySettings: SETTINGS }),
-  );
-  await settle();
-  await endCall();
-  act(() =>
-    submit.mock.calls[0][0].opened({ target: CALL, emptySettings: SETTINGS }),
-  );
-  await settle();
-  expect(world().mint).not.toHaveBeenCalled();
-});
+it.each(["before opened", "after opened"] as const)(
+  "End $order creates no line or voice session even when the chat opens later",
+  async (order) => {
+    const submit = vi.fn<(call: LandingCallSubmission) => void>();
+    chat(CALL.chatId).autoOpen = false;
+    chat(CALL.chatId).spokenSendSupported = true;
+    act(() => driver().startLanding("draft-1", true, submit));
+    await settle();
+    if (order === "after opened") {
+      act(() =>
+        submit.mock.calls[0][0].opened({
+          target: CALL,
+          emptySettings: SETTINGS,
+        }),
+      );
+      await settle();
+    }
+    await endCall();
+    if (order === "before opened")
+      act(() =>
+        submit.mock.calls[0][0].opened({
+          target: CALL,
+          emptySettings: SETTINGS,
+        }),
+      );
+    await releaseChat();
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      phase: "idle",
+      endReason: null,
+      refusal: null,
+    });
+    expect(world().mint).not.toHaveBeenCalled();
+  },
+);
 
 it("refuses an empty landing call before submission when microphone access is denied", async () => {
   Object.defineProperty(navigator, "mediaDevices", {
@@ -87,7 +122,6 @@ it("refuses an empty landing call before submission when microphone access is de
   });
   const submit = vi.fn<(call: LandingCallSubmission) => void>();
   const start = driver().startLanding;
-  if (start === undefined) throw new Error("Expected landing call driver");
   act(() => start("draft-1", true, submit));
   await settle();
   expect(submit).not.toHaveBeenCalled();
@@ -104,7 +138,6 @@ it("keeps the typed submission when microphone access is denied", async () => {
   });
   const submit = vi.fn<(call: LandingCallSubmission) => void>();
   const start = driver().startLanding;
-  if (start === undefined) throw new Error("Expected landing call driver");
   act(() => start("draft-1", false, submit));
   await settle();
   expect(submit).toHaveBeenCalledOnce();
@@ -144,9 +177,78 @@ it.each([
   expect(cached.isStaleByTime(60_000)).toBe(age > 0);
   const submit = vi.fn<(call: LandingCallSubmission) => void>();
   const start = driver().startLanding;
-  if (start === undefined) throw new Error("Expected landing call driver");
   act(() => start("draft-1", true, submit));
   await settle();
   expect(submit).toHaveBeenCalledTimes(submitted ? 1 : 0);
   expect(world().mint).not.toHaveBeenCalled();
 });
+
+it.each(["opened first", "refused first"] as const)(
+  "keeps the destination after microphone refusal: %s",
+  async (order) => {
+    const mic = Promise.withResolvers<MediaStream>();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => mic.promise },
+    });
+    const submit = vi.fn<(call: LandingCallSubmission) => void>();
+    act(() => driver().startLanding("draft-1", false, submit));
+    await settle();
+    if (order === "opened first") {
+      act(() =>
+        submit.mock.calls[0][0].opened({ target: CALL, emptySettings: null }),
+      );
+      expect(useVoiceSessionStore.getState().placedFrom).toEqual(CALL);
+    }
+    await act(async () => {
+      mic.reject(new DOMException("Denied", "NotAllowedError"));
+      await mic.promise.catch(() => undefined);
+    });
+    await settle();
+    if (order === "refused first")
+      act(() =>
+        submit.mock.calls[0][0].opened({ target: CALL, emptySettings: null }),
+      );
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      placedFrom: CALL,
+      landingDraftId: null,
+      refusal: "microphone-denied",
+    });
+    expect(world().mint).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["microphone first", "chat first"] as const)(
+  "mints exactly once for a typed landing call with %s",
+  async (order) => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mic = Promise.withResolvers<MediaStream>();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => mic.promise },
+    });
+    const submit = vi.fn<(call: LandingCallSubmission) => void>();
+    chat(CALL.chatId).autoOpen = false;
+    chat(CALL.chatId).spokenSendSupported = true;
+    act(() => driver().startLanding("draft-1", false, submit));
+    await settle();
+    if (order === "microphone first") {
+      mic.resolve(stream);
+      await settle();
+    }
+    act(() =>
+      submit.mock.calls[0][0].opened({ target: CALL, emptySettings: null }),
+    );
+    await settle();
+    if (order === "chat first") {
+      await releaseChat();
+      expect(world().mint).not.toHaveBeenCalled();
+      mic.resolve(stream);
+      await settle();
+    } else {
+      await releaseChat();
+    }
+    await settle();
+    expect(world().mint).toHaveBeenCalledOnce();
+  },
+);

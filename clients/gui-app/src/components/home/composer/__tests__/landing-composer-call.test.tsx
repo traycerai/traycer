@@ -1,3 +1,8 @@
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import {
   mountComposer,
   mountComposerInFocusRow,
@@ -31,15 +36,28 @@ const { host } = sharedComposerMocks();
 beforeEach(() => {
   viewport.phone = false;
   viewport.keyboard = false;
+  resetNegotiatedStreamVersions();
+  recordNegotiatedStreamMethodVersions(
+    "host-test",
+    new Map([
+      ["chat.subscribe", { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }],
+    ]),
+  );
   host.realBody = true;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   useVoiceSessionStore.setState({
     availability: "live",
-    driver: { start: vi.fn(), end: vi.fn(), setMuted: vi.fn() },
+    driver: {
+      start: vi.fn(),
+      startLanding: vi.fn(),
+      end: vi.fn(),
+      setMuted: vi.fn(),
+    },
   });
   useLandingDraftStore.getState().createDraftWithId("call-draft", null);
 });
 afterEach(() => {
+  resetNegotiatedStreamVersions();
   useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
@@ -74,4 +92,41 @@ it("hides Call in the phone focus row", async () => {
   mountComposerInFocusRow("call-draft");
   await screen.findByRole("button", { name: "Send" });
   expect(screen.queryByRole("button", { name: "Call the bot" })).toBeNull();
+});
+
+it("waits for the stream handshake before offering Call", async () => {
+  resetNegotiatedStreamVersions();
+  mountComposer("call-draft", null);
+  const call = await screen.findByRole("button", { name: "Call the bot" });
+  expect(call.hasAttribute("disabled")).toBe(true);
+  act(() => recordNegotiatedStreamMethodVersions("host-test", new Map()));
+  expect(screen.queryByRole("button", { name: "Call the bot" })).toBeNull();
+  act(() =>
+    recordNegotiatedStreamMethodVersions(
+      "host-test",
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR - 1 },
+        ],
+      ]),
+    ),
+  );
+  expect(screen.queryByRole("button", { name: "Call the bot" })).toBeNull();
+  act(() =>
+    recordNegotiatedStreamMethodVersions(
+      "host-test",
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR },
+        ],
+      ]),
+    ),
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Call the bot" })
+      .hasAttribute("disabled"),
+  ).toBe(false);
 });

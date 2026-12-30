@@ -35,6 +35,8 @@ export interface LandingCallSubmission {
   readonly opened: (chat: LandingCallChat | null) => void;
 }
 
+export const DEFAULT_CALLED_BOT = "the bot";
+
 export type VoicePhase = "idle" | "connecting" | "live";
 
 /** Why the last call ended, for the one line about it. */
@@ -119,7 +121,7 @@ export interface VoiceSessionRecord {
 export interface VoiceSessionDriver {
   /** Calls `target`, whose bot the call names `title`. */
   readonly start: (target: CallTarget, title: string) => void;
-  readonly startLanding?: (
+  readonly startLanding: (
     draftId: string,
     empty: boolean,
     submit: (call: LandingCallSubmission) => void,
@@ -213,7 +215,7 @@ export interface VoiceSessionState {
     origin: CallTarget | string,
     title: string,
   ) => void;
-  readonly bindLandingChat: (target: CallTarget) => void;
+  readonly placeLandingChat: (target: CallTarget) => void;
   /** The engine is being replaced under the same call: a new generation only. */
   readonly engineReplacing: () => void;
   readonly sessionLive: (session: VoiceSessionRecord) => void;
@@ -335,8 +337,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       lastCallSignIn: get().signIn,
     });
   },
-  bindLandingChat: (focus) =>
-    set({ focus, placedFrom: focus, landingDraftId: null }),
+  placeLandingChat: (placedFrom) => set({ placedFrom, landingDraftId: null }),
   engineReplacing: () =>
     set({
       phase: "connecting",
