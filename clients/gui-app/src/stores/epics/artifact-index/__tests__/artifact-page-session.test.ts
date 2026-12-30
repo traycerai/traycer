@@ -770,6 +770,46 @@ describe("artifact page readers", () => {
     }
   });
 
+  it("says unconfirmed, not missing, for a new tab whose ID the computer does not know", async () => {
+    const computer = simulatedHost("epoch-1");
+    const pages = createArtifactPageSession("epic", undefined);
+    const attachment = pages.attach(computer.source);
+    const readers = createArtifactPageReaders("epic", pages);
+    const mounted = renderHook(
+      () =>
+        useArtifactTabAnswer(
+          { id: "file", instanceId: "page-file", type: "file" },
+          { isPendingCreate: false, bodyHeld: false },
+        ),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            ArtifactIndexSessionContext.Provider,
+            { value: readers },
+            children,
+          ),
+      },
+    );
+    try {
+      expect(mounted.result.current).toBe("pending");
+      const first = await computer.nextRead();
+      await act(async () => {
+        first.answer(
+          answer(
+            { published: 1, edits: 0 },
+            { ids: [{ artifactId: "file", result: "unknown" }] },
+          ),
+        );
+        await stateMatching(pages, ({ status }) => status === "ready");
+      });
+      expect(mounted.result.current).toBe("unconfirmed");
+    } finally {
+      mounted.unmount();
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
   it("keeps a mounted tab open when its refreshed ID is unknown", async () => {
     const computer = simulatedHost("epoch-1");
     const pages = createArtifactPageSession("epic", undefined);
@@ -844,7 +884,9 @@ describe("artifact page readers", () => {
       await stateMatching(pages, ({ status }) => status === "ready");
       expect(
         indexPinOf(readers.store.getState(), "file")?.retainedContent,
-      ).toMatchObject({ coverage: "local" });
+      ).toMatchObject({
+        coverage: "local",
+      });
 
       const unknown = { published: 2, edits: 0 };
       attachment.notice(notice(unknown, [], false));
@@ -2302,7 +2344,10 @@ describe("artifact page store", () => {
       stateMatching(
         session,
         (state) => state.cache.revision?.published === 2,
-      ).then((state) => ({ kind: "mixed" as const, rows: rootRows(state) })),
+      ).then((state) => ({
+        kind: "mixed" as const,
+        rows: rootRows(state),
+      })),
     ]);
     extension.answer(
       answer(revision, {
