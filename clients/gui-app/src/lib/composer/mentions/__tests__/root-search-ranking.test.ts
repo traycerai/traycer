@@ -449,6 +449,50 @@ describe("bots beside files and folders", () => {
       "debug routing.md",
     ]);
   });
+
+  it("lists and counts a bot whose words the fuzzy pass misses, leaving the other rows in order", () => {
+    const candidates = [
+      candidate("files", {
+        id: "f1",
+        label: "migrate-webhooks-queue.ts",
+        path: "src/migrate-webhooks-queue.ts",
+      }),
+      candidate("threads", { id: "t1", label: "migrate webhooks queue notes" }),
+      candidate("bots", {
+        id: "b1",
+        label: "Migrate billing webhooks to queue",
+      }),
+      candidate("bots", { id: "b2", label: "Unrelated" }),
+    ];
+    const without = rankRootSearchEntries(
+      candidates.filter(({ entry: { id } }) => id !== "b1"),
+      "migrate webhooks queue",
+    );
+    const ranked = rankRootSearchEntries(candidates, "migrate webhooks queue");
+
+    const ids = ranked.entries.map(({ id }) => id);
+    expect(ids.indexOf("b1")).toBeLessThan(ids.indexOf("f1"));
+    expect(ids.filter((id) => id !== "b1")).toEqual(
+      without.entries.map(({ id }) => id),
+    );
+    expect(ranked.matchedCount).toBe((without.matchedCount ?? 0) + 1);
+  });
+
+  it("lists a bot above them when its words are typed in another order", () => {
+    const candidates = [
+      candidate("files", {
+        id: "f1",
+        label: "debug routing.md",
+        path: "docs/debug routing.md",
+      }),
+      candidate("bots", { id: "b1", label: "Routing Failure Debug Agent" }),
+    ];
+
+    expect(rankedLabels(candidates, "debug routing")).toEqual([
+      "Routing Failure Debug Agent",
+      "debug routing.md",
+    ]);
+  });
 });
 
 describe("search-only text", () => {

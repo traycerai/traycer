@@ -231,19 +231,25 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
+  const words = trimmedQuery.toLowerCase().split(/\s+/);
+  // The fuzzy pass can miss a bot whose name holds the query's words far apart
+  // or in another order. Its name still matches, so it is ranked and counted.
+  const isMatch = (candidate: RootSearchCandidate, index: number): boolean =>
+    matchedIndices.has(index) ||
+    candidate.serverRank !== null ||
+    isBotNamed(candidate, words);
   const matched = botsAbovePaths(
     keepServerOrder([
       ...matches.map((match) => match.item.candidate),
       ...candidates.filter(
         (candidate, index) =>
-          candidate.serverRank !== null && !matchedIndices.has(index),
+          !matchedIndices.has(index) && isMatch(candidate, index),
       ),
     ]),
-    trimmedQuery,
+    words,
   );
   const unmatched = candidates.filter(
-    (candidate, index) =>
-      candidate.serverRank === null && !matchedIndices.has(index),
+    (candidate, index) => !isMatch(candidate, index),
   );
   return {
     candidates,
@@ -255,6 +261,14 @@ export function rankRootSearchEntries(
   };
 }
 
+function isBotNamed(
+  { providerId, entry }: RootSearchCandidate,
+  words: ReadonlyArray<string>,
+): boolean {
+  const label = entry.label.toLowerCase();
+  return providerId === "bots" && words.every((word) => label.includes(word));
+}
+
 /**
  * `matched` with every bot whose name contains each word of the query moved
  * above the first file or folder, keeping all other order. Paths arrive after
@@ -264,21 +278,17 @@ export function rankRootSearchEntries(
  */
 function botsAbovePaths(
   matched: ReadonlyArray<RootSearchCandidate>,
-  query: string,
+  words: ReadonlyArray<string>,
 ): ReadonlyArray<RootSearchCandidate> {
   const firstPath = matched.findIndex(
     ({ providerId }) => providerId === "files" || providerId === "folders",
   );
   if (firstPath === -1) return matched;
-  const words = query.toLowerCase().split(/\s+/);
   const below = matched.slice(firstPath);
-  const named = ({ providerId, entry }: RootSearchCandidate): boolean =>
-    providerId === "bots" &&
-    words.every((word) => entry.label.toLowerCase().includes(word));
   return [
     ...matched.slice(0, firstPath),
-    ...below.filter(named),
-    ...below.filter((candidate) => !named(candidate)),
+    ...below.filter((candidate) => isBotNamed(candidate, words)),
+    ...below.filter((candidate) => !isBotNamed(candidate, words)),
   ];
 }
 
