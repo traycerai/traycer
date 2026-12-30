@@ -10,17 +10,7 @@
   },
   "targets": {
     "test": {
-      "inputs": [
-        "...",
-        "{workspaceRoot}/clients/desktop/src/**/*",
-        "{workspaceRoot}/clients/mobile/android/app/src/main/res/drawable/splash.png",
-        "{workspaceRoot}/clients/mobile/ios/App/App/Base.lproj/LaunchScreen.storyboard",
-        "{workspaceRoot}/bun.lock",
-        "{workspaceRoot}/eslint/*.mjs",
-        "{workspaceRoot}/clients/mobile/platform-floor.json",
-        "{workspaceRoot}/clients/mobile/vite.config.ts",
-        "{workspaceRoot}/clients/mobile/capacitor.config.ts"
-      ]
+      "cache": false
     },
     "compile": {
       "inputs": ["{projectRoot}/**/*", "^production", "sharedGlobals"]

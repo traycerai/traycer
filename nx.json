@@ -47,7 +47,6 @@
         "default",
         "^production",
         "sharedGlobals",
-        "{workspaceRoot}/scripts/vitest-run-temp.ts",
         "{workspaceRoot}/scripts/test-worker-environment.ts",
         "{workspaceRoot}/scripts/test-poll-lasts-its-test.ts",
         { "env": "TRAYCER_SEND_TIMING_REPRO" }

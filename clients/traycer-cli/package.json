@@ -58,12 +58,7 @@
   "nx": {
     "targets": {
       "test": {
-        "inputs": [
-          "...",
-          "{workspaceRoot}/clients/scripts/release-target-stamp.cjs",
-          "{workspaceRoot}/mintlify/cli/commands.mdx",
-          "{workspaceRoot}/scripts/native-packaging/fixtures/versions-example.json"
-        ]
+        "cache": false
       }
     }
   }

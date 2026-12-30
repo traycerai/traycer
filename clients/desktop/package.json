@@ -318,11 +318,13 @@
         "dependsOn": []
       },
       "test": {
+        "cache": false,
         "inputs": [
-          "...",
-          "{workspaceRoot}/clients/scripts/release-target-stamp.cjs",
-          "{workspaceRoot}/clients/traycer-cli/src/**/*",
-          "{workspaceRoot}/.github/workflows/publish-cli-package-managers.yml",
+          "{workspaceRoot}/scripts/test-worker-environment.ts",
+          "{workspaceRoot}/scripts/test-poll-lasts-its-test.ts",
+          "default",
+          "^production",
+          "sharedGlobals",
           "{workspaceRoot}/.github/workflows/test.yml"
         ]
       }
