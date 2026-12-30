@@ -67,6 +67,14 @@ interface SettingsHostScopeState {
   readonly adoptHostId: (previous: string, next: string) => void;
 }
 
+function retiredEntry({ editing }: SettingsHostScopeState) {
+  return {
+    editing: editing === PLACING_HOST ? null : editing,
+    pendingHostId: null,
+    providerRequest: null,
+  };
+}
+
 let retiresSupersededEntries = false;
 
 /**
@@ -85,10 +93,7 @@ function retireSupersededEntries(): void {
       (pendingHostId !== null || providerRequest !== null) &&
       picks.acts !== pendingAct
     ) {
-      useSettingsHostScopeStore.setState({
-        pendingHostId: null,
-        providerRequest: null,
-      });
+      useSettingsHostScopeStore.setState(retiredEntry);
     }
   });
 }
@@ -121,10 +126,8 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
         else hostByEnvironment[key] = host;
         return {
           hostByEnvironment,
-          editing:
-            state.editing !== null && host !== null ? key : state.editing,
-          pendingHostId: null,
-          providerRequest: null,
+          ...retiredEntry(state),
+          ...(state.editing !== null && host !== null ? { editing: key } : {}),
         };
       }),
     forget: (key, id) =>
@@ -185,9 +188,7 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
       ),
     abandonHostEntry: (hostId) =>
       set((state) =>
-        state.pendingHostId === hostId
-          ? { pendingHostId: null, providerRequest: null }
-          : state,
+        state.pendingHostId === hostId ? retiredEntry(state) : state,
       ),
     reset: () =>
       set({
