@@ -1,7 +1,7 @@
 ---
 title: "CLI"
 description: "Reference for the traycer command: sign in, run and update the host, change settings, manage worktrees, and automate Tasks and agents."
-keywords: ['cli', 'traycer command', 'host', 'install', 'update', 'doctor', 'worktree', 'profile', 'task create', 'metrics', 'notifications', 'json', 'exit codes']
+keywords: ['cli', 'traycer command', 'host', 'install', 'update', 'doctor', 'worktree', 'profile', 'task create', 'metrics', 'json', 'exit codes']
 ---
 
 `traycer` signs you in, runs the host on a computer, and lets scripts and agents work with Tasks.
@@ -31,7 +31,7 @@ brew install traycerai/traycer/traycer
 </Tab>
 </Tabs>
 
-To use Desktop's copy in your own terminal, add its folder to your `PATH`. On Windows it is `%USERPROFILE%\.traycer\cli\bin`.
+To use Desktop's copy in your own terminal, add its folder to your `PATH`. On Windows it is `%USERPROFILE%\.traycer\cli\bin`, unless you moved your [data folder](#data-folder).
 
 ```bash
 export PATH="$HOME/.traycer/cli/bin:$PATH"
@@ -219,8 +219,8 @@ These are the same settings as [Variables & shells](/settings/shell).
 | `traycer config shell remove --path <path>` | Forget a shell you added. |
 | `traycer config shell revert-args --path <path>` | Restore a shell's default flags. |
 | `traycer config shell reset` | Go back to the system default shell. |
-| `traycer config env list` | List variables. |
-| `traycer config env get --key <name>` | Show one variable. |
+| `traycer config env list` | List the variables you set or hid here. |
+| `traycer config env get --key <name>` | Show one of them. |
 | `traycer config env set --key <name> --value <value>` | Set a variable. |
 | `traycer config env unset --key <name>` | Hide a variable inherited from your computer. |
 | `traycer config env delete --key <name>` | Remove your setting for a variable. |
@@ -409,15 +409,15 @@ Shells and Monitors that Traycer starts for an agent get `TRAYCER_SHELL_EPIC_ID`
 
 ## JSON output
 
-With `--json`, a command writes one JSON object per line: any number of `progress` lines, then one `result` line.
+With `--json`, most commands write one JSON object per line: any number of `progress` lines, then one `result` line.
 
 | Line | Fields |
 | --- | --- |
-| Progress | `type: "progress"`, `stage`, `message`, `percent`, `bytes`, `totalBytes`, `timestamp` |
+| Progress | `type: "progress"`, `stage`, `message`, `percent`, `bytes`, `totalBytes`, `workUnits`, `timestamp` |
 | Success | `type: "result"`, `status: "ok"`, `data`, `timestamp` |
 | Failure | `type: "result"`, `status: "error"`, `error` (`code`, `message`, `details`), `timestamp` |
 
-`host capabilities --json` prints a single JSON document instead. `link-phone`, `profile add` and `profile login` don't support `--json`, and `host logs` ignores `--follow` with it.
+`host pin` and `host capabilities --json` print a single JSON document instead, and `host start` writes no `result` line. `link-phone`, `profile add` and `profile login` don't support `--json`, and `host logs` ignores `--follow` with it.
 
 ### Exit codes
 
@@ -425,13 +425,17 @@ With `--json`, a command writes one JSON object per line: any number of `progres
 | --- | --- |
 | `0` | Success. |
 | `1` | The command failed. |
-| `2` | The sign-in service couldn't be reached. |
-| `75` | Another Traycer command is in progress. Try again later. |
+| `2` | `login`, `whoami` or `link-phone` couldn't reach the sign-in service. |
+| `69` | `host start` found no installed host. |
+| `75` | Another Traycer command or update is in progress. Try again later. |
+| `79` | Windows: `host update` is waiting because the background service is turned off or belongs to another account. |
 | `130` | You cancelled a profile sign-in. |
+
+If the host keeps failing, `host start` can also exit with the host's own code.
 
 ## Paths and logs
 
-These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on Windows.
+These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on Windows unless you moved it.
 
 | Path | Contents |
 | --- | --- |
@@ -446,7 +450,7 @@ These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on W
 
 | Variable | Purpose |
 | --- | --- |
-| `CI`, `TRAYCER_NONINTERACTIVE` | Turn off progress and questions. |
+| `CI`, `TRAYCER_NONINTERACTIVE` | Turn off questions, and progress unless you use `--json`. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy settings. |
 | `NO_COLOR` | Turn off colored output. |
 | `TRAYCER_DATA_DIR` | The default folder for `data init` and `data migrate`. It doesn't change the folder in use. |
