@@ -2297,18 +2297,25 @@ describe("Linux deb/rpm silent-install gating", () => {
     );
   });
 
-  it.each([126, 127, 1, "ENOENT"])(
-    "keeps the app open with recovery steps if the restricted install fails (%s)",
-    async (status) => {
-      const { updater, autoUpdater, app, execFileSync, spawn } =
-        await readyPackage("deb", true);
+  it.each([
+    ["deb", { status: 126 }, "sudo dpkg -i"],
+    ["rpm", { status: 127 }, "sudo rpm -U"],
+    ["deb", { status: 1 }, "sudo dpkg -i"],
+    ["rpm", { code: "ENOENT" }, "sudo rpm -U"],
+  ] as const)(
+    "keeps manual %s instructions if the restricted install fails (%j)",
+    async (type, failure, command) => {
+      const { updater, autoUpdater, app, execFileSync, spawn, file } =
+        await readyPackage(type, true);
       execFileSync.mockImplementation(() => {
-        throw Object.assign(new Error("install failed"), { status });
+        throw Object.assign(new Error("install failed"), failure);
       });
       expect(updater.installDownloadedUpdate()).toMatchObject({
         status: "error",
         installInFlight: false,
-        installGuidance: null,
+        installGuidance: {
+          command: `${command} "${file.replace("$HOME", "\\$HOME")}"`,
+        },
         errorMessage: expect.stringContaining(
           "Quit and reopen Traycer, then update",
         ),
@@ -4916,25 +4923,11 @@ async function loadUpdaterWithControls(
       return allowPrerelease;
     }),
   }));
-  vi.doMock("../linux-update-guidance", () => ({
+  vi.doMock("../linux-update-guidance", async (original) => ({
+    ...(await original<typeof import("../linux-update-guidance")>()),
     readLinuxPackageType: vi.fn(() => linuxGuidance.packageType),
     resolveLinuxSilentInstallSupported: vi.fn(() =>
       Promise.resolve(linuxGuidance.silentInstallSupported),
-    ),
-    buildLinuxUpdateGuidance: vi.fn(
-      (
-        packageType: "deb" | "rpm",
-        latestVersion: string | null,
-        downloadedFile: string | null,
-      ) => ({
-        summary: `guidance for ${packageType} (${latestVersion ?? "unknown"})`,
-        steps: ["Open a terminal.", "Run the command.", "Restart Traycer."],
-        command:
-          downloadedFile === null
-            ? null
-            : `sudo ${packageType === "deb" ? "dpkg -i" : "rpm -U"} "${downloadedFile}"`,
-        releaseUrl: "https://example.test/releases",
-      }),
     ),
     isLinuxEscalationError: vi.fn(() => linuxGuidance.isEscalationError),
   }));

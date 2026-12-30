@@ -1,7 +1,6 @@
 import { app, dialog } from "electron";
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
 import type { LinuxPackageType } from "./linux-update-guidance";
 
 export function hasNoNewPrivileges(): boolean {
@@ -26,11 +25,8 @@ const userService = [
 
 export function installThroughUserManager(
   packageType: LinuxPackageType,
-  file: string | null,
+  file: string,
 ): void {
-  if (file === null || !isAbsolute(file) || !file.endsWith(`.${packageType}`)) {
-    throw new Error("Missing downloaded Linux package");
-  }
   // Wait for the package manager's exit, not just service creation. A
   // cancelled prompt must never trigger a dependency repair or a second try.
   execFileSync(

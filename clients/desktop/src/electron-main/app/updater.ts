@@ -11,7 +11,7 @@ import type {
 import { execFileSync } from "node:child_process";
 import { access } from "node:fs/promises";
 import { release as osRelease } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { log } from "./logger";
 import {
   buildLinuxUpdateGuidance,
@@ -1831,15 +1831,31 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
   // the process), and it's what disarms the restart affordances in every window.
   emitSnapshot({});
   if (linuxPackageType !== null && hasNoNewPrivileges()) {
+    const file =
+      typeof linuxDownloadedFile === "string" &&
+      isAbsolute(linuxDownloadedFile) &&
+      linuxDownloadedFile.endsWith(`.${linuxPackageType}`)
+        ? linuxDownloadedFile
+        : null;
     try {
-      installThroughUserManager(linuxPackageType, linuxDownloadedFile);
+      if (file === null) throw new Error("Missing downloaded Linux package");
+      installThroughUserManager(linuxPackageType, file);
     } catch (err) {
       log.warn(
         "[updater] Linux package install failed",
         credentialSafeLogValue(err),
       );
       installingUpdate = false;
-      linuxInstallGuidance = null;
+      // A desktop policy can keep the restriction in place across launches.
+      // Keep the downloaded package available through "Finish update".
+      linuxInstallGuidance =
+        file === null
+          ? null
+          : buildLinuxUpdateGuidance(
+              linuxPackageType,
+              currentSnapshot.latestVersion,
+              file,
+            );
       emitSnapshot({
         status: "error",
         errorMessage:
