@@ -1,3 +1,9 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { EnvironmentProviderSource } from "../environment-provider-source";
+import { onTestFinished } from "vitest";
 import {
   SPINNER,
   savedGithubServer as custom,
@@ -658,50 +664,115 @@ describe("GitHub beside the tools read", () => {
     expect(within(github).queryByRole("switch")).toBeNull();
   });
 
-  it.each(["editor", "viewer"] as const)(
-    "shows host differences for a %s without granting edit actions",
-    async (role) => {
-      const world = newWorld([githubAccount(1, {})]);
-      world.servers = [
-        { ...authnMcpServer(legacy), status: "CONNECTED", authType: "PAT" },
-      ];
-      const harness = mountGithub(world, role, [legacy], []);
-      world.hosts = [reachableHost];
-      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-        hosts: world.hosts.map((host) => ({
-          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-          hostId: host.hostId,
-          displayName: host.hostLabel ?? host.hostId,
-        })),
+  async function githubWithHost(role: "editor" | "viewer") {
+    const world = newWorld([githubAccount(1, {})]);
+    world.servers = [
+      { ...authnMcpServer(legacy), status: "CONNECTED", authType: "PAT" },
+    ];
+    const harness = mountGithub(world, role, [legacy], []);
+    world.hosts = [reachableHost];
+    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+      hosts: world.hosts.map((host) => ({
+        ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+        hostId: host.hostId,
+        displayName: host.hostLabel ?? host.hostId,
+      })),
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () =>
+        json(200, {
+          hosts: [
+            {
+              hostId: reachableHost.hostId,
+              overrideRevision: "1",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: `claude:${legacy.serverId}`,
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+          ],
+        }),
+    );
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+
+    return harness;
+  }
+  it.each([false, true])(
+    "lands on the named host’s Claude Code connector switch through its menu (phone %s)",
+    async (phone) => {
+      setPhoneLayoutOnly(phone);
+      useSettingsSectionStore.getState().setSection("mcp-servers");
+      onTestFinished(() => {
+        setPhoneLayoutOnly(false);
+        useSettingsScopeStore.getState().reset();
+        useSettingsSectionStore.getState().setSection(null);
       });
+      const role = "editor";
+      const harness = await githubWithHost(role);
+
       harness.cloudResponses.set(
-        "GET /api/v3/environments/env-a/host-overrides/summary",
+        "GET /api/v3/environments/env-a/host-overrides",
         () =>
           json(200, {
-            hosts: [
+            overrides: [
               {
                 hostId: reachableHost.hostId,
-                overrideRevision: "1",
-                entries: [
-                  {
-                    kind: "mcp_server_toggle",
-                    key: `claude:${legacy.serverId}`,
-                    effectiveEnvOs: null,
-                  },
-                ],
+                kind: "mcp_server_toggle",
+                key: `claude:${legacy.serverId}`,
+                value: { enabled: false },
+                revision: "1",
+                updatedAt: "2026-12-01T00:00:00Z",
               },
             ],
           }),
       );
-      await teamPageSignedIn();
-      admitCurrentUserToTeamWindow();
+      function Page() {
+        const section = useSettingsSectionStore((s) => s.section);
+        return section === "providers" ? (
+          <EnvironmentProviderSource />
+        ) : (
+          <EnvironmentMcpServersPage />
+        );
+      }
+      render(<Page />, { wrapper: withRouter(harness) });
+      const github = await githubItem();
+      await waitForOffer(() =>
+        expect(menuOf(github)).toContain("1 host has its own"),
+      );
+      choose(github, "1 host has its own");
+      const item = await screen.findByRole("menuitem", {
+        name: new RegExp(reachableHost.hostLabel ?? reachableHost.hostId),
+      });
+      await userEvent.click(item);
+      const toggle = await screen.findByRole("switch", {
+        name: /Legacy GitHub for Claude Code/,
+      });
+      await waitFor(() => expect(document.activeElement).toBe(toggle));
+      expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+        reachableHost.hostLabel ?? reachableHost.hostId,
+      );
+      expect(
+        screen.getByTestId("host-connectors-segment").contains(toggle),
+      ).toBe(true);
+      expect(screen.queryByTestId("providers-phone-back") !== null).toBe(phone);
+    },
+  );
+  it.each(["editor", "viewer"] as const)(
+    "shows host differences for a %s without granting edit actions",
+    async (role) => {
+      const harness = await githubWithHost(role);
       renderPage(harness);
 
       const github = await githubItem();
       await waitForOffer(() => {
         const menu = menuOf(github);
-        expect(menu).toContain("Differs on Mac mini");
-        if (role === "viewer") expect(menu).toEqual(["Differs on Mac mini"]);
+        expect(menu).toContain("1 host has its own");
+        if (role === "viewer") expect(menu).toEqual(["1 host has its own"]);
         else expect(menu).toContain("Remove MCP server");
       });
     },

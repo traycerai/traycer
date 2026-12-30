@@ -1,14 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Plus, X } from "lucide-react";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
@@ -31,15 +21,9 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { ConfigurationConflict } from "@/components/settings/environment/configuration-conflict";
 import type { ConfigurationWriteIssue } from "@/components/settings/environment/configuration-write-issue";
-import {
-  SaveAndNextButton,
-  type SaveAndNextArrival,
-  type SaveAndNextField,
-} from "@/components/settings/hosts/save-and-next";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -47,12 +31,9 @@ import {
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
 } from "@/hooks/environment/use-host-override-mutations";
-import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
-import { useEnvironmentItemsByIdQuery } from "@/hooks/environment/use-provider-environment-items";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
-import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
-import { cn } from "@/lib/utils";
+
 import {
   resetHostFormOnSwitch,
   useHostFormScope,
@@ -66,227 +47,9 @@ import {
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export interface HostSaveQueueFeedback {
-  readonly filterScopeKey: string | null;
-  readonly terminalHostLabel: (
-    hostId: string,
-    field: SaveAndNextField,
-  ) => string | null;
-}
-
-const HostSaveFeedbackContext = createContext<HostSaveQueueFeedback | null>(
-  null,
-);
-
-export interface SaveAndNextArrivalContextValue {
-  readonly arrival: SaveAndNextArrival | null;
-  readonly consumeArrival: (token: number) => void;
-}
-
-const SaveAndNextArrivalContext =
-  createContext<SaveAndNextArrivalContextValue | null>(null);
-
 export type HostOverrideWriteFailure =
   | { readonly kind: "answer"; readonly answer: HostOverrideWriteAnswer }
   | { readonly kind: "error"; readonly error: unknown };
-
-export function HostSaveFeedbackProvider(props: {
-  readonly feedback: HostSaveQueueFeedback | null;
-  readonly arrival: SaveAndNextArrivalContextValue | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <SaveAndNextArrivalContext.Provider value={props.arrival}>
-      <HostSaveFeedbackContext.Provider value={props.feedback}>
-        {props.children}
-      </HostSaveFeedbackContext.Provider>
-    </SaveAndNextArrivalContext.Provider>
-  );
-}
-
-export function HostSaveFeedbackConsumer(props: {
-  readonly children: (feedback: HostSaveQueueFeedback | null) => ReactNode;
-}): ReactNode {
-  const feedback = useContext(HostSaveFeedbackContext);
-  return props.children(feedback);
-}
-
-export function HostCliSaveAndNextArrival(props: {
-  readonly environmentId: string;
-  readonly hostId: string;
-  readonly providerId: ProviderId;
-  readonly ready: boolean;
-  readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly onArrive: () => void;
-}): ReactNode {
-  const context = useContext(SaveAndNextArrivalContext);
-  const consumedToken = useRef<number | null>(null);
-  const { environmentId, hostId, providerId, onArrive } = props;
-  const canOpen = props.ready && props.canEdit && !props.pending;
-  useEffect(() => {
-    if (context === null || !canOpen) return;
-    const { arrival } = context;
-    if (
-      arrival === null ||
-      arrival.token === consumedToken.current ||
-      arrival.tab !== "providers" ||
-      arrival.environmentId !== environmentId ||
-      arrival.hostId !== hostId ||
-      arrival.field.kind !== "cli_path" ||
-      arrival.field.providerId !== providerId ||
-      arrival.field.key !== harnessIdOfProvider(providerId)
-    )
-      return;
-    consumedToken.current = arrival.token;
-    context.consumeArrival(arrival.token);
-    onArrive();
-  }, [context, environmentId, hostId, providerId, canOpen, onArrive]);
-  return null;
-}
-
-function saveAndNextTargetKey(field: SaveAndNextField): string {
-  if (field.kind === "shell") return "shell";
-  if (field.providerId === null) return `var:${field.key}`;
-  return `env:${field.providerId}:${field.key}`;
-}
-
-function isHiddenArrivalElement(element: Element): boolean {
-  return (
-    element.closest(
-      '[data-state="inactive"], [hidden], [aria-hidden="true"]',
-    ) !== null
-  );
-}
-
-function isSettledCloudQuery(
-  query: {
-    readonly isSuccess: boolean;
-    readonly isError: boolean;
-    readonly isFetching: boolean;
-  },
-  isInvalidated: boolean | undefined,
-): boolean {
-  return (
-    (query.isSuccess || query.isError) &&
-    !query.isFetching &&
-    isInvalidated !== true
-  );
-}
-
-/**
- * Focuses and selects the matching value input once this editor has rendered
- * settled environment items and host overrides for a Save and next arrival.
- */
-export function HostSaveAndNextArrivalFocus(props: {
-  readonly containerRef: RefObject<HTMLDivElement | null>;
-  readonly environmentId: string | null;
-  readonly hostId: string;
-  readonly providerId: ProviderId | null;
-  readonly envItems: readonly ConfigurationItem[];
-  readonly overrides: readonly HostOverrideRow[];
-}): ReactNode {
-  const {
-    containerRef,
-    environmentId,
-    hostId,
-    providerId,
-    envItems,
-    overrides,
-  } = props;
-  const arrivalContext = useContext(SaveAndNextArrivalContext);
-  const arrival = arrivalContext?.arrival ?? null;
-  const consumedTokenRef = useRef(0);
-  const queryClient = useQueryClient();
-  const viewerId = useCloudChatViewerId();
-
-  const activeArrival =
-    arrival !== null &&
-    environmentId !== null &&
-    arrival.environmentId === environmentId &&
-    arrival.hostId === hostId &&
-    arrival.field.kind !== "cli_path" &&
-    arrival.field.providerId === providerId
-      ? arrival
-      : null;
-
-  const envItemsQuery = useEnvironmentItemsByIdQuery({
-    environmentId,
-    enabled: activeArrival !== null,
-  });
-  const overridesQuery = useHostOverridesQuery({
-    environmentId,
-    hostId,
-    enabled: activeArrival !== null,
-  });
-
-  const overridesCacheState =
-    activeArrival !== null && environmentId !== null
-      ? queryClient.getQueryState(
-          hostOverrideQueryKeys.host(environmentId, hostId, viewerId),
-        )
-      : undefined;
-
-  const envItemsSettled =
-    isSettledCloudQuery(envItemsQuery, false) &&
-    (envItemsQuery.data === undefined || envItemsQuery.data === envItems);
-  const overridesSettled =
-    isSettledCloudQuery(overridesQuery, overridesCacheState?.isInvalidated) &&
-    (overridesQuery.data === undefined || overridesQuery.data === overrides);
-
-  useEffect(() => {
-    if (
-      activeArrival === null ||
-      consumedTokenRef.current === activeArrival.token ||
-      !envItemsSettled ||
-      !overridesSettled
-    ) {
-      return;
-    }
-    const container = containerRef.current;
-    if (container === null) return;
-    const expectedTarget = saveAndNextTargetKey(activeArrival.field);
-    const inputs = container.querySelectorAll<HTMLInputElement>(
-      "input[data-save-and-next-target]",
-    );
-    for (const node of inputs) {
-      if (isHiddenArrivalElement(node)) continue;
-      if (node.dataset.saveAndNextTarget !== expectedTarget) continue;
-      if (node.disabled) return;
-      consumedTokenRef.current = activeArrival.token;
-      node.scrollIntoView({ block: "nearest" });
-      node.focus();
-      node.select();
-      node.setSelectionRange(0, node.value.length);
-      arrivalContext?.consumeArrival(activeArrival.token);
-      return;
-    }
-  }, [
-    activeArrival,
-    arrivalContext,
-    containerRef,
-    envItems,
-    envItemsSettled,
-    overrides,
-    overridesSettled,
-  ]);
-
-  return null;
-}
-
-export function HostSavedOnBadge(props: {
-  readonly hostLabel: string;
-}): ReactNode {
-  return (
-    <span
-      role="status"
-      data-testid="hosts-saved-on-host"
-      className="text-ui-xs text-muted-foreground"
-    >
-      {`Saved on ${props.hostLabel}`}
-    </span>
-  );
-}
 
 function hostOverrideIssueFromAnswer(
   answer: HostOverrideWriteAnswer,
@@ -381,14 +144,12 @@ function stripPrefix(key: string, prefix: string): string {
 
 function HostInheritedEnvRow(props: {
   readonly varName: string;
-  readonly providerId: ProviderId;
   readonly hostDisplayName: string;
   readonly environmentName: string;
   readonly overrideRow: HostOverrideRow | null;
   readonly effectiveValue: string;
   readonly environmentValue: string;
   readonly currentValue: string;
-  readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
   readonly canEdit: boolean;
   readonly pending: boolean;
@@ -398,27 +159,18 @@ function HostInheritedEnvRow(props: {
     node: HTMLInputElement | null,
   ) => void;
   readonly onDraftChange: (value: string) => void;
-  readonly onSave: (action: "save" | "next") => Promise<boolean>;
+  readonly onSave: () => Promise<boolean>;
   readonly onReset: (revision: string) => void;
 }): ReactNode {
   const { overrideRow, currentValue, effectiveValue, canEdit, pending } = props;
   const dirty = currentValue !== effectiveValue;
-  const field: SaveAndNextField = {
-    providerId: props.providerId,
-    kind: "env_override",
-    key: props.varName,
-  };
 
   return (
     <li
-      data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
-      className={cn(
-        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
-        overrideRow !== null && "pl-5",
-      )}
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -428,7 +180,6 @@ function HostInheritedEnvRow(props: {
         />
         <Input
           ref={(node) => props.registerInput(props.varName, node)}
-          data-save-and-next-target={`env:${props.providerId}:${props.varName}`}
           value={currentValue}
           disabled={pending}
           readOnly={!canEdit}
@@ -439,42 +190,29 @@ function HostInheritedEnvRow(props: {
           onChange={(event) => props.onDraftChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && dirty) {
-              void props.onSave("save");
+              void props.onSave();
             }
           }}
         />
         <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                className="max-w-full min-w-0 shrink"
-                disabled={pending}
-                aria-busy={props.saving}
-                onClick={() => {
-                  void props.onSave("save");
-                }}
-              >
-                {props.saving ? <MutedAgentSpinner /> : null}
-                <span className="truncate">
-                  Save for {props.hostDisplayName}
-                </span>
-              </Button>
-              <SaveAndNextButton
-                field={field}
-                disabled={pending}
-                save={() => props.onSave("next")}
-              />
-            </>
-          ) : null}
-          {!dirty && props.savedHostLabel !== null ? (
-            <HostSavedOnBadge hostLabel={props.savedHostLabel} />
+            <Button
+              type="button"
+              size="sm"
+              className="max-w-full min-w-0 shrink"
+              disabled={pending}
+              aria-busy={props.saving}
+              onClick={() => {
+                void props.onSave();
+              }}
+            >
+              {props.saving ? <MutedAgentSpinner /> : null}
+              <span className="truncate">Save for {props.hostDisplayName}</span>
+            </Button>
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind={overrideRow === null ? "inherited" : "overridden"}
           environmentName={props.environmentName}
@@ -493,6 +231,7 @@ function HostInheritedEnvRow(props: {
           />
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -500,11 +239,9 @@ function HostInheritedEnvRow(props: {
 function HostAddedEnvRow(props: {
   readonly varName: string;
   readonly row: HostOverrideRow;
-  readonly providerId: ProviderId;
   readonly hostDisplayName: string;
   readonly effectiveValue: string;
   readonly currentValue: string;
-  readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
   readonly canEdit: boolean;
   readonly pending: boolean;
@@ -514,24 +251,18 @@ function HostAddedEnvRow(props: {
     node: HTMLInputElement | null,
   ) => void;
   readonly onDraftChange: (value: string) => void;
-  readonly onSave: (action: "save" | "next") => Promise<boolean>;
+  readonly onSave: () => Promise<boolean>;
   readonly onRemove: () => void;
 }): ReactNode {
   const { currentValue, effectiveValue, canEdit, pending } = props;
   const dirty = currentValue !== effectiveValue;
-  const field: SaveAndNextField = {
-    providerId: props.providerId,
-    kind: "host_env_override",
-    key: props.varName,
-  };
 
   return (
     <li
-      data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -541,7 +272,6 @@ function HostAddedEnvRow(props: {
         />
         <Input
           ref={(node) => props.registerInput(props.varName, node)}
-          data-save-and-next-target={`env:${props.providerId}:${props.varName}`}
           value={currentValue}
           disabled={pending}
           readOnly={!canEdit}
@@ -552,42 +282,29 @@ function HostAddedEnvRow(props: {
           onChange={(event) => props.onDraftChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && dirty) {
-              void props.onSave("save");
+              void props.onSave();
             }
           }}
         />
         <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                className="max-w-full min-w-0 shrink"
-                disabled={pending}
-                aria-busy={props.saving}
-                onClick={() => {
-                  void props.onSave("save");
-                }}
-              >
-                {props.saving ? <MutedAgentSpinner /> : null}
-                <span className="truncate">
-                  Save for {props.hostDisplayName}
-                </span>
-              </Button>
-              <SaveAndNextButton
-                field={field}
-                disabled={pending}
-                save={() => props.onSave("next")}
-              />
-            </>
-          ) : null}
-          {!dirty && props.savedHostLabel !== null ? (
-            <HostSavedOnBadge hostLabel={props.savedHostLabel} />
+            <Button
+              type="button"
+              size="sm"
+              className="max-w-full min-w-0 shrink"
+              disabled={pending}
+              aria-busy={props.saving}
+              onClick={() => {
+                void props.onSave();
+              }}
+            >
+              {props.saving ? <MutedAgentSpinner /> : null}
+              <span className="truncate">Save for {props.hostDisplayName}</span>
+            </Button>
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind="host-only"
           environmentName=""
@@ -605,6 +322,7 @@ function HostAddedEnvRow(props: {
           </Button>
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -655,7 +373,6 @@ export function HostEnvSegment(props: {
     envItems,
     overrides,
   } = props;
-  const feedback = useContext(HostSaveFeedbackContext);
   const harnessId = harnessIdOfProvider(providerId);
   const providerName = PROVIDER_DISPLAY_NAMES[providerId];
   const prefix = `${harnessId}:`;
@@ -698,24 +415,6 @@ export function HostEnvSegment(props: {
   const [failures, setFailures] = useState<
     Readonly<Record<string, HostOverrideWriteFailure>>
   >({});
-  const [savedHosts, setSavedHosts] = useState<
-    Readonly<
-      Partial<
-        Record<
-          string,
-          { readonly label: string; readonly filterScopeKey: string }
-        >
-      >
-    >
-  >({});
-  const currentFilterKey = feedback?.filterScopeKey ?? null;
-  const [lastFilterKey, setLastFilterKey] = useState<string | null>(
-    currentFilterKey,
-  );
-  if (lastFilterKey !== currentFilterKey) {
-    setLastFilterKey(currentFilterKey);
-    setSavedHosts({});
-  }
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newValue, setNewValue] = useState("");
@@ -726,12 +425,10 @@ export function HostEnvSegment(props: {
   resetHostFormOnSwitch(scope, () => {
     setDrafts({});
     setFailures({});
-    setSavedHosts({});
     setAdding(false);
     setNewName("");
     setNewValue("");
   });
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const addNameRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
@@ -790,7 +487,6 @@ export function HostEnvSegment(props: {
         : { ...prev, [draftKey]: { value, revision } };
     });
     setFailures((prev) => omitRecordKey(prev, draftKey));
-    setSavedHosts((prev) => omitRecordKey(prev, draftKey));
   };
 
   const recordSaveRefusal = (
@@ -829,24 +525,13 @@ export function HostEnvSegment(props: {
     readonly value: string;
     readonly revision: string | null;
     readonly issueKey: string;
-    readonly action: "save" | "next" | "add";
     readonly expectedAddGen: number | null;
   }): Promise<boolean> => {
     if (!canEdit) return false;
-    const release = writeSlot.take(
-      input.action === "next" ? "next" : input.issueKey,
-    );
+    const release = writeSlot.take(input.issueKey);
     if (release === null) return false;
     const pressed = scope.capture();
     const draftKey = `${input.kind}:${input.fullKey}`;
-    const field: SaveAndNextField = {
-      providerId,
-      kind: input.kind,
-      key: input.varName,
-    };
-    const pressedFilterKey = feedback?.filterScopeKey ?? null;
-    const terminalLabel =
-      feedback === null ? null : feedback.terminalHostLabel(hostId, field);
     const matchesAddDraft = (): boolean =>
       input.expectedAddGen === null ||
       addDraftGenRef.current === input.expectedAddGen;
@@ -864,9 +549,6 @@ export function HostEnvSegment(props: {
         if (matchesAddDraft()) {
           recordSaveRefusal(pressed, input.issueKey, answer);
         }
-        if (scope.matches(pressed)) {
-          setSavedHosts((prev) => omitRecordKey(prev, draftKey));
-        }
         return false;
       }
       if (scope.matches(pressed)) {
@@ -874,25 +556,11 @@ export function HostEnvSegment(props: {
         if (matchesAddDraft()) {
           setFailures((prev) => omitRecordKey(prev, input.issueKey));
         }
-        setSavedHosts((prev) =>
-          terminalLabel === null || pressedFilterKey === null
-            ? omitRecordKey(prev, draftKey)
-            : {
-                ...prev,
-                [draftKey]: {
-                  label: terminalLabel,
-                  filterScopeKey: pressedFilterKey,
-                },
-              },
-        );
       }
       return true;
     } catch (error: unknown) {
       if (matchesAddDraft()) {
         setFailureIfHere(pressed, input.issueKey, { kind: "error", error });
-      }
-      if (scope.matches(pressed)) {
-        setSavedHosts((prev) => omitRecordKey(prev, draftKey));
       }
       return false;
     } finally {
@@ -911,9 +579,6 @@ export function HostEnvSegment(props: {
     const pressed = scope.capture();
     const draftKey = `${kind}:${fullKey}`;
     setWriteScope(pressed);
-    if (scope.matches(pressed)) {
-      setSavedHosts((prev) => omitRecordKey(prev, draftKey));
-    }
     try {
       const answer = await deleteOverride.mutateAsync({
         environmentId,
@@ -947,7 +612,6 @@ export function HostEnvSegment(props: {
       value: newValue,
       revision: null,
       issueKey: "add",
-      action: "add",
       expectedAddGen: addGen,
     });
     if (ok && scope.matches(pressed) && addDraftGenRef.current === addGen) {
@@ -960,17 +624,9 @@ export function HostEnvSegment(props: {
   };
 
   const totalCount = envRows.length + addedRows.length;
-  const savedLabelFor = (draftKey: string): string | null => {
-    if (currentFilterKey === null) return null;
-    const entry = savedHosts[draftKey];
-    return entry !== undefined && entry.filterScopeKey === currentFilterKey
-      ? entry.label
-      : null;
-  };
 
   return (
     <div
-      ref={containerRef}
       className="flex flex-col gap-3 rounded-lg border border-border/60 p-3"
       data-testid="host-env-segment"
     >
@@ -981,8 +637,8 @@ export function HostEnvSegment(props: {
         </p>
       </div>
 
-      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="@container overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <div className="grid min-w-0 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
           <span>Name</span>
           <span>Value</span>
         </div>
@@ -1012,14 +668,12 @@ export function HostEnvSegment(props: {
               <HostInheritedEnvRow
                 key={canonicalKey}
                 varName={varName}
-                providerId={providerId}
                 hostDisplayName={hostDisplayName}
                 environmentName={environmentName}
                 overrideRow={overrideRow}
                 effectiveValue={effectiveValue}
                 environmentValue={readTextValue(item.value)}
                 currentValue={draft.value}
-                savedHostLabel={savedLabelFor(draftKey)}
                 failure={failures[draftKey] ?? null}
                 canEdit={canEdit}
                 pending={pending}
@@ -1028,14 +682,14 @@ export function HostEnvSegment(props: {
                 onDraftChange={(value) =>
                   updateDraft(draftKey, value, effective)
                 }
-                onSave={(action) =>
+                onSave={() =>
                   saveOverride({
                     kind: "env_override",
                     fullKey: canonicalKey,
                     varName,
                     ...draft,
                     issueKey: draftKey,
-                    action,
+
                     expectedAddGen: null,
                   })
                 }
@@ -1060,11 +714,9 @@ export function HostEnvSegment(props: {
                 key={`added:${row.key}`}
                 varName={varName}
                 row={row}
-                providerId={providerId}
                 hostDisplayName={hostDisplayName}
                 effectiveValue={effectiveValue}
                 currentValue={draft.value}
-                savedHostLabel={savedLabelFor(draftKey)}
                 failure={failures[draftKey] ?? null}
                 canEdit={canEdit}
                 pending={pending}
@@ -1073,14 +725,14 @@ export function HostEnvSegment(props: {
                 onDraftChange={(value) =>
                   updateDraft(draftKey, value, effective)
                 }
-                onSave={(action) =>
+                onSave={() =>
                   saveOverride({
                     kind: "host_env_override",
                     fullKey: row.key,
                     varName,
                     ...draft,
                     issueKey: draftKey,
-                    action,
+
                     expectedAddGen: null,
                   })
                 }
@@ -1190,14 +842,6 @@ export function HostEnvSegment(props: {
           </div>
         )}
       </div>
-      <HostSaveAndNextArrivalFocus
-        containerRef={containerRef}
-        environmentId={environmentId}
-        hostId={hostId}
-        providerId={providerId}
-        envItems={envItems}
-        overrides={overrides}
-      />
     </div>
   );
 }

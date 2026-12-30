@@ -63,6 +63,7 @@ import {
   type EnvironmentDescriptorV11,
   type EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -2063,6 +2064,7 @@ function assembleTeamPage(
 }
 
 export function resetTeamPageHarness(): void {
+  useSettingsScopeStore.getState().reset();
   negotiatedTeams = [];
   for (const mounted of activeTeamPageRuntimes.splice(0)) {
     mounted.runtime.dispose();
