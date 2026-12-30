@@ -1667,7 +1667,9 @@ test("drops the notice of a row written anew where it is seen, once its page has
   const [, sight] = await reports();
   expect(
     (await answersToLine(answers))
-      .filter(({ at }) => at > mark.at && at <= sight.at)
+      .filter(
+        ({ receipt }) => receipt > mark.receipt && receipt < sight.receipt,
+      )
       .map(({ cutOff }) => cutOff),
   ).toEqual([true]);
 });
@@ -1685,7 +1687,9 @@ test("stops saying out of view of a row in view that its list draws anew at ever
 
   const mark = await markOf(reports);
   const since = async (): Promise<readonly PlaceAnswer[]> =>
-    (await answersToLine(answers)).filter(({ at }) => at > mark.at);
+    (await answersToLine(answers)).filter(
+      ({ receipt }) => receipt > mark.receipt,
+    );
   await expect
     .poll(async () => (await since()).length)
     .toBeGreaterThanOrEqual(4);
@@ -1758,7 +1762,9 @@ test("says nothing of the row its list gives the id to, from what the page saw o
   expect((await reports()).map(({ kind }) => kind)).toEqual(["mark"]);
   await holdPolls(page, false);
   const since = async (): Promise<readonly PlaceAnswer[]> =>
-    (await answersToLine(answers)).filter(({ at }) => at > mark.at);
+    (await answersToLine(answers)).filter(
+      ({ receipt }) => receipt > mark.receipt,
+    );
   await expect
     .poll(async () => (await since()).length)
     .toBeGreaterThanOrEqual(2);
@@ -1789,14 +1795,16 @@ test("drops the notice as a row in view takes the id of one that was cut off, to
   const [mark, sight] = said;
   expect(
     (await answersToLine(answers)).filter(
-      ({ at }) => at > mark.at && at <= sight.at,
+      ({ receipt }) => receipt > mark.receipt && receipt < sight.receipt,
     ),
   ).toEqual([]);
   await holdPolls(page, false);
   await expect
     .poll(
       async () =>
-        (await answersToLine(answers)).filter(({ at }) => at > sight.at).length,
+        (await answersToLine(answers)).filter(
+          ({ receipt }) => receipt > sight.receipt,
+        ).length,
     )
     .toBeGreaterThanOrEqual(2);
   expect((await reports()).map(({ kind }) => kind)).toEqual(["mark", "sight"]);

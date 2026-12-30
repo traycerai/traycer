@@ -14,15 +14,24 @@ export interface PlaceAnswer {
     readonly height: number;
   } | null;
   readonly cutOff: boolean;
-  /** When it arrived, by the window's `performance.now()`. */
-  readonly at: number;
+  /**
+   * Which it was to arrive of the messages counted in the app's window, answers
+   * and reports alike. It orders them, which a clock cannot: two delivered
+   * together can bear the same time.
+   */
+  readonly receipt: number;
+}
+
+/** The app's window, with the count both recorders here number messages by. */
+export interface CountingWindow extends Window {
+  __receipts?: number;
 }
 
 type Asked = Pick<PlaceAnswer, "method" | "watchesSight"> & {
   readonly id: unknown;
 };
 
-type Replied = Pick<PlaceAnswer, "box" | "cutOff" | "at">;
+type Replied = Pick<PlaceAnswer, "box" | "cutOff" | "receipt">;
 
 interface AnswerWindow extends Window {
   __placeAnswers?: PlaceAnswer[];
@@ -45,7 +54,7 @@ export async function recordPlaceAnswers(
       (
         event: MessageEvent<{
           readonly id?: unknown;
-          readonly result?: Omit<Replied, "at">;
+          readonly result?: Omit<Replied, "receipt">;
           readonly placeAsked?: Asked;
         } | null>,
       ) => {
@@ -54,7 +63,10 @@ export async function recordPlaceAnswers(
         replies.set(event.source, heard);
         if (result?.cutOff !== undefined) {
           const { box, cutOff } = result;
-          heard.set(id, { box, cutOff, at: performance.now() });
+          // Numbered as it arrives, not as the page says what it answered.
+          const counted = window as CountingWindow;
+          counted.__receipts = (counted.__receipts ?? 0) + 1;
+          heard.set(id, { box, cutOff, receipt: counted.__receipts });
         }
         if (placeAsked === undefined) return;
         const reply = heard.get(placeAsked.id);
@@ -101,12 +113,8 @@ export interface PageReport {
    * after.
    */
   readonly kind: "sight" | "layout" | "mark";
-  /**
-   * When it arrived, by the window's `performance.now()`. Messages delivered
-   * together can bear the same time, so an answer that came before a report is
-   * one no later than it.
-   */
-  readonly at: number;
+  /** As `PlaceAnswer.receipt`, in the same count. */
+  readonly receipt: number;
 }
 
 interface ReportWindow extends Window {
@@ -134,7 +142,10 @@ export async function recordPageReports(
       ) => {
         const { method, mark } = event.data ?? {};
         const kind = mark === true ? "mark" : kinds.get(method);
-        if (kind !== undefined) reports.push({ kind, at: performance.now() });
+        if (kind === undefined) return;
+        const counted = window as CountingWindow;
+        counted.__receipts = (counted.__receipts ?? 0) + 1;
+        reports.push({ kind, receipt: counted.__receipts });
       },
     );
   });

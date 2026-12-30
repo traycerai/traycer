@@ -1206,13 +1206,14 @@ test.describe("the box's label", () => {
     await expect
       .poll(async () =>
         (await answers()).some(
-          ({ watchesSight, at }) => watchesSight === true && at > kept.at,
+          ({ watchesSight, receipt }) =>
+            watchesSight === true && receipt > kept.receipt,
         ),
       )
       .toBe(true);
     await nextFrames(page, 2);
     const frames = await stop();
-    const since = frames.filter(({ at }) => at > kept.at);
+    const since = frames.filter(({ received }) => received >= kept.receipt);
     expect(since.length).toBeGreaterThan(1);
     expect(since.filter(({ notice }) => notice !== "")).toEqual([]);
   });
