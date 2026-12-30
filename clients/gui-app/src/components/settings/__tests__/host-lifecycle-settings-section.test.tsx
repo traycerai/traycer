@@ -945,33 +945,46 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     expect(document.body.textContent).not.toContain("/Users/someone");
   });
 
-  it("a failed (stop-failed) result shows curated copy and never leaks --force", async () => {
-    hostBindingMock.current = { directory: { getLocalEntry: () => null } };
-    localHostQuitStatusMock.current = idleVerdict("host-a");
-    const fixture = buildLifecycleHost(view({}), () =>
-      Promise.resolve({
-        kind: "failed",
-        reason: "stop-failed",
-        message: NOT_SERVICE_RUN,
-        view: view({}),
-      }),
-    );
-    renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
-
-    await waitForReady();
-    fireEvent.click(screen.getByRole("radio", { name: OPTION_COPY[4].label }));
-    await screen.findByTestId("host-quit-dialog");
-    fireEvent.click(screen.getByTestId("host-quit-stop"));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("host-quit-detail").textContent).toBe(
-        STOP_FAILED_COPY,
+  it.each([
+    idleVerdict("host-a"),
+    {
+      localHostId: "host-a",
+      verdict: { kind: "not-running" },
+      liveLocalHostIdNow: () => null,
+      recheck: () => undefined,
+    } satisfies LocalHostQuitStatus,
+  ])(
+    "shows the stop-failed message without leaking --force when the host is $verdict.kind",
+    async (status) => {
+      hostBindingMock.current = { directory: { getLocalEntry: () => null } };
+      localHostQuitStatusMock.current = status;
+      const fixture = buildLifecycleHost(view({}), () =>
+        Promise.resolve({
+          kind: "failed",
+          reason: "stop-failed",
+          message: NOT_SERVICE_RUN,
+          view: view({}),
+        }),
       );
-    });
-    expect(screen.getByTestId("host-quit-detail").textContent).not.toContain(
-      "--force",
-    );
-  });
+      renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
+
+      await waitForReady();
+      fireEvent.click(
+        screen.getByRole("radio", { name: OPTION_COPY[4].label }),
+      );
+      await screen.findByTestId("host-quit-dialog");
+      fireEvent.click(screen.getByTestId("host-quit-stop"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("host-quit-detail").textContent).toBe(
+          STOP_FAILED_COPY,
+        );
+      });
+      expect(screen.getByTestId("host-quit-detail").textContent).not.toContain(
+        "--force",
+      );
+    },
+  );
 
   it("a stop-refused (lock-busy) result shows curated copy", async () => {
     hostBindingMock.current = { directory: { getLocalEntry: () => null } };

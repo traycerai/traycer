@@ -220,7 +220,8 @@ function NoneConfirm(props: {
               return;
             case "stop-refused":
             case "failed": {
-              if (status.liveLocalHostIdNow() !== localHostId) return;
+              const liveId = status.liveLocalHostIdNow();
+              if (liveId !== null && liveId !== localHostId) return;
               const hostBusy =
                 result.kind === "stop-refused" && result.reason === "host-busy";
               setOffer((current) =>
