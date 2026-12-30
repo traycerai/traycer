@@ -1083,7 +1083,11 @@ async function refuseWhenNoTaskToRun(
   const { registration, notOwned } = await readRelaunchRegistration(label, run);
   if (registration.kind === "registered") return;
   if (notOwned !== null) throw notOwned;
-  throw cliError({
+  throw noTaskToRunError(label);
+}
+
+function noTaskToRunError(label: ServiceLabel): CliError {
+  return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is missing or cannot be started, so nothing would start the host again. Run 'traycer host service install' to register it again.`,
     details: { task: windowsTaskName(label) },
@@ -3312,6 +3316,14 @@ async function restartService(
   const owner = await readWindowsServiceTaskOwnership(label);
   if (owner.kind === "not-owned") {
     throw serviceTaskNotOwnedError(label, "run", owner.reason);
+  }
+  // The run gate permits an unreadable definition. Its next read must
+  // never override a known refusal from the ownership check.
+  if (
+    owner.kind === "absent" ||
+    taskXmlEnabledState(owner.xml).kind === "disabled"
+  ) {
+    throw noTaskToRunError(label);
   }
   await refuseWhenNoTaskToRun(label, run);
   await stopTask(label, run, deps, createRunner, {
