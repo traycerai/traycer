@@ -15,17 +15,37 @@ import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schema
  */
 export type UnaskedReader = "list" | "tick" | "activity";
 
-// A panel that opens during a rows-only tick must replace that dispatch.
-// A full refresh already in progress should finish normally.
-const rowsOnlyQueries = new WeakSet<object>();
-
-export function noteFirstPageRead(query: object, rowsOnly: boolean): void {
-  if (rowsOnly) rowsOnlyQueries.add(query);
-  else rowsOnlyQueries.delete(query);
+// Row age and count freshness differ after an omitted response. Tie both
+// the dispatch and last committed verdict to this exact cached query.
+export interface FacetRead {
+  readonly counts: ListTasksResponse["facets"];
+  mode: "eligible" | "rows" | "full";
+  carried: boolean;
 }
 
-export function readingRowsOnly(query: object): boolean {
-  return rowsOnlyQueries.has(query);
+const facetReads = new WeakMap<object, FacetRead>();
+
+export function beginFacetRead(
+  query: object,
+  counts: ListTasksResponse["facets"],
+): FacetRead {
+  const read: FacetRead = {
+    counts,
+    mode: counts !== undefined ? "eligible" : "full",
+    carried: facetReads.get(query)?.carried ?? false,
+  };
+  facetReads.set(query, read);
+  return read;
+}
+
+/** Upgrade a waiting tick in place. Only supersede a request that actually
+ * omitted counts. A full request, including a legacy one, can finish. */
+export function needsFacetRead(query: object, idle: boolean): boolean {
+  const read = facetReads.get(query);
+  if (!read) return false;
+  if (idle) return read.carried;
+  if (read.mode === "eligible") read.mode = "full";
+  return read.mode === "rows";
 }
 
 /** Set while {@link readFirstPageUnasked} starts its read. */

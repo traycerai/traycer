@@ -11,6 +11,7 @@ import {
 import {
   queryOptions,
   replaceEqualDeep,
+  type Query,
   type QueryClient,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -51,7 +52,8 @@ import {
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import {
   answerReplacing,
-  noteFirstPageRead,
+  beginFacetRead,
+  type FacetRead,
   unaskedReaderOf,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
@@ -72,6 +74,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
 import {
   admitCloudEpicTasksFirstPage,
+  cloudEpicTasksRequestKeepsPages,
   followUpUncoveredHistoryInvalidation,
   hasOrganizationFilters,
   removeDeletedEpicsFromCloudTaskCaches,
@@ -198,7 +201,7 @@ class HistoryPagePeerChangedError extends Error {
 type LocalFirstPhase = "initial" | "revalidate";
 
 interface FetchCloudEpicTasksScopedPageOptions {
-  readonly keepFacets?: ListTasksResponse["facets"];
+  readonly facetRead?: FacetRead | undefined;
   readonly expectedUserId: string;
   readonly request: ListCloudTasksRequest;
   readonly cursor: string | undefined;
@@ -271,7 +274,7 @@ function fetchCloudEpicTasksScopedPageByHostId(
 }
 
 interface FetchCloudEpicTasksFirstPageOptions {
-  readonly keepFacets?: ListTasksResponse["facets"];
+  readonly facetRead?: FacetRead | undefined;
   readonly request: ListCloudTasksRequest;
   readonly abortSignal: AbortSignal | undefined;
   readonly localFirstPhase: LocalFirstPhase | undefined;
@@ -361,7 +364,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   const pool = fetchCloudEpicTasksScopedPageByHostId(hostId, {
     expectedUserId: userId,
     request: options.request,
-    keepFacets: options.keepFacets,
+    facetRead: options.facetRead,
     cursor: undefined,
     abortSignal: options.abortSignal,
     localFirstPhase: options.localFirstPhase,
@@ -817,6 +820,7 @@ export function filteredHistoryContributionQueryOptions(input: {
 }
 
 interface PendingFirstPageCommit {
+  readonly facetRead: FacetRead | undefined;
   readonly queryClient: QueryClient;
   readonly queryKey: readonly unknown[];
   readonly identity: string;
@@ -847,6 +851,9 @@ function applyPendingFirstPageCommit(
   const pending = pendingFirstPageCommits.get(incoming);
   if (pending === undefined) return;
   pendingFirstPageCommits.delete(incoming);
+  if (pending.facetRead) {
+    pending.facetRead.carried = pending.facetRead.mode === "rows";
+  }
   completeCloudEpicTasksFirstPageFetch(pending.identity, {
     coveredReopenSeq: pending.pendingReopenSeq,
     kept: pending.keptPages !== null,
@@ -870,25 +877,23 @@ function applyPendingFirstPageCommit(
   }
 }
 
-/** Carry only this peer, account and request's counts through a settled tick.
- * A pending local-first page or invalidation needs fresh evidence. */
-function countsForTick(
-  client: QueryClient,
-  queryKey: readonly unknown[],
+/** Omit only on orders which can still replace page one after Show more. */
+function facetReadForPage(
+  query: Query | undefined,
   identity: string,
-  held: ListTasksResponse | null,
-): ListTasksResponse["facets"] {
-  const query = client.getQueryCache().find({ queryKey, exact: true });
+  request: ListCloudTasksRequest,
+  heldForTick: ListTasksResponse | null,
+): FacetRead | undefined {
   if (!query) return undefined;
-  const facets =
-    held !== null &&
-    held.completeness?.cloudPage === "settled" &&
+  const counts =
+    heldForTick?.completeness?.cloudPage === "settled" &&
+    request.filters === null &&
+    cloudEpicTasksRequestKeepsPages(request) &&
     !query.state.isInvalidated &&
     !cloudEpicTasksHasPendingReopen(identity)
-      ? held.facets
+      ? heldForTick.facets
       : undefined;
-  noteFirstPageRead(query, facets !== undefined);
-  return facets;
+  return beginFacetRead(query, counts);
 }
 
 export function cloudEpicTasksFirstPageQueryOptions(
@@ -945,17 +950,15 @@ export function cloudEpicTasksFirstPageQueryOptions(
         held.completeness?.cloudPage !== "pending"
           ? held
           : null;
-      const keepFacets = countsForTick(
-        client,
-        queryKey,
+      const facetRead = facetReadForPage(
+        client.getQueryCache().find({ queryKey, exact: true }),
         identity,
-        unaskedReader === "tick" && request.filters === null
-          ? keptUnlessReplaced
-          : null,
+        request,
+        unaskedReader === "tick" ? keptUnlessReplaced : null,
       );
       const answer = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
-        keepFacets,
+        facetRead,
         abortSignal: signal,
         localFirstPhase: keptUnlessReplaced === null ? "initial" : "revalidate",
         requestContextPolicy: "wait",
@@ -976,6 +979,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
         // aborted fetch that reverted before committing.
         const taggedPage: ListTasksResponse = { ...page };
         pendingFirstPageCommits.set(taggedPage, {
+          facetRead,
           queryClient: client,
           queryKey,
           identity,
@@ -1188,6 +1192,18 @@ function waitForMatchingRequestContext(
   });
 }
 
+// Negotiate after the context wait, against the actual answering tier.
+function omitFacetsForPeer(
+  read: FacetRead | undefined,
+  peerId: string,
+): boolean {
+  if (read?.mode !== "eligible") return false;
+  const version = getNegotiatedHostMethodVersion(peerId, "epic.listTasks");
+  const omit = version?.major === 1 && version.minor >= 13;
+  read.mode = omit ? "rows" : "full";
+  return omit;
+}
+
 /**
  * Couples the final RequestContext check and HostClient capture in one stack.
  * Both request policies converge here: `wait` may resume after an identity
@@ -1224,11 +1240,7 @@ async function dispatchScopedPageWithCurrentRequestContext(
     return fetchOrganizationHistory(client, hostId, options);
   }
   const request = buildListTasksRequest(options.request, options.cursor);
-  // Negotiate after the context wait, against the actual answering tier.
-  const version = options.keepFacets
-    ? getNegotiatedHostMethodVersion(answeringHostId, "epic.listTasks")
-    : null;
-  const rowsOnly = version?.major === 1 && version.minor >= 13;
+  const rowsOnly = omitFacetsForPeer(options.facetRead, answeringHostId);
   const response = await client.requestWithSignal(
     "epic.listTasks",
     {
@@ -1240,11 +1252,13 @@ async function dispatchScopedPageWithCurrentRequestContext(
     },
     options.abortSignal,
   );
+  if (options.facetRead && response.facets !== undefined)
+    options.facetRead.mode = "full";
   const page =
     rowsOnly &&
     response.facets === undefined &&
     response.completeness?.cloudPage === "settled"
-      ? { ...response, facets: options.keepFacets }
+      ? { ...response, facets: options.facetRead?.counts }
       : response;
   return {
     response: historyPageFromAddress(page, answeringHostId),

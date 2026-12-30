@@ -86,7 +86,7 @@ import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import {
   readFirstPageUnasked,
-  readingRowsOnly,
+  needsFacetRead,
   type UnaskedReader,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
@@ -1306,16 +1306,17 @@ export function useCloudEpicTasksQueryForClient(
         queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
         exact: true,
       });
-      const held = page?.state;
+      if (!page) return Promise.resolve(undefined);
+      const held = page.state;
+      const idle = held.fetchStatus === "idle";
+      const needsCounts = reason === "filters" && needsFacetRead(page, idle);
       const isReplaceable =
-        held?.data !== undefined &&
-        (held.fetchStatus === "idle" ||
-          (reason === "filters" &&
-            page !== undefined &&
-            readingRowsOnly(page))) &&
+        held.data !== undefined &&
         !isPendingLocalFirstResponse(held.data) &&
-        Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
-          minAgeMs;
+        (needsCounts ||
+          (idle &&
+            Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
+              minAgeMs));
       const losesPages =
         hasInFlightCloudEpicTasksNextPage(identity) ||
         (!keepsPages && hasCloudEpicTasksCursorPages(identity));

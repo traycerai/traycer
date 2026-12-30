@@ -234,6 +234,18 @@ function phoneSidebar(server: HistoryServer, shown: boolean): ReactElement {
   );
 }
 
+function pickerPanel(server: HistoryServer): ReactElement {
+  return routedHistoryElement(server.queryClient, server.binding, () =>
+    createElement(PickerEpicsListPanel, {
+      className: undefined,
+      onSelectEpic: null,
+      onOpenItem: null,
+      historyNowMs: null,
+      autoFocusSearch: false,
+    }),
+  );
+}
+
 /** The History panel in a pane, reporting each of its commits. */
 function profiledPanel(
   server: HistoryServer,
@@ -391,6 +403,167 @@ describe("History reads its page while it is on screen", () => {
     expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
   });
 
+  it("defers a sidebar facet refresh while History holds selection", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    await mountPanel(server, {});
+    render(phoneSidebar(server, true));
+    await server.settle();
+    server.serve((params) =>
+      Promise.resolve(
+        params.omitFacets === "all"
+          ? settledPoolHistoryPage([row("rows-only")], false, undefined)
+          : settledPoolHistoryPage([row("full")], false, undefined),
+      ),
+    );
+    await tick(15_000);
+    await server.settle();
+    expect(screen.getAllByText("rows-only").length).toBeGreaterThan(0);
+
+    await startSelecting();
+    const before = server.reads().length;
+    fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
+    await tick(0);
+    expect(server.reads()).toHaveLength(before);
+    expect(screen.getAllByText("rows-only").length).toBeGreaterThan(0);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await tick(0);
+    await press("Cancel");
+    await committed(() => expect(server.reads()).toHaveLength(before + 1));
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await server.settle();
+    expect(screen.getAllByText("full").length).toBeGreaterThan(0);
+  });
+
+  it("opens picker filters with full counts after a rows-only tick", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    const panel = await mountPanel(server, {});
+    const beforeTick = server.reads().length;
+    server.serve((params) => {
+      const page = settledPoolHistoryPage(
+        [row("alice"), row("bob")],
+        false,
+        undefined,
+      );
+      if (params.omitFacets === "all") {
+        const { facets: _facets, ...rowsOnly } = page;
+        return Promise.resolve(rowsOnly);
+      }
+      return Promise.resolve(page);
+    });
+    await tick(15_000);
+    await server.settle();
+    expect(server.reads()).toHaveLength(beforeTick + 1);
+    expect(server.reads().at(-1)).toHaveProperty("omitFacets", "all");
+    panel.unmount();
+
+    const beforePicker = server.reads().length;
+    render(pickerPanel(server));
+    await committed(() =>
+      expect(server.reads()).toHaveLength(beforePicker + 1),
+    );
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await server.settle();
+    const beforeFilter = server.reads().length;
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    await tick(0);
+    expect(server.reads()).toHaveLength(beforeFilter);
+    expect(screen.getByTestId("epics-filter-popover").textContent).toContain(
+      "Mine2",
+    );
+  });
+
+  it("keeps the full picker rows when its request beats a pending 1.13 tick", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    await mountPanel(server, {});
+    const rowsTick = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("late-rows")], false, undefined),
+      ),
+    );
+    const fullPickerRead = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("picker-rows")], false, undefined),
+      ),
+    );
+    server.serve((params) =>
+      params.omitFacets === "all"
+        ? rowsTick.reply(params)
+        : fullPickerRead.reply(params),
+    );
+    const beforeTick = server.reads().length;
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(beforeTick + 1);
+    render(pickerPanel(server));
+    await committed(() => expect(server.reads()).toHaveLength(beforeTick + 2));
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await fullPickerRead.release(server.expectIdle);
+    expect(screen.getAllByText("picker-rows").length).toBeGreaterThan(0);
+    await rowsTick.release(server.expectIdle);
+    expect(screen.getAllByText("picker-rows").length).toBeGreaterThan(0);
+    expect(screen.queryAllByText("late-rows")).toHaveLength(0);
+  });
+
+  it("does not duplicate a pending 1.11 tick when sidebar filters open", async () => {
+    const server = await historyServer(onePage);
+    await mountPanel(server, {});
+    render(phoneSidebar(server, true));
+    await server.settle();
+    const pendingTick = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("tick-row")], false, undefined),
+      ),
+    );
+    server.serve(pendingTick.reply);
+    const before = server.reads().length;
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(before + 1);
+    fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
+    await tick(0);
+    expect(server.reads()).toHaveLength(before + 1);
+    await pendingTick.release(server.expectIdle);
+    expect(screen.getAllByText("tick-row").length).toBeGreaterThan(0);
+  });
+
+  it("keeps full counts and repo facets on oldest ticks across paging", async () => {
+    const server = await historyServerWithFacetOmission(twoPages);
+    await mountPanel(server, { historySort: "oldest" });
+    server.serve((params) => {
+      if (params.cursor !== undefined) return twoPages(params);
+      const page = settledPoolHistoryPage(
+        [row("alice"), row("bob")],
+        true,
+        "page-two",
+      );
+      const withMoreRepo = {
+        ...page,
+        facets: {
+          ...page.facets,
+          repos: [
+            { repoIdentifier: { owner: "acme", repo: "more" }, count: 1 },
+          ],
+        },
+      };
+      if (params.omitFacets !== "all") return Promise.resolve(withMoreRepo);
+      const { facets: _facets, ...rowsOnly } = withMoreRepo;
+      return Promise.resolve(rowsOnly);
+    });
+    const before = server.reads().length;
+    await tick(15_000);
+    await server.settle();
+    expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await showMore();
+    await server.settle();
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await server.settle();
+    expect(screen.getByTestId("history-filter-drawer").textContent).toContain(
+      "more",
+    );
+    await tick(15_000);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+  });
+
   it("keeps a page just read when shown, and reads it at the next tick", async () => {
     const server = await historyServer(onePage);
     const panel = await mountPanel(server, {});
@@ -460,7 +633,7 @@ describe("History reads its page while it is on screen", () => {
   );
 
   it("states a failed read only when the person asked for it", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     await mountPanel(server, {});
     const error = () => screen.queryByTestId("epics-list-error");
 
@@ -608,7 +781,7 @@ describe("History reads its page while it is on screen", () => {
   it("keeps saying nothing matches while an empty filtered list is re-read", async () => {
     const nothing: Reply = () =>
       Promise.resolve(settledPoolHistoryPage([], false, undefined));
-    const server = await historyServer(nothing);
+    const server = await historyServerWithFacetOmission(nothing);
     await mountPanel(server, { historyQuery: "absent" });
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     const held = heldReply(nothing);
@@ -1173,7 +1346,7 @@ describe("History reads its page while it is on screen", () => {
   });
 
   it("reads once as the split destination picker opens, and not again", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     const picker = (): ReactElement =>
       routedHistoryElement(server.queryClient, server.binding, () =>
         createElement(PickerEpicsListPanel, {

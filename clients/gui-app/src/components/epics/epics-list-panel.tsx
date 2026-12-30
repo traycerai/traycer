@@ -388,8 +388,13 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   });
   // The split destination picker reads once, on open, for all it shows.
   const [opening] = useState(() => (variant === "picker" ? {} : null));
-  usePickerListRefresh({ opening, showsTasks: onScreen, list: history });
   const [filtersOpen, setFiltersOpen] = useState(false);
+  usePickerListRefresh({
+    opening,
+    showsTasks: onScreen,
+    list: history,
+    filtersOpen,
+  });
   useOnScreenHistoryRefresh({
     filtersOpen: filtersOpen && !selectionMode,
     onScreen: variant !== "picker" && onScreen,

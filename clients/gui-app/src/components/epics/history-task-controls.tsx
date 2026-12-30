@@ -93,6 +93,7 @@ export function HistoryTaskControls(
               viewItems={null}
             />
             <EpicsFilterPopover
+              onOpenChange={props.filters.onVisibilityChange}
               availableRepos={props.availableRepos}
               availableWorkspaces={props.availableWorkspaces}
               search={props.search}
