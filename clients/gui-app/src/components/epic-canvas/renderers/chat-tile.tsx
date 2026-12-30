@@ -6240,7 +6240,13 @@ function useStartSideChatFromComposer(tile: {
         startAsleepSandbox();
         return false;
       }
-      const side = sideConversationOf(epicId, chatId, hostId);
+      const sourceOwnerUserId = chat?.userId ?? null;
+      const side = sideConversationOf(
+        epicId,
+        chatId,
+        hostId,
+        sourceOwnerUserId,
+      );
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
@@ -6259,7 +6265,7 @@ function useStartSideChatFromComposer(tile: {
         userId: profile.userId,
         sourceChatId: chatId,
         sourceChatTitle: chat?.title ?? "",
-        sourceOwnerUserId: chat?.userId ?? null,
+        sourceOwnerUserId,
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
