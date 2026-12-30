@@ -2,28 +2,46 @@ import { expect, test } from "@playwright/test";
 
 import { nextFrames } from "./support/fixtures.ts";
 
-test("a page that stops drawing fails with the frame it owes", async ({
+test("a page that stops drawing fails once it has owed one frame for 30 seconds", async ({
   page,
 }) => {
   await page.clock.install();
   await page.goto("about:blank");
+  // The page draws when told to, and its title counts the frames asked for.
   await page.evaluate(() => {
-    const draw = window.requestAnimationFrame.bind(window);
-    let left = 2;
+    let asked = 0;
     window.requestAnimationFrame = (callback) => {
-      if (left === 0) {
-        document.title = "stopped";
-        return 0;
-      }
-      left -= 1;
-      return draw(callback);
+      asked += 1;
+      document.title = String(asked);
+      document.addEventListener(
+        "draw",
+        () => {
+          callback(0);
+        },
+        { once: true },
+      );
+      return asked;
     };
   });
-  const waited = nextFrames(page, 4).then(
-    () => "drawn",
-    (error: unknown) => String(error),
+  let outcome = "waiting";
+  const wait = nextFrames(page, 2).then(
+    () => {
+      outcome = "drawn";
+    },
+    (error: unknown) => {
+      outcome = String(error);
+    },
   );
-  await expect(page).toHaveTitle("stopped");
-  await page.clock.fastForward(30_000);
-  expect(await waited).toContain("no animation frame 3 of 4 in 30000ms");
+
+  await expect(page).toHaveTitle("1");
+  await page.clock.fastForward(20_000);
+  await page.evaluate(() => document.dispatchEvent(new Event("draw")));
+  await expect(page).toHaveTitle("2");
+  await page.clock.fastForward(20_000);
+  await page.evaluate(() => undefined);
+  expect(outcome).toBe("waiting");
+
+  await page.clock.fastForward(10_000);
+  await wait;
+  expect(outcome).toContain("no animation frame 2 of 2 in 30000ms");
 });

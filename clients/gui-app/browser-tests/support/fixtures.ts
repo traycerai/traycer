@@ -131,14 +131,16 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
         }
       };
       await within("end of font loading", document.fonts.ready);
-      for (let frame = 1; frame <= frames; frame += 1) {
+      let frame = 0;
+      do {
+        frame += 1;
         await within(
           `animation frame ${String(frame)} of ${String(frames)}`,
           new Promise((resolve) => {
             requestAnimationFrame(resolve);
           }),
         );
-      }
+      } while (frame < frames);
     },
     { frames: count, limitMs: FRAME_TIMEOUT_MS },
   );
