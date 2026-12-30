@@ -246,15 +246,24 @@ export async function wheelsDelivered(
 }
 
 /**
- * Chrome launch options carrying extra command-line flags, for a
+ * Chrome can deadlock without this. On four processors or more a page starts
+ * its next frame before the compositor has activated the last one, and now and
+ * then a resize, which first waits for the frame handed over, never returns.
+ * The page then answers nothing until the test times out.
+ */
+const NO_EARLY_MAIN_FRAMES = "--disable-main-frame-before-activation";
+
+/**
+ * How every test's Chrome starts, with a spec's extra command-line flags for a
  * `test.use({ launchOptions })`. That REPLACES the config's `launchOptions`
- * (Playwright merges options one level deep), so a run under `CHROME_BIN`
- * would lose its `executablePath`; this carries it across. `channel` is a
+ * (Playwright merges options one level deep), so a spec that wrote its own
+ * would lose what the config sets; this carries it across. `channel` is a
  * separate option and is kept from the config untouched.
  */
 export function chromeLaunchOptions(args: readonly string[]): LaunchOptions {
   const chromeBin = process.env.CHROME_BIN;
+  const all = [NO_EARLY_MAIN_FRAMES, ...args];
   return chromeBin === undefined
-    ? { args: [...args] }
-    : { args: [...args], executablePath: chromeBin };
+    ? { args: all }
+    : { args: all, executablePath: chromeBin };
 }
