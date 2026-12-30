@@ -1183,13 +1183,15 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   // edit show in both rather than only in whichever one the person is
   // looking at. The host is real, same as the suites above - only the
   // outcome of the one in-flight request is what the test decides.
-  function pairElement(showFirst: boolean) {
-    const drafts = threadDraftStore({
-      userId: "user-1",
-      viewTabId: "tab-1",
-      epicId: EPIC_ID,
-      artifactId: ARTIFACT_ID,
-    });
+  // The first card is in view tab "tab-1". Two cards of one tab share a draft.
+  function pairElement(showFirst: boolean, secondViewTabId: string) {
+    const draftsOf = (viewTabId: string) =>
+      threadDraftStore({
+        userId: "user-1",
+        viewTabId,
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+      });
     const card = (
       <ShownThreadCard
         epicId={EPIC_ID}
@@ -1209,8 +1211,10 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     return (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={epicHandle}>
-          <ThreadDraftContext value={drafts}>
+          <ThreadDraftContext value={draftsOf("tab-1")}>
             {showFirst ? card : null}
+          </ThreadDraftContext>
+          <ThreadDraftContext value={draftsOf(secondViewTabId)}>
             {card}
           </ThreadDraftContext>
         </EpicSessionContext.Provider>
@@ -1219,7 +1223,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   }
 
   it("mirrors a typed reply into the other instance and clears both at the press", async () => {
-    render(pairElement(true));
+    render(pairElement(true, "tab-1"));
     await screen.findAllByRole("button", { name: /^Reply/ });
 
     typeIntoEditor(composerEditorAt(0), "shared reply text");
@@ -1236,7 +1240,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   });
 
   it("focuses the edit box of the card whose menu chose Edit, and the menu button again on Escape", async () => {
-    render(pairElement(true));
+    render(pairElement(true, "tab-1"));
     await screen.findAllByRole("button", { name: /^Reply/ });
 
     await chooseEdit(1);
@@ -1261,7 +1265,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   it("keeps typing after a returned edit across the two canvas cards", async () => {
     hostClient = poolHostClient;
     unknownMethod = "epic.editComment";
-    const { rerender } = render(pairElement(true));
+    const { rerender } = render(pairElement(true, "tab-1"));
     await screen.findAllByRole("button", { name: /^Reply/ });
 
     await chooseEdit(0);
@@ -1280,14 +1284,45 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
       expect(composerEditorAt(2).getText()).toContain("(after returned Save)"),
     );
 
-    rerender(pairElement(false));
+    rerender(pairElement(false, "tab-1"));
 
     expect(composerEditors()).toHaveLength(2);
     expect(composerEditorAt(0).getText()).toBe(typed);
   });
 
+  it("puts a returned edit in another tab's open box that nothing was typed in, and its Save sends it", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.editComment";
+    const { rerender } = render(pairElement(true, "tab-2"));
+    await screen.findAllByRole("button", { name: /^Reply/ });
+
+    await chooseEdit(1);
+    await chooseEdit(0);
+    // Each card draws its edit box above its reply box: 2 is the second's edit.
+    expect(composerEditorAt(2).getText()).toBe("original comment");
+    typeIntoEditor(composerEditorAt(0), " (returned)");
+    expect(composerEditorAt(2).getText()).toBe("original comment");
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0]);
+
+    // The first card's box is back once the save has returned the edit.
+    await waitFor(() => {
+      expect(composerEditors()).toHaveLength(4);
+      expect(composerEditorAt(2).getText()).toBe("original comment (returned)");
+    });
+
+    rerender(pairElement(false, "tab-2"));
+    unknownMethod = null;
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => expect(edits).toHaveLength(1));
+    expect(JSON.stringify(editAt(0).request.content)).toContain(
+      "original comment (returned)",
+    );
+    expect(sentKeys("epic.editComment")).toHaveLength(2);
+  });
+
   it("mirrors an in-progress edit's text into the other instance", async () => {
-    render(pairElement(true));
+    render(pairElement(true, "tab-1"));
     const user = userEvent.setup();
 
     await user.click(
@@ -1304,7 +1339,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   });
 
   it("keeps what was typed when Edit is chosen again for the comment already being edited", async () => {
-    render(pairElement(true));
+    render(pairElement(true, "tab-1"));
     const user = userEvent.setup();
 
     await user.click(

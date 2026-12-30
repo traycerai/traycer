@@ -95,17 +95,20 @@ function useThreadDraft(
     const { threads, update } = store.getState();
     const current = threads[threadId] ?? EMPTY_THREAD_DRAFT;
     const edits = new Map(current.edits);
+    let isRestored = false;
     for (const change of changes) {
       if (change.kind !== "edit" || !change.returned) continue;
       const { variables, listed } = change;
-      // The other card may have taken it, and typed on, before this runs.
-      if (!edits.has(variables.commentId))
-        edits.set(variables.commentId, {
-          typed: { content: variables.content, over: listed.content },
-        });
+      // The other card may have taken it, and typed on, before this runs. A box
+      // that is open but untouched takes it, as its Save would drop it.
+      const open = edits.get(variables.commentId);
+      if (open !== undefined && open.typed !== null) continue;
+      edits.set(variables.commentId, {
+        typed: { content: variables.content, over: listed.content },
+      });
+      isRestored = true;
     }
-    if (edits.size > current.edits.size)
-      update(threadId, { ...current, edits });
+    if (isRestored) update(threadId, { ...current, edits });
   }, [changes, store, threadId]);
   return { store, draft };
 }
