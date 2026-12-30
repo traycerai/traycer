@@ -45,7 +45,7 @@ If the repository has submodules, also add `git submodule update --init --recurs
 
 ### Which shell runs them
 
-On macOS and Linux, scripts run with `/bin/sh`, not your usual shell. On Windows, they run in Command Prompt:
+On macOS, Linux and WSL, scripts run with `/bin/sh`, not your usual shell. On Windows without WSL as the default shell, they run in Command Prompt:
 
 - **Setup** lines are joined into one, so an `if` or `for` block that spans several lines doesn't work.
 - **Teardown** should be a single line. Put `&` between commands.
@@ -62,8 +62,8 @@ A card in the conversation shows progress, ending in **Worktree ready**. If some
 
 | Card | What to do |
 |---|---|
-| **Setup failed** or **Setup cancelled** | **Open terminal** shows the output. **Retry setup** runs the script in the worktree's own `.traycer/environment.json` again, so correct it there first. |
-| **Worktree creation failed** | Your message isn't sent. Read the error on the card, then **Retry creation**. |
+| **Setup failed** or **Setup cancelled** | **Open terminal** shows the output while the setup terminal is still open. **Retry setup** runs the script in the worktree's own `.traycer/environment.json` again, so correct it there first. |
+| **Worktree creation failed** | Your message isn't sent. Read the error on the card, click **Retry creation**, then send the message again. |
 
 For a setup that keeps failing, see [Troubleshooting](/reference/troubleshooting).
 
