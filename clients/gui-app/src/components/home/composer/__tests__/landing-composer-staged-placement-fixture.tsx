@@ -819,6 +819,7 @@ const runPlacement = async (
     const directory: HostDirectoryFixture = {
       findById: (candidate) => (candidate === hostId ? localEntry : null),
       refresh: () => Promise.resolve([]),
+      refreshAfterJoinedMiss: () => undefined,
       getLocalHostId: () => hostId,
       onChange: () => ({ dispose: () => undefined }),
     };

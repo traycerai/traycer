@@ -8,6 +8,7 @@ import {
 } from "@/components/canvas-artifact/canvas-frame-registry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { appLogger } from "@/lib/logger";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
 import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
@@ -1222,6 +1223,31 @@ describe("a comment whose send failed", () => {
 
       expect(confirm.mock.calls).toEqual(asked);
       expect(box() !== null).toBe(asked.length > 0);
+    },
+  );
+
+  // The transport's own message tells a reader nothing. A refusal the app knows
+  // has a sentence of its own.
+  it.each([
+    {
+      failed: "a computer did not answer in time",
+      arrange: () => moveTheTaskToAComputer(timesOut),
+      says: SAVE_COMMENT_FAILED,
+    },
+    {
+      failed: "the cloud had no room for another comment",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_COMMENT_ARTIFACT_FULL", null)),
+      says: "This artifact has no room for more comments.",
+    },
+  ])(
+    "keeps the words and says what a reader can act on, after $failed",
+    async ({ arrange, says }) => {
+      arrange();
+      sendFromBesideThePage();
+
+      expect((await screen.findByRole("alert")).textContent).toBe(says);
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
     },
   );
 

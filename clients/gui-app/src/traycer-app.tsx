@@ -6,6 +6,7 @@ import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
+import { MoveInvitationToastController } from "@/components/onboarding/first-task-guide";
 import { LoginImportAnnouncementController } from "@/components/layout/bridges/login-import-announcement-controller";
 import { SessionImportAnnouncementController } from "@/components/layout/bridges/session-import-announcement-controller";
 import { ShareOnXController } from "@/components/share-on-x/share-on-x-controller";
@@ -438,6 +439,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
     <>
       <RunnerHostBridges />
       <AppUpdateToastController />
+      <MoveInvitationToastController />
       <LoginImportAnnouncementController />
       <SessionImportAnnouncementController />
       <ShareOnXController />

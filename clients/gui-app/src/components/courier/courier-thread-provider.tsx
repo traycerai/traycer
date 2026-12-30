@@ -6,7 +6,6 @@ import {
   createContext,
   use,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useImperativeHandle,
   type Ref,
@@ -45,10 +44,6 @@ import { useSampledNowWhen } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  useCourierGroupChat,
-  useCourierGroupChatStore,
-} from "@/stores/courier/courier-group-chat-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type {
   BotSend,
@@ -205,7 +200,6 @@ function ThreadMarks(props: ThreadProps) {
   const unseen = opening?.interval ?? null;
   // The day of the fixed greeting drawn above the conversation, if one is.
   const greetedAt = use(DrawnGreetingAtContext);
-  const shownGroup = useCourierGroupChat(chatId, enabled);
   const viewerUserId = useStoreWhen(
     enabled,
     {
@@ -230,7 +224,6 @@ function ThreadMarks(props: ThreadProps) {
         unseen,
         greetedAt,
         teamChat,
-        group: shownGroup,
         viewerUserId,
         ownerUserId,
         authors,
@@ -241,7 +234,6 @@ function ThreadMarks(props: ThreadProps) {
       unseen,
       greetedAt,
       teamChat,
-      shownGroup,
       viewerUserId,
       ownerUserId,
       authors,
@@ -292,10 +284,6 @@ function ThreadMarks(props: ThreadProps) {
     marks,
     marks.unreadFrom !== null && marks.dayBefore.has(marks.unreadFrom),
   );
-  useEffect(() => {
-    if (enabled && marks.group)
-      useCourierGroupChatStore.getState().markGroup(chatId);
-  }, [enabled, chatId, marks.group]);
   return (
     <CourierThreadContext value={enabled ? marks : null}>
       <CourierChatIdContext value={enabled ? chatId : null}>
@@ -448,7 +436,6 @@ export function DetailedUnreadReport(props: {
       unseen,
       greetedAt: null,
       teamChat: false,
-      group: false,
       viewerUserId: null,
       ownerUserId: null,
       authors: null,

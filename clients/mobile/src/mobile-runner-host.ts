@@ -83,9 +83,9 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import {
   createHostTokenSource,
   type HostTokenSource,
+  type IdentifyingHostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { createSecureStorageHostTokenPersistence } from "@traycer-clients/shared/auth/host-token-secure-storage";
-import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
   type AuthTokenRefreshResult,
@@ -719,29 +719,7 @@ export class MobileRunnerHost implements IRunnerHost {
         );
       }
     });
-    this.hostTokens = createHostTokenSource({
-      persistence: createSecureStorageHostTokenPersistence(
-        this.secureStorage,
-        MOBILE_HOST_TOKENS_KEY,
-      ),
-      mint: (hostId, signInToken, signal) =>
-        mintHostTokenViaHttp(options.authnBaseUrl, hostId, signInToken, signal),
-      signIn: null,
-      now: Date.now,
-    });
-    const tokenStore = this.tokenStore;
-    forgetHostTokensOnSignOut(
-      {
-        current: async () => (await tokenStore.get())?.user.id ?? null,
-        onChange: (listener) => {
-          const subscription = tokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          });
-          return () => subscription.dispose();
-        },
-      },
-      this.hostTokens,
-    );
+    this.hostTokens = this.mobileTokenStore.hostTokens;
     this.pushPermission = buildPushPermission(
       options.pushRegistration,
       options.openPushSettings,
@@ -2275,6 +2253,7 @@ function isMissingStorageItem(error: unknown): boolean {
  * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
+  readonly hostTokens: IdentifyingHostTokenSource;
   readonly connectorReturnStore: MobileConnectorReturnStore;
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
   private readonly commitListeners = new Set<
@@ -2308,6 +2287,17 @@ class MobileTokenStore implements ITokenStore {
     private readonly authnBaseUrl: string,
     private readonly onSignInEnded: (() => void) | null,
   ) {
+    this.hostTokens = createHostTokenSource({
+      persistence: createSecureStorageHostTokenPersistence(
+        secureStorage,
+        MOBILE_HOST_TOKENS_KEY,
+        (run) => this.serialize(async () => run(await this.get())),
+      ),
+      mint: (hostId, signInToken, signal) =>
+        mintHostTokenViaHttp(authnBaseUrl, hostId, signInToken, signal),
+      signIn: null,
+      now: Date.now,
+    });
     this.connectorReturnStore = new MobileConnectorReturnStore(
       authnBaseUrl,
       (run) => this.serialize(async () => run(await this.get())),
@@ -2560,6 +2550,7 @@ class MobileTokenStore implements ITokenStore {
     this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
+    if (current !== null) await this.retireHostTokens(current);
     await this.rotationCodes.forget();
     await this.connectorReturnStore.endSession();
   }
@@ -2682,12 +2673,23 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      if (replaced) await this.retireHostTokens(current);
       // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
       // write stored nothing (Android), the old token still needs it.
       if (guard === null) await this.rotationCodes.forget();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });
+  }
+
+  private async retireHostTokens(departing: StoredCredentials): Promise<void> {
+    // A failed cache cleanup cannot undo a committed credential change.
+    await this.hostTokens
+      .forgetSession(
+        departing.user.id,
+        readAccessTokenFamilyId(departing.token),
+      )
+      .catch(() => undefined);
   }
 
   private async prepareDestructiveChange(

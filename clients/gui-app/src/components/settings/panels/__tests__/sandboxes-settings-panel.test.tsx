@@ -75,6 +75,7 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxesPanelBinding } from "./sandboxes-panel-binding";
 import {
   offlineSandboxHost,
   sandboxHostEntry,
@@ -271,15 +272,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => {
     const authnBinding = requireTeamEnvironmentAuthnBinding();
     const sandboxBinding = mocks.binding ?? mocks.fallbackBinding;
-    return {
-      ...authnBinding,
-      ...(sandboxBinding ?? {}),
-      // The list is cached under its `auth`'s identity, so authn members go onto that object.
-      auth:
-        sandboxBinding === null
-          ? { ...authnBinding.auth }
-          : Object.assign(sandboxBinding.auth, authnBinding.auth),
-    };
+    return sandboxBinding === null
+      ? authnBinding
+      : sandboxesPanelBinding(authnBinding, sandboxBinding);
   },
 }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({

@@ -718,9 +718,9 @@ Supporting pieces, all viewport-agnostic where possible:
   slot holds a labelled button, so focus and screen-reader order would then
   reach Reset before the field it acts on (WCAG 2.4.3 / 1.3.2). No `order-*`
   on interactive content: source order is the only order.
-- Below `md`, Providers and host Providers show the provider list first.
-  Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. The provider detail
+- Below `md`, Providers opens on the list. A host view or a link to a named
+  provider opens on its detail. Back returns to the list, with search on a
+  long list of enabled providers. The provider detail
   stays mounted across widths, so narrowing a window keeps the detail and any
   unsaved edit. Its Section picker stays inside the hidden detail until a
   provider is chosen.
@@ -942,10 +942,14 @@ still open the version menu read-only with write controls disabled. The header
 does not link to Secrets.
 In the Environment view, Providers and Variables and shells have a **Choose
 host** picker. It lists members for the selected OS; picking one opens that
-host on the same provider and its corresponding tab. A provider link clears a
-previous host choice so the link opens the Environment view. The host and
-provider selection survives the modal-to-tab handoff for the same viewer,
-environment and section, and clears when that Settings view unmounts.
+host on the same provider and its corresponding tab. A link naming a host selects it
+before placement. A provider link without a computer opens the environment.
+Leaving a destination cancels a pending sign-in or field reveal while the
+computer stays selected. Providers remembers the provider and tab across
+section changes and promotion to a tab. Overview
+and both editors share that selection until the Settings modal or tab closes
+or the phone leaves Settings. Promoting the modal, evicting a hidden tab body
+and returning to the phone’s section list keep the same visit.
 If a remembered host is awaiting or missing from the list, the page withholds
 its editor. It shows a loading indicator while the list is pending, the host
 load error if the list failed, and an unavailable message once the list is
@@ -960,12 +964,12 @@ shorter skill list, and is absent for a provider with none of them.
 timeout is one menu that starts with **Same for all providers**; a host does
 not offer that choice while its environment sets a timeout, because a host with
 no value of its own follows the environment. Local keeps one group per setting.
-These rows mention hosts only where they differ. On the Environment view a row
-shows **N hosts differ**, once the host list is complete, and it opens a menu
-of those hosts (`hosts-differ-menu.tsx`); picking one opens that host. A host
-that stores the environment's own value is not counted. On a host's view only
-an overridden row is marked, with **Overridden here** and **Use default**, and
-each row resets alone.
+A row with host settings opens a menu labelled **1 host has its own** or
+**N hosts have their own** once membership is known. Picking a host opens
+that setting on the same page. A host row says **This host only** or
+**From Personal** (or the team name). A connector from provider configuration
+names its provider and stays out of own-setting counts and menus. A separate
+host toggle counts as its own setting.
 Other environment rows show **Used by all N**, **Used by both**, or **Used by K
 of N** once the host list is complete. OS rows count hosts with that OS; an `any` row
 skips hosts that have an OS-specific row. Host changes that match the
@@ -1834,6 +1838,14 @@ Only a row the list drew can be selected, so a key is never taken for removed by
 a list that never named it. Focus goes from the bar to the header's Select or
 Select all, else to the first row left.
 
+**Environment ▸ Moving a computer.** The review names GitHub connections
+using the account shown on Connectors, for example `GitHub (orbit-user)`.
+It shows `GitHub` while the account name is unavailable. Each provider's
+account list takes one line and counts repeated names, as in
+`Accounts: Acorn (5), Birch`. The sign-in rows under **Accounts that stay on
+this computer** follow the same provider order, then account name. Each
+folder still has its own actions.
+
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
 using Personal on …` / `This computer went back to your own settings.`
@@ -1924,27 +1936,25 @@ selected, previewed or searched. Hosts requests summaries without
 per-item reports or setup attempts. The move retrospective reads full reports
 separately to identify computers that applied configuration. Search
 hosts is shown only when the list has more than eight rows
-(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
-it. A Differs heading counts only hosts that still differ; while the summary
-has not loaded (`summaryByHostId === null`) the heading does not treat an
-empty map as "no differences". A host whose last difference just cleared stays
-visible for the open visit and is not counted, so the heading can read
-**No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
+(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). Beside search, **All hosts** and
+**With own settings** filter the list. **Own settings** marks the matching rows.
+**Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
 `latestAvailableVersion`, and one press is one batch. **Remove N offline
 sandboxes** offers only stopped or failed sandboxes. It excludes automation
 and frozen sandboxes. The server rechecks the freeze under the transition
 lock for both offline and idle batches. A target with sessions requires
-typed confirmation. Cancel sends nothing. **Save and next** walks the filtered Differs list
-(Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
+typed confirmation. Cancel sends nothing. **Add a host**
 opens the existing add-host dialog. The old "My Hosts" policy list is not a
 second page: per-host lifecycle stays on that host's Overview, and the fleet
 writes live on this list. Each of those writes takes `useWriteSlot` once per
 press.
 
-The host Overview has no Differs section. Its setting rows end with **Manage
-for <host>**, which opens that host's editor. The CLI row is **CLI paths and
-overrides**.
+Overview lists the providers with their own settings in provider order.
+The Variables & shells row indicates whether the host uses its own values.
+Both rows open the environment page with this host selected, under any filter.
+The two editors share that choice for one Settings visit. A failed status read
+keeps a listed computer’s cloud controls available alongside Try again.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -2064,7 +2074,7 @@ name so failover leaves the order unchanged.
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
-Local host), defaulting to the first member only when no selection exists.
+Local host), defaulting to the first member when no selection applies.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
 as it does for every other computer that is away. A status read that failed
@@ -2074,9 +2084,13 @@ its sidebar count, the Environments page), marked "Can't reach", and has no
 Local row in the Environment dropdown. The row stays through a Try again
 (`statusReadStandsFailed`). Choosing it shows its account row with Try
 again; a pending entry's request is never displaced by that choice.
-An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing. On a
-team it is never vanished and never replaced by another member while
+When Personal no longer lists the saved computer and its status places it
+under Still local or on a team, Settings shows the first Personal member,
+if any. The saved choice applies again when the computer returns.
+A named editor or a confirmed move into Personal stays on its computer.
+An unexplained absence keeps the saved name and Forget control.
+Loading or failed membership selects nothing.
+On a team the selection stays in place without a vanished notice while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
 answers. Only the content of a successful answer given after the page asked
@@ -2087,9 +2101,10 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 `leavesWithConfiguration`). A
 selection the account's host lists no longer name is dropped on every
 configuration.
-Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, confirm Personal/team membership or resolve its Local row, then set
-the environment pick and its host selection.
+A named Settings link records the computer and destination together when
+accepted. The editor waits for Personal or team membership, or the Local
+row. Placement supplies the environment for that same computer. The
+Providers page delivers the destination once, after placement.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
@@ -2505,8 +2520,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       "an import is in flight" off the mutation cache (`useIsMutating` on
       `browserMutationKeys.importLogins()`), since the mutation is the
       flow's. The row also opens on a ONE-SHOT INTENT
-      (`stores/settings/browser-focus-store.ts`, the `providers-focus-store`
-      shape): the login-import announcement toast
+      (`stores/settings/browser-focus-store.ts`): the login-import announcement toast
       (`login-import-announcement-controller.tsx`, mounted beside the
       app-update toast) arms `openImportLogins` and navigates to General,
       the row derives `open` from its own state OR the intent, and closing
@@ -4675,17 +4689,15 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`useOpenPermissionSettings(hostId)`), and an approval card passes its
     tab's host, bound once in `chat-tile.tsx`. That is why the card's
     `onOpenSettings` takes `TabHostSettingsOpts`, the options without
-    `hostId`. The page writes the host into the Settings scope
-    (`carryViewedHostIntoSettingsScope`) in a LAYOUT effect before
-    acknowledging the intent, and the gated bodies are held until the scope
-    agrees. "Agrees" means the scope RESOLVES to that host (`scope.hostId`),
+    `hostId`. The opener selects the host in Settings when it accepts
+    the request. The gated bodies wait until the scope agrees. "Agrees" means the scope RESOLVES to that host (`scope.hostId`),
     not that the raw pin names it. An intent naming the machine Settings
     already follows therefore holds nothing and remounts nothing, so an
     unsaved edit there stays put. So "Permission settings…" from a chat on
     host B always lands on host B's judge, and never paints a frame of the
     machine it is leaving.
-    Every other `openSettings` caller passes `hostId: null`: it opens on
-    whatever Settings is already scoped to.
+    Providers and Variables also accept a named host. A provider link
+    without one opens the environment.
   - **Modes** (`modes-tab.tsx`) holds the row **New conversations start in**,
     which moved here from General (anchor
     `permissions-default-permission-mode`; General's search vocabulary came
@@ -5068,11 +5080,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
         the provider's label. Two or more: "{A} and {B} conversations are
         checked by their own reviewers, not this judge."
       - Then one "Change in Providers ▸ {Provider}" link per provider. A link
-        sets the providers focus store's `focusHarnessId` to that provider and
-        its `focusTab` to `"permissions"`, then opens Providers with
-        `hostId: null`, since Settings is already scoped to this machine. The
-        Providers page consumes both once on mount, and has the Permissions
-        tab whenever this line can render.
+        opens that provider’s Permissions tab in the environment. The Settings
+        opener accepts the computer and provider destination together.
+        Providers consumes the request once, after placement and before
+        choosing the editor.
   - **Rules** (`rules-tab.tsx`) edits the ACCOUNT's Auto mode policy in place,
     over `autoPolicy.get` / `autoPolicy.set`. Its **Auto mode rules** heading
     carries the muted xs **Experimental** badge, including on direct navigation.
@@ -6124,8 +6135,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   one computer's editor, and **Environment** returns to the shared values.
   The selected provider follows the switch. An unavailable host shows no
   editor. A change of environment or viewer clears the choice. Local pages
-  keep their own editors. Direct field links and filtered comparisons can
-  still open a host editor in place for Save and next.
+  keep their own editors. A connector link selects the host, provider and field
+  on Providers. Older Hosts links for Providers or Variables open the same pages.
 
   A sandbox host's Overview opens with a titled **Sandbox** group: created for
   (with **Open task**, and no row when the server does not name the task to
@@ -6225,9 +6236,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     detail panes show a section selector with the same active tool.
   - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes. While the stored tab has no trigger on this host (Providers or
-    Variables on a host with no environment id), the bar shows Overview and
-    does not write that fallback back. `OpenSettingsModalOpts.tab` opens the
+    changes. Old links to Providers and Variables open the environment page
+    for the named computer, or shared settings if unnamed. A named link
+    waits for placement before mounting an editor. `OpenSettingsModalOpts.tab` opens the
     named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
     Settings scope before paint, as Permissions does); a tab this page does
@@ -7219,7 +7230,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".
     - **Settings for <host>**: links to its Providers and Variables & shells,
-      with how many differ from its environment, and to Worktrees. Secrets are
+      with the source of their settings, and to Worktrees. Secrets are
       not here, because they come from the environment.
     - **Host details** (`host-overview-details.tsx`): Host ID with copy, Added
       (and for a sandbox by whom and for which task), Size on a sandbox, then

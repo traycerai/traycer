@@ -183,7 +183,7 @@ function buildCommandRequester(): HostRequester<HostRpcRegistry> {
       return new Promise((resolve, reject) => {
         mocks.pendingSettles.push(() => {
           if (mocks.settleAs === "success") {
-            resolve({ updated: true });
+            resolve({ updated: true, committedSeq: null });
           } else {
             reject(new Error("mock mutation failure"));
           }

@@ -1001,10 +1001,15 @@ describe("createSessionRegistry", () => {
       const registry = createSessionRegistry({ environment, policy });
 
       const created = registry.acquire("s", "scope", () => makeSession("s"));
+      const observedDemand: (number | undefined)[] = [];
+      registry.subscribe(() => {
+        observedDemand.push(registry.peekEntry("s")?.demand);
+      });
       registry.release("s", "warm");
       const revived = registry.acquire("s", "scope", () => makeSession("s"));
 
       expect(revived).toBe(created);
+      expect(observedDemand).toEqual([0, 1]);
       expect(policy.onRevivedSpy).toHaveBeenCalledTimes(1);
       expect(policy.disposeSpy).not.toHaveBeenCalled();
       expect(registry.peek("s")).toBe(created);

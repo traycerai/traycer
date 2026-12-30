@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
@@ -9,15 +10,13 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowLeft, CircleArrowUp, Plus } from "lucide-react";
-import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import {
   useCanEditConfiguration,
   useConfigurationEnvironmentId,
-  ConfigurationSourceContext,
   useConfigurationSource,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { OwnSandboxConfigurationSource } from "../environment/own-sandbox-configuration-source";
 import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
@@ -49,21 +48,8 @@ import { HostsListPane } from "@/components/settings/hosts/hosts-list";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
+import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import {
-  HostsListNavigationContext,
-  type HostsListNavigation,
-} from "@/components/settings/hosts/hosts-list-navigation";
-import {
-  SaveAndNextQueueProvider,
-  type SaveAndNextArrival,
-  type SaveAndNextField,
-} from "@/components/settings/hosts/save-and-next";
-import {
-  HostSaveFeedbackProvider,
-  type SaveAndNextArrivalContextValue,
-} from "@/components/settings/hosts/tabs/providers/host-env-segment";
-import {
-  buildHostOsById,
   buildHostsListPresentation,
   buildHostsPageRows,
   compareSemver,
@@ -83,13 +69,11 @@ import {
 import { HostSettingsDetailPane } from "@/components/settings/panels/host-settings-panel";
 import { Button } from "@/components/ui/button";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import {
   useHostOverridesSummaryQuery,
   type HostOverrideSummaryEntry,
 } from "@/hooks/environment/use-host-overrides-summary-query";
-import { useEnvironmentItemsByIdQuery } from "@/hooks/environment/use-provider-environment-items";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
@@ -103,10 +87,8 @@ import { RETURN_TO_SANDBOXES } from "@/stores/sandboxes/sandbox-page-request-sto
 import { noteSandboxRowPageOpened } from "@/stores/sandboxes/sandboxes-page-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
-  readNotedDetailHostId,
   useHostsPageStore,
   type HostPageReturn,
-  type HostProviderSegment,
 } from "@/stores/settings/hosts-page-store";
 import {
   useEnvironmentPick,
@@ -248,7 +230,6 @@ interface HostsPageInventoryData {
     string,
     readonly HostOverrideSummaryEntry[]
   > | null;
-  readonly hostOsById: ReadonlyMap<string, HostOs | null>;
 }
 
 function isPersonalEmptyAnswered(input: {
@@ -399,10 +380,6 @@ function useHostsPageInventory(
     if (localHost !== null) byId.set(localHost.hostId, localHost.name);
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
-  const hostOsById = useMemo(
-    () => buildHostOsById(globalScope.hosts, listedHosts?.hosts ?? []),
-    [globalScope.hosts, listedHosts?.hosts],
-  );
 
   const personalEmptyAnswered = isPersonalEmptyAnswered({
     isPersonalPick,
@@ -426,7 +403,6 @@ function useHostsPageInventory(
     latestVersion,
     knownHostIds,
     summaryByHostId,
-    hostOsById,
   };
 }
 
@@ -558,7 +534,7 @@ function resolveSelectedHostId(input: {
   ) {
     const selected = input.activeStillLocalRow?.hostId ?? input.scopeHostId;
     const match = input.candidateRows.find((row) => row.hostId === selected);
-    return (match ?? input.candidateRows.at(0))?.hostId ?? null;
+    return match?.hostId ?? null;
   }
   if (input.activeStillLocalRow !== null) {
     return input.activeStillLocalRow.hostId;
@@ -611,15 +587,12 @@ function useHostsSelectionAndDetailScope(input: {
   readonly inventory: HostsPageInventoryData;
   readonly presentation: HostsListPresentation;
 }): {
-  readonly rowById: ReadonlyMap<string, HostListRowItem>;
   readonly selectedHostId: string | null;
   readonly selectedRow: HostListRowItem | null;
   readonly detailScope: SettingsHostScope;
   readonly selectHostById: (hostId: string) => void;
 } {
   const { scope, inventory, presentation } = input;
-  const differs = useHostsPageStore((state) => state.differs);
-  const stickHostId = useHostsPageStore((state) => state.stickHostId);
   const listSegment = useHostsPageStore((state) => state.listSegment);
   const suspendedExpanded = useHostsPageStore(
     (state) => state.suspendedExpanded,
@@ -629,9 +602,7 @@ function useHostsSelectionAndDetailScope(input: {
     (state) => state.localOfflineShown,
   );
   const reveal = useHostsPageStore((state) => state.reveal);
-  const setStickHostId = useHostsPageStore((state) => state.setStickHostId);
   const revealHost = useHostsPageStore((state) => state.revealHost);
-  const noteDetailHost = useHostsPageStore((state) => state.noteDetailHost);
 
   const rowById = useMemo(() => {
     const map = new Map<string, HostListRowItem>();
@@ -706,11 +677,20 @@ function useHostsSelectionAndDetailScope(input: {
   const detailScope = activeStillLocalRow === null ? scope : stillLocalScope;
 
   useEffect(() => {
-    if (inventory.isLocalPick || activeStillLocalRow !== null) return;
+    if (
+      presentation.isFiltered ||
+      inventory.isLocalPick ||
+      activeStillLocalRow !== null ||
+      useSettingsHostScopeStore.getState().editing !== null ||
+      useSettingsHostScopeStore.getState().pendingHostId !== null
+    )
+      return;
     if (candidateRows.length === 0) return;
     // An explicit open can still be waiting on an account row even when
     // Personal has no saved choice. Auto-selecting would cancel that request.
     if (
+      scope.isLoading ||
+      scope.listsFailed ||
       scope.shownFromRow ||
       scope.vanishedSelection !== null ||
       scope.waitingPersonalHost
@@ -721,27 +701,15 @@ function useHostsSelectionAndDetailScope(input: {
       candidateRows.some((row) => row.hostId === scope.hostId);
     if (!currentInCandidates && !candidateRows[0].isStillLocal) {
       const nextId = candidateRows[0].hostId;
-      noteDetailHost(nextId);
       scope.setHostId(nextId);
     }
   }, [
     activeStillLocalRow,
     candidateRows,
     inventory.isLocalPick,
-    noteDetailHost,
     scope,
+    presentation.isFiltered,
   ]);
-
-  useLayoutEffect(() => {
-    noteDetailHost(selectedHostId);
-  }, [noteDetailHost, selectedHostId]);
-
-  useEffect(() => {
-    if (!differs || selectedRow === null) return;
-    if (selectedRow.hasDifferences && stickHostId !== selectedRow.hostId) {
-      setStickHostId(selectedRow.hostId);
-    }
-  }, [differs, selectedRow, setStickHostId, stickHostId]);
 
   useConsumeHostReveal({
     mobileDetailVisible: input.mobileDetailVisible,
@@ -757,7 +725,6 @@ function useHostsSelectionAndDetailScope(input: {
 
   const selectHostById = useCallback(
     (hostId: string): void => {
-      noteDetailHost(hostId);
       const row = rowById.get(hostId);
       if (row?.isStillLocal) {
         setStillLocalSelectedId(hostId);
@@ -765,322 +732,16 @@ function useHostsSelectionAndDetailScope(input: {
         setStillLocalSelectedId(null);
         scope.setHostId(hostId);
       }
-      if (differs) {
-        setStickHostId(row?.hasDifferences ? hostId : null);
-      }
       revealHost(hostId);
     },
-    [
-      differs,
-      noteDetailHost,
-      revealHost,
-      rowById,
-      scope,
-      setStickHostId,
-      setStillLocalSelectedId,
-    ],
+    [revealHost, rowById, scope, setStillLocalSelectedId],
   );
 
   return {
-    rowById,
     selectedHostId,
     selectedRow,
     detailScope,
     selectHostById,
-  };
-}
-
-interface TrackedSaveAndNextArrival {
-  readonly arrival: SaveAndNextArrival;
-  readonly filterScopeKey: string | null;
-  readonly providerId: string | null;
-  readonly segment: HostProviderSegment | null;
-}
-
-function isTrackedArrivalValid(
-  tracked: TrackedSaveAndNextArrival,
-  current: {
-    readonly environmentId: string | null;
-    readonly tab: HostOverviewTab;
-    readonly selectedHostId: string | null;
-    readonly filterScopeKey: string | null;
-    readonly providerId: string | null;
-    readonly segment: HostProviderSegment | null;
-  },
-): boolean {
-  if (tracked.arrival.environmentId !== current.environmentId) return false;
-  if (tracked.arrival.tab !== current.tab) return false;
-  if (tracked.filterScopeKey !== current.filterScopeKey) return false;
-  if (tracked.providerId !== current.providerId) return false;
-  if (tracked.segment !== current.segment) return false;
-  if (
-    current.selectedHostId !== null &&
-    current.selectedHostId !== tracked.arrival.hostId &&
-    current.selectedHostId !== tracked.arrival.fromHostId
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function useSaveAndNextArrivalState(input: {
-  readonly environmentId: string | null;
-  readonly tab: HostOverviewTab;
-  readonly selectedHostId: string | null;
-  readonly filterScopeKey: string | null;
-}): {
-  readonly arrival: SaveAndNextArrival | null;
-  readonly prepareArrival: (
-    toHostId: string,
-    field: SaveAndNextField | null,
-  ) => void;
-  readonly consumeArrival: (token: number) => void;
-  readonly clearArrival: () => void;
-} {
-  const { environmentId, tab, selectedHostId, filterScopeKey } = input;
-  const providerId = useHostsPageStore((state) => state.providerId);
-  const segment = useHostsPageStore((state) => state.segment);
-  const arrivalTokenRef = useRef(0);
-  const [tracked, setTracked] = useState<TrackedSaveAndNextArrival | null>(
-    null,
-  );
-
-  const prepareArrival = useCallback(
-    (toHostId: string, field: SaveAndNextField | null): void => {
-      if (field === null) {
-        setTracked(null);
-        return;
-      }
-      if (field.kind === "cli_path") {
-        // The editor can show a fallback while the store remembers another provider.
-        useHostsPageStore.getState().selectProvider(field.providerId, "cli");
-      } else {
-        useHostsPageStore.getState().clearFocusKey();
-      }
-      const store = useHostsPageStore.getState();
-      arrivalTokenRef.current += 1;
-      setTracked({
-        arrival: {
-          token: arrivalTokenRef.current,
-          environmentId,
-          tab,
-          fromHostId: readNotedDetailHostId(),
-          hostId: toHostId,
-          field,
-        },
-        filterScopeKey,
-        providerId: store.providerId,
-        segment: store.segment,
-      });
-    },
-    [environmentId, filterScopeKey, tab],
-  );
-
-  const consumeArrival = useCallback((token: number): void => {
-    setTracked((prev) =>
-      prev !== null && prev.arrival.token === token ? null : prev,
-    );
-  }, []);
-
-  const clearArrival = useCallback((): void => {
-    setTracked(null);
-  }, []);
-
-  const valid =
-    tracked !== null &&
-    isTrackedArrivalValid(tracked, {
-      environmentId,
-      tab,
-      selectedHostId,
-      filterScopeKey,
-      providerId,
-      segment,
-    });
-  if (tracked !== null && !valid) {
-    setTracked(null);
-  }
-  const arrival = valid ? tracked.arrival : null;
-
-  return { arrival, prepareArrival, consumeArrival, clearArrival };
-}
-
-function useSaveAndNextFilterScopeKey(
-  filterSignature: string | null,
-): string | null {
-  const [tracker, setTracker] = useState<{
-    readonly signature: string | null;
-    readonly generation: number;
-  }>(() => ({ signature: filterSignature, generation: 1 }));
-  const generation =
-    tracker.signature !== filterSignature
-      ? tracker.generation + 1
-      : tracker.generation;
-  if (tracker.signature !== filterSignature) {
-    setTracker({
-      signature: filterSignature,
-      generation,
-    });
-  }
-  return filterSignature === null ? null : String(generation);
-}
-
-function useHostsDetailNavigation(input: {
-  readonly environmentId: string | null;
-  readonly tab: HostOverviewTab;
-  readonly selectedHostId: string | null;
-  readonly isFiltered: boolean;
-  readonly filterSignature: string | null;
-  readonly showListPane: boolean;
-  readonly detailVisible: boolean;
-  readonly settableFilteredHostIds: readonly string[];
-  readonly rowById: ReadonlyMap<string, HostListRowItem>;
-  readonly selectHostById: (hostId: string) => void;
-}): {
-  readonly listNavigation: HostsListNavigation;
-  readonly envItems: readonly ConfigurationItem[] | null;
-  readonly filterScopeKey: string | null;
-  readonly readNavigationGeneration: () => number;
-  readonly bumpNavigationGeneration: () => void;
-  readonly arrivalContextValue: SaveAndNextArrivalContextValue;
-  readonly prepareArrival: (
-    toHostId: string,
-    field: SaveAndNextField | null,
-  ) => void;
-  readonly clearArrival: () => void;
-  readonly detailContainer: HTMLDivElement | null;
-  readonly setDetailContainerNode: (node: HTMLDivElement | null) => void;
-} {
-  const {
-    environmentId,
-    tab,
-    selectedHostId,
-    isFiltered,
-    filterSignature,
-    showListPane,
-    detailVisible,
-    settableFilteredHostIds,
-    rowById,
-    selectHostById,
-  } = input;
-
-  const providerId = useHostsPageStore((state) => state.providerId);
-  const segment = useHostsPageStore((state) => state.segment);
-  const filterScopeKey = useSaveAndNextFilterScopeKey(filterSignature);
-
-  const navigationGenerationRef = useRef(0);
-  const bumpNavigationGeneration = useCallback((): void => {
-    navigationGenerationRef.current += 1;
-  }, []);
-  const readNavigationGeneration = useCallback(
-    (): number => navigationGenerationRef.current,
-    [],
-  );
-  useLayoutEffect(() => {
-    navigationGenerationRef.current += 1;
-    return () => {
-      navigationGenerationRef.current += 1;
-    };
-  }, [
-    detailVisible,
-    environmentId,
-    filterScopeKey,
-    providerId,
-    segment,
-    showListPane,
-    tab,
-  ]);
-
-  const envItemsQuery = useEnvironmentItemsByIdQuery({
-    environmentId,
-    enabled:
-      isFiltered &&
-      environmentId !== null &&
-      (tab === "variables" || tab === "providers"),
-  });
-
-  const advanceRef = useRef<(() => void) | null>(null);
-  const registerAdvance = useCallback((advance: () => void): (() => void) => {
-    advanceRef.current = advance;
-    return () => {
-      if (advanceRef.current === advance) {
-        advanceRef.current = null;
-      }
-    };
-  }, []);
-
-  const { arrival, prepareArrival, consumeArrival, clearArrival } =
-    useSaveAndNextArrivalState({
-      environmentId,
-      tab,
-      selectedHostId,
-      filterScopeKey,
-    });
-
-  const readCurrentHostId = readNotedDetailHostId;
-
-  const readNextHostId = useCallback(
-    (hostId: string): string | null => {
-      const ids = isFiltered ? settableFilteredHostIds : [];
-      const index = ids.indexOf(hostId);
-      if (index === -1 || index + 1 >= ids.length) return null;
-      return ids[index + 1];
-    },
-    [isFiltered, settableFilteredHostIds],
-  );
-
-  const hostLabel = useCallback(
-    (hostId: string): string => rowById.get(hostId)?.displayLabel ?? hostId,
-    [rowById],
-  );
-
-  const listNavigation = useMemo<HostsListNavigation>(
-    () => ({
-      currentHostId: selectedHostId,
-      readCurrentHostId,
-      readNextHostId,
-      hostLabel,
-      selectHost: selectHostById,
-      registerAdvance,
-    }),
-    [
-      hostLabel,
-      readCurrentHostId,
-      readNextHostId,
-      registerAdvance,
-      selectHostById,
-      selectedHostId,
-    ],
-  );
-
-  const arrivalContextValue = useMemo<SaveAndNextArrivalContextValue>(
-    () => ({
-      arrival,
-      consumeArrival,
-    }),
-    [arrival, consumeArrival],
-  );
-
-  const [detailContainer, setDetailContainer] = useState<HTMLDivElement | null>(
-    null,
-  );
-  const setDetailContainerNode = useCallback(
-    (node: HTMLDivElement | null): void => {
-      setDetailContainer(node);
-    },
-    [],
-  );
-
-  return {
-    listNavigation,
-    envItems: envItemsQuery.data ?? null,
-    filterScopeKey,
-    readNavigationGeneration,
-    bumpNavigationGeneration,
-    arrivalContextValue,
-    prepareArrival,
-    clearArrival,
-    detailContainer,
-    setDetailContainerNode,
   };
 }
 
@@ -1261,120 +922,38 @@ function shouldHideHostsDetail(input: {
   );
 }
 
-/**
- * `transportReadOnly` keeps Personal's settings off a team's computer. What is
- * changed on the person's own sandbox goes to that sandbox, or out on their
- * own sign-in, so its details stay open while the window is on such a computer.
- */
-function OwnSandboxConfigurationSource(props: {
-  readonly sandbox: HostScopeSandbox | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  const source = useConfigurationSource();
-  const own = props.sandbox?.ownerKind === "user";
-  const value = useMemo<ConfigurationSource>(
-    () =>
-      own && source.kind === "pool" && source.transportReadOnly === true
-        ? { ...source, transportReadOnly: false }
-        : source,
-    [own, source],
-  );
-  return (
-    <ConfigurationSourceContext.Provider value={value}>
-      {props.children}
-    </ConfigurationSourceContext.Provider>
-  );
-}
-
 function HostsPageDetailContent(props: {
   readonly hideDetail: boolean;
   readonly showListPane: boolean;
-  readonly filterScopeKey: string | null;
-  readonly readNavigationGeneration: () => number;
-  readonly listNavigation: HostsListNavigation;
-  readonly detailContainer: HTMLDivElement | null;
-  readonly envItems: readonly ConfigurationItem[] | null;
-  readonly editableHostIds: readonly string[];
-  readonly hostOsById: ReadonlyMap<string, HostOs | null>;
-  readonly summaryByHostId: ReadonlyMap<
-    string,
-    readonly HostOverrideSummaryEntry[]
-  > | null;
-  readonly prepareArrival: (
-    toHostId: string,
-    field: SaveAndNextField | null,
-  ) => void;
-  readonly arrivalContextValue: SaveAndNextArrivalContextValue;
   readonly overviewPageContext: HostOverviewPageContextValue;
-  readonly setDetailContainerNode: (node: HTMLDivElement | null) => void;
   readonly detailScope: SettingsHostScope;
   readonly tab: HostOverviewTab;
   readonly onSelectTab: HostOverviewSelectTab;
 }): ReactNode {
   if (props.hideDetail) return null;
   return (
-    <HostsListNavigationContext.Provider
-      value={props.showListPane ? props.listNavigation : null}
-    >
-      <SaveAndNextQueueProvider
-        enabled={props.showListPane}
-        detailContainer={props.detailContainer}
-        envItems={props.envItems}
-        environmentId={props.overviewPageContext.environmentId}
-        editableHostIds={props.editableHostIds}
-        hostOsById={props.hostOsById}
-        summaryByHostId={props.summaryByHostId}
-        readNavigationGeneration={props.readNavigationGeneration}
-        prepareArrival={props.prepareArrival}
-      >
-        {(hostHasField) => (
-          <HostSaveFeedbackProvider
-            feedback={
-              props.showListPane
-                ? {
-                    filterScopeKey: props.filterScopeKey,
-                    terminalHostLabel: (hostId, field) => {
-                      if (props.filterScopeKey === null) return null;
-                      const nextHostId =
-                        props.listNavigation.readNextHostId(hostId);
-                      if (
-                        nextHostId !== null &&
-                        hostHasField(nextHostId, field)
-                      ) {
-                        return null;
-                      }
-                      return props.listNavigation.hostLabel(hostId);
-                    },
-                  }
-                : null
-            }
-            arrival={props.showListPane ? props.arrivalContextValue : null}
+    <HostsListNavigationContext.Provider value={props.showListPane}>
+      <HostOverviewPageContext.Provider value={props.overviewPageContext}>
+        <div
+          data-testid="hosts-detail-pane"
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+        >
+          <OwnSandboxConfigurationSource
+            own={props.detailScope.host?.sandbox?.ownerKind === "user"}
           >
-            <HostOverviewPageContext.Provider value={props.overviewPageContext}>
-              <div
-                ref={props.setDetailContainerNode}
-                data-testid="hosts-detail-pane"
-                className="flex min-h-0 min-w-0 flex-1 flex-col"
-              >
-                <OwnSandboxConfigurationSource
-                  sandbox={props.detailScope.host?.sandbox ?? null}
-                >
-                  <HostSettingsDetailPane
-                    key={
-                      props.detailScope.hostId === null
-                        ? undefined
-                        : props.detailScope.hostId
-                    }
-                    scope={props.detailScope}
-                    tab={props.tab}
-                    onSelectTab={props.onSelectTab}
-                  />
-                </OwnSandboxConfigurationSource>
-              </div>
-            </HostOverviewPageContext.Provider>
-          </HostSaveFeedbackProvider>
-        )}
-      </SaveAndNextQueueProvider>
+            <HostSettingsDetailPane
+              key={
+                props.detailScope.hostId === null
+                  ? undefined
+                  : props.detailScope.hostId
+              }
+              scope={props.detailScope}
+              tab={props.tab}
+              onSelectTab={props.onSelectTab}
+            />
+          </OwnSandboxConfigurationSource>
+        </div>
+      </HostOverviewPageContext.Provider>
     </HostsListNavigationContext.Provider>
   );
 }
@@ -1425,10 +1004,7 @@ function HostsPageBody(props: {
   const inventory = useHostsPageInventory(props.scope);
 
   const query = useHostsPageStore((state) => state.query);
-  const differs = useHostsPageStore((state) => state.differs);
-  const hostFilter = useHostsPageStore((state) => state.hostFilter);
-  const hostFilterLabel = useHostsPageStore((state) => state.hostFilterLabel);
-  const stickHostId = useHostsPageStore((state) => state.stickHostId);
+  const ownOnly = useHostsPageStore((state) => state.ownOnly);
   const listSegment = useHostsPageStore((state) => state.listSegment);
   const suspendedExpanded = useHostsPageStore(
     (state) => state.suspendedExpanded,
@@ -1442,8 +1018,7 @@ function HostsPageBody(props: {
   const reveal = useHostsPageStore((state) => state.reveal);
 
   const setQuery = useHostsPageStore((state) => state.setQuery);
-  const toggleDiffers = useHostsPageStore((state) => state.toggleDiffers);
-  const clearHostFilter = useHostsPageStore((state) => state.clearHostFilter);
+  const setOwnOnly = useHostsPageStore((state) => state.setOwnOnly);
   const selectListSegment = useHostsPageStore(
     (state) => state.selectListSegment,
   );
@@ -1464,34 +1039,26 @@ function HostsPageBody(props: {
         envHosts: inventory.envHosts,
         stillLocalHosts: inventory.stillLocalHosts,
         query,
-        differs,
-        hostFilter,
-        hostFilterLabel,
-        stickHostId,
-        summaryByHostId: inventory.summaryByHostId,
+        ownOnly,
         listSegment,
         suspendedExpanded,
         offlineShown,
         localOfflineShown,
       }),
     [
-      differs,
-      hostFilter,
-      hostFilterLabel,
+      ownOnly,
       inventory.envHosts,
       inventory.envName,
       inventory.stillLocalHosts,
-      inventory.summaryByHostId,
       listSegment,
       localOfflineShown,
       offlineShown,
       query,
-      stickHostId,
       suspendedExpanded,
     ],
   );
 
-  const { rowById, selectedHostId, selectedRow, detailScope, selectHostById } =
+  const { selectedHostId, selectedRow, detailScope, selectHostById } =
     useHostsSelectionAndDetailScope({
       mobileDetailVisible: isMobile && mobileDetailOpen,
       scope: props.scope,
@@ -1521,49 +1088,12 @@ function HostsPageBody(props: {
     selectedHostId,
     detailHostId: detailScope.hostId,
   });
-  const detailVisible =
-    !hideDetail && (!showListPane || !isMobile || mobileDetailOpen);
-  const filterSignature = presentation.isFiltered
-    ? JSON.stringify([
-        query.trim().toLowerCase(),
-        differs,
-        hostFilter,
-        hostFilterLabel,
-      ])
-    : null;
-
-  const {
-    listNavigation,
-    envItems,
-    filterScopeKey,
-    readNavigationGeneration,
-    bumpNavigationGeneration,
-    arrivalContextValue,
-    prepareArrival,
-    clearArrival,
-    detailContainer,
-    setDetailContainerNode,
-  } = useHostsDetailNavigation({
-    environmentId: overviewPageContext.environmentId,
-    tab: props.tab,
-    selectedHostId,
-    isFiltered: presentation.isFiltered,
-    filterSignature,
-    showListPane,
-    detailVisible,
-    settableFilteredHostIds: presentation.settableFilteredHostIds,
-    rowById,
-    selectHostById,
-  });
-
   const handleSelectListRow = useCallback(
     (row: HostListRowItem): void => {
-      bumpNavigationGeneration();
-      clearArrival();
       selectHostById(row.hostId);
       openMobileDetail();
     },
-    [bumpNavigationGeneration, clearArrival, openMobileDetail, selectHostById],
+    [openMobileDetail, selectHostById],
   );
 
   const viewerId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
@@ -1592,24 +1122,10 @@ function HostsPageBody(props: {
 
   const updatableHosts = useMemo(
     () =>
-      (presentation.filteredRows ?? inventory.envHosts).filter((host) => {
-        if (host.isStillLocal || !host.canUpdate) return false;
-        // A cleared row stays visible for inspection, outside the filter.
-        if (!differs || host.hostId !== stickHostId) return true;
-        if (hostFilter === null) return host.hasDifferences;
-        return (
-          hostFilter.includes(host.hostId) &&
-          (inventory.summaryByHostId === null || host.hasDifferences)
-        );
-      }),
-    [
-      differs,
-      hostFilter,
-      inventory.envHosts,
-      inventory.summaryByHostId,
-      presentation.filteredRows,
-      stickHostId,
-    ],
+      (presentation.filteredRows ?? inventory.envHosts).filter(
+        (host) => !host.isStillLocal && host.canUpdate,
+      ),
+    [presentation.filteredRows, inventory.envHosts],
   );
   const batchTargetVersion = useMemo(
     () =>
@@ -1658,20 +1174,7 @@ function HostsPageBody(props: {
     <HostsPageDetailContent
       hideDetail={hideDetail}
       showListPane={showListPane}
-      filterScopeKey={filterScopeKey}
-      readNavigationGeneration={readNavigationGeneration}
-      listNavigation={listNavigation}
-      detailContainer={detailContainer}
-      envItems={envItems}
-      editableHostIds={
-        inventory.canEdit ? presentation.settableFilteredHostIds : []
-      }
-      hostOsById={inventory.hostOsById}
-      summaryByHostId={inventory.summaryByHostId}
-      prepareArrival={prepareArrival}
-      arrivalContextValue={arrivalContextValue}
       overviewPageContext={overviewPageContext}
-      setDetailContainerNode={setDetailContainerNode}
       detailScope={detailScope}
       tab={props.tab}
       onSelectTab={props.onSelectTab}
@@ -1683,34 +1186,11 @@ function HostsPageBody(props: {
       presentation={presentation}
       selectedHostId={selectedHostId}
       query={query}
-      differs={differs}
+      ownOnly={ownOnly}
       listSegment={listSegment}
       reveal={reveal}
-      onQueryChange={(next) => {
-        bumpNavigationGeneration();
-        clearArrival();
-        // Clearing restores the unfiltered bucket containing the shown match,
-        // including one chosen automatically. No match keeps the saved host.
-        if (
-          next.trim() === "" &&
-          selectedRow !== null &&
-          !props.scope.waitingPersonalHost &&
-          props.scope.vanishedSelection === null
-        ) {
-          selectHostById(selectedRow.hostId);
-        }
-        setQuery(next);
-      }}
-      onToggleDiffers={() => {
-        bumpNavigationGeneration();
-        clearArrival();
-        toggleDiffers();
-      }}
-      onClearHostFilter={() => {
-        bumpNavigationGeneration();
-        clearArrival();
-        clearHostFilter();
-      }}
+      onQueryChange={setQuery}
+      onOwnOnlyChange={setOwnOnly}
       onSelectListSegment={selectListSegment}
       onSelectHost={handleSelectListRow}
       onExpandSuspended={expandSuspended}

@@ -1,4 +1,5 @@
 import { Fragment, use, useCallback, useState, type ReactNode } from "react";
+import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { Bot, ChevronRight } from "lucide-react";
 import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
 import {
@@ -95,7 +96,7 @@ export function CourierBotExchangeLine(props: {
             messageId: index === 0 ? messageId : null,
           });
         };
-  return (
+  const line = (
     <div
       data-courier-exchange-line={direction}
       // On touch each name gets a finger-sized hit area, the line's height
@@ -190,6 +191,19 @@ export function CourierBotExchangeLine(props: {
         </p>
       </div>
     </div>
+  );
+  return withJoinedSendAnchor(props.exchange, line);
+}
+
+function withJoinedSendAnchor(
+  { send }: CourierExchange,
+  line: ReactNode,
+): ReactNode {
+  if (!send) return line;
+  return (
+    <ChatBlockNavigationAnchor blockId={send.id} segment={send}>
+      {line}
+    </ChatBlockNavigationAnchor>
   );
 }
 

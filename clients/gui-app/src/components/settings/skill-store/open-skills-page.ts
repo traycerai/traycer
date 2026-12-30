@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState } from "react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
@@ -55,21 +56,70 @@ export function environmentShownBy(
     : { environmentId: personalId, name: "Personal", personal: true };
 }
 
-/** Opens an environment's Settings ▸ Skills from anywhere, switching the sidebar to that environment. */
-function openSkillsPage(environment: SkillsPickEnvironment): void {
-  useSettingsEnvironmentPickStore
-    .getState()
-    .setPick(environmentPickFor(environment));
-  navigateToSettingsSection("skills");
+interface WaitingOpen {
+  readonly act: number;
+  readonly open: () => void;
+}
+
+// The editor must hear the request before changing the sidebar pick unmounts it.
+// Keep the destination in that visit so an unanswered question dies with it.
+let askEditor: ((request: WaitingOpen) => void) | null = null;
+
+export function useSkillOpenGuard(dirty: boolean, discard: () => void) {
+  const [waiting, setWaiting] = useState<WaitingOpen | null>(null);
+  const act = useSettingsEnvironmentPickStore((state) => state.acts);
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    askEditor = setWaiting;
+    return () => {
+      if (askEditor === setWaiting) askEditor = null;
+    };
+  }, [dirty]);
+
+  if (waiting === null) return null;
+  if (!dirty || waiting.act !== act) {
+    setWaiting(null);
+    return null;
+  }
+  return {
+    cancel: () => setWaiting(null),
+    discard: () => {
+      if (waiting.act !== useSettingsEnvironmentPickStore.getState().acts)
+        return;
+      setWaiting(null);
+      discard();
+      waiting.open();
+    },
+  };
+}
+
+function openSkillsPage(
+  environment: SkillsPickEnvironment,
+  arm: () => void,
+): void {
+  const open = () => {
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPick(environmentPickFor(environment));
+    navigateToSettingsSection("skills");
+    arm();
+  };
+  if (askEditor === null) open();
+  else
+    askEditor({
+      act: useSettingsEnvironmentPickStore.getState().startFollow(),
+      open,
+    });
 }
 
 /** Opens the Skills page of the bot's environment on the bot's own skills. `hostId` is the computer it runs on, null where its task names none. */
 export function openBotSkills(bot: BotPick, hostId: string | null): void {
-  openSkillsPage(bot.environment);
-  armSkillPageOpenIntent({
-    environmentId: bot.environment.environmentId,
-    opens: { skillsOf: bot, hostId },
-  });
+  openSkillsPage(bot.environment, () =>
+    armSkillPageOpenIntent({
+      environmentId: bot.environment.environmentId,
+      opens: { skillsOf: bot, hostId },
+    }),
+  );
 }
 
 /**
@@ -84,12 +134,13 @@ export function openSkill(
   skillId: string,
   opens: SkillOpened,
 ): void {
-  openSkillsPage(environment);
-  armSkillReviewOpenIntent({
-    environmentId: environment.environmentId,
-    skillId,
-    opens,
-  });
+  openSkillsPage(environment, () =>
+    armSkillReviewOpenIntent({
+      environmentId: environment.environmentId,
+      skillId,
+      opens,
+    }),
+  );
 }
 
 /**
@@ -98,11 +149,12 @@ export function openSkill(
  * marks it read.
  */
 export function openSkillActivity(environment: SkillsPickEnvironment): void {
-  openSkillsPage(environment);
-  armSkillPageOpenIntent({
-    environmentId: environment.environmentId,
-    opens: "activity",
-  });
+  openSkillsPage(environment, () =>
+    armSkillPageOpenIntent({
+      environmentId: environment.environmentId,
+      opens: "activity",
+    }),
+  );
 }
 
 /**
@@ -112,9 +164,10 @@ export function openSkillActivity(environment: SkillsPickEnvironment): void {
 export function openSkillsNeedsApproval(
   environment: SkillsPickEnvironment,
 ): void {
-  openSkillsPage(environment);
-  armSkillPageOpenIntent({
-    environmentId: environment.environmentId,
-    opens: "needs approval",
-  });
+  openSkillsPage(environment, () =>
+    armSkillPageOpenIntent({
+      environmentId: environment.environmentId,
+      opens: "needs approval",
+    }),
+  );
 }

@@ -120,8 +120,10 @@ const censusRows: ReadonlyArray<{
       {
         name: "Open-task Pin",
         source: "src/components/layout/tabs/tab-strip-controller.tsx",
-        evidence: "setEpicPinned(variables,",
+        evidence: "setEpicPinned(",
         relatedEvidence: [
+          "const setEpicPinned = useTaskPinWithUndo();",
+          "{ epicId, pinned, isLocalHome, hostId }, displayName",
           "? resolvePoolTaskPinHostId(",
           "return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId",
         ],
@@ -131,12 +133,17 @@ const censusRows: ReadonlyArray<{
   {
     firstId: 10,
     route: "original-pin-requester",
-    exceptionReason: "Undo keeps the peer of the original Pin write.",
+    exceptionReason:
+      "The tab strip and side strip each supply the peer for the write.",
     sites: [
       {
-        name: "Open-task Pin Undo",
-        source: "src/components/layout/tabs/tab-strip-controller.tsx",
-        evidence: "setEpicPinned(undo)",
+        name: "Task Pin and Unpin",
+        source: "src/components/layout/tabs/use-task-pin-with-undo.ts",
+        evidence: "void mutateAsync(variables).then(\n",
+        relatedEvidence: [
+          "const { mutate, mutateAsync } = useEpicSetPinned();",
+          "epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())",
+        ],
       },
     ],
   },
@@ -485,12 +492,11 @@ const censusRows: ReadonlyArray<{
       {
         name: "Side strip pinned row Unpin",
         source: "src/components/layout/tabs/side-strip/task-list.tsx",
-        evidence: "setEpicPinned(variables,",
-        relatedSourceEvidence: [
-          {
-            source: "src/components/layout/tabs/side-strip/task-list.tsx",
-            evidence: "isLocal || readProcessHostRpcTierPlan().pool !== null",
-          },
+        evidence: "setEpicPinned(",
+        relatedEvidence: [
+          "const setEpicPinned = useTaskPinWithUndo();",
+          "{ epicId, pinned: false, isLocalHome, hostId: dispatchHostId }",
+          "isLocal || readProcessHostRpcTierPlan().pool !== null",
         ],
       },
     ],
@@ -501,9 +507,13 @@ const censusRows: ReadonlyArray<{
     exceptionReason: "Undo keeps the peer of the original Pin write.",
     sites: [
       {
-        name: "Side strip pinned row Unpin Undo",
-        source: "src/components/layout/tabs/side-strip/task-list.tsx",
-        evidence: "setEpicPinned(undo)",
+        name: "Task Pin and Unpin Undo",
+        source: "src/components/layout/tabs/use-task-pin-with-undo.ts",
+        evidence: "mutate(undo);",
+        relatedEvidence: [
+          "const undo = { ...variables, pinned: !variables.pinned };",
+          "epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())",
+        ],
       },
     ],
   },

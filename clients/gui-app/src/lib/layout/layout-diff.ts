@@ -456,10 +456,8 @@ function sameProviderState(
 }
 
 /**
- * What one line of the session list puts back. The preset line is its own
- * kind: switching preset replaced every value at once, so putting it back
- * restores the session's opening values with it, and - as applying one never
- * does - leaves the arrangement alone.
+ * Reverting the preset restores the opening preset and its style overrides.
+ * The current rail visibility and arrangement survive the revert.
  */
 export type SessionRevert =
   | { readonly kind: "preset" }
@@ -475,7 +473,14 @@ export function revertSessionLine(
     return {
       ...current,
       basePreset: entry.basePreset,
-      overrides: entry.overrides,
+      overrides: Object.fromEntries([
+        ...Object.entries(entry.overrides).filter(
+          ([id]) => !isRailRegionId(id),
+        ),
+        ...Object.entries(current.overrides).filter(([id]) =>
+          isRailRegionId(id),
+        ),
+      ]),
     };
   return revert.changes.reduce(
     (snapshot, change) => revertSessionChange(snapshot, entry, change),

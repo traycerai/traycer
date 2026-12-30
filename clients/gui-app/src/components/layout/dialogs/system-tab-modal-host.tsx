@@ -36,6 +36,7 @@ import {
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
 import { useRulesEditLifetime } from "@/components/settings/panels/permissions/rules-edit-store";
 
 /**
@@ -93,6 +94,14 @@ export function SystemTabModalHost(): ReactNode {
   const settingsTabOpen = useTabsStore(
     (state) => state.systemTabs.settings !== null,
   );
+  const settingsRoute = useRouterState({
+    select: (state) => isSettingsPath(state.location.pathname),
+  });
+  let surface: "modal" | "route" | "tab" | null = null;
+  if (settingsHeldAsTab) surface = "tab";
+  else if (shown?.kind === "settings") surface = "modal";
+  else if (settingsRoute) surface = "route";
+  useSettingsVisit(surface);
   useRulesEditLifetime(
     shown?.kind === "settings" || settingsTabOpen,
     settingsTabOpen,

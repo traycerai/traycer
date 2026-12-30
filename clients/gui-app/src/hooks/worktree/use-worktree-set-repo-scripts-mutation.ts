@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
   HostRpcError,
@@ -57,7 +58,11 @@ export function useWorktreeSetRepoScriptsFor(
       onMutate: () => ({
         hostId: client === null ? null : client.getActiveHostId(),
       }),
-      onSuccess: (_data, _variables, mutationContext) => {
+      onSuccess: (data, _variables, mutationContext) => {
+        if (!data.updated) {
+          toast.error("Couldn't save the scripts.");
+          return;
+        }
         Analytics.getInstance().track(AnalyticsEvent.SetupScriptsSaved, {
           script_count: [_variables.setup, _variables.teardown].filter(
             (script) =>
