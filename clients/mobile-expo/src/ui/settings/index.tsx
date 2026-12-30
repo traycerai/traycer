@@ -383,9 +383,18 @@ const ofEnvironment: ReadonlySet<SettingsSectionId> = new Set(
 );
 
 function SectionBody({ id, guide }: { id: SettingsSectionId; guide: Guide }) {
-  const { environments } = useSettings();
+  const { environments, remote } = useSettings();
   const scope = useScope(id);
   const Panel = panels[id];
+  if (
+    remote === null &&
+    ["permissions", "agents", "fallback", "secrets"].includes(id)
+  )
+    return (
+      <Page>
+        <Note>Not available yet.</Note>
+      </Page>
+    );
   if (id === "getting-started") return <GettingStarted guide={guide} />;
   if (ofEnvironment.has(id) && environments.selected === null)
     return (

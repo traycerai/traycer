@@ -13,6 +13,10 @@ import {
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  composerTurnStatus,
+  resolvedTurnStatus,
+} from "@/stores/chats/chat-run-activity";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
@@ -47,7 +51,10 @@ function deliveryPolicy(
   const state = handle.store.getState();
   const policy = resolveSubmitDeliveryPolicy({
     source,
-    activeTurnStatus: state.activeTurn?.status ?? null,
+    activeTurnStatus: resolvedTurnStatus(
+      state,
+      composerTurnStatus(state.runStatus),
+    ),
     steerEnabled: useSettingsStore.getState().steerOnModEnterEnabled,
     steerProtocolSupported: state.steerProtocolSupported,
     steerByDefault,

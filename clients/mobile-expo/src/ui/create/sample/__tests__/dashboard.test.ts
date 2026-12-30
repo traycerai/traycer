@@ -28,7 +28,7 @@ describe("the sample dashboard", () => {
       per: null,
       groupBy: null,
       filters: {
-        traffic: "external" as const,
+        traffic: "all" as const,
         origins: null,
         kinds: null,
         labels: null,
