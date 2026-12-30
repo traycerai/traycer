@@ -47,6 +47,7 @@ export function installThroughUserManager(
 }
 
 export function reopenAfterLinuxUpdate(restricted: boolean): void {
+  const args = process.argv.slice(1);
   // The first before-quit can be prevented while windows and the host drain.
   // Starting the replacement then would just activate the outgoing instance.
   app.once("quit", () => {
@@ -60,18 +61,32 @@ export function reopenAfterLinuxUpdate(restricted: boolean): void {
           [
             ...userService,
             "--property=ExitType=cgroup",
-            // The manager can predate login or serve multiple displays.
-            ...["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]
-              .filter((key) => process.env[key] !== undefined)
-              .map((key) => `--setenv=${key}`),
+            "--same-dir",
+            // Match the launching session, including absent overrides. A stale
+            // manager value could otherwise pick a different Electron profile.
+            ...[
+              "DISPLAY",
+              "WAYLAND_DISPLAY",
+              "XAUTHORITY",
+              "HOME",
+              "XDG_CONFIG_HOME",
+              "XDG_CACHE_HOME",
+              "XDG_DATA_HOME",
+              "XDG_STATE_HOME",
+            ].map((key) =>
+              process.env[key] === undefined
+                ? `--property=UnsetEnvironment=${key}`
+                : `--setenv=${key}`,
+            ),
             "--",
             process.execPath,
+            ...args,
           ],
           { stdio: "ignore" },
         );
         return;
       }
-      const child = spawn(process.execPath, [], {
+      const child = spawn(process.execPath, args, {
         detached: true,
         stdio: "ignore",
       });

@@ -2191,9 +2191,24 @@ describe("channel-change queue ordering", () => {
 });
 
 describe("Linux deb/rpm silent-install gating", () => {
+  const originalArgv = process.argv;
+  const launchArgs = [
+    "--user-data-dir=custom profile",
+    "--lang=de",
+    "literal $HOME %h",
+  ];
+  afterEach(() => {
+    process.argv = originalArgv;
+    vi.unstubAllEnvs();
+  });
+
   async function readyPackage(type: "deb" | "rpm", restricted: boolean) {
     setPlatform("linux");
-    const execFileSync = vi.fn();
+    process.argv = [process.execPath, ...launchArgs];
+    const execFileSync =
+      vi.fn<
+        (file: string, args: string[], options: { stdio: string }) => void
+      >();
     const unref = vi.fn();
     const spawn = vi.fn(() => ({ unref, once: vi.fn(), pid: 123 }));
     vi.doMock("node:child_process", async (original) => ({
@@ -2235,7 +2250,7 @@ describe("Linux deb/rpm silent-install gating", () => {
       expect(spawn).not.toHaveBeenCalled();
       app.emit("quit");
       expect(app.releaseSingleInstanceLock).toHaveBeenCalledBefore(spawn);
-      expect(spawn).toHaveBeenCalledWith(process.execPath, [], {
+      expect(spawn).toHaveBeenCalledWith(process.execPath, launchArgs, {
         detached: true,
         stdio: "ignore",
       });
@@ -2249,6 +2264,11 @@ describe("Linux deb/rpm silent-install gating", () => {
   ] as const)(
     "hands a restricted %s to polkit once and reopens through the desktop session",
     async (type, manager, action) => {
+      vi.stubEnv(
+        "XDG_CONFIG_HOME",
+        type === "deb" ? "/tmp/custom config" : undefined,
+      );
+      vi.stubEnv("HOME", "/tmp/custom home");
       const { updater, autoUpdater, app, execFileSync, spawn, file } =
         await readyPackage(type, true);
       updater.installDownloadedUpdate();
@@ -2274,9 +2294,23 @@ describe("Linux deb/rpm silent-install gating", () => {
       );
       expect(app.quit).toHaveBeenCalledOnce();
       app.emit("quit");
+      const restart = execFileSync.mock.lastCall?.[1];
+      expect(restart?.slice(-launchArgs.length - 2)).toEqual([
+        "--",
+        process.execPath,
+        ...launchArgs,
+      ]);
       expect(execFileSync).toHaveBeenLastCalledWith(
         "/usr/bin/systemd-run",
-        expect.arrayContaining(["--user", "--", process.execPath]),
+        expect.arrayContaining([
+          "--user",
+          "--same-dir",
+          "--expand-environment=no",
+          "--setenv=HOME",
+          type === "deb"
+            ? "--setenv=XDG_CONFIG_HOME"
+            : "--property=UnsetEnvironment=XDG_CONFIG_HOME",
+        ]),
         { stdio: "ignore" },
       );
       expect(spawn).not.toHaveBeenCalled();
