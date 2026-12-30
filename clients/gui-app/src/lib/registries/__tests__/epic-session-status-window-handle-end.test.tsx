@@ -181,7 +181,9 @@ async function queueRenameInStatusWindow(): Promise<Task> {
     queryClient,
     computer: mockLocalHostEntry,
     computerHandlers: {},
-    poolHandlers: { "epic.renameArtifact": () => ({ updated: true }) },
+    poolHandlers: {
+      "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+    },
   });
   const resolve = (hostId: string): HostClient<HostRpcRegistry> | null =>
     clients.spine.createRequesterForHostId(hostId);

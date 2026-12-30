@@ -2066,7 +2066,7 @@ name so failover leaves the order unchanged.
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
-Local host), defaulting to the first member only when no selection exists.
+Local host), defaulting to the first member when no selection applies.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
 as it does for every other computer that is away. A status read that failed
@@ -2076,9 +2076,13 @@ its sidebar count, the Environments page), marked "Can't reach", and has no
 Local row in the Environment dropdown. The row stays through a Try again
 (`statusReadStandsFailed`). Choosing it shows its account row with Try
 again; a pending entry's request is never displaced by that choice.
-An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing. On a
-team it is never vanished and never replaced by another member while
+When Personal no longer lists the saved computer and its status places it
+under Still local or on a team, Settings shows the first Personal member,
+if any. The saved choice applies again when the computer returns.
+A named editor or a confirmed move into Personal stays on its computer.
+An unexplained absence keeps the saved name and Forget control.
+Loading or failed membership selects nothing.
+On a team the selection stays in place without a vanished notice while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
 answers. Only the content of a successful answer given after the page asked

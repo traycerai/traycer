@@ -2022,6 +2022,18 @@ export const createArtifactRequestSchema = lazySchema(() =>
 );
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
+/**
+ * The final Records sequence of the batch this call sent that changed the
+ * list, whether this call or an earlier attempt at the same batch wrote it.
+ * A page whose published revision reaches it contains that change or a newer
+ * one for the same field. A deletion covers the artifact and its descendants.
+ * Null covers a repeat of a completed write, a delete that finds nothing,
+ * other writes that changed nothing, queued writes, and writes on a computer.
+ */
+const artifactWriteCommittedSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+);
+
 export const createArtifactResponseSchema = lazySchema(() =>
   z.object({
     artifactId: z.string(),
@@ -2030,6 +2042,12 @@ export const createArtifactResponseSchema = lazySchema(() =>
 export type CreateArtifactResponse = z.infer<
   typeof createArtifactResponseSchema
 >;
+
+export const createArtifactResponseSchemaV12 = lazySchema(() =>
+  createArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const deleteArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2045,6 +2063,12 @@ export const deleteArtifactResponseSchema = lazySchema(() =>
 export type DeleteArtifactResponse = z.infer<
   typeof deleteArtifactResponseSchema
 >;
+
+export const deleteArtifactResponseSchemaV11 = lazySchema(() =>
+  deleteArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // `updateArtifactStatus` is only valid for ticket and story artifacts - specs
 // and reviews have no status field.
@@ -2073,6 +2097,12 @@ export type UpdateArtifactStatusResponse = z.infer<
   typeof updateArtifactStatusResponseSchema
 >;
 
+export const updateArtifactStatusResponseSchemaV11 = lazySchema(() =>
+  updateArtifactStatusResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 export const renameArtifactRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -2088,6 +2118,12 @@ export const renameArtifactResponseSchema = lazySchema(() =>
 export type RenameArtifactResponse = z.infer<
   typeof renameArtifactResponseSchema
 >;
+
+export const renameArtifactResponseSchemaV11 = lazySchema(() =>
+  renameArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const reparentArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2108,6 +2144,12 @@ export const reparentArtifactResponseSchema = lazySchema(() =>
 export type ReparentArtifactResponse = z.infer<
   typeof reparentArtifactResponseSchema
 >;
+
+export const reparentArtifactResponseSchemaV11 = lazySchema(() =>
+  reparentArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // ─── Chat CRUD (epic.createChat / renameChat / deleteChat) ───────────────────
 

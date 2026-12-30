@@ -122,7 +122,7 @@ export function useArtifactIndexTree(
   );
   const layout = useMemo(
     () =>
-      writes.overlay.size === 0
+      writes.overlay.size === 0 && writes.deletedIds.size === 0
         ? servedLayout
         : layoutArtifactIndexTree(levels, { ...servedView, writes }, start),
     [servedLayout, levels, servedView, writes, start],
