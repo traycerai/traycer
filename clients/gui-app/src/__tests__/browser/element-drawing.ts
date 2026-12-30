@@ -18,7 +18,7 @@ let framed: HTMLIFrameElement | null = null;
 let asked = 0;
 
 const fixture: DrawingFixture = {
-  documentOf: (html, kind, limit) => {
+  documentOf: (html, kind, limit, { files, scheme }) => {
     // The page reads its limit from the document it is served in.
     Object.assign(CANVAS_PICTURE, {
       timeoutMs: limit === "app" ? APP_LIMIT_MS : 60_000,
@@ -26,8 +26,9 @@ const fixture: DrawingFixture = {
     return buildArtifactDocument(html, {
       canvas: true,
       canvasLinks: kind === "page" ? "native" : undefined,
-      policySource: "https:",
-      csp: artifactContentPolicy("https:"),
+      artifactFiles: files,
+      policySource: scheme,
+      csp: artifactContentPolicy(scheme),
       theme: sandboxTheme("page", "dark", () => "rgb(40, 40, 40)"),
       nonce: NONCE,
       shortcuts: [],

@@ -32,6 +32,7 @@ export interface CanvasBootstrapConfig {
   readonly pageTextRules: PageTextRules;
   readonly readPageMaxChars: number;
   readonly picture: typeof CANVAS_PICTURE;
+  readonly artifactFiles: Readonly<Record<string, number>>;
 }
 /** What the script takes from other modules, serialized along with it. */
 const GIVEN_FUNCTIONS = {
@@ -1175,6 +1176,19 @@ export function canvasBootstrap(
     // Its scroll event can come after the next question.
     scrolledLists.add(list);
   };
+  const sizeOfOwnFile = (address: string): number | null => {
+    const { protocol, host, pathname } = new URL(address);
+    if (protocol !== location.protocol || host !== location.host) return null;
+    // Where the host does not name the mount, the path begins with it.
+    const mount = host.includes("--")
+      ? ""
+      : (/^\/m\/[a-z0-9]+(?=\/)/.exec(location.pathname)?.[0] ?? "");
+    const path = decodeURIComponent(pathname);
+    const file = path.slice(mount.length);
+    return path.startsWith(mount) && Object.hasOwn(config.artifactFiles, file)
+      ? config.artifactFiles[file]
+      : null;
+  };
   const drawPicture = async (
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> => {
@@ -1192,11 +1206,20 @@ export function canvasBootstrap(
     if (document.querySelectorAll("*").length > mostParts)
       return { picture: null };
     const timeLimit = AbortSignal.timeout(timeoutMs);
+    // Making one takes long, and a second drawing needs the same.
+    const canvasFiles = new Map<HTMLCanvasElement, string>();
+    const fileOfCanvas = (canvas: HTMLCanvasElement): string => {
+      const file = canvasFiles.get(canvas) ?? canvas.toDataURL();
+      canvasFiles.set(canvas, file);
+      return file;
+    };
     const drawWithin = async (around: number): Promise<string | null> => {
       const attempt = new AbortController();
       try {
         return await given.drawElement(element, box, {
           ...size,
+          sizeOfOwnFile,
+          fileOfCanvas,
           backdrop,
           colorScheme,
           signal: AbortSignal.any([timeLimit, attempt.signal]),
@@ -1856,17 +1879,25 @@ const PRELUDE_LIMITS = {
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(
+  nonce: string,
+  artifactFiles: Readonly<Record<string, number>>,
+): string {
   return renderCanvasPrelude({
     nonce,
+    artifactFiles,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  artifactFiles: Readonly<Record<string, number>>,
+): string {
   return renderCanvasPrelude({
     nonce,
+    artifactFiles,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",

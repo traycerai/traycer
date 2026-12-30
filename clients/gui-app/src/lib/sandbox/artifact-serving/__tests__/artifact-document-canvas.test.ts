@@ -184,7 +184,7 @@ describe("a commentable html page", () => {
       ...optionsFor(true),
       canvasLinks: "native",
     });
-    const selection = buildHtmlSelectionPrelude(NONCE);
+    const selection = buildHtmlSelectionPrelude(NONCE, {});
 
     // A board would swap the viewer prelude for the canvas channel and set
     // the bootstrap's canvas flag. A commentable page adds to the plain one.

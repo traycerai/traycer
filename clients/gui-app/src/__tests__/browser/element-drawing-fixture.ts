@@ -9,6 +9,12 @@ export interface DrawingFixture {
     html: string,
     kind: "board" | "page",
     limit: "app" | "unhurried",
+    served: {
+      /** The artifact's own files: the bytes of each by its tree path. */
+      readonly files: Readonly<Record<string, number>>;
+      /** The scheme the page and its files are served over. */
+      readonly scheme: "https:" | "http:";
+    },
   ) => string;
   /** Frames the address in the app's sandbox, and waits until it has loaded. */
   readonly show: (

@@ -24,6 +24,8 @@ export function artifactBasePolicy(policySource: string | null): string {
 export interface ArtifactDocumentOptions {
   /** The folders holding the artifact's own pages, as URL paths from the tree root. */
   readonly artifactPageFolders?: readonly string[];
+  /** The artifact's own files: the bytes of each by its URL path from the tree root. */
+  readonly artifactFiles?: Readonly<Record<string, number>>;
   readonly canvas?: boolean;
   /** With `canvas`: an html page a reader can comment on, not a board. */
   readonly canvasLinks?: "native";
@@ -108,12 +110,14 @@ function documentParts(
       extraScript:
         buildHtmlViewerPrelude() +
         buildPageFindPrelude() +
-        buildHtmlSelectionPrelude(options.nonce),
+        buildHtmlSelectionPrelude(options.nonce, options.artifactFiles ?? {}),
       canvas: false,
     };
   return {
     html: stamped,
-    extraScript: buildCanvasPrelude(options.nonce) + buildPageFindPrelude(),
+    extraScript:
+      buildCanvasPrelude(options.nonce, options.artifactFiles ?? {}) +
+      buildPageFindPrelude(),
     canvas: true,
   };
 }

@@ -120,6 +120,11 @@ export const CANVAS_PICTURE = {
   maxChars: 5_000_000,
   /** The page's text and files in it: more could not be drawn in time. */
   mostBytes: 1_500_000,
+  /**
+   * In all of its canvases, whose files are made while the page waits. A chart
+   * of 1200 by 600 on a screen of two pixels to one has as many.
+   */
+  mostCanvasPixels: 2400 * 1200,
   /** How long the page works on it, and the app waits for it. */
   timeoutMs: 500,
   /** A page of more elements could not be done in time, and is not begun. */

@@ -83,13 +83,21 @@ const outlines = (page: Page, board: string) =>
 const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
-/**
- * With `?photos`, the first board's element also holds two photos, each light
- * enough for a drawing and together too heavy for one.
- */
+/** What the first board's element also holds, by the query it is opened with. */
+const ALSO_HELD = {
+  // Two photos, each light enough for a drawing and together too heavy.
+  "?photos": `<img src="one.png" alt=""><img src="other.png" alt="">`,
+  // A chart. `toBlob` answers in a page's next idle moment, which can be long
+  // after the drawing's limit: here it never does.
+  "?chart": `<canvas id="chart" width="1200" height="600" style="position:absolute;right:16px;top:16px;width:100px;height:50px"></canvas><script>HTMLCanvasElement.prototype.toBlob=()=>{};chart.getContext("2d").fillRect(0,0,600,600)</script>`,
+  // Random pixels, far too many to be read while the app waits. Here reading
+  // them never ends, which would leave the page unable to say where it is.
+  "?huge": `<canvas id="huge" width="3840" height="2160" style="position:absolute;right:16px;top:16px;width:96px;height:54px"></canvas><script>{const context=huge.getContext("2d"),noise=context.createImageData(3840,2160);for(let at=0;at<noise.data.length;at++)noise.data[at]=at%4===3?255:Math.random()*256;context.putImageData(noise,0,0)}const read=HTMLCanvasElement.prototype.toDataURL;HTMLCanvasElement.prototype.toDataURL=function(...given){while(this===huge);return read.apply(this,given)}</script>`,
+};
+
 async function open(
   page: Page,
-  query: "" | "?undrawable" | "?photos",
+  query: "" | "?undrawable" | keyof typeof ALSO_HELD,
 ): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
@@ -121,13 +129,12 @@ async function open(
         status: served.status,
         contentType: served.mediaType,
         body:
-          query === "?photos" && pathname.endsWith("/first.html")
+          query !== "" &&
+          query !== "?undrawable" &&
+          pathname.endsWith("/first.html")
             ? file
                 .toString()
-                .replace(
-                  /<section[^>]*>/,
-                  '$&<img src="one.png" alt=""><img src="other.png" alt="">',
-                )
+                .replace(/<section[^>]*>/, (tag) => tag + ALSO_HELD[query])
             : file,
       });
     },
@@ -273,6 +280,17 @@ async function expectSentDrawn(page: Page): Promise<void> {
   });
 }
 
+/** One card went, with the window's photograph for its picture. */
+async function expectSentPhotographed(page: Page): Promise<void> {
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect(captures).toHaveLength(1);
+  const photograph = Buffer.from(captures[0].base64, "base64");
+  expect(cards.map((card) => card.imageHash)).toEqual([
+    createHash("sha256").update(photograph).digest("hex"),
+  ]);
+}
+
 /** One card about the first board went, and no picture was asked for. */
 async function expectSentWithoutPicture(page: Page): Promise<void> {
   await expectSent(page);
@@ -368,13 +386,34 @@ test("an element with more in photos than a drawing takes is photographed, in ti
 
   await send(page);
 
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect(captures).toHaveLength(1);
-  const photograph = Buffer.from(captures[0].base64, "base64");
-  expect(cards.map((card) => card.imageHash)).toEqual([
-    createHash("sha256").update(photograph).digest("hex"),
-  ]);
+  await expectSentPhotographed(page);
+});
+
+test("an element with a canvas too large to read is photographed", async ({
+  page,
+}) => {
+  await open(page, "?huge");
+  await commentOnElement(page);
+
+  await send(page);
+
+  await expectSentPhotographed(page);
+});
+
+test("a chart panned under the side panel is sent with its element's picture", async ({
+  page,
+}) => {
+  await open(page, "?chart");
+  await commentOnElement(page);
+  await panBy(page, UNDER_PANEL, 0);
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  expect((await elementOnScreen(page, "first")).x).toBeGreaterThan(
+    pane.x + pane.width,
+  );
+
+  await send(page);
+
+  await expectSentDrawn(page);
 });
 
 test("an element panned out of view, a lookalike in its place, is sent with its own picture", async ({

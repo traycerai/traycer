@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { expect, test, type FrameLocator, type Page } from "@playwright/test";
 
 import type { DrawingFixture } from "../src/__tests__/browser/element-drawing-fixture.ts";
-import { CANVAS_PICTURE } from "../src/lib/sandbox/canvas-bridge.ts";
 import { fixture } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
 
@@ -75,47 +75,53 @@ function figtree(): Served {
   };
 }
 
-/** Frames the HTML as the app's board, beside the files it names. */
-async function openPage(
+interface PageInput {
+  readonly html: string;
+  readonly kind: "board" | "page";
+  readonly size: { readonly width: number; readonly height: number };
+  /** The artifact's own files, by their path beside the page. */
+  readonly files: Readonly<Record<string, Served>>;
+  readonly limit: "app" | "unhurried";
+}
+
+/**
+ * The files of one site that are not the artifact's own, by their path on it.
+ * Each answers according to what the request accepts.
+ */
+type Others = Readonly<Record<string, (accept: string) => Served>>;
+
+/** The document the app serves for the page, listing these files as its own. */
+async function documentOf(
   page: Page,
-  input: {
-    readonly html: string;
-    readonly kind: "board" | "page";
-    readonly size: { readonly width: number; readonly height: number };
-    readonly files: Readonly<Record<string, Served>>;
-    readonly limit: "app" | "unhurried";
+  input: PageInput,
+  served: {
+    readonly files: Readonly<Record<string, number>>;
+    readonly scheme: "https:" | "http:";
   },
-): Promise<OpenPage> {
-  const served = await page.evaluate(
-    ({ html, kind, limit }) =>
-      (window as FixtureWindow).__drawing?.documentOf(html, kind, limit),
-    { html: input.html, kind: input.kind, limit: input.limit },
+): Promise<string> {
+  const document = await page.evaluate(
+    ({ html, kind, limit, served }) =>
+      (window as FixtureWindow).__drawing?.documentOf(
+        html,
+        kind,
+        limit,
+        served,
+      ),
+    { html: input.html, kind: input.kind, limit: input.limit, served },
   );
-  if (served === undefined) throw new Error("the fixture is not there");
-  const files: Readonly<Record<string, Served>> = {
-    ...input.files,
-    "page.html": { type: "text/html; charset=utf-8", body: served },
-  };
-  await page.route(`${OWN}/**`, async (route) => {
-    const name = new URL(route.request().url()).pathname.slice(1);
-    if (!Object.hasOwn(files, name)) {
-      await route.fulfill({ status: 404, body: "" });
-      return;
-    }
-    await route.fulfill({
-      contentType: files[name].type,
-      // As the desktop serves an artifact's files.
-      headers: {
-        "Content-Security-Policy":
-          "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'",
-        "Access-Control-Allow-Origin": "*",
-      },
-      body: files[name].body,
-    });
-  });
+  if (document === undefined) throw new Error("the fixture is not there");
+  return document;
+}
+
+/** Frames the address, to draw the elements of the page there. */
+async function frameAt(
+  page: Page,
+  url: string,
+  size: PageInput["size"],
+): Promise<OpenPage> {
   await page.evaluate(
     ({ url, size }) => (window as FixtureWindow).__drawing?.show(url, size),
-    { url: `${OWN}/page.html`, size: input.size },
+    { url, size },
   );
   return {
     frame: page.frameLocator('iframe[title="drawn"]'),
@@ -134,6 +140,61 @@ async function openPage(
       ),
   };
 }
+
+/** Frames the page at `OWN`, with its files and others on the same site. */
+async function openSite(
+  page: Page,
+  input: PageInput,
+  others: Others,
+): Promise<OpenPage> {
+  const listed = Object.fromEntries(
+    Object.entries(input.files)
+      .filter(([, file]) => !file.type.startsWith("text/html"))
+      .map(([name, file]) => [
+        `/${decodeURIComponent(name)}`,
+        Buffer.byteLength(file.body),
+      ]),
+  );
+  const served = await documentOf(page, input, {
+    files: listed,
+    scheme: "https:",
+  });
+  const files: Readonly<Record<string, Served>> = {
+    ...input.files,
+    "page.html": { type: "text/html; charset=utf-8", body: served },
+  };
+  const answers: Others = {
+    ...Object.fromEntries(
+      Object.entries(files).map(([name, file]) => [name, () => file]),
+    ),
+    ...others,
+  };
+  await page.route(`${OWN}/**`, async (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    if (!Object.hasOwn(answers, name)) {
+      await route.fulfill({ status: 404, body: "" });
+      return;
+    }
+    const file = answers[name](
+      (await route.request().headerValue("accept")) ?? "",
+    );
+    await route.fulfill({
+      contentType: file.type,
+      // As the desktop serves an artifact's files.
+      headers: {
+        "Content-Security-Policy":
+          "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'",
+        "Access-Control-Allow-Origin": "*",
+      },
+      body: file.body,
+    });
+  });
+  return frameAt(page, `${OWN}/page.html`, input.size);
+}
+
+/** Frames the HTML as the app's board, beside the files it names. */
+const openPage = (page: Page, input: PageInput): Promise<OpenPage> =>
+  openSite(page, input, {});
 
 /** A picture's size, and its colour at each named point, as `#rrggbb`. */
 async function read(
@@ -196,19 +257,17 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}@keyframes fill{from{--a:0deg}}
 #ring{left:320px;top:0;--a:270deg;animation:fill .1s;background:conic-gradient(#0cc var(--a),#ddd 0)}
 #hover{left:80px;top:60px}@media (hover:hover){#hover{background:#fa0}}
-#link{left:160px;top:60px}a:link{background:#f0f}
+#link{left:160px;top:60px;color:#fff;background:#f0f}
 #inserted{left:240px;top:60px}#adopted{left:320px;top:60px}
 #photo{left:400px;top:60px}#tiled{left:480px;top:60px;background:url(tile.png)}
 #over{left:0;top:120px}#over img{position:absolute;inset:0;width:100%;height:100%}#over b{position:relative;color:#af0;font-weight:400}
 #plain{left:80px;top:120px}
-.blank{position:absolute;left:240px;top:120px;width:40px;height:30px;background:url("")}#named-after{left:160px;top:120px;background:url("after.png")}
 #patterned{left:0;top:180px}
 #labelled{position:absolute;left:160px;top:180px;height:30px;margin:0;padding:0;border:0;font:30px/30px monospace;background:#a80;color:#a80}
 #many{position:absolute;left:320px;top:180px;width:80px;height:60px;margin:0;padding:0;border:0;background:#5c5}
 #bracket{left:0;top:240px;background:url("photo (1).png")}
 #quote{left:80px;top:240px;background:url("it's.png")}
 #escaped{left:160px;top:240px;background:url(shot\\ \\(2\\).png)}
-#unchosen{left:480px;top:240px;appearance:none;background:#9cf}
 #vector{left:560px;top:240px;background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><linearGradient id='a'><stop stop-color='%2397f'/></linearGradient><rect width='40' height='30' fill='url(%23a)'/></svg>")}
 #far-off{position:absolute;left:120px;top:500px;width:0;height:0}
 #far-off::before{content:"";position:absolute;top:-280px;width:40px;height:30px;background:url(before.png)}
@@ -221,11 +280,11 @@ const CARD = `<!doctype html><html><head><meta charset="utf-8"><style>
 <div class="at" id="inserted"></div><div class="at" id="adopted"></div>
 <img class="at" id="photo" src="photo.png" alt=""><div class="at" id="tiled"></div>
 <div class="at" id="over"><img src="under.png" alt=""><b>&#9608;</b></div>
-<span class="at" id="plain">&#9608;&#9608;</span><div class="blank"></div><div class="at" id="named-after"></div>
+<span class="at" id="plain">&#9608;&#9608;</span>
 <svg class="at" id="patterned"><pattern id="tiles" width="40" height="30" patternUnits="userSpaceOnUse"><image href="pattern.png" width="40" height="30" preserveAspectRatio="none"/></pattern><rect width="40" height="30" fill="url(#tiles)"/></svg>
 <input type="submit" id="labelled"><select id="many" multiple size="3"><option>&#160;</option></select>
 <div class="at" id="bracket"></div><div class="at" id="quote"></div><div class="at" id="escaped"></div>
-<input class="at" id="unchosen" type="radio" name="choice"><div class="at" id="vector"></div>
+<div class="at" id="vector"></div>
 </div><div id="far-off"></div><script>
 typed.value="\\u2588\\u2588";ticked.checked=true;chosen.selectedIndex=1;long.value="\\u2588\\u2588";
 const adopted=new CSSStyleSheet();adopted.replaceSync("#adopted{background:#088}");document.adoptedStyleSheets=[adopted];
@@ -249,7 +308,6 @@ test("an element is drawn with what was typed, chosen and loaded on it", async (
       "photo%20(1).png": await colourFile(page, "#f08"),
       "it's.png": await colourFile(page, "#8f0"),
       "shot%20(2).png": await colourFile(page, "#48f"),
-      "after.png": await colourFile(page, "#d6a"),
     },
   });
   await expect
@@ -290,9 +348,7 @@ test("an element is drawn with what was typed, chosen and loaded on it", async (
       bracketInName: inPicture(8, 255),
       quoteInName: inPicture(88, 255),
       escapedName: inPicture(168, 255),
-      noneChosen: inPicture(488, 255),
       urlInAFile: inPicture(568, 255),
-      afterAnEmptyAddress: inPicture(168, 135),
       behindThePage: inPicture(-10, -10),
     }),
   ).toEqual({
@@ -319,9 +375,7 @@ test("an element is drawn with what was typed, chosen and loaded on it", async (
     bracketInName: "#ff0088",
     quoteInName: "#88ff00",
     escapedName: "#4488ff",
-    noneChosen: "#99ccff",
     urlInAFile: "#9977ff",
-    afterAnEmptyAddress: "#dd66aa",
     behindThePage: "#0a500a",
   });
 });
@@ -341,7 +395,6 @@ body{margin:0;background:#111}
 <open-part class="item" data-tid="open" style="left:400px;top:180px"></open-part>
 <div class="item" data-tid="frame" style="left:580px;top:180px;background:#333"><iframe srcdoc="inside"></iframe></div>
 <div class="item" data-tid="popover" popover="manual" style="inset:auto;left:40px;top:320px;background:#333">menu</div>
-<div class="item" data-tid="font" style="left:220px;top:320px;font:30px Extra,serif">Extra</div>
 <div class="item" data-tid="beside" style="left:400px;top:320px;background:#0f0"></div>
 <video class="item" style="left:510px;top:320px"></video>
 <div class="item" data-tid="alone" style="left:220px;top:460px;background:#00f"></div>
@@ -354,7 +407,6 @@ const gl=document.querySelector("canvas").getContext("webgl");gl.clearColor(1,0,
 document.querySelector("[data-tid=shadow]").attachShadow({mode:"open"}).textContent="in the shadow";
 for(const [name,mode] of [["closed-part","closed"],["open-part","open"]])customElements.define(name,class extends HTMLElement{connectedCallback(){this.attachShadow({mode}).textContent="part"}});
 document.querySelector("[popover]").showPopover();
-new FontFace("Extra","url(extra.woff2)").load().then((face)=>document.fonts.add(face));
 </script></body></html>`;
 
 test("what a picture cannot show refuses its own, and leaves the margin out beside it", async ({
@@ -378,21 +430,17 @@ test("what a picture cannot show refuses its own, and leaves the margin out besi
     size: { width: 800, height: 600 },
     // Each file is used by one thing only, so no other drawing brings it along.
     files: {
-      "extra.woff2": figtree(),
       "set.png": await colourFile(page, "#f0f"),
       "button.png": await colourFile(page, "#0ff"),
     },
   });
   await expect
     .poll(() =>
-      frame.locator("body").evaluate(() => ({
-        font: Array.from(document.fonts).some(
-          (face) => face.family === "Extra" && face.status === "loaded",
-        ),
-        picture: document.querySelector("img")?.naturalWidth,
-      })),
+      frame
+        .locator("img")
+        .evaluate((image: HTMLImageElement) => image.naturalWidth),
     )
-    .toEqual({ font: true, picture: 8 });
+    .toBe(8);
 
   const refused: Record<string, string> = {
     video: "video",
@@ -404,7 +452,6 @@ test("what a picture cannot show refuses its own, and leaves the margin out besi
     open: "open-part",
     frame: "div",
     popover: "div",
-    font: "div",
     imageSet: "div",
     imageButton: "div",
     neither: "div",
@@ -587,7 +634,8 @@ const longStyle = (characters: number): string =>
 /** A photo whose address alone is just too much. */
 const HEAVY_ADDRESS = `data:image/png;base64,${photo(1_150_000).toString("base64")}`;
 /** The text of a rule that is just too long, as a script writes it. */
-const LONG_RULE = `'x{--a:"'+"a".repeat(1_520_000)+'"}'`;
+const longRule = (selector: string): string =>
+  `'${selector}{--a:"'+"a".repeat(1_520_000)+'"}'`;
 
 /** A canvas of noise, which a picture file cannot make small. */
 const noise = (width: number, height: number): string =>
@@ -639,12 +687,22 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     "800k.png": { type: "image/png", body: photo(800_000) },
     "1600k.png": { type: "image/png", body: photo(1_600_000) },
     "linked.css": { type: "text/css", body: "" },
-    // 1.2 MB of text, which an imported sheet writes a third longer. A comment
-    // would not be written.
-    "long.css": {
+    "own.css": sheet("div>div{height:40px}.a{background:#0a5}"),
+    "other.css": sheet("div>div{height:40px}.a{background:#ff0}"),
+    "imports.css": sheet("@import url(other.css);.y{color:red}"),
+    "escaped-imports.css": sheet('@\\69mport "other.css";.y{color:red}'),
+    "latin.css": {
       type: "text/css",
-      body: `x{--a:"${"a".repeat(1_200_000)}"}`,
+      body: Buffer.from(
+        '@charset "windows-1252";.y::before{content:"\xe9\xe8"}',
+        "latin1",
+      ),
     },
+    // Its bytes are UTF-8, and it says that they are not.
+    "says-latin.css": sheet('@charset "windows-1252";.y::before{content:"é"}'),
+    "letters.css": spoken("é→é→é→é→"),
+    "figtree.woff2": figtree(),
+    "yellow.png": await colourFile(page, "#ff0"),
     ...Object.fromEntries(
       HALF_MEGABYTES.map((name) => [
         name,
@@ -693,27 +751,48 @@ const REFUSED_ALONE: Record<string, string> = {
   "glass over stripes": `<div style="height:100%;background:repeating-linear-gradient(90deg,#000 0 4px,#fff 4px 8px)"><div style="width:100px;height:60px;backdrop-filter:blur(4px)"></div></div>`,
   "a picture that is not there": `<img src="none.png">`,
   "a picture that cannot be shown": `<img src="broken.png">`,
+  "an import that a script replaced": `<style id="s">@import url(own.css);</style><div class="a"></div><script>const imports=document.querySelector("#s").sheet;imports.deleteRule(0);imports.insertRule("@import url(other.css);",0)</script>`,
+  "a linked sheet with an import": `<link rel="stylesheet" href="imports.css">`,
+  "a linked sheet with an import written in escapes": `<link rel="stylesheet" href="escaped-imports.css">`,
+  "a linked sheet in windows-1252": `<link rel="stylesheet" href="latin.css">`,
+  "a linked sheet that says it is in other letters than it is": `<link rel="stylesheet" href="says-latin.css">`,
+  "a selector by an attribute the copy takes away": `<style>img[srcset]{border:9px solid #d0d}</style><img srcset="still.png 1x" width="80">`,
+  "a selector by an address the copy rewrites": `<style>img[src$=".png"]{border:9px solid #d0d}</style><img src="still.png" width="80">`,
+  "a selector of all that is in a drawing": `<style>svg *{background:#d0d}</style><svg width="40" height="40"><rect width="40" height="40" fill="red"/></svg>`,
+  // The image the copy goes into is a drawing itself.
+  "a variable that a rule for drawings sets, used on the page": `<style>svg{--c:#0a0}</style><div style="background:var(--c,#dd0);height:40px"></div><svg width="40" height="40"></svg>`,
+  "important in a layer": `<style>@layer a{div div::before{content:"";display:block;height:40px;background:url(still.png)!important}}</style><div></div>`,
+  "a link in the browser's colour": `<a href="#x">plain</a>`,
+  "a rule for a visited link": `<style>a{color:#0a0}a:visited{color:#d0d}</style><a href="#x">mine</a>`,
+  "a rule for all but followed links": `<style>a:not(:visited){color:#d0d}</style><a href="#x">mine</a>`,
+  // The link has a colour of its own, so that only the rule can refuse it.
+  "a rule that a followed link meets": `<style>a:not(:link){color:#d0d}</style><a href="#x" style="color:#0a0">mine</a>`,
+  "a font that a script added": `<div style="font:30px Extra,serif">x</div><script>new FontFace("Extra","url(figtree.woff2)").load().then((face)=>document.fonts.add(face))</script>`,
+  // The image the copy goes into takes the 1x one.
+  "an image set of two": `<div style="height:40px;background-image:image-set(url(still.png) 1x, url(yellow.png) 2x)"></div>`,
+  "an empty address": `<div style="height:40px;background:url(&quot;&quot;)"></div>`,
+  "a date field": `<input type="date">`,
+  "a font named for old browsers": `<style>@font-face{font-family:q;src:url("nope.eot?#iefix")}</style><div style="${BOX}">x</div>`,
+  "a filter that draws a picture": `<svg width="40" height="40"><filter id="f"><feImage href="still.png"/></filter><rect width="40" height="40" filter="url(#f)"/></svg>`,
+  "the shape of a picture": `<div style="width:140px"><img src="still.png" style="float:left;width:60px;shape-outside:url(half.png)">words around it that go on</div>`,
   "five photos of 0.5 MB": HALF_MEGABYTES.map(
     (name) => `<img src="${name}">`,
   ).join(""),
   "a photo of 0.7 MB shown four times": `<img src="700k.png">`.repeat(4),
   // Said for its length alone: nothing of it is needed in the picture.
   "a photo of 1.6 MB": `<img src="1600k.png">`,
-  "a style of 1.52 million characters": longStyle(1_520_000),
   "text of 1.52 million characters": `<p hidden></p><script>document.querySelector("p").textContent="a".repeat(1_520_000)</script>`,
   // Chinese characters, of three bytes each: few characters, and 1.56 MB.
   "text of 0.52 million Chinese characters": `<p hidden></p><script>document.querySelector("p").textContent=String.fromCharCode(0x6f22).repeat(520_000)</script>`,
-  "0.8 MB of text and a photo of 0.8 MB": `${longStyle(800_000)}<img src="800k.png">`,
+  "0.8 MB of text and a photo of 0.8 MB": `<p hidden></p><script>document.querySelector("p").textContent="a".repeat(800_000)</script><img src="800k.png">`,
   "a heavy photo in the address of a srcset": `<img srcset="${HEAVY_ADDRESS}">`,
   "a heavy photo in the address of a picture's source": `<picture><source srcset="${HEAVY_ADDRESS}"><img></picture>`,
-  "a long rule that a script put in a style": `<style id="s"></style><script>s.sheet.insertRule(${LONG_RULE})</script>`,
-  "a long rule in an adopted sheet": `<script>const sheet=new CSSStyleSheet();sheet.replaceSync(${LONG_RULE});document.adoptedStyleSheets=[sheet]</script>`,
-  "a canvas whose picture is 3 MB": noise(1000, 800),
-  // The background is written a second time, with the canvas.
-  "a canvas over a background that, with its picture, is too much": `<style>canvas{background-image:url(data:image/png;base64,${photo(525_000).toString("base64")})}</style>${noise(400, 320)}`,
+  "a long rule that a script put in a style": `<style id="s"></style><script>s.sheet.insertRule(${longRule("div")})</script>`,
+  "a long rule in an adopted sheet": `<script>const sheet=new CSSStyleSheet();sheet.replaceSync(${longRule("div")});document.adoptedStyleSheets=[sheet]</script>`,
+  "a canvas over a gradient": `<canvas id="k" width="80" height="40" style="background:linear-gradient(red,blue)"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a long rule that a script put in a linked sheet": `<link rel="stylesheet" crossorigin href="linked.css">`,
-  "a photo of 1 MB named twelve times": `<style>${"div div{background:url(1000k.png)}".repeat(12)}</style><div style="height:40px"></div>`,
-  "an imported sheet of 1.2 MB of text": `<style>@import url(long.css);</style>`,
+  // Two rules of the image hold it, each in full.
+  "a photo of 1 MB behind two elements whose backgrounds differ": `<div style="height:40px;background:url(1000k.png)"></div><div style="height:40px;background:linear-gradient(transparent,transparent),url(1000k.png)"></div>`,
   "a picture of 0.3 MB that 200 elements show": `<style>i{display:inline-block;width:5px;height:5px;background:url(data:image/png;base64,${photo(300_000).toString("base64")})}</style>${"<i></i>".repeat(200)}`,
   "a shorthand of a variable, in a style a script added to": `<style id="s">.v{${VARIABLE_SHORTHAND}}</style><div class="v" style="height:40px"></div><script>s.sheet.insertRule("x{}")</script>`,
   "a shorthand of a variable, in an adopted sheet": `<div class="v" style="height:40px"></div><script>const sheet=new CSSStyleSheet();sheet.replaceSync(".v{${VARIABLE_SHORTHAND}}");document.adoptedStyleSheets=[sheet]</script>`,
@@ -722,7 +801,10 @@ const REFUSED_ALONE: Record<string, string> = {
 };
 
 const DRAWN_ALONE: Record<string, string> = {
-  "the shape of a picture": `<div style="width:140px"><img src="still.png" style="float:left;width:60px;shape-outside:url(half.png)">words around it that go on</div>`,
+  // Neither is written into the picture, so neither is paid for.
+  "a comment of 1.52 million characters in a style": longStyle(1_520_000),
+  "a long rule that chooses nothing": `<style id="s"></style><script>s.sheet.insertRule(${longRule("x")})</script>`,
+  "rules for links where the page has none": `<style>a:link{color:red}a:visited{color:#000}</style>words`,
   "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
   "a still AVIF": `<img src="still.avif">`,
   "a still WebP": `<img src="still.webp">`,
@@ -740,7 +822,6 @@ const DRAWN_ALONE: Record<string, string> = {
   // Counted once, with the text it is in.
   "a photo of 0.9 MB in the page's own text": `<img src="data:image/png;base64,${photo(900_000).toString("base64")}">`,
   "a text that the app marked": marked("traycer-find-match"),
-  "a font named for old browsers": `<style>@font-face{font-family:q;src:url("nope.eot?#iefix")}</style><div style="${BOX}">x</div>`,
   "an outline away from its box": styled(
     "outline:3px dashed red;outline-offset:5px",
   ),
@@ -781,13 +862,25 @@ const BEFORE_ASKING: Partial<
   "a scrolled pre": scrollTheList,
   "a long rule that a script put in a linked sheet": (frame) =>
     frame.locator("link").evaluate((link: HTMLLinkElement) => {
-      link.sheet?.insertRule('x{--a:"' + "a".repeat(1_520_000) + '"}');
+      link.sheet?.insertRule('div{--a:"' + "a".repeat(1_520_000) + '"}');
     }),
   "a scrolled list": scrollTheList,
   "a number typed wrong": (frame) =>
     frame.locator("input").pressSequentially("e"),
   "an ended animation that holds": haveEnded,
   "a number an ended animation holds": haveEnded,
+  "a font that a script added": (frame) =>
+    expect
+      .poll(() =>
+        frame
+          .locator("body")
+          .evaluate(() =>
+            Array.from(document.fonts).some(
+              (face) => face.family === "Extra" && face.status === "loaded",
+            ),
+          ),
+      )
+      .toBe(true),
   "rows that came in, then scrolled": async (frame) => {
     await haveEnded(frame);
     await scrollTheList(frame);
@@ -896,7 +989,8 @@ test("a file that never comes ends the drawing at the page's limit, and its requ
     kind: "board",
     limit: "app",
     size: { width: 600, height: 420 },
-    files: {},
+    // The artifact's own, or it would not be asked for.
+    files: { "stall.png": await colourFile(page, "#0a5") },
   });
   // Never answered.
   await page.route(`${OWN}/stall.png`, () => undefined);
@@ -959,7 +1053,6 @@ test("an engine of some versions ago is asked by the names it knows", async ({
       kind: "board",
       limit: "unhurried",
       size: { width: 600, height: 420 },
-      // Shows the left half of what it masks.
       files: {
         "half.svg": {
           type: "image/svg+xml",
@@ -972,7 +1065,7 @@ test("an engine of some versions ago is asked by the names it knows", async ({
 
   // Neither frame is seen, so neither is something a copy cannot show.
   const plain = await drawOlder(
-    `<div style="height:120px;background:#f00;-webkit-mask-image:url(half.svg)"><iframe style="width:40px;height:30px;visibility:hidden"></iframe><iframe style="width:40px;height:30px;opacity:0"></iframe></div>`,
+    `<div style="height:120px;background:#f00;-webkit-mask-image:linear-gradient(90deg,#000 50%,transparent 50%)"><iframe style="width:40px;height:30px;visibility:hidden"></iframe><iframe style="width:40px;height:30px;opacity:0"></iframe></div>`,
   );
   expect(
     await read(page, plain, {
@@ -987,6 +1080,11 @@ test("an engine of some versions ago is asked by the names it knows", async ({
 
   expect(
     await drawOlder(`<div style="${BOX};backdrop-filter:blur(4px)"></div>`),
+  ).toBeNull();
+  expect(
+    await drawOlder(
+      `<div style="${BOX};-webkit-mask-image:url(half.svg)"></div>`,
+    ),
   ).toBeNull();
 });
 
@@ -1025,19 +1123,20 @@ test("a heavy photo outside the picture is neither weighed nor asked for", async
 test("a picture that many elements show from one style is read once", async ({
   page,
 }) => {
-  const address = `data:image/png;base64,${photo(500_000).toString("base64")}`;
+  // The image's rules hold it as well, so it is light.
+  const address = `data:image/png;base64,${photo(100_000).toString("base64")}`;
   // One rule holds the address. Some show the picture alone, some under another
   // image, so their styles differ.
   const { frame, draw } = await openPage(page, {
     html: alone(`<script>
 const fetched = window.fetch.bind(window);
 window.fetch = (address, options) => {
-  if (String(address).startsWith("data:"))
+  if (String(address).startsWith("data:image"))
     document.body.dataset.reads = String(Number(document.body.dataset.reads ?? 0) + 1);
   return fetched(address, options);
 };
-</script><style>i{display:inline-block;width:9px;height:9px;--photo:url(${address});background-image:var(--photo)}
-.under{background-image:linear-gradient(transparent,transparent),var(--photo)}</style>${"<i></i>".repeat(8)}${'<i class="under"></i>'.repeat(4)}`),
+</script><style>i{display:inline-block;width:9px;height:9px;background-image:url(${address})}
+.under{background-image:linear-gradient(transparent,transparent),url(${address})}</style>${"<i></i>".repeat(8)}${'<i class="under"></i>'.repeat(4)}`),
     kind: "board",
     limit: "unhurried",
     size: { width: 600, height: 420 },
@@ -1057,181 +1156,121 @@ interface BoardWindow extends Window {
 }
 
 /**
- * How the board answers a request for a file: what the answer says of it, and
- * how much of it comes, in parts of 100 kB, before it stays open. One that is
- * "never" answered stays so, and one that "fails" does so once a part of
- * another has come.
+ * How the board answers a request for a file: never, or with a failure, which
+ * comes once another file is asked for.
  */
-type BoardFile =
-  | {
-      readonly headers: Readonly<Record<string, string>>;
-      readonly comes: number;
-    }
-  | "never"
-  | "fails";
+type BoardAnswer = "never" | "fails";
 
 /**
  * A page with an element for each of these files, which the board answers
- * itself. The body's `data-given` says how much each answer with a body gave.
+ * itself. The body's `data-asked` names each file it was asked for.
  */
 const boardFiles = (
-  files: Readonly<Record<string, BoardFile>>,
+  answers: Readonly<Record<string, BoardAnswer>>,
 ): string => `<script>
-const files = ${JSON.stringify(files)};
-const given = [];
+const answers = ${JSON.stringify(answers)};
 const asked = [];
-window.asked = asked;
-const tell = () => (document.body.dataset.given = given.join());
+const names = [];
 const failing = [];
+window.asked = asked;
 const fetched = window.fetch.bind(window);
 window.fetch = (address, options) => {
-  const file = files[String(address).split("/").pop()];
-  if (file === undefined) return fetched(address, options);
+  const name = String(address).split("/").pop();
+  if (answers[name] === undefined) return fetched(address, options);
   asked.push(options.signal);
-  if (file === "never") return new Promise(() => {});
-  if (file === "fails") return new Promise((_, fail) => failing.push(fail));
-  const answer = given.push(0) - 1;
-  tell();
-  const body = new ReadableStream({
-    async pull(controller) {
-      if (given[answer] >= file.comes) await new Promise(() => {});
-      await new Promise((resolve) => setTimeout(resolve));
-      given[answer] += 100_000;
-      tell();
-      controller.enqueue(new Uint8Array(100_000));
-      for (const fail of failing.splice(0)) fail(new TypeError("the connection is lost"));
-    },
-  });
-  return Promise.resolve(new Response(body, { headers: file.headers }));
+  names.push(name);
+  document.body.dataset.asked = names.join();
+  if (answers[name] === "fails") return new Promise((_, fail) => failing.push(fail));
+  for (const fail of failing.splice(0))
+    queueMicrotask(() => fail(new TypeError("the connection is lost")));
+  return new Promise(() => {});
 };
-</script>${Object.keys(files)
+</script>${Object.keys(answers)
   .map(
     (name) => `<div style="height:40px;background-image:url(${name})"></div>`,
   )
   .join("")}`;
 
 /**
- * The drawing of a page with such files, what was given, and which of its
- * requests were ended. Two files are asked for at each of the two tries.
+ * The drawing of a page with such files, the names it asked for, and which of
+ * its requests were ended.
  */
 async function drawFromBoard(
   page: Page,
-  files: Readonly<Record<string, BoardFile>>,
+  answers: Readonly<Record<string, BoardAnswer>>,
+  files: Readonly<Record<string, Served>>,
 ): Promise<{
   readonly picture: string | null;
-  readonly given: number[];
+  readonly asked: string | null;
   readonly ended: boolean[];
 }> {
   const { frame, draw } = await openPage(page, {
-    html: alone(boardFiles(files)),
+    html: alone(boardFiles(answers)),
     kind: "board",
     limit: "unhurried",
     size: { width: 600, height: 420 },
-    files: {},
+    files,
   });
   const picture = await draw("t", "div");
-  const given = await frame.locator("body").getAttribute("data-given");
+  const asked = await frame.locator("body").getAttribute("data-asked");
   const ended = await frame
     .locator("body")
     .evaluate(() =>
       ((window as BoardWindow).asked ?? []).map((signal) => signal.aborted),
     );
-  return { picture, given: (given ?? "").split(",").map(Number), ended };
+  return { picture, asked, ended };
 }
 
+const heavy = (bytes: number): Served => ({
+  type: "image/png",
+  body: photo(bytes),
+});
+
 // A browser opens few connections to a server, so one left open keeps the next
-// try waiting.
-const ALL_ENDED = [true, true, true, true];
-
-test("a file that says it is too large is refused without waiting for it", async ({
+// try waiting. There are two tries.
+test("a file the artifact says is too large is not asked for", async ({
   page,
 }) => {
-  const { picture, given, ended } = await drawFromBoard(page, {
-    "large.png": { headers: { "Content-Length": "3000000" }, comes: 0 },
-    "waiting.png": "never",
-  });
+  const answer = await drawFromBoard(
+    page,
+    { "waiting.png": "never", "large.png": "never" },
+    { "waiting.png": heavy(1000), "large.png": heavy(3_000_000) },
+  );
 
-  expect(picture).toBeNull();
-  // It was asked for, and nothing of it ever came.
-  expect(new Set(given)).toEqual(new Set([0]));
-  expect(ended).toEqual(ALL_ENDED);
+  expect(answer).toEqual({
+    picture: null,
+    asked: "waiting.png,waiting.png",
+    ended: [true, true],
+  });
 });
 
-test("a file of no said size is read no further than a picture may weigh", async ({
+test("files that are each light enough are refused for what they weigh together, before the second is asked for", async ({
   page,
 }) => {
-  const { picture, given } = await drawFromBoard(page, {
-    "endless.png": { headers: {}, comes: 10_000_000 },
-    "waiting.png": "never",
+  const answer = await drawFromBoard(
+    page,
+    { "one.png": "never", "other.png": "never" },
+    { "one.png": heavy(800_000), "other.png": heavy(800_000) },
+  );
+
+  expect(answer).toEqual({
+    picture: null,
+    asked: "one.png,one.png",
+    ended: [true, true],
   });
-
-  expect(picture).toBeNull();
-  const { mostBytes } = CANVAS_PICTURE;
-  expect(Math.max(...given)).toBeGreaterThan(mostBytes - 100_000);
-  // A few parts are read ahead of the one that is weighed.
-  expect(Math.max(...given)).toBeLessThan(mostBytes + 500_000);
-});
-
-test("files that are each light enough are refused for what they weigh together, as they come", async ({
-  page,
-}) => {
-  const open = { headers: {}, comes: 800_000 };
-
-  const { picture, ended } = await drawFromBoard(page, {
-    "one.png": open,
-    "other.png": open,
-  });
-
-  expect(picture).toBeNull();
-  expect(ended).toEqual(ALL_ENDED);
-});
-
-test("files that are each light enough are refused for what they say together, before they come", async ({
-  page,
-}) => {
-  const announced = { headers: { "Content-Length": "800000" }, comes: 0 };
-
-  const { picture, given, ended } = await drawFromBoard(page, {
-    "one.png": announced,
-    "other.png": announced,
-  });
-
-  expect(picture).toBeNull();
-  expect(new Set(given)).toEqual(new Set([0]));
-  expect(ended).toEqual(ALL_ENDED);
-});
-
-test("a size said twice counts as none, and the files are weighed as they come", async ({
-  page,
-}) => {
-  const twice = {
-    headers: { "Content-Length": "800000, 800000" },
-    comes: 800_000,
-  };
-
-  const { picture, given, ended } = await drawFromBoard(page, {
-    "one.png": twice,
-    "other.png": twice,
-  });
-
-  expect(picture).toBeNull();
-  // Read like a file of no said size, not refused for what its answer says.
-  expect(Math.max(...given)).toBe(800_000);
-  expect(ended).toEqual(ALL_ENDED);
 });
 
 test("a file that fails ends the request of one that is still coming", async ({
   page,
 }) => {
-  const { picture, given, ended } = await drawFromBoard(page, {
-    "lost.png": "fails",
-    "coming.png": { headers: {}, comes: 100_000 },
-  });
+  const { picture, ended } = await drawFromBoard(
+    page,
+    { "lost.png": "fails", "coming.png": "never" },
+    { "lost.png": heavy(1000), "coming.png": heavy(1000) },
+  );
 
   expect(picture).toBeNull();
-  // Part of it had come at each try.
-  expect(given).toEqual([100_000, 100_000]);
-  expect(ended).toEqual(ALL_ENDED);
+  expect(ended).toEqual([true, true, true, true]);
 });
 
 /** A board whose one element holds the HTML, with all the time it takes. */
@@ -1295,48 +1334,6 @@ test("a linked sheet is drawn with what a script has put in it, taken out and ch
   ]);
 });
 
-test("an imported sheet is drawn with what a script has changed in it", async ({
-  page,
-}) => {
-  // The page may read the rules of an import from a blob address of its own.
-  const { frame, draw } = await openAlone(
-    page,
-    `<style id="i"></style><script>i.textContent='@import url("'+URL.createObjectURL(new Blob(["div div{height:40px;background:#f00}"],{type:"text/css"}))+'");'</script><div></div>`,
-    {},
-  );
-  const importer = frame.locator("#i");
-  await expect
-    .poll(() =>
-      importer.evaluate((style: HTMLStyleElement) => {
-        const rule = style.sheet?.cssRules[0];
-        return rule instanceof CSSImportRule
-          ? rule.styleSheet?.cssRules.length
-          : 0;
-      }),
-    )
-    .toBe(1);
-  await importer.evaluate((style: HTMLStyleElement) => {
-    const rule = style.sheet?.cssRules[0];
-    if (!(rule instanceof CSSImportRule)) throw new Error("no import");
-    const inside = rule.styleSheet?.cssRules[0];
-    if (inside instanceof CSSStyleRule) inside.style.background = "#ff0";
-  });
-
-  expect((await rows(page, await draw("t", "div")))[0]).toBe("#ffff00");
-});
-
-test("of two imports of one sheet the last wins in the drawing, as in the page", async ({
-  page,
-}) => {
-  const { draw } = await openAlone(
-    page,
-    `<style>@import url(red.css);</style><style>div div{background:#00f}</style><style>@import url(red.css);</style><div></div>`,
-    { "red.css": sheet("div div{height:40px;background:#f00}") },
-  );
-
-  expect((await rows(page, await draw("t", "div")))[0]).toBe("#ff0000");
-});
-
 test("an adopted sheet for print is left out of the drawing", async ({
   page,
 }) => {
@@ -1349,81 +1346,21 @@ test("an adopted sheet for print is left out of the drawing", async ({
   expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
 });
 
-test("a comment that reads like the start of a rule takes none from after it", async ({
-  page,
-}) => {
-  const { draw } = await openAlone(
-    page,
-    `<style>/* the @media rules come later */div .first{background:#0a5}/* was { @media print */div .second{background:#ff0}</style><style>@import url(commented.css);</style><div class="first"></div><div class="second"></div><div class="third"></div>`,
-    {
-      "commented.css": sheet(
-        "div div{height:40px}/* the @media rules come later */div .third{background:#f0f}",
-      ),
-    },
-  );
-
-  expect(await rows(page, await draw("t", "div"))).toEqual([
-    "#00aa55",
-    "#ffff00",
-    "#ff00ff",
-  ]);
-});
-
 /**
  * A blue ground behind the words of `content`, which are 6px to a character:
- * how far it goes says what was written.
+ * how far it goes says what was written. The rule after it is green.
  */
 const spoken = (content: string): Served =>
   sheet(
     `.said::before{content:'${content}';display:inline-block;height:40px;font:10px monospace;white-space:pre;color:transparent;background:#00f}.after{height:40px;background:#0a5}`,
   );
 
-/**
- * The words' ground within them and past their end, and the rule after. The
- * page may not read an imported file's rules, so what is drawn is what was made
- * of its text.
- */
-const drawnWords = async (
-  page: Page,
-  content: string,
-  within: number,
-  past: number,
-): Promise<Record<string, unknown>> => {
-  const { draw } = await openAlone(
-    page,
-    `<style>@import url(said.css);</style><div class="said"></div><div class="after"></div>`,
-    { "said.css": spoken(content) },
-  );
-  return read(page, await draw("t", "div"), {
-    within: inPicture(within, 6),
-    past: inPicture(past, 6),
-    after: inPicture(100, 60),
-  });
-};
-
-test("a string that reads like rules is drawn as it is written", async ({
-  page,
-}) => {
-  // 21 characters; as the rules it reads like would be said, 38.
-  expect(
-    await drawnWords(page, ":root a:link @media {", 100, 170),
-  ).toMatchObject({ within: "#0000ff", past: BARE, after: "#00aa55" });
-});
-
-test("a comment inside a string stays in it", async ({ page }) => {
-  // 11 characters; with its comment emptied, 4.
-  expect(await drawnWords(page, "/* shown */", 45, 90)).toMatchObject({
-    within: "#0000ff",
-    past: BARE,
-    after: "#00aa55",
-  });
-});
-
 test("an escaped quote in a class name begins no string", async ({ page }) => {
-  // As Tailwind writes `font-['Inter']`, minified: what follows is on its line.
+  // As Tailwind writes `font-['Inter']` and `content-["x:y"]`. A real string
+  // follows the last, which an escaped quote taken for one would run into.
   const { draw } = await openAlone(
     page,
-    `<script>document.documentElement.dataset.theme="x"</script><style>div>div,div>a{display:block;height:40px}.font-\\[\\'Inter\\'\\]{font-family:'Inter'}:root[data-theme="x"] .first{background:#0a5}@media (hover:hover){.second{background:#ff0}}a.third:link{background:#f0f}</style><div class="first"></div><div class="second"></div><a class="third" href="#z"></a>`,
+    `<script>document.documentElement.dataset.theme="x"</script><style>div>div{height:40px}.font-\\[\\'Inter\\'\\]{font-family:'Inter'}:root[data-theme="x"] .first{background:#0a5}@media (hover:hover){.second{background:#ff0}}.content-\\[\\"x\\:y\\"\\][data-label=":root"]{background:#f0f}</style><div class="first"></div><div class="second"></div><div class='content-["x:y"]' data-label=":root"></div>`,
     {},
   );
 
@@ -1437,11 +1374,11 @@ test("an escaped quote in a class name begins no string", async ({ page }) => {
 test("a class name that holds a rule is not rewritten as one", async ({
   page,
 }) => {
-  // As Tailwind writes `[@media(min-width:1px)]:…`, `[&:link]:…` and
+  // As Tailwind writes `[@media(min-width:1px)]:…`, `[:root_&]:…` and
   // `[&:not(:root)]:…`.
   const { draw } = await openAlone(
     page,
-    `<style>div>div,div>a{display:block;height:40px}@media (min-width:1px){.\\[\\@media\\(min-width\\:1px\\)\\]\\:on{background:#0a5}}.\\[\\&\\:link\\]\\:on:link{background:#ff0}.\\[\\&\\:not\\(\\:root\\)\\]\\:on:not(:root){background:#f0f}</style><div class="[@media(min-width:1px)]:on"></div><a class="[&:link]:on" href="#z"></a><div class="[&:not(:root)]:on"></div>`,
+    `<style>div>div{height:40px}@media (min-width:1px){.\\[\\@media\\(min-width\\:1px\\)\\]\\:on{background:#0a5}}:root .\\[\\:root_\\&\\]\\:on{background:#ff0}.\\[\\&\\:not\\(\\:root\\)\\]\\:on:not(:root){background:#f0f}</style><div class="[@media(min-width:1px)]:on"></div><div class="[:root_&]:on"></div><div class="[&:not(:root)]:on"></div>`,
     {},
   );
 
@@ -1452,76 +1389,35 @@ test("a class name that holds a rule is not rewritten as one", async ({
   ]);
 });
 
-test("a slash and a star in an unquoted address begin no comment", async ({
+test("a file of another site is never asked for, at whatever path", async ({
   page,
 }) => {
-  // In a file the page may not read, so what is written is made of its text.
-  const { draw } = await openAlone(
-    page,
-    `<style>@import url(starred.css);</style><div class="after"></div>`,
-    {
-      "starred.css": sheet(
-        ".before{background:url(x/*.png)}.after{height:40px;background:#0a5}",
-      ),
-    },
-  );
-
-  expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
-});
-
-// A redirect cannot be served to the board here: its second request goes to the
-// network. The board is told that it was one.
-const MOVED = `<script>
-const fetched = window.fetch.bind(window);
-window.fetch = async (address, options) => {
-  const response = await fetched(address, options);
-  if (String(address).endsWith("/moved.png"))
-    Object.defineProperty(response, "redirected", { value: true });
-  return response;
-};
-</script>`;
-
-test("a file of another site is drawn only where its answer says it can be kept", async ({
-  page,
-}) => {
-  const said: Record<string, string> = {
-    "kept.png": "max-age=600",
-    "unstored.png": "no-store",
-    "unchecked.png": "max-age=600, no-cache",
-    "moved.png": "max-age=600",
-    // Stale again before a person has read what they are sending.
-    "brief.png": "max-age=10",
-  };
+  const askedAs: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(ELSEWHERE))
+      askedAs.push(request.resourceType());
+  });
   const picked = await colourFile(page, "#0a5");
   await page.route(`${ELSEWHERE}/**`, (route) =>
     route.fulfill({
       contentType: picked.type,
       headers: {
         "Access-Control-Allow-Origin": "*",
-        "Cache-Control": said[new URL(route.request().url()).pathname.slice(1)],
+        "Cache-Control": "max-age=600, immutable",
       },
       body: picked.body,
     }),
   );
-  const drawn: Record<string, unknown> = {};
+  // The artifact has a file at the same path.
+  const { draw } = await openAlone(
+    page,
+    `<div style="height:40px;background:url(${ELSEWHERE}/picked.png)"></div>`,
+    { "picked.png": picked },
+  );
 
-  for (const name of Object.keys(said)) {
-    const { draw } = await openAlone(
-      page,
-      `${MOVED}<div style="height:40px;background:url(${ELSEWHERE}/${name})"></div>`,
-      {},
-    );
-    const picture = await draw("t", "div");
-    drawn[name] = picture === null ? "refused" : (await rows(page, picture))[0];
-  }
-
-  expect(drawn).toEqual({
-    "kept.png": "#00aa55",
-    "unstored.png": "refused",
-    "unchecked.png": "refused",
-    "moved.png": "refused",
-    "brief.png": "refused",
-  });
+  expect(await draw("t", "div")).toBeNull();
+  // The page's own request, and none by the drawing.
+  expect(askedAs).toEqual(["image"]);
 });
 
 /** The one thing by which the drawing tells WebKit from another engine. */
@@ -1530,17 +1426,14 @@ const ONLY_WEBKIT_KNOWS = 'filter(url("a"), opacity(1))';
 // This pins our side of the path WebKit takes, not the engine: Chromium is told
 // it is WebKit, and `createImageBitmap` is stood in for, since Chromium does not
 // let a canvas be read after its own bitmap of a drawing.
-test("WebKit's way to a picture gives the right pixels, and refuses its date field", async ({
-  page,
-}) => {
+test("WebKit's way to a picture gives the right pixels", async ({ page }) => {
   const { frame, draw } = await openPage(page, {
-    html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}div{position:absolute;left:100px;width:200px;height:60px}</style></head><body><div data-tid="t" style="top:100px;background:url(back.png)"><div style="left:0;top:0;width:40px;height:20px;background:#0f0"></div></div><div data-tid="dated" style="top:300px"><input type="date"></div></body></html>`,
+    html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}div{position:absolute;left:100px;width:200px;height:60px}</style></head><body><div data-tid="t" style="top:100px;background:url(back.png)"><div style="left:0;top:0;width:40px;height:20px;background:#0f0"></div></div></body></html>`,
     kind: "board",
     limit: "unhurried",
     size: { width: 600, height: 420 },
     files: { "back.png": await colourFile(page, "#a05") },
   });
-  expect(await draw("dated", "div")).not.toBeNull();
   await frame.locator("body").evaluate((_body, onlyWebKit) => {
     const supports = CSS.supports.bind(CSS);
     Reflect.set(
@@ -1586,7 +1479,6 @@ test("WebKit's way to a picture gives the right pixels, and refuses its date fie
     behind: "#aa0055",
     around: "#282828",
   });
-  expect(await draw("dated", "div")).toBeNull();
 });
 
 test("a form group picked itself is drawn, with the page around it", async ({
@@ -1679,4 +1571,407 @@ test("where the page's bars take room, what is fixed to its foot is drawn in pla
   } finally {
     await browser.close();
   }
+});
+
+/** Places of the element: down its middle in rows of 40px, and along the first. */
+const PLACES: Readonly<Record<string, readonly [number, number]>> = {
+  first: [100, 20],
+  second: [100, 60],
+  third: [100, 100],
+  within: [24, 6],
+  past: [100, 6],
+};
+
+/** An unquoted address whose picture has braces and a rule for its own root. */
+const BRACED =
+  "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2280%22%20height=%2280%22%3E%3Cstyle%3E:root{background:%23d0d}rect{fill:%230a0}%3C/style%3E%3Crect%20width=%2240%22%20height=%2240%22/%3E%3C/svg%3E";
+
+/** Pages, each with the colours at places of its element. */
+const AS_SHOWN: Readonly<
+  Record<
+    string,
+    readonly [html: string, colours: Readonly<Record<string, string>>]
+  >
+> = {
+  "an unquoted picture with braces and a rule for its root": [
+    `<style>div>div{height:80px;background:url(${BRACED})}</style><div></div>`,
+    { first: "#00aa00", second: "#dd00dd", third: BARE },
+  ],
+  // Nothing may stand beside the page's elements in the image.
+  "rules for what stands last, and second": [
+    `<style>div>div{height:40px}body:last-child .a{background:#0a5}html>:nth-child(2) .b{background:#ff0}</style><div class="a"></div><div class="b"></div>`,
+    { first: "#00aa55", second: "#ffff00", third: BARE },
+  ],
+  "an important picture of the element's own, and one before it in a rule": [
+    `<style>div>div{height:40px}.b::before{content:"";display:block;height:40px;background:url(yellow.png)!important}</style><div style="background:url(still.png)!important"></div><div class="b"></div>`,
+    { first: "#00aa55", second: "#ffff00", third: BARE },
+  ],
+  "a radio group with none chosen": [
+    `<input type="radio" name="c" style="display:block;appearance:none;width:200px;height:40px;margin:0;border:0;background:#9cf"><input type="radio" name="c">`,
+    { first: "#99ccff" },
+  ],
+  // What is in a string is left as it is, whatever it looks like.
+  "a selector with a :root in a string": [
+    `<style>div>div{height:40px}[data-label=":root"]{background:#0a5}</style><div data-label=":root"></div>`,
+    { first: "#00aa55" },
+  ],
+  "a selector with two colons in a string": [
+    `<style>div>div{height:40px}[data-label="a::b"]{background:#0a5}</style><div data-label="a::b"></div>`,
+    { first: "#00aa55" },
+  ],
+  "a rule for what is not visited, on a page with no link": [
+    `<style>div>p{margin:0;height:40px}p:not(:visited){background:#0a5}</style><p></p>`,
+    { first: "#00aa55" },
+  ],
+  "a link in a colour of its own": [
+    `<a href="#x" style="display:block;font:40px/40px monospace;color:#d0d">${"&#9608;".repeat(8)}</a>`,
+    { first: "#dd00dd" },
+  ],
+  "a linked sheet of the artifact": [
+    `<link rel="stylesheet" href="own.css"><div class="a"></div>`,
+    { first: "#00aa55", second: BARE },
+  ],
+  // Read in other letters, its 8 characters would be 20 and reach past 100px.
+  "a linked sheet in UTF-8 with letters of more than a byte": [
+    `<link rel="stylesheet" href="letters.css"><div class="said"></div><div class="after"></div>`,
+    { within: "#0000ff", past: BARE, second: "#00aa55" },
+  ],
+};
+
+/** The colours at these places, or that there is no picture. */
+async function coloursAt(
+  page: Page,
+  picture: string | null,
+  names: readonly string[],
+  place: (at: readonly [number, number]) => readonly [number, number],
+): Promise<Record<string, unknown> | "no drawing"> {
+  if (picture === null) return "no drawing";
+  const found = await read(
+    page,
+    picture,
+    Object.fromEntries(names.map((name) => [name, place(PLACES[name])])),
+  );
+  return Object.fromEntries(names.map((name) => [name, found[name]]));
+}
+
+test("the picture of each of these shows what the screen shows", async ({
+  page,
+}) => {
+  const files = await namedFiles(page);
+  const drawn: Record<string, unknown> = {};
+  for (const [name, [html, colours]] of Object.entries(AS_SHOWN)) {
+    const { frame, draw } = await openAlone(page, html, files);
+    const names = Object.keys(colours);
+    // A background can come after the page has loaded.
+    await expect
+      .poll(async () => {
+        const shot = await frame
+          .locator('[data-tid="t"]')
+          .screenshot({ scale: "css" });
+        const screen = `data:image/png;base64,${shot.toString("base64")}`;
+        return coloursAt(page, screen, names, (at) => at);
+      }, name)
+      .toEqual(colours);
+    drawn[name] = await coloursAt(page, await draw("t", "div"), names, (at) =>
+      inPicture(...at),
+    );
+  }
+
+  expect(drawn).toEqual(
+    Object.fromEntries(
+      Object.entries(AS_SHOWN).map(([name, [, colours]]) => [name, colours]),
+    ),
+  );
+});
+
+test("a file that is not the artifact's own is never asked for again", async ({
+  page,
+}) => {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/beside"))
+      asked.push(`${request.resourceType()} ${pathname}`);
+  });
+  const picked = await colourFile(page, "#0a5");
+  const square = (fill: string): Served => ({
+    type: "image/svg+xml",
+    body: `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${fill}"/></svg>`,
+  });
+  // On the artifact's site, as another artifact's files are.
+  const others: Others = {
+    // One picture where an image is asked for, another for anything else.
+    "beside.svg": (accept) =>
+      square(accept.includes("image/") ? "#d0d" : "#0a0"),
+    "beside.png": () => picked,
+    "beside.css": () => sheet("div>div{height:40px;background:#0a5}"),
+  };
+  const pages: Readonly<Record<string, string>> = {
+    "a picture of two at one address": `<img src="beside.svg">`,
+    "another artifact's picture": `<div style="height:40px;background:url(../beside.png)"></div>`,
+    "another artifact's sheet": `<link rel="stylesheet" href="../beside.css"><div></div>`,
+  };
+  const drawn: Record<string, boolean> = {};
+  for (const [name, html] of Object.entries(pages)) {
+    const { draw } = await openSite(
+      page,
+      {
+        html: alone(html),
+        kind: "board",
+        limit: "unhurried",
+        size: { width: 600, height: 420 },
+        files: {},
+      },
+      others,
+    );
+    drawn[name] = (await draw("t", "div")) !== null;
+  }
+
+  expect(drawn).toEqual(
+    Object.fromEntries(Object.keys(pages).map((name) => [name, false])),
+  );
+  // Each page's own request, and none by a drawing.
+  expect(asked).toEqual([
+    "image /beside.svg",
+    "image /beside.png",
+    "stylesheet /beside.css",
+  ]);
+});
+
+// A route cannot answer with a redirect that the browser then follows, and the
+// page's policy lets it reach a plain server only if it came from one itself.
+test("an own file that sends the board elsewhere is not taken from there", async ({
+  page,
+}) => {
+  const here = await colourFile(page, "#0a5");
+  const there = await colourFile(page, "#f00");
+  let served = "";
+  let isMoved = false;
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    if (isMoved) asked.push(path);
+    const headers = {
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store",
+    };
+    if (path === "/page.html")
+      response.writeHead(200, { "Content-Type": "text/html" }).end(served);
+    else if (path === "/here.png" && isMoved)
+      response.writeHead(302, { ...headers, Location: "/there.png" }).end();
+    else
+      response
+        .writeHead(200, { ...headers, "Content-Type": "image/png" })
+        .end(path === "/there.png" ? there.body : here.body);
+  });
+  await new Promise<void>((listening) => {
+    server.listen(0, "127.0.0.1", listening);
+  });
+  try {
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the server has no port");
+    served = await documentOf(
+      page,
+      {
+        html: alone(`<div style="height:40px;background:url(here.png)"></div>`),
+        kind: "board",
+        limit: "unhurried",
+        size: { width: 600, height: 420 },
+        files: {},
+      },
+      {
+        files: { "/here.png": Buffer.byteLength(here.body) },
+        scheme: "http:",
+      },
+    );
+    const { draw } = await frameAt(
+      page,
+      `http://127.0.0.1:${String(address.port)}/page.html`,
+      { width: 600, height: 420 },
+    );
+    isMoved = true;
+
+    expect(await draw("t", "div")).toBeNull();
+    // Asked for at both tries, and not followed.
+    expect(asked).toEqual(["/here.png", "/here.png"]);
+  } finally {
+    server.close();
+  }
+});
+
+test("an own file is known at the desktop's address and at a phone's, another mount's is not", async ({
+  page,
+}) => {
+  const picked = await colourFile(page, "#0a5");
+  // Where each serves the artifact's tree: the mount, and then another one.
+  const shells = {
+    desktop: [
+      "https://artifact-mine.traycer-artifact.invalid/m/abc123",
+      "https://artifact-mine.traycer-artifact.invalid/m/def456",
+    ],
+    phone: [
+      "https://artifact-mine--abc123.traycer-artifact.invalid",
+      "https://artifact-mine--def456.traycer-artifact.invalid",
+    ],
+  };
+  // The artifact's folder begins like the desktop's way to name a mount.
+  const folder = "/m/report";
+  let served = "";
+  const askedOfAnother: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("def456"))
+      askedOfAnother.push(request.resourceType());
+  });
+  await page.route(
+    /^https:\/\/artifact-mine[^/]*\.traycer-artifact\.invalid\//,
+    (route) =>
+      route.fulfill({
+        headers: { "Access-Control-Allow-Origin": "*" },
+        ...(route.request().url().endsWith("/page.html")
+          ? { contentType: "text/html; charset=utf-8", body: served }
+          : { contentType: picked.type, body: picked.body }),
+      }),
+  );
+  const drawn: Record<string, Record<string, boolean>> = {};
+  for (const [shell, [mounted, another]] of Object.entries(shells)) {
+    drawn[shell] = {};
+    for (const [whose, source] of [
+      ["own", "own.png"],
+      ["another's", `${another}${folder}/own.png`],
+    ]) {
+      served = await documentOf(
+        page,
+        {
+          html: alone(`<img src="${source}">`),
+          kind: "board",
+          limit: "unhurried",
+          size: { width: 600, height: 420 },
+          files: {},
+        },
+        {
+          files: { [`${folder}/own.png`]: Buffer.byteLength(picked.body) },
+          scheme: "https:",
+        },
+      );
+      const { draw } = await frameAt(page, `${mounted}${folder}/page.html`, {
+        width: 600,
+        height: 420,
+      });
+      drawn[shell][whose] = (await draw("t", "div")) !== null;
+    }
+  }
+
+  expect(drawn).toEqual({
+    desktop: { own: true, "another's": false },
+    phone: { own: true, "another's": false },
+  });
+  expect(askedOfAnother).toEqual(["image", "image"]);
+});
+
+/** Counts in the body's `data-reads` what is read of the page's own canvases. */
+const COUNT_READS = `<script>
+for (const name of ["toDataURL", "toBlob"]) {
+  const read = HTMLCanvasElement.prototype[name];
+  HTMLCanvasElement.prototype[name] = function (...given) {
+    if (this.isConnected)
+      document.body.dataset.reads = Number(document.body.dataset.reads ?? 0) + 1;
+    return read.apply(this, given);
+  };
+}
+</script>`;
+
+/** Canvases of these sizes in rows of 40px, painted but for their right quarter. */
+const painted = (
+  ...canvases: readonly (readonly [number, number, string])[]
+): string =>
+  canvases
+    .map(
+      ([width, height, colour], id) =>
+        `<canvas id="c${String(id)}" width="${String(width)}" height="${String(height)}" style="display:block;width:200px;height:40px"></canvas><script>{const paint=c${String(id)}.getContext("2d");paint.fillStyle="${colour}";paint.fillRect(0,0,${String(width * 0.75)},${String(height)})}</script>`,
+    )
+    .join("");
+
+/** Three canvases, the last of so many rows of pixels. */
+const threeCharts = (last: number): string =>
+  painted([2400, 400, "#0a5"], [2400, 400, "#ff0"], [2400, last, "#f0f"]);
+
+test("canvases of 2400 by 1200 pixels together are drawn, and one out of the picture counts for nothing", async ({
+  page,
+}) => {
+  const at = await openAlone(page, threeCharts(400), {});
+  expect(await rows(page, await at.draw("t", "div"))).toEqual([
+    "#00aa55",
+    "#ffff00",
+    "#ff00ff",
+  ]);
+
+  const below = await openAlone(
+    page,
+    `<canvas width="2400" height="1201" style="position:absolute;top:900px;width:200px;height:100px"></canvas>`,
+    {},
+  );
+  expect(await below.draw("t", "div")).not.toBeNull();
+});
+
+test("canvases past that are refused before any is read", async ({ page }) => {
+  const past: Readonly<Record<string, string>> = {
+    // By one row of pixels, which only the three together pass.
+    "three together": threeCharts(401),
+    "one of 3840 by 2160": noise(3840, 2160),
+  };
+  const found: Record<string, unknown> = {};
+  for (const [name, html] of Object.entries(past)) {
+    const { frame, draw } = await openAlone(page, `${COUNT_READS}${html}`, {});
+    found[name] = {
+      drawn: (await draw("t", "div")) !== null,
+      reads: await frame.locator("body").getAttribute("data-reads"),
+    };
+  }
+
+  expect(found).toEqual({
+    "three together": { drawn: false, reads: null },
+    "one of 3840 by 2160": { drawn: false, reads: null },
+  });
+});
+
+test("a canvas whose file is too heavy gets no drawing, and is read once", async ({
+  page,
+}) => {
+  const { frame, draw } = await openAlone(
+    page,
+    `${COUNT_READS}${noise(1000, 800)}`,
+    {},
+  );
+
+  expect(await draw("t", "div")).toBeNull();
+  // Tried with the page around it and without: one file serves both.
+  await expect(frame.locator("body")).toHaveAttribute("data-reads", "1");
+});
+
+// `toBlob` answers in a page's next idle moment, which can be long after the
+// drawing's limit: here it never does.
+const CHART = `<script>HTMLCanvasElement.prototype.toBlob = () => {};</script>${painted([1200, 600, "#0a5"])}`;
+
+/** A board with the chart, asked for its picture with the app's own limit. */
+const openChart = (page: Page, more: string): Promise<OpenPage> =>
+  openPage(page, {
+    html: alone(`${CHART}${more}`),
+    kind: "board",
+    limit: "app",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+
+test("a chart is drawn each time it is asked for", async ({ page }) => {
+  const { draw } = await openChart(page, "");
+
+  for (let time = 0; time < 10; time += 1)
+    expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
+});
+
+test("a chart below the view is drawn", async ({ page }) => {
+  const { draw } = await openChart(page, styled("margin-top:700px"));
+
+  expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
 });
