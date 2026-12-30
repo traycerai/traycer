@@ -2647,7 +2647,8 @@ function planToCloudEnvironment(
     }
     const installed =
       sCli?.selection === "path" || sCli?.selection === "custom";
-    const customPaths = sCli?.customPaths ?? [];
+    // Only the selected installation is reviewed when a team is involved.
+    const customPaths = isFromTeam || isToTeam ? [] : (sCli?.customPaths ?? []);
     const keepInstalled =
       installed &&
       !managedOnly &&

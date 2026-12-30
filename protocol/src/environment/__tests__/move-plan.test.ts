@@ -4032,7 +4032,7 @@ describe("released managed plans and CLI edge cases", () => {
     );
   });
 
-  it("keeps saved and disabled CLIs while respecting team and unmanaged defaults", () => {
+  it("keeps only the selected installed CLI for a disabled provider on a move to a team", () => {
     const plan = parsePlan(
       computeMovePlan(
         makeDeclarative({
@@ -4090,19 +4090,10 @@ describe("released managed plans and CLI edge cases", () => {
     ).toEqual([
       expect.objectContaining({
         kind: "cli_path",
-        key: "claude",
-        value: {
-          selection: "inherit",
-          customPaths: ["/opt/claude/custom-a", "/opt/claude/custom-b"],
-        },
-      }),
-      expect.objectContaining({
-        kind: "cli_path",
         key: "cursor",
         value: {
           selection: "custom",
           path: "/opt/cursor/custom",
-          customPaths: ["/opt/cursor/other"],
         },
       }),
     ]);
@@ -4114,6 +4105,89 @@ describe("released managed plans and CLI edge cases", () => {
       }),
     );
   });
+
+  it.each([
+    ["local_to_team", "team", "env-team", "team-a"],
+    ["personal_to_team", "team", "env-team", "team-a"],
+    ["team_to_team", "team", "env-team-dest", "team-b"],
+    ["team_to_personal", "personal", "env-personal", null],
+    ["local_to_personal", "personal", "env-personal", null],
+  ] as const)(
+    "%s carries custom CLI paths only where the direction allows them",
+    (direction, kind, environmentId, teamId) => {
+      const savedPaths = ["/opt/claude/custom-a", "/opt/claude/custom-b"];
+      const destination = makeCloudSnapshot({
+        kind,
+        label: kind === "team" ? "Team B" : "Personal",
+        environmentId,
+        teamId,
+        hostCount: 1,
+      });
+      const context = makeContext({
+        direction,
+        sourceEnvironmentId:
+          direction === "team_to_team" || direction === "team_to_personal"
+            ? "env-team-source"
+            : direction === "personal_to_team"
+              ? "env-personal-source"
+              : null,
+        sourceTeamId:
+          direction === "team_to_team" || direction === "team_to_personal"
+            ? "team-a"
+            : null,
+      });
+      const makePlan = (selection: "bundled" | "custom") =>
+        parsePlan(
+          computeMovePlan(
+            makeDeclarative({
+              cliSelections: {
+                claude: {
+                  selection,
+                  path: selection === "custom" ? savedPaths[0] : null,
+                  pinnedVersion: null,
+                  customPaths: savedPaths,
+                },
+              },
+            }),
+            destination,
+            context,
+          ),
+        );
+      const cliOperations = (selection: "bundled" | "custom") =>
+        makePlan(selection).operations.filter(
+          (operation) =>
+            operation.op === "put_host_override" &&
+            operation.kind === "cli_path",
+        );
+
+      if (direction === "local_to_personal") {
+        expect(cliOperations("bundled")).toEqual([
+          expect.objectContaining({
+            key: "claude",
+            value: { selection: "inherit", customPaths: savedPaths },
+          }),
+        ]);
+        expect(cliOperations("custom")).toEqual([
+          expect.objectContaining({
+            key: "claude",
+            value: {
+              selection: "custom",
+              path: savedPaths[0],
+              customPaths: savedPaths,
+            },
+          }),
+        ]);
+      } else {
+        expect(cliOperations("bundled")).toEqual([]);
+        expect(cliOperations("custom")).toEqual([
+          expect.objectContaining({
+            key: "claude",
+            value: { selection: "custom", path: savedPaths[0] },
+          }),
+        ]);
+      }
+    },
+  );
 });
 
 describe("choice hashing, toggled providers, and unmanaged CLI telemetry", () => {
