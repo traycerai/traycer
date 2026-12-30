@@ -1,4 +1,5 @@
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
+import { countTurn } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
@@ -1573,6 +1574,15 @@ function CanvasEditorSurface({
       setFullscreen,
     ],
   );
+  /** For an Escape, which lets go of what is selected first. */
+  const stopPlayUnlessSelected = (): boolean => {
+    const selectionHeld =
+      frameEvents?.holdsElement?.() === true ||
+      nodes.some((node) => node.selected);
+    if (selectionHeld || playingBoard === null) return false;
+    stopPlay();
+    return true;
+  };
   const commentedSurface = useCanvasCommentedSurface({
     snapshot,
     drawnItems: drawn,
@@ -1584,6 +1594,7 @@ function CanvasEditorSurface({
     revealBoard: revealCommentBoard,
     // A draft's box shows on a board being tried out too: no comment mode.
     revealPoint: (pageId, pin) => void revealCanvasPin(pageId, pin, null),
+    takeEscape: stopPlayUnlessSelected,
     inPage: frameEvents?.commentedInPage ?? NO_COMMENTED_PAGES,
   });
   const commentSurfaces = canvasCommentSurfaces({
@@ -1643,6 +1654,12 @@ function CanvasEditorSurface({
     },
     [clearNodeSelection, frameEvents, rememberBoard, setFullscreen, stopReveal],
   );
+  const onShow = useRef({ page, activeFullscreen, playingBoard });
+  useLayoutEffect(() => {
+    const before = onShow.current;
+    onShow.current = { page, activeFullscreen, playingBoard };
+    if (!shallow(before, onShow.current)) countTurn();
+  }, [page, activeFullscreen, playingBoard]);
   useEffect(() => {
     frameEvents?.onCanvasView?.({
       tool: commenting ? "comment" : tool,
@@ -1650,6 +1667,7 @@ function CanvasEditorSurface({
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
       playedBoard: activeFullscreen ?? playingBoard,
+      page,
       commenting,
       setCommenting,
       outlinesSelection: canvasSelectionEnabled(readOnly, tool),
@@ -1667,6 +1685,7 @@ function CanvasEditorSurface({
   }, [
     frameEvents,
     tool,
+    page,
     activeFullscreen,
     playingBoard,
     commenting,
@@ -2090,13 +2109,9 @@ function CanvasEditorSurface({
       chooseTool("select");
       return;
     }
-    const selectionHeld =
-      frameEvents?.holdsElement?.() === true ||
-      nodes.some((node) => node.selected);
-    if (!selectionHeld && playingBoard !== null) {
+    if (stopPlayUnlessSelected()) {
       event.preventDefault();
       event.stopPropagation();
-      stopPlay();
     }
   };
   useArtifactEscape((event) => {

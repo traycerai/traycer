@@ -191,41 +191,44 @@ export function OutsideActivityView(props: {
     [filter, line, opened],
   );
   if (line === null) return <ActivityGone />;
+  const showFilters = line.failed > 0 || filter !== "all";
   const severalPlaces = line.conversations.some(
     (group) => group.place !== line.conversations[0].place,
   );
   return (
     <div className="@container flex h-full min-h-0 min-w-0 flex-col bg-canvas">
       <ActivityTitle line={line} node={node} />
-      <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
-        {FILTERS.map(([choice, label]) => {
-          if (choice === "failed" && !line.failed) return null;
-          const count = choice === "all" ? line.count : line[choice];
-          return (
-            <button
-              key={choice}
-              type="button"
-              aria-pressed={filter === choice}
-              className={cn(
-                "rounded-md border px-2 py-1 text-ui-xs hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
-                filter === choice
-                  ? "bg-foreground/8 text-foreground"
-                  : "text-muted-foreground",
-                choice === "failed" && "text-destructive",
-                choice === "failed" &&
-                  filter === choice &&
-                  "border-destructive/50 bg-destructive/15 hover:bg-destructive/20",
-              )}
-              onClick={() => {
-                if (filter === choice) return;
-                onFilter(choice);
-              }}
-            >
-              {line.complete ? `${label} ${formatCount(count)}` : label}
-            </button>
-          );
-        })}
-      </div>
+      {showFilters ? (
+        <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
+          {FILTERS.map(([choice, label]) => {
+            if (choice === "failed" && !line.failed) return null;
+            const count = choice === "all" ? line.count : line[choice];
+            return (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={filter === choice}
+                className={cn(
+                  "rounded-md border px-2 py-1 text-ui-xs hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
+                  filter === choice
+                    ? "bg-foreground/8 text-foreground"
+                    : "text-muted-foreground",
+                  choice === "failed" && "text-destructive",
+                  choice === "failed" &&
+                    filter === choice &&
+                    "border-destructive/50 bg-destructive/15 hover:bg-destructive/20",
+                )}
+                onClick={() => {
+                  if (filter === choice) return;
+                  onFilter(choice);
+                }}
+              >
+                {line.complete ? `${label} ${formatCount(count)}` : label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <ActivityTabContentContext value>
         <ChatOpenStoreScopeProvider value={instanceId}>
           <ChatFindForceStoreProvider tileInstanceId={instanceId}>
@@ -234,7 +237,12 @@ export function OutsideActivityView(props: {
                   right, so its actions are behind the three dots, and what
                   reaches the list's edge makes the room they take. */}
               <CourierButtonsFitContext value={false}>
-                <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]">
+                <div
+                  className={cn(
+                    "mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]",
+                    !showFilters && "mt-3",
+                  )}
+                >
                   <LegendList<Conversation>
                     key={filter}
                     data={groups}

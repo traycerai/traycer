@@ -1,3 +1,4 @@
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { parseRecordFixture } from "@/stores/chats/__tests__/parse-record-fixture";
 import { runningTurn } from "@/stores/chats/__tests__/windowed-session-fixtures";
 import {
@@ -9,7 +10,7 @@ import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { it, expect } from "vitest";
 import { screen } from "@testing-library/react";
 import { mountOverStore } from "./chat-messages-bots-store-helpers";
-import { transcriptQueue } from "../transcript-queue";
+import { transcriptPendingRows, transcriptQueue } from "../transcript-queue";
 import { queuedPrompt } from "@/stores/chats/__tests__/reaction-store-harness";
 import {
   createHarness,
@@ -94,7 +95,16 @@ function openBoth(first: "focused" | "detailed") {
       0,
     );
     connect(stream);
-    const frame = inIndex(index, oneRow("first", 1));
+    return stream.callbacks;
+  }
+  function publish(
+    index: typeof first,
+    callbacks: ChatStreamCallbacks,
+    epoch: number,
+  ) {
+    const frame = inIndex(index, oneRow("first", epoch));
+    const firstGroup = group("first", 0);
+    firstGroup.placement.epoch = epoch;
     const parsed = parseRecordFixture({
       ...frame,
       snapshot: {
@@ -104,7 +114,7 @@ function openBoth(first: "focused" | "detailed") {
         accessVerdict: { kind: "allowed" },
         publication: { kind: "published" },
         liveTurnIds: [],
-        turns: [group("first", 0)],
+        turns: [firstGroup],
         tail: {
           ...frame.snapshot.tail,
           recordTags: { messages: { first: "v" }, events: {} },
@@ -112,15 +122,32 @@ function openBoth(first: "focused" | "detailed") {
       },
     });
     if (parsed.kind !== "snapshot") throw new Error("expected snapshot");
-    stream.callbacks.onRecordFrame?.(parsed);
-    return stream.callbacks;
+    callbacks.onRecordFrame?.(parsed);
+    const chat = hostChat([userMessage("first", 1)], () => false);
+    const part = hostSkeleton(chat, epoch, { fromOrdinal: 0, toOrdinal: 1 });
+    const chunk = { ...part.chunk, recordIndexRevision: 1 };
+    callbacks.onSkeletonChunk({ ...part, chunk });
   }
-  const main = open(first),
-    side = open(second);
+  const main = open(first);
+  publish(first, main, 1);
+  const side = open(second);
+  publish(second, side, 1);
+  const deletePrompt = (index: typeof first) =>
+    publish(index, index === first ? main : side, 2);
   const focused = views.storeOf("focused"),
     detailed = views.storeOf("detailed");
   expect(focused).not.toBe(detailed);
-  return { harness, main, side, views, first, second, focused, detailed };
+  return {
+    harness,
+    main,
+    side,
+    views,
+    first,
+    second,
+    focused,
+    detailed,
+    deletePrompt,
+  };
 }
 it.each(["detailed", "focused"] as const)(
   "keeps the queue handoff local to each view when %s receives the owner first",
@@ -203,10 +230,20 @@ it.each(["detailed", "focused"] as const)(
   },
 );
 
-it.each(["detailed", "focused"] as const)(
-  "keeps an accepted direct send until each window has its own row (%s first)",
-  async (first) => {
-    const { harness, main, side, views, second } = openBoth(first);
+it.each([
+  ["detailed", "turn"],
+  ["focused", "turn"],
+  ["detailed", "accepted"],
+  ["focused", "accepted"],
+  ["detailed", "deleted"],
+  ["focused", "deleted"],
+  ["detailed", "deleted-side-first"],
+  ["focused", "deleted-side-first"],
+] as const)(
+  "keeps one direct send in both windows (%s primary, %s)",
+  async (first, order) => {
+    const { harness, main, side, views, second, deletePrompt } =
+      openBoth(first);
     try {
       const primary = harness.handle.store;
       const selected = views.storeOf(second);
@@ -252,23 +289,53 @@ it.each(["detailed", "focused"] as const)(
         { handle: { store: selected }, primary, pending: [] },
         second === "focused",
       );
-      async function check() {
+      async function check(expected: number) {
+        for (const index of [first, second]) {
+          const state = views.storeOf(index).getState();
+          expect(
+            [...transcriptPendingRows(state), ...state.messages].filter(
+              (row) => row.messageId === messageId,
+            ),
+            index,
+          ).toHaveLength(expected);
+          expect(state.failedSendRestoration).toBeNull();
+        }
         await refresh();
-        expect(screen.queryAllByText("Next prompt")).toHaveLength(1);
+        expect(screen.queryAllByText("Next prompt")).toHaveLength(expected);
       }
-      await check();
-      if (first === "detailed") main.onRecordFrame?.(frame);
+      await check(1);
+      if (order === "turn") main.onRecordFrame?.(frame);
       main.onMessageAccepted({
         ...base,
         kind: "messageAccepted",
         message: saved,
       });
       expect(primary.getState().pendingUserMessages).toHaveLength(0);
-      await check();
-      if (first === "focused") main.onRecordFrame?.(frame);
-      await check();
+      await check(1);
+      if (order === "deleted" || order === "deleted-side-first") {
+        // Both indexes learn of the send before either gets the body.
+        const named: TurnFrame = {
+          ...frame,
+          bodies: {
+            messages: [],
+            events: [],
+            recordTags: { messages: {}, events: {} },
+          },
+        };
+        main.onRecordFrame?.(named);
+        side.onRecordFrame?.(named);
+        await check(1);
+        const sideFirst = order === "deleted-side-first";
+        deletePrompt(sideFirst ? second : first);
+        await check(sideFirst ? 1 : 0);
+        deletePrompt(sideFirst ? first : second);
+        await check(0);
+        return;
+      }
+      if (order === "accepted") main.onRecordFrame?.(frame);
+      await check(1);
       side.onRecordFrame?.(frame);
-      await check();
+      await check(1);
     } finally {
       harness.handle.dispose();
     }

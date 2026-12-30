@@ -164,6 +164,7 @@ export function useCanvasCommentedSurface({
   fullscreenBoard,
   revealBoard,
   revealPoint,
+  takeEscape,
   inPage,
 }: CanvasAround & {
   readonly page: string;
@@ -172,6 +173,7 @@ export function useCanvasCommentedSurface({
   readonly fullscreenBoard: string | null;
   readonly revealBoard: (path: string) => void;
   readonly revealPoint: (page: string, point: StackedPin) => void;
+  readonly takeEscape: () => boolean;
 }): CommentedSurface {
   // A drag is new nodes on every step, which must move the box and not start
   // its placing over.
@@ -181,11 +183,11 @@ export function useCanvasCommentedSurface({
     drawn.current = nodes;
     for (const listener of onDrawn) listener();
   }, [nodes, onDrawn]);
-  // Both are new with every size the canvas takes, as through a divider's drag.
-  const reveal = useRef({ board: revealBoard, point: revealPoint });
+  // These are new with every size the canvas takes, as through a divider's drag.
+  const canvas = useRef({ revealBoard, revealPoint, takeEscape });
   useLayoutEffect(() => {
-    reveal.current = { board: revealBoard, point: revealPoint };
-  }, [revealBoard, revealPoint]);
+    canvas.current = { revealBoard, revealPoint, takeEscape };
+  }, [revealBoard, revealPoint, takeEscape]);
   return useMemo(() => {
     const onCanvas = (draft: AnchoredCommentDraft) =>
       pressedOnCanvas(draft, {
@@ -218,7 +220,7 @@ export function useCanvasCommentedSurface({
         whole: inPane(on.at.whole),
       };
     };
-    const bringIntoView = (draft: AnchoredCommentDraft): void => {
+    const moveCanvasTo = (draft: AnchoredCommentDraft): void => {
       const on = onCanvas(draft);
       const stage = stageRef.current;
       if (on === null || stage === null) return;
@@ -231,7 +233,7 @@ export function useCanvasCommentedSurface({
         (fullscreenBoard === null || board === undefined)
       ) {
         const { x, y, width, height } = on.at.pressed;
-        reveal.current.point(on.page, {
+        canvas.current.revealPoint(on.page, {
           box: { x: x + width / 2, y: y + height / 2 },
           stacked: 0,
         });
@@ -241,7 +243,7 @@ export function useCanvasCommentedSurface({
           top: at.y + at.height / 2 - stage.clientHeight / 2,
           behavior: "smooth",
         });
-      else if (board !== undefined) reveal.current.board(board);
+      else if (board !== undefined) canvas.current.revealBoard(board);
     };
     return {
       pane: () => stageRef.current,
@@ -269,7 +271,11 @@ export function useCanvasCommentedSurface({
           boardNames.set(selection, board.title || boardPath);
         return boardNames.get(selection) ?? boardPath;
       },
-      bringIntoView,
+      bringIntoView: (draft) => {
+        void inPage.reveal().then((isOpen) => {
+          if (isOpen) moveCanvasTo(draft);
+        });
+      },
       takeWheel: (event) => {
         const stage = stageRef.current;
         // The canvas takes it as its own; a board in full view scrolls.
@@ -281,6 +287,7 @@ export function useCanvasCommentedSurface({
           top: event.deltaY * unit,
         });
       },
+      takeEscape: () => canvas.current.takeEscape(),
     };
   }, [
     snapshot,
@@ -297,12 +304,15 @@ export function useCanvasCommentedSurface({
 /** An html page around a comment's box. It has no boards, and scrolls inside its frame. */
 export function useHtmlCommentedSurface({
   registry,
+  watchReader,
   view,
   inPage,
   draftId,
   bringIntoView,
 }: {
   readonly registry: CanvasFrameRegistry;
+  /** Tells, from the call on, whether the reader has done something else. */
+  readonly watchReader: () => () => boolean;
   readonly view: RefObject<HTMLElement | null>;
   readonly inPage: CommentedInPage;
   /** The comment open in this view, if any. */
@@ -355,13 +365,16 @@ export function useHtmlCommentedSurface({
         const path = draft.selection?.boardPath ?? "";
         stopWaiting.current();
         if (registry.get(path).bridge !== null) bringIntoView(draft);
-        else if (registry.view?.revealBoard(path) === true)
+        else if (registry.view?.revealBoard(path) === true) {
+          // From after that turn, which is the app's.
+          const hasActed = watchReader();
           stopWaiting.current = registry.subscribe(() => {
             if (registry.get(path).bridge === null) return;
             stopWaiting.current();
-            bringIntoView(draft);
+            if (!hasActed()) bringIntoView(draft);
           });
+        }
       },
     };
-  }, [registry, view, inPage, bringIntoView]);
+  }, [registry, watchReader, view, inPage, bringIntoView]);
 }

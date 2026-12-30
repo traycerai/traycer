@@ -35,7 +35,8 @@
  *   Blink-heap garbage; on a 120 Hz display an uncapped rAF cadence cost
  *   ~1 MB/s of that per streaming chat. ~30 flushes/s is well past what a
  *   reader can perceive at token cadence and a quarter of the work.
- * - hidden (`display:none` keep-alive tab, backgrounded pane): flushes only
+ * - hidden (`display:none` keep-alive tab, backgrounded pane), or visible
+ *   with only undrawn buffered work (`!pendingIsDrawn()`): flushes only
  *   when `HIDDEN_FLUSH_INTERVAL_MS` has elapsed since its last flush (or its
  *   registration, before the first). Passive consumers (epic-sidebar
  *   progress, notification triggers) stay live at the slow cadence while the
@@ -69,6 +70,8 @@ export interface StreamFlushRegistrationInput {
   readonly flush: () => void;
   /** Whether the store currently has buffered, unapplied deltas. */
   readonly hasPending: () => boolean;
+  /** Whether a visible surface draws anything that is buffered. */
+  readonly pendingIsDrawn: () => boolean;
 }
 
 /** Per-store handle returned by `register`. */
@@ -103,6 +106,7 @@ export const IMMEDIATE_STREAM_FLUSH_COORDINATOR: StreamFlushCoordinator = {
 interface RegistrationState {
   readonly flush: () => void;
   readonly hasPending: () => boolean;
+  readonly pendingIsDrawn: () => boolean;
   visible: boolean;
   /** When the store registered; the hidden tier counts from here before the first flush. */
   readonly registeredAt: number;
@@ -148,9 +152,13 @@ export function createStreamFlushCoordinator(
     }
   }
 
-  /** Earliest time this entry may flush again; `-Infinity` for a visible store that never has. */
+  function isDrawn(entry: RegistrationState): boolean {
+    return entry.visible && entry.pendingIsDrawn();
+  }
+
+  /** Earliest time this entry may flush again; `-Infinity` for a drawn store that never has. */
   function dueAt(entry: RegistrationState): number {
-    if (entry.visible) {
+    if (isDrawn(entry)) {
       return entry.lastFlushAt === null
         ? Number.NEGATIVE_INFINITY
         : entry.lastFlushAt + VISIBLE_FLUSH_MIN_INTERVAL_MS;
@@ -196,7 +204,7 @@ export function createStreamFlushCoordinator(
   /** Arms for one entry: a frame if it is due now, else a deadline at its due time. */
   function armFor(entry: RegistrationState, now: number): void {
     const due = dueAt(entry);
-    if (due <= now && entry.visible) {
+    if (due <= now && isDrawn(entry)) {
       armFrame();
       return;
     }
@@ -210,7 +218,7 @@ export function createStreamFlushCoordinator(
     for (const entry of entries) {
       if (!entry.hasPending()) continue;
       const due = dueAt(entry);
-      if (entry.visible && due <= now) {
+      if (isDrawn(entry) && due <= now) {
         frameNeeded = true;
         continue;
       }
@@ -235,7 +243,7 @@ export function createStreamFlushCoordinator(
       if (!isEntryDue(entry, now)) continue;
       // A visible store flushes on a frame (or the fallback standing in for
       // one); its floor deadline only re-arms that pairing, in `rearm`.
-      if (source === "deadline" && entry.visible) continue;
+      if (source === "deadline" && isDrawn(entry)) continue;
       entry.lastFlushAt = now;
       entry.flush();
     }
@@ -247,6 +255,7 @@ export function createStreamFlushCoordinator(
       const entry: RegistrationState = {
         flush: input.flush,
         hasPending: input.hasPending,
+        pendingIsDrawn: input.pendingIsDrawn,
         visible: true,
         registeredAt: timers.now(),
         lastFlushAt: null,

@@ -176,7 +176,7 @@ function renderView(view: ReactElement) {
 }
 
 describe("OutsideActivityView", () => {
-  it("shows the total without answer filters", () => {
+  it("formats a large total alongside Not sent without answer filters", () => {
     const large = group({
       id: "large-thread",
       name: "Priya",
@@ -187,7 +187,7 @@ describe("OutsideActivityView", () => {
     renderView(
       <OutsideActivityView
         node={NODE}
-        line={line([large])}
+        line={line([{ ...large, failed: 1 }])}
         onFilter={vi.fn()}
         onDemand={vi.fn()}
       />,
@@ -199,7 +199,7 @@ describe("OutsideActivityView", () => {
     );
   });
 
-  it("shows and selects Not sent only when failed posts exist", async () => {
+  it("offers All and Not sent only while failed posts exist", async () => {
     const noFailures = line([ALEX, PRIYA]);
     const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
     const view = renderView(
@@ -210,7 +210,9 @@ describe("OutsideActivityView", () => {
         onDemand={vi.fn()}
       />,
     );
-    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(All|Not sent)\b/ }),
+    ).toBeNull();
 
     const failed = {
       ...ALEX,
@@ -233,7 +235,7 @@ describe("OutsideActivityView", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "All 43" })).toBeTruthy();
+    const all = screen.getByRole("button", { name: "All 43", pressed: true });
     const notSent = screen.getByRole("button", { name: "Not sent 1" });
     expect(notSent.className).toContain("text-destructive");
     fireEvent.click(notSent);
@@ -251,6 +253,9 @@ describe("OutsideActivityView", () => {
     expect(screen.getByRole("button", { name: /Failed thread/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Priya/ })).toBeNull();
+    fireEvent.click(all);
+    expect(onFilter).toHaveBeenLastCalledWith("all");
+    onFilter.mockClear();
     view.rerender(
       <OutsideActivityView
         node={{ ...NODE, filter: "failed" }}
@@ -260,7 +265,27 @@ describe("OutsideActivityView", () => {
       />,
     );
     expect(onFilter).toHaveBeenLastCalledWith("all");
-    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(All|Not sent)\b/ }),
+    ).toBeNull();
+  });
+
+  it("lets a restored Not sent list switch to All while failures are still loading", () => {
+    const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
+    renderView(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "failed" }}
+        line={{ ...line([ALEX]), complete: false }}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Not sent" })).toBeNull();
+    const all = screen.getByRole("button", { name: "All", pressed: false });
+    expect(onFilter).not.toHaveBeenCalled();
+    fireEvent.click(all);
+    expect(onFilter).toHaveBeenCalledExactlyOnceWith("all");
   });
 
   it("renames a restored activity title from the live Epic bot record", () => {
@@ -359,7 +384,7 @@ describe("OutsideActivityView", () => {
       ["Show all", null],
       ["place", JSON.stringify(["slack", ENG.id])],
     ] as const)(
-      "counts the held delivery once in the %s tab with the first arrival only in the index",
+      "shows the held delivery once in the %s tab with the first arrival only in the index",
       async (_, place) => {
         const node = { ...NODE, place, memberKey: queued.messageId };
         const current = activityTabLine(indexedOnly(), node);
@@ -373,7 +398,6 @@ describe("OutsideActivityView", () => {
           />,
         );
         await settleLegendList();
-        expect(screen.getByRole("button", { name: "All 1" })).toBeTruthy();
         expect(screen.getAllByRole("button", { name: /Priya/ })).toHaveLength(
           1,
         );
@@ -451,7 +475,7 @@ describe("OutsideActivityView", () => {
     renderView(
       <OutsideActivityView
         node={{ ...NODE, place: PRIYA.place }}
-        line={line([ALEX, PRIYA])}
+        line={line([ALEX, { ...PRIYA, failed: 1 }])}
         onFilter={vi.fn()}
         onDemand={vi.fn()}
       />,
@@ -654,7 +678,6 @@ describe("OutsideActivityView", () => {
 
     await settleLegendList();
     expect(onDemand).toHaveBeenCalledExactlyOnceWith([9, 4]);
-    expect(screen.getByRole("button", { name: "All 5" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Alex/ })).toBeTruthy();
     const conversation = screen.getByRole("button", { name: /Priya/ });
     fireEvent.click(conversation);

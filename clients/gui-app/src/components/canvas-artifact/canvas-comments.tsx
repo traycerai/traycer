@@ -37,6 +37,7 @@ import {
   isStillAt,
   registerCommentEditor,
   revealedThread,
+  selectOpened,
   subscribeToReveals,
   type AttachedBoardReveal,
   type AttachedCommentPlace,
@@ -381,7 +382,8 @@ export function CanvasCommentPins(props: {
       const inView = await bringIntoView();
       if (inView === null ? !isCurrent() : !isPageOnShow()) return;
       if (!finishRevealedThread(revealed)) return;
-      if (inView !== null && inView !== "quote") await select(inView);
+      if (inView !== null && inView !== "quote")
+        await selectOpened(revealed, () => select(inView));
     };
     void showOpened().catch(() => undefined);
     return () => {
@@ -792,7 +794,7 @@ export function CanvasCommentIndex(props: {
         // Its page selects the thread's element there once it is ready.
         if (turnsOn || view.commenting)
           useCanvasSelectionStore.getState().clear();
-        return true;
+        return "in-page";
       },
       revealAttached: (place) =>
         revealAttachedBoard(place, scope.artifactType, view),

@@ -13,10 +13,10 @@ import {
   attachedElement,
   canvasElement,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
-import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import {
   awaitedAttachedComment,
   clearCommentEditorRegistryForTests,
+  countTurn,
   finishAttachedComment,
   isStillAt,
   requestAttachedCommentReveal,
@@ -24,7 +24,10 @@ import {
   registerCommentEditor,
   type AttachedBoardReveal,
   type AttachedCommentPlace,
+  watchReader,
 } from "@/lib/comments/comment-editor-registry";
+import { textSelection } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import {
   personChoosesTile,
   showTiles,
@@ -693,6 +696,82 @@ describe("requestCommentThreadAnchorReveal", () => {
     });
 
     expect(reveal).not.toHaveBeenCalled();
+  });
+});
+
+describe("watchReader", () => {
+  const openThreadIn = (tileInstanceId: string): void =>
+    requestCommentThreadAnchorReveal({ ...PLACE, tileInstanceId }, "thread-a");
+  const selection = () => useCanvasSelectionStore.getState();
+
+  it.each<{
+    readonly since: string;
+    readonly run: () => void;
+    readonly acted: boolean;
+  }>([
+    { since: "nothing", run: () => undefined, acted: false },
+    {
+      since: "a pick",
+      run: () => selection().pick(textSelection(null, {})),
+      acted: true,
+    },
+    {
+      since: "a thread opened here",
+      run: () => openThreadIn("A"),
+      acted: true,
+    },
+    {
+      since: "a thread opened in another tile",
+      run: () => openThreadIn("B"),
+      acted: true,
+    },
+    {
+      since: "an attached comment opened",
+      run: () =>
+        requestAttachedCommentReveal(PLACE, {
+          boardPath: "about.html",
+          element: attachedElement({}),
+          servedSha256: null,
+        }),
+      acted: true,
+    },
+    { since: "a turn of what is on show", run: countTurn, acted: true },
+    {
+      since: "a turn taken back",
+      run: () => {
+        countTurn();
+        countTurn();
+      },
+      acted: true,
+    },
+    {
+      since: "another tile chosen",
+      run: () => personChoosesTile(EPIC, VIEW, "B"),
+      acted: true,
+    },
+    {
+      since: "this tile chosen again",
+      run: () => personChoosesTile(EPIC, VIEW, "A"),
+      acted: false,
+    },
+    // The app's own selecting, which must not cancel what the reader asked for.
+    {
+      since: "the app outlining a comment's element",
+      run: () => selection().selectCommented(Symbol(), textSelection(null, {})),
+      acted: false,
+    },
+    {
+      since: "the app selecting an opened thread's element",
+      run: () => selection().select(textSelection(null, {})),
+      acted: false,
+    },
+  ])("answers $acted after $since", ({ run: readerDoes, acted }) => {
+    const hasActed = watchReader(PLACE);
+    expect(hasActed()).toBe(false);
+
+    readerDoes();
+
+    expect(hasActed()).toBe(acted);
   });
 });
 

@@ -23,6 +23,13 @@ export const ANOTHER_PAGE: LineSays = {
 export const PAGE_CHANGED: LineSays = { notice: "Page changed", arrow: null };
 export const NOT_FOUND: LineSays = { notice: "Not found", arrow: null };
 
+// The red text of a comment that found no element to be saved on.
+export const GO_BACK =
+  "Go back to the element to send this. Your text is kept.";
+export const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
+export const NOT_SAVED = "The comment could not be saved. Try again.";
+
 const NOTICE = /^(Out of view|On another page|Page changed|Not found) ·$/;
 
 export async function lineSays(box: Locator): Promise<LineSays> {
@@ -46,6 +53,27 @@ export async function lineSays(box: Locator): Promise<LineSays> {
         )
       : null,
   };
+}
+
+/**
+ * Waits until a comment's box says `line` above its field and `error` in red
+ * under it, `null` for no red text. Read together, so that two that contradict
+ * each other fail.
+ */
+export async function expectSays(
+  box: Locator,
+  line: LineSays,
+  error: string | null,
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const red = await box.getByRole("alert").allInnerTexts();
+      return {
+        line: await lineSays(box),
+        error: red.length === 0 ? null : red.join(" "),
+      };
+    })
+    .toEqual({ line, error });
 }
 
 /** How many degrees lie between two turns. */

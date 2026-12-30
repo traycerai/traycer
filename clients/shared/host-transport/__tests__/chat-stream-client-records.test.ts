@@ -20,6 +20,7 @@ import {
   IDS,
   noopCallbacks,
   stubClientAtVersion,
+  recordSnapshot,
   snapshotEnvelope,
 } from "./chat-stream-client-test-support";
 
@@ -140,28 +141,6 @@ it("forwards the revision of each index part and rejects an unversioned part", (
   session.deliver({ ...frame, chunk });
   expect(reconnect).toHaveBeenCalledOnce();
 });
-
-function recordSnapshot(turns: WireTurnManifest[]) {
-  const legacy = snapshotEnvelope([], []);
-  if (!legacy.snapshot || typeof legacy.snapshot !== "object")
-    throw new Error("Missing snapshot");
-  const snapshot = {
-    ...legacy.snapshot,
-    chatRole: { kind: "bot" },
-    accessVerdict: { kind: "allowed" },
-    publication: { kind: "published" },
-    recordIndexRevision: 7,
-    turns,
-    liveTurnIds: [],
-    tail: {
-      fromOrdinal: 0,
-      messages: [],
-      events: [],
-      recordTags: { messages: {}, events: {} },
-    },
-  };
-  return { ...legacy, snapshot };
-}
 
 it("preserves the roster and rejects an untagged record snapshot", () => {
   const { session, onRecordFrame, onWindowedSnapshot, reconnect } = setup(

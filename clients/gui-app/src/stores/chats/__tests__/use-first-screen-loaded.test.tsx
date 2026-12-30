@@ -662,7 +662,17 @@ describe("useFirstScreenLoaded", () => {
     "ordinary saved places with the %s index",
     (index) => {
       const chat = chatOf(201, () => false);
-      const frame = snapshotOf(chat, chat.entries.length - 64);
+      const tailFrom = chat.entries.length - 64;
+      const frame = snapshotOf(chat, tailFrom);
+      // What a place asks for changes only over the screen above the loaded
+      // tail, so each of those is tried, and every fifth of the others.
+      const places = chat.entries
+        .map((_, ordinal) => ordinal)
+        .filter(
+          (ordinal) =>
+            ordinal % 5 === 0 ||
+            (ordinal >= tailFrom - 22 && ordinal <= tailFrom + 2),
+        );
       const snapshot = inIndex(index, {
         ...frame,
         snapshot: {
@@ -719,9 +729,11 @@ describe("useFirstScreenLoaded", () => {
           vi.stubGlobal("innerHeight", height);
           vi.stubGlobal("innerWidth", 390);
           const ranges = (minor: number) =>
-            chat.entries.map((_, ordinal) => requests(minor, ordinal));
+            new Map(
+              places.map((ordinal) => [ordinal, requests(minor, ordinal)]),
+            );
           const previous = ranges(75);
-          if (height === 844) expect(previous[95]).toEqual([[95, 114]]);
+          if (height === 844) expect(previous.get(95)).toEqual([[95, 114]]);
           expect(ranges(76)).toEqual(previous);
         },
       );
