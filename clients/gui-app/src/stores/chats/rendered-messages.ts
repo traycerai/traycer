@@ -34,6 +34,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   BotSendReceipt,
+  ImageGenerationResult,
   ChatRequestStamp,
   ExternalReplyStamp,
   ToolCallPersonReaction,
@@ -114,6 +115,11 @@ import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
+import {
+  liveMessageImages,
+  transientMessageImages,
+  type MessageImages,
+} from "./assistant-message-images";
 import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
@@ -3105,6 +3111,7 @@ interface AssistantTurnAccumulator {
    * `ChatMessage.sendRecordIds`.
    */
   sendRecordIds: Map<string, string> | null;
+  imageRecordIds?: Map<readonly ImageGenerationResult[], string>;
   /**
    * How many of `blocks` are already mapped in `sendRecordIds`: each merge
    * maps only the blocks the previous record brought, so a turn of many
@@ -4009,6 +4016,14 @@ function addAssistantMessageToAccumulator(
       index += 1
     ) {
       const block = existing.blocks[index];
+      // Tool ids can collide with a reaction target in another message.
+      // Each result array belongs to the record that supplied it.
+      if (block.type === "tool_call" && block.imageResults.length) {
+        (existing.imageRecordIds ??= new Map()).set(
+          block.imageResults,
+          existing.messageId,
+        );
+      }
       if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
         sendRecordIds.set(block.blockId, existing.messageId);
       }
@@ -4019,10 +4034,7 @@ function addAssistantMessageToAccumulator(
     addAssistantImageProjection(
       existing,
       message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
+      storedImageProjection(message),
       positions,
     );
     existing.signatureParts.push(assistantRecordSignature(message));
@@ -4096,28 +4108,45 @@ function addAssistantMessageToAccumulator(
   addAssistantImageProjection(
     created,
     message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
+    storedImageProjection(message),
     positions,
   );
   turnAccumulator.set(turnKey, created);
 }
 
+function storedImageProjection(
+  message: OpenAssistantMessage & {
+    readonly [transientMessageImages]?: MessageImages;
+  },
+): MessageImages {
+  return (
+    message[transientMessageImages] ?? {
+      current: assistantImageResolutions(message).map((entry) => ({
+        messageId: message.messageId,
+        entry,
+      })),
+    }
+  );
+}
+
 function addAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: MessageImages,
   positions: LivePositions | undefined,
 ): void {
   const offset = acc.blocks.length - blocks.length;
+  let part = 0;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const match = positions?.[block.type]?.get(block.blockId);
     if (match) match.index = match.index === undefined ? offset + i : null;
+    if (block.type === "steer") part++;
     if (block.type === "text") {
-      acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
+      acc.imageResolutionsByBlockId.set(
+        block.blockId,
+        images.beforeSteer?.[part] ?? images.current,
+      );
       continue;
     }
     if (block.type !== "tool_call" || block.toolName !== "image_generation") {
@@ -4254,29 +4283,13 @@ function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
 ): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
-  );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
-  }
   addAssistantImageProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    liveMessageImages(
+      liveAssistant,
+      isTransientLiveAssistantMessageId(acc.messageId) ? null : acc.messageId,
+    ),
     undefined,
   );
 }
@@ -5085,6 +5098,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.imageRecordIds && {
+      imageRecordIds: input.acc.imageRecordIds,
+    }),
     ...(input.acc.sendRecordIds === null
       ? {}
       : { sendRecordIds: input.acc.sendRecordIds }),
@@ -6254,6 +6270,7 @@ function buildAssistantSegments(
           ? {
               ...segment,
               assistantImageContext: {
+                sourceBlockId: block.blockId,
                 epicId: imageProjection.epicId,
                 chatId: imageProjection.chatId,
                 resolutions,

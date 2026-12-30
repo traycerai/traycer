@@ -1,3 +1,4 @@
+import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import { createContext, use } from "react";
 
 /**
@@ -20,19 +21,15 @@ export function useChatRowTurnId(): string | null {
 }
 
 /**
- * For the assistant row being drawn, the stored record that holds one of its
- * sends to the person, by the send's tool block id (`sendRecordIdOf`): what a
- * person's reaction to that bubble names. The row provides it once
- * (`ChatMessage`); `null` outside an assistant row.
+ * A send is addressed by its tool id. A gallery uses its own result array
+ * so its id can never shadow a reaction target in another record.
  */
-export const ChatRowSendRecordContext = createContext<
-  ((blockId: string) => string | null) | null
->(null);
+export type ChatRecordKey = string | readonly ImageGenerationResult[];
+type RecordOf = (target: ChatRecordKey) => string | null;
+export const ChatRowSendRecordContext = createContext<RecordOf | null>(null);
 
-/** The record a send in the drawn row is stored in, or `null`. */
-export function useChatRowSendRecord():
-  | ((blockId: string) => string | null)
-  | null {
+/** Resolve a reaction by send id, or an image by its own result array. */
+export function useChatRowSendRecord(): RecordOf | null {
   return use(ChatRowSendRecordContext);
 }
 

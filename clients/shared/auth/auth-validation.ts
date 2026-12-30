@@ -700,7 +700,7 @@ async function isAuthnRefusal(
  * Only Sign-in's explicit needs_reauth verdict survives a restart. A bare
  * 401 still ends this attempt but could come from a proxy.
  *
- * authn stamps it ONLY on the per-user epoch gate — the routine "sign out
+ * Sign-in stamps `revocation_scope` only on the per-user epoch gate — the routine "sign out
  * everywhere" tokenVersion bump — and deliberately omits it on the
  * fork-suspicious rejects (burned replay past grace, family kill), so ABSENCE
  * is itself the signal that something unusual happened.
@@ -716,7 +716,7 @@ async function isAuthnRefusal(
  * Two readers of one wire field disagreeing about the unknown case is the same
  * defect class as two surfaces disagreeing about entitlement.
  *
- * Body-read failures also return `null`. A rejection is already terminal for
+ * Unreadable bodies also give a null scope. A rejection is already terminal for
  * this credential; being unable to parse its body must not upgrade the
  * classification, and it must never throw into the refresh path.
  */
