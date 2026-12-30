@@ -6,6 +6,7 @@ import {
 } from "./canvas-selection-refresh";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -167,7 +168,11 @@ export function CanvasSelectionOverlay(props: {
       ? state.selection
       : null,
   );
-  const picks = useCanvasSelectionStore((state) => state.picks);
+  // A tap leaves the bar alone only if a comment draft covers it from down to up.
+  // Both ends count: the press itself closes an empty draft, which uncovers the
+  // bar with the pointer still down, and a draft can open after the down.
+  const [draftAtPress, setDraftAtPress] = useState(false);
+  const taps = useTapsFollowed(draftAtPress && Boolean(props.concealAction));
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const capturing = useCanvasSelectionStore((state) => state.capturing);
   const gesture = useRef<{
@@ -226,6 +231,10 @@ export function CanvasSelectionOverlay(props: {
     page.addEventListener("pointerdown", cancelPick, true);
     return () => page.removeEventListener("pointerdown", cancelPick, true);
   }, []);
+  const pressBegan = useEffectEvent((): void => {
+    setDraftAtPress(Boolean(props.concealAction));
+    setPointerDown(true);
+  });
   const hasSelection = selection !== null;
   const marker = selection?.element.marker;
   const tid = selection?.element.tid;
@@ -239,7 +248,7 @@ export function CanvasSelectionOverlay(props: {
         )
       )
         return;
-      setPointerDown(true);
+      pressBegan();
     };
     const up = (): void => setPointerDown(false);
     window.addEventListener("pointerdown", down, true);
@@ -470,6 +479,7 @@ export function CanvasSelectionOverlay(props: {
                 });
               return;
             }
+            useCanvasSelectionStore.getState().countTap();
             props.onPick(props.boardPath, point);
           }}
           onDoubleClick={(event) => {
@@ -490,7 +500,7 @@ export function CanvasSelectionOverlay(props: {
       )}
       <CanvasSelectionPaint
         selection={selection}
-        picks={picks}
+        taps={taps}
         box={box}
         frame={frame}
         hideAction={Boolean(props.hideAction)}
@@ -511,18 +521,32 @@ export function CanvasSelectionOverlay(props: {
 }
 
 /**
+ * The taps on a board, in any view, that start the action bar anew: each one, but
+ * for those a comment draft stands in for the bar through, down to up. They are
+ * not caught up with either, once the draft has closed.
+ */
+function useTapsFollowed(draftStandsIn: boolean): number {
+  const taps = useCanvasSelectionStore((state) => state.taps);
+  const [seen, setSeen] = useState({ taps, followed: taps });
+  if (seen.taps !== taps)
+    setSeen({ taps, followed: draftStandsIn ? seen.followed : taps });
+  return seen.followed;
+}
+
+/**
  * For how long the action bar remembers the chat a card went to and what became
- * of Comment. That ends as the reader picks and as something else is selected.
- * It stays as the app selects the same again, which it does once another view's
- * page is ready, and as a pick of the same is answered: by then the reader can
- * be in the middle of a send.
+ * of Comment. That ends as something else is selected, and as the reader taps a
+ * board, also on the same element: a script can have changed what it shows, and
+ * its next card has to show that. Any other press leaves the bar as it was. So
+ * does what comes with no tap: a pick a page reports by itself, one that is
+ * answered or let go of later, and the app selecting the same again.
  */
 function memoryKey(
   { servedSha256, element, textRange }: CanvasSelection,
-  picks: number,
+  taps: number,
 ): string {
   return JSON.stringify([
-    picks,
+    taps,
     servedSha256,
     frameLocator(element) ?? { selector: element.selector },
     textRange && [textRange.start, textRange.end, textRange.quote],
@@ -531,8 +555,7 @@ function memoryKey(
 
 function CanvasSelectionPaint(props: {
   readonly selection: CanvasSelection | null;
-  /** How many elements the reader has picked, each pick of the same one too. */
-  readonly picks: number;
+  readonly taps: number;
   readonly box: CanvasBox | null;
   readonly frame: HTMLIFrameElement | null;
   readonly hideAction: boolean;
@@ -562,7 +585,7 @@ function CanvasSelectionPaint(props: {
       {props.capturing ? null : <SelectionOutline box={props.box} />}
       {props.hideAction || props.frame === null ? null : (
         <SelectionActionBar
-          key={memoryKey(props.selection, props.picks)}
+          key={memoryKey(props.selection, props.taps)}
           frame={props.frame}
           box={props.box}
           hidden={props.capturing || props.concealAction}

@@ -5,9 +5,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { use } from "react";
+import { use, useState, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -32,7 +33,12 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import { attachGuestFramePressRelay } from "@/lib/guest-frame-press-relay";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasPageActivity,
+} from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
@@ -64,7 +70,10 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -208,11 +217,14 @@ function pageBridge(): SandboxBridgeHost {
  * and the action bar portals into the pane around it.
  */
 function frameInPane(): HTMLIFrameElement {
-  stage = document.createElement("div");
-  stage.className = "react-flow";
-  document.body.append(stage);
+  const pane = document.createElement("div");
+  pane.className = "react-flow";
+  document.body.append(pane);
+  // `afterEach` knows only the pane mounted last.
+  onTestFinished(() => pane.remove());
+  stage = pane;
   const frame = document.createElement("iframe");
-  stage.append(frame);
+  pane.append(frame);
   Object.defineProperty(frame, "clientWidth", { value: 640 });
   Object.defineProperty(frame, "clientHeight", { value: 360 });
   // jsdom lays nothing out; the capture rect is the frame's box on screen.
@@ -320,12 +332,24 @@ afterEach(() => {
 function mountViewOver(chats: ReadonlyArray<ChatProjection>): {
   readonly events: CanvasFrameEvents;
   readonly bridge: SandboxBridgeHost;
+  /** Draws the view's comment box too, as the canvas around its boards does. */
+  readonly drawCommentBox: () => void;
 } {
   const task = warmSendToTask(SCOPE.epicId, chats);
-  const view: { events: CanvasFrameEvents | null } = { events: null };
+  const view: {
+    events: CanvasFrameEvents | null;
+    drawCommentBox: () => void;
+  } = { events: null, drawCommentBox: () => undefined };
   function Board() {
     view.events = use(CanvasFrameEventsContext);
-    return view.events?.renderOverlay?.(BOARD_PATH, true) ?? null;
+    const [hasBox, setHasBox] = useState(false);
+    view.drawCommentBox = () => act(() => setHasBox(true));
+    return (
+      <>
+        {view.events?.renderOverlay?.(BOARD_PATH, true)}
+        {hasBox ? view.events?.renderCommentDraft?.(null) : null}
+      </>
+    );
   }
   render(
     <EpicSessionContext.Provider value={task}>
@@ -346,41 +370,63 @@ function mountViewOver(chats: ReadonlyArray<ChatProjection>): {
     events.onBridge(BOARD_PATH, bridge);
     events.onServedSource?.(BOARD_PATH, SHA);
   });
-  return { events, bridge };
+  return { events, bridge, drawCommentBox: view.drawCommentBox };
 }
 
-/** The same canvas in another pane: its provider, and its page of the board. */
-function mountAnotherView(): {
+/**
+ * The same canvas in another pane: its provider, and its page of the board,
+ * which it draws with its own shield where a case taps it.
+ */
+function mountAnotherView(draws: "nothing" | "its board"): {
   readonly events: CanvasFrameEvents;
   readonly bridge: SandboxBridgeHost;
+  /** What this pane draws. */
+  readonly pane: HTMLElement;
   /** The reader goes to another pane, and that view is no longer theirs. */
   readonly leavePane: () => void;
 } {
   const view: { events: CanvasFrameEvents | null } = { events: null };
-  function Stage(): null {
+  function Stage(): ReactNode {
     view.events = use(CanvasFrameEventsContext);
-    return null;
+    return draws === "nothing"
+      ? null
+      : view.events?.renderOverlay?.(BOARD_PATH, true);
   }
   // One client for both renders: a new one would itself end the view's pick.
   const client = new QueryClient();
+  // The open task, which the action bar of a drawn board lists its bots from.
+  const task = getOpenEpicRegistry().peek(SCOPE.epicId);
   const tree = (focused: boolean) => (
-    <PaneSurfaceActivityContext value={{ visible: true, focused }}>
-      <QueryClientProvider client={client}>
-        <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-2">
-          <Stage />
-        </CanvasSelectionProvider>
-      </QueryClientProvider>
-    </PaneSurfaceActivityContext>
+    <EpicSessionContext.Provider value={task}>
+      <PaneSurfaceActivityContext value={{ visible: true, focused }}>
+        <QueryClientProvider client={client}>
+          <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-2">
+            <Stage />
+          </CanvasSelectionProvider>
+        </QueryClientProvider>
+      </PaneSurfaceActivityContext>
+    </EpicSessionContext.Provider>
   );
-  const { rerender } = render(tree(true));
+  const { rerender, container } = render(tree(true));
   const { events } = view;
   if (events === null) throw new Error("the other view gave no events");
-  const bridge = realBridge();
+  const bridge = draws === "nothing" ? realBridge() : pageBridge();
+  if (draws === "its board") {
+    vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
+    vi.spyOn(bridge, "selectTextRange").mockResolvedValue(true);
+    vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
+  }
   act(() => {
+    if (draws === "its board") events.onFrame?.(BOARD_PATH, frameInPane());
     events.onBridge(BOARD_PATH, bridge);
     events.onServedSource?.(BOARD_PATH, SHA);
   });
-  return { events, bridge, leavePane: () => rerender(tree(false)) };
+  return {
+    events,
+    bridge,
+    pane: container,
+    leavePane: () => rerender(tree(false)),
+  };
 }
 
 /**
@@ -389,7 +435,7 @@ function mountAnotherView(): {
  * gives it.
  */
 async function boardGetsReadyInAnotherView(): Promise<void> {
-  const { events, bridge } = mountAnotherView();
+  const { events, bridge } = mountAnotherView("nothing");
   vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
   vi.spyOn(bridge, "describeElement").mockResolvedValue({
     ...RENDERED.element,
@@ -410,7 +456,7 @@ function pressInAnotherView(element: CanvasElement): {
   readonly answer: () => Promise<void>;
   readonly leavePane: () => void;
 } {
-  const { events, bridge, leavePane } = mountAnotherView();
+  const { events, bridge, leavePane } = mountAnotherView("nothing");
   const hit = Promise.withResolvers<CanvasElement | null>();
   vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
   vi.spyOn(bridge, "hitTest").mockReturnValue(hit.promise);
@@ -421,6 +467,96 @@ function pressInAnotherView(element: CanvasElement): {
       await hit.promise;
     });
   return { answer, leavePane };
+}
+
+/**
+ * A tap on the board in another pane of the canvas, whose page has yet to say
+ * that it hit `element`: `answer` lets it say so.
+ */
+function tapInAnotherView(element: CanvasElement): {
+  readonly answer: () => Promise<void>;
+  readonly leavePane: () => void;
+} {
+  const { bridge, pane, leavePane } = mountAnotherView("its board");
+  const hit = Promise.withResolvers<CanvasElement | null>();
+  vi.spyOn(bridge, "hitTest").mockReturnValue(hit.promise);
+  pressBoard(pane);
+  const answer = () =>
+    act(async () => {
+      hit.resolve(element);
+      await hit.promise;
+    });
+  return { answer, leavePane };
+}
+
+/** The one page of the html artifact. */
+const HTML_PAGE = "index.html";
+
+/**
+ * An html artifact in Comments, in another pane. Its page takes its own presses
+ * and reports each as a pick, which it never gets an answer for here. The app
+ * hears of a press only through the relay, as the frame takes the focus.
+ */
+function mountHtmlPane(): {
+  readonly click: () => Promise<void>;
+  /** Each press the app's own page has heard on the frame. */
+  readonly heard: Mock<() => void>;
+} {
+  const view: { events: CanvasFrameEvents | null } = { events: null };
+  function Page(): ReactNode {
+    view.events = use(CanvasFrameEventsContext);
+    return view.events?.renderOverlay?.(HTML_PAGE, true);
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <CanvasSelectionProvider
+        {...SCOPE}
+        artifactId="page-1"
+        artifactType="html"
+        draftOwner="html-tile"
+      >
+        <Page />
+      </CanvasSelectionProvider>
+    </QueryClientProvider>,
+  );
+  const { events } = view;
+  if (events === null) throw new Error("the html view gave no events");
+  const frame = frameInPane();
+  const bridge = pageBridge();
+  vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
+  vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
+  vi.spyOn(bridge, "hitTest").mockReturnValue(new Promise(() => undefined));
+  const listeners = new Set<(activity: CanvasPageActivity) => void>();
+  vi.spyOn(bridge, "onPageActivity").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  });
+  act(() => {
+    events.onCanvasView?.({
+      ...canvasCommentView(true, () => undefined, [HTML_PAGE]),
+      play: true,
+      playedBoard: HTML_PAGE,
+      outlinesSelection: false,
+    });
+    events.onFrame?.(HTML_PAGE, frame);
+    events.onBridge(HTML_PAGE, bridge);
+    events.onServedSource?.(HTML_PAGE, SHA);
+  });
+  onTestFinished(attachGuestFramePressRelay(() => frame, document));
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const heard = vi.fn<() => void>();
+  frame.addEventListener("pointerdown", heard);
+  const click = () =>
+    act(() => {
+      // As the browser does: the window blurs only as the focus moves in.
+      if (document.activeElement !== frame) {
+        frame.focus();
+        window.dispatchEvent(new FocusEvent("blur"));
+      }
+      for (const listener of listeners) listener({ kind: "pick", x: 5, y: 6 });
+      return Promise.resolve();
+    });
+  return { click, heard };
 }
 
 /** What can happen to the action bar while its element stays selected. */
@@ -485,6 +621,29 @@ function holdListExitAnimation(): {
       });
     },
   };
+}
+
+/** What takes the reader's presses over the board drawn in `pane`. */
+function shield(pane: ParentNode): HTMLElement {
+  const overlay = pane.querySelector("[data-canvas-selection-overlay]");
+  const element = overlay?.firstElementChild;
+  if (!(element instanceof HTMLElement)) throw new Error("no shield");
+  return element;
+}
+
+const ON_BOARD = { button: 0, isPrimary: true, clientX: 50, clientY: 110 };
+
+/** A press on the board, down and up. Only then does the app ask its page. */
+function pressBoard(pane: ParentNode): void {
+  fireEvent.pointerDown(shield(pane), ON_BOARD);
+  fireEvent.pointerUp(shield(pane), ON_BOARD);
+}
+
+/** The first pane's action bar: another pane of the canvas draws its own. */
+function firstBar(): HTMLElement {
+  const bar = document.querySelector("[data-canvas-selection-action]");
+  if (!(bar instanceof HTMLElement)) throw new Error("no action bar");
+  return bar;
 }
 
 const LITERAL = quotedSelection("Hello big world", 6, 9, {
@@ -631,8 +790,10 @@ describe("what the action bar says became of Comment", () => {
   }
 
   it.each([
+    // As Shift+Enter picks, with no press.
     {
       picked: "another element of the board",
+      press: () => undefined,
       next: quotedSelection("Hello big world", 0, 5, {
         tid: "u",
         tagName: "p",
@@ -640,10 +801,15 @@ describe("what the action bar says became of Comment", () => {
       }),
     },
     // What the message asks for.
-    { picked: "the same element again", next: RENDERED },
-  ])("says it no longer once $picked is picked", async ({ next }) => {
+    {
+      picked: "the same element again",
+      press: () => pressBoard(document),
+      next: RENDERED,
+    },
+  ])("says it no longer once $picked is picked", async ({ press, next }) => {
     await failToComment();
 
+    press();
     act(() => useCanvasSelectionStore.getState().pick(next));
 
     expect(screen.getByRole("button", comment)).toBeDefined();
@@ -784,11 +950,35 @@ describe("attaching a selected range to a chat", () => {
     );
   }
   async function chooseChatTwo(): Promise<void> {
-    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    await userEvent.click(within(firstBar()).getByRole("button", CHOOSE_WHO));
     await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-2");
     });
+  }
+  /**
+   * A press on this view's board, and then its page's answer. The press is left
+   * outside `act`, so that the bar is drawn between down and up, as it is for a
+   * reader.
+   */
+  async function pickOnThisBoard(): Promise<void> {
+    pressBoard(document);
+    await act(() => Promise.resolve());
+  }
+  function openDraftId(): string {
+    const draft = useAnchoredDraftStore.getState().byEpicId[SCOPE.epicId];
+    if (draft === undefined) throw new Error("no comment box is open");
+    return draft.draftId;
+  }
+  /** Comment, pressed in the bar, and the box it opens. */
+  async function commentFromBar(): Promise<string> {
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    return waitFor(openDraftId);
+  }
+  function cancelComment(draftId: string): void {
+    act(() =>
+      useAnchoredDraftStore.getState().clearDraft(SCOPE.epicId, draftId),
+    );
   }
 
   it("attaches a record carrying the range, its quote and where it sits in the source", async () => {
@@ -886,8 +1076,6 @@ describe("attaching a selected range to a chat", () => {
       await screen.findByRole("button", CHOOSE_WHO);
       await addToChat();
 
-      // No other press may come between the two sends: each is its own reason
-      // for the bar to have forgotten the first.
       await happens();
 
       await chooseChatTwo();
@@ -905,7 +1093,7 @@ describe("attaching a selected range to a chat", () => {
 
     // A script has rewritten the text and selected there again. The page reports
     // once a frame, so no report of no words need come between.
-    const { events } = mountAnotherView();
+    const { events } = mountAnotherView("nothing");
     act(() =>
       events.onTextSelection?.(BOARD_PATH, {
         element: LITERAL.element,
@@ -1023,6 +1211,190 @@ describe("attaching a selected range to a chat", () => {
     await chooseChatTwo();
 
     expect(cardsIn("chat-1")).toHaveLength(0);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
+
+  // A script can change what an element shows with nothing to tell it by: the
+  // same id on the same revision. Picked again, in either pane, its card is to
+  // be of that, and the one sent before stays.
+  const showing = (textPreview: string): CanvasElement => ({
+    ...RENDERED.element,
+    textPreview,
+  });
+  it.each([
+    {
+      where: "on this board",
+      pickAgain: async (bridge: SandboxBridgeHost) => {
+        vi.spyOn(bridge, "hitTest").mockResolvedValue(showing("Ready"));
+        await pickOnThisBoard();
+      },
+    },
+    {
+      where: "in the other pane",
+      pickAgain: () => tapInAnotherView(showing("Ready")).answer(),
+    },
+  ])(
+    "makes a card of what the element shows by then, as it is picked again $where",
+    async ({ pickAgain }) => {
+      attachIntoDrafts();
+      outside.capture.current = {
+        captureRegion: vi
+          .fn<(rect: CanvasBox) => Promise<ArrayBuffer | null>>()
+          .mockResolvedValueOnce(Uint8Array.of(1).buffer)
+          .mockResolvedValueOnce(Uint8Array.of(2).buffer),
+      };
+      const { bridge } = mountViewOver([CHAT_ONE, CHAT_TWO]);
+      vi.spyOn(bridge, "hitTest").mockResolvedValue(showing("Queued"));
+      await pickOnThisBoard();
+      await screen.findByRole("button", CHOOSE_WHO);
+      await addToChat();
+
+      await pickAgain(bridge);
+      await chooseChatTwo();
+
+      expect(cardsIn("chat-1")).toMatchObject([
+        { elements: [{ textPreview: "Queued" }] },
+      ]);
+      expect(cardsIn("chat-2")).toMatchObject([
+        { elements: [{ textPreview: "Ready" }] },
+      ]);
+      expect(outside.attach.mock.lastCall?.[0].crop).toEqual(Uint8Array.of(2));
+    },
+  );
+
+  it("moves the card after a pick in the other pane that was let go while a comment box stood in for the bar", async () => {
+    comments.enabled = true;
+    attachIntoDrafts();
+    mountViewOver([CHAT_ONE, CHAT_TWO]);
+    // No view's, as an attached comment's chip selects, so it stays when a view
+    // lets go of the pick it made.
+    select({ ...LITERAL, textRange: null });
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+    const draftId = await commentFromBar();
+
+    tapInAnotherView({ ...LITERAL.element, tid: "u" }).leavePane();
+    cancelComment(draftId);
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(0);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
+
+  it("makes one card when a pick in the other pane is let go while a comment box stands in for the bar, with Send to under way", async () => {
+    comments.enabled = true;
+    const picture = Promise.withResolvers<void>();
+    outside.attach.mockImplementation(async (input) => {
+      await picture.promise;
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return input.record;
+    });
+    mountViewOver([CHAT_ONE]);
+    // No view's, as an attached comment's chip selects, so it stays when a view
+    // lets go of the pick it made.
+    select({ ...LITERAL, textRange: null });
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+    const draftId = await commentFromBar();
+
+    tapInAnotherView({ ...LITERAL.element, tid: "u" }).leavePane();
+    cancelComment(draftId);
+    await act(async () => {
+      picture.resolve();
+      await picture.promise;
+    });
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledOnce();
+    });
+    await userEvent.click(
+      within(firstBar()).getByRole("button", SEND_TO_CHAT_ONE),
+    );
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledTimes(2);
+    });
+    expect(cardsIn("chat-1")).toHaveLength(1);
+  });
+
+  // An html page reports its pick itself, so no press on it is a tap: the app
+  // hears one relayed down and up as the frame takes the focus, and nothing of
+  // a press after that.
+  it.each([
+    { after: "a press", presses: 1 },
+    { after: "a second press, which the app hears nothing of", presses: 2 },
+  ])(
+    "moves the card after $after in an html artifact's page, with the page yet to answer",
+    async ({ presses }) => {
+      comments.enabled = true;
+      attachIntoDrafts();
+      mountViewOver([CHAT_ONE, CHAT_TWO]);
+      // No view's, as an attached comment's chip selects.
+      select({ ...LITERAL, textRange: null });
+      await screen.findByRole("button", CHOOSE_WHO);
+      await addToChat();
+      const html = mountHtmlPane();
+
+      for (let press = 0; press < presses; press += 1) await html.click();
+      expect(html.heard).toHaveBeenCalledOnce();
+      expect(useCanvasSelectionStore.getState().pendingPick?.boardPath).toBe(
+        HTML_PAGE,
+      );
+      await chooseChatTwo();
+
+      expect(cardsIn("chat-1")).toHaveLength(0);
+      expect(cardsIn("chat-2")).toHaveLength(1);
+    },
+  );
+
+  it("makes a fresh card after a tap during which the page's answer opened a comment box", async () => {
+    comments.enabled = true;
+    attachIntoDrafts();
+    const { bridge } = mountViewOver([CHAT_ONE, CHAT_TWO]);
+    const described = Promise.withResolvers<CanvasElement | null>();
+    vi.spyOn(bridge, "describeElement").mockReturnValue(described.promise);
+    vi.spyOn(bridge, "selectTextRange").mockResolvedValue(true);
+    vi.spyOn(bridge, "hitTest").mockResolvedValue(LITERAL.element);
+    select({ ...LITERAL, textRange: null });
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(useAnchoredDraftStore.getState().byEpicId).toEqual({});
+
+    fireEvent.pointerDown(shield(document), ON_BOARD);
+    await act(async () => {
+      described.resolve(null);
+      await described.promise;
+    });
+    // The box is open before the pointer comes up.
+    const draftId = openDraftId();
+    fireEvent.pointerUp(shield(document), ON_BOARD);
+    await act(() => Promise.resolve());
+    cancelComment(draftId);
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(1);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
+
+  it("makes a fresh card after a tap that closed an empty comment box", async () => {
+    comments.enabled = true;
+    attachIntoDrafts();
+    const { bridge, drawCommentBox } = mountViewOver([CHAT_ONE, CHAT_TWO]);
+    vi.spyOn(bridge, "selectTextRange").mockResolvedValue(true);
+    vi.spyOn(bridge, "hitTest").mockResolvedValue(LITERAL.element);
+    select({ ...LITERAL, textRange: null });
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+    await commentFromBar();
+    drawCommentBox();
+    await screen.findByRole("dialog", { name: "New comment" });
+
+    await pickOnThisBoard();
+    expect(screen.queryByRole("dialog", { name: "New comment" })).toBeNull();
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(1);
     expect(cardsIn("chat-2")).toHaveLength(1);
   });
 
@@ -1231,12 +1603,6 @@ describe("attaching a selected range to a chat", () => {
 });
 
 describe("the selection bar and its keyboard", () => {
-  const shield = (): HTMLElement => {
-    const overlay = document.querySelector("[data-canvas-selection-overlay]");
-    const element = overlay?.firstElementChild;
-    if (!(element instanceof HTMLElement)) throw new Error("no shield");
-    return element;
-  };
   const SECTION = canvasElement({
     tid: "section",
     tagName: "section",
@@ -1263,10 +1629,10 @@ describe("the selection bar and its keyboard", () => {
     const picked = vi.fn();
     onTestFinished(subscribeToCanvasPicks(picked));
 
-    fireEvent.keyDown(shield(), { key: "Enter" });
+    fireEvent.keyDown(shield(document), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(shield(document), { key: "Enter", shiftKey: true });
     await waitFor(() => {
       expect(useCanvasSelectionStore.getState().selection?.element.tid).toBe(
         "section",
@@ -1285,7 +1651,7 @@ describe("the selection bar and its keyboard", () => {
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
 
-    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(shield(document), { key: "Enter", shiftKey: true });
     await waitFor(() => {
       expect(useCanvasSelectionStore.getState().selection).toBeNull();
     });

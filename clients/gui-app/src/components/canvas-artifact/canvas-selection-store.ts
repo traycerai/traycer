@@ -33,6 +33,11 @@ interface CanvasSelectionState {
   readonly generation: number;
   /** How many elements a person has picked, each counted from the press on. */
   readonly picks: number;
+  /**
+   * How many of them began with a tap on a board, in any view. The page of an
+   * html artifact takes its own presses and reports the pick, which is no tap.
+   */
+  readonly taps: number;
   readonly pendingPick: {
     readonly owner: symbol;
     readonly artifactId: string;
@@ -46,6 +51,7 @@ interface CanvasSelectionState {
    */
   readonly capturing: boolean;
   readonly setCapturing: (capturing: boolean) => void;
+  readonly countTap: () => void;
   readonly beginPick: (
     owner: symbol,
     artifactId: string,
@@ -93,9 +99,11 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
     selectionOwner: null,
     generation: 0,
     picks: 0,
+    taps: 0,
     pendingPick: null,
     capturing: false,
     setCapturing: (capturing) => set({ capturing }),
+    countTap: () => set({ taps: get().taps + 1 }),
     beginPick: (owner, artifactId, boardPath) => {
       const generation = get().generation + 1;
       set({
