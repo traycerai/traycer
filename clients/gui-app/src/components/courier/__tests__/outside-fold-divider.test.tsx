@@ -151,6 +151,49 @@ describe("opened outside activity cards", () => {
     },
   );
 
+  it("shows an answer without its Markdown marks and a question as written", () => {
+    const question = "Is **vinegar** safe?";
+    const { item } = openedItem([
+      outsideRow(priya(question, DAY_ONE)),
+      turn("later", DAY_ONE + 1, [
+        posted("**White vinegar.** Fill the kettle.", DAY_ONE + 1, question),
+      ]),
+    ]);
+    render(
+      <ConversationPreview
+        group={item.line.conversations[0]}
+        expanded={false}
+        heading={false}
+        toggle={vi.fn()}
+      />,
+    );
+    const preview = screen.getByRole("button").textContent;
+    expect(preview).toContain("White vinegar. Fill the kettle.");
+    expect(preview).toContain(question);
+  });
+
+  it.each([
+    [
+      "Act quickly, and **blot, don't rub**.",
+      "Act quickly, and blot, don't rub.",
+    ],
+    ["![](a.png) ![](b.png)", "![](a.png) ![](b.png)"],
+  ])("shows a message the bot started, %s, as %s", (text, shown) => {
+    const { drawn, item } = openedItem([
+      turn("alone", DAY_ONE, [posted(text, DAY_ONE, null)]),
+    ]);
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={drawn.rendered[0]}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    expect(screen.getByTestId("outside-activity-cards").textContent).toContain(
+      shown,
+    );
+  });
+
   it("shows the full date on hover without lengthening the card clock", async () => {
     const user = userEvent.setup();
     const { drawn, item } = openedItem([outsideRow(priya("message", DAY_ONE))]);
