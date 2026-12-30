@@ -1310,7 +1310,6 @@ export const POSTHOG_CONFIG = {
   disable_session_recording: true,
   disable_surveys: true,
   disable_surveys_automatic_display: true,
-  disable_product_tours: true,
   disable_web_experiments: true,
   advanced_disable_flags: true,
   advanced_disable_feature_flags: true,

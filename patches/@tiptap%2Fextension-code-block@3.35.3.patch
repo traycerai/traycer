@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6e36529ea0e84fc0dafb7ad4e939f37a8bc73211..d2728d7f2138545e6e04d782bf32d6b18b6b7a0f 100644
+index c9f68d6af9b70d4d32eeb901d79c15ff2d2fd782..e476eb793759f9d46b784ade33728f3ce48c6bd2 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -70,8 +70,9 @@ const CodeBlock = _tiptap_core.Node.create({
@@ -15,7 +15,7 @@ index 6e36529ea0e84fc0dafb7ad4e939f37a8bc73211..d2728d7f2138545e6e04d782bf32d6b1
  	},
  	renderMarkdown: (node, h) => {
 diff --git a/dist/index.js b/dist/index.js
-index 868cad8570208d3af21210a579a4e1b0eaf21cf6..098610b50c162cb463a3375b390d18550a9cc2a5 100644
+index 2c000958baa110e567b5b0fc5fe0611d5572b87a..bcdd22ad2d4ddba061d35eecdfb581deb940310c 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -66,8 +66,9 @@ const CodeBlock = Node.create({
