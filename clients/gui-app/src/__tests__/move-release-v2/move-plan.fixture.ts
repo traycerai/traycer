@@ -95,6 +95,59 @@ const teamComputed = computeMovePlan(
     skills: { before: [], after: [] },
   },
 );
+const personalLocalSource: HostEffectiveDeclarativeSettings = {
+  ...declarative,
+  providerEnabled: { claude: true, codex: true, opencode: false },
+  cliSelections: {},
+  providerEnvOverrides: {},
+  mcpServers: [
+    {
+      scope: "environment",
+      name: "shared-departs",
+      transport: "http",
+      url: "https://mcp.example.test",
+      enabledByHarness: { claude: true, codex: false },
+    },
+    {
+      scope: "machine_only",
+      harnessId: "claude",
+      name: "native-local",
+      sourceLabel: "native_config",
+      transport: "stdio",
+      command: "node",
+      enabled: true,
+    },
+    {
+      scope: "machine_only",
+      harnessId: "codex",
+      name: "depart-local",
+      sourceLabel: "host_override",
+      transport: "stdio",
+      command: "node",
+      enabled: false,
+    },
+  ],
+  modelProviders: [
+    {
+      harnessId: "opencode",
+      modelProviderId: "cloud-key",
+      origin: "traycer_cloud",
+      sourceKind: "api_key",
+      hidden: false,
+    },
+  ],
+};
+const personalLocalComputed = computeMovePlan(personalLocalSource, null, {
+  direction: "personal_to_local",
+  hostId: "host-personal-local-fixture",
+  hostName: "Workstation",
+  sourceHostOs: "macos",
+  sourceEnvironmentId: "22222222-2222-4222-8222-222222222222",
+  sourceEnvironmentLabel: "Personal",
+  sourceTeamId: null,
+  isThisHost: true,
+  skills: { before: [], after: [] },
+});
 
 /** New protocol plan adapted to the response shape accepted by desktop v2.0.0. */
 function asResponse(computed: MovePlan) {
@@ -117,3 +170,4 @@ function asResponse(computed: MovePlan) {
 
 export const releasePlan = asResponse(computed);
 export const teamReleasePlan = asResponse(teamComputed);
+export const personalLocalReleasePlan = asResponse(personalLocalComputed);

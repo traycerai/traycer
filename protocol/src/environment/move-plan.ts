@@ -1678,13 +1678,24 @@ function collectSourceSnapshotRows(
   const activeSet = new Set<string>(activeHarnesses);
   const aft = (val: string): string | null => (mode === "keep" ? val : null);
   const emit = (
+    category: "depart" | "keep",
     kind: MoveRowSettingKind,
     key: string,
     hid: string | null,
     label: string,
     val: string,
   ): void => {
-    rows.push(makeRow(mode, kind, key, hid, label, val, aft(val)));
+    rows.push(
+      makeRow(
+        category,
+        kind,
+        key,
+        hid,
+        label,
+        val,
+        category === "keep" ? val : null,
+      ),
+    );
   };
   const emitOs = (
     kind: MoveRowSettingKind,
@@ -1736,7 +1747,7 @@ function collectSourceSnapshotRows(
         s.enabledByHarness,
         activeHarnesses,
       );
-      emit("connector", `conn:${s.name}`, null, label, state);
+      emit("depart", "connector", `conn:${s.name}`, null, label, state);
     } else {
       if (
         mode === "keep"
@@ -1745,6 +1756,7 @@ function collectSourceSnapshotRows(
       )
         continue;
       emit(
+        s.sourceLabel === "host_override" ? "depart" : "keep",
         "machine_connector",
         `xconn:${s.harnessId}::${s.name}`,
         s.harnessId,
@@ -1796,12 +1808,13 @@ function collectSourceSnapshotRows(
         mode === "keep"
           ? `${hName} · Permissions · ${jt}`
           : `${hName} · Permissions`;
-      emit("provider_auto_judge", `perm:${id}`, id, lbl, jt);
+      emit(mode, "provider_auto_judge", `perm:${id}`, id, lbl, jt);
     }
 
     const opts = normalizeProviderOptions(d.providerOptions[id]);
     if (!isOptsEmpty(opts)) {
       emit(
+        mode,
         "provider_options",
         `poptions:${id}`,
         id,
@@ -1825,18 +1838,21 @@ function collectSourceSnapshotRows(
     }
   }
 
-  for (const mp of [...d.modelProviders]
-    .filter((x) =>
-      mode === "depart"
-        ? x.origin === "traycer_cloud"
-        : activeSet.has(x.harnessId),
-    )
-    .sort(compareModelProvider)) {
+  for (const mp of [...d.modelProviders].sort(compareModelProvider)) {
     const isCloud = mp.origin === "traycer_cloud";
+    // Stop clears owned OpenCode API keys even if the provider is disabled.
+    // A hidden preference alone has no key, and native API keys stay on disk.
+    const losesKey =
+      isCloud && mp.harnessId === "opencode" && mp.sourceKind === "api_key";
+    if (
+      mode === "depart" ? !isCloud : !losesKey && !activeSet.has(mp.harnessId)
+    )
+      continue;
     const base = isCloud
       ? `${harnessName(mp.harnessId)} · ${mp.modelProviderId}`
       : mp.modelProviderId;
     emit(
+      losesKey ? "depart" : mode,
       isCloud ? "model_provider" : "machine_model_provider",
       `${isCloud ? "mprov" : "xmprov"}:${mp.harnessId}::${mp.modelProviderId}`,
       mp.harnessId,

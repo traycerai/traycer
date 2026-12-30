@@ -5,7 +5,11 @@ import {
   frozenV2TelemetrySchema,
 } from "./frozen-schema";
 import { buildMoveReview } from "./frozen-model";
-import { releasePlan, teamReleasePlan } from "./move-plan.fixture";
+import {
+  personalLocalReleasePlan,
+  releasePlan,
+  teamReleasePlan,
+} from "./move-plan.fixture";
 
 describe("desktop v2.0.0 move review compatibility", () => {
   it("parses new plans without a new row kind and renders the CLI and cleared-key labels", () => {
@@ -83,5 +87,32 @@ describe("desktop v2.0.0 move review compatibility", () => {
     expect(
       hostEffectiveTelemetrySchema.parse(telemetry).unmanagedHarnessIds,
     ).toEqual(["amp"]);
+  });
+
+  it("renders only the native retained connector in the released Personal→Local keep review", () => {
+    const plan = frozenOnePlanMovePlanSchema.parse(personalLocalReleasePlan);
+    expect(
+      plan.rows
+        .filter((row) => row.category === "depart")
+        .map((row) => row.key),
+    ).toEqual(
+      expect.arrayContaining([
+        "conn:shared-departs",
+        "xconn:codex::depart-local",
+        "mprov:opencode::cloud-key",
+      ]),
+    );
+    const review = buildMoveReview({
+      plan,
+      hostName: "Workstation",
+      sourceLabel: "Personal",
+      destination: { kind: "local" },
+    });
+    expect(review.sections.map((section) => section.kind)).toEqual(["keep"]);
+    const keep = review.sections[0];
+    if (keep.kind !== "keep") throw new Error("expected keep review section");
+    expect(keep.groups.flatMap((group) => group.names)).toEqual([
+      { name: "native-local", detail: null },
+    ]);
   });
 });

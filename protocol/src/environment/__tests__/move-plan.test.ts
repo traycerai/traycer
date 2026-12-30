@@ -1043,10 +1043,10 @@ describe("computeMovePlan — local_to_personal", () => {
 });
 
 describe("computeMovePlan — remaining 6 directed routes", () => {
-  it("personal_to_local: emits keep rows, delete_all_host_overrides, materialize_local_settings (cleaning stale bundled paths, keeping custom path), and unbind_host_to_local", () => {
+  it("personal_to_local: separates retained local settings from departing connectors and cloud API keys", () => {
     const source = makeDeclarative({
       providerAccounts: [{ harnessId: "claude", label: "a@example.com" }],
-      providerEnabled: { claude: true, codex: true },
+      providerEnabled: { claude: true, codex: true, opencode: true },
       cliSelections: {
         claude: {
           selection: "bundled",
@@ -1080,9 +1080,19 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           scope: "machine_only",
           harnessId: "claude",
           name: "local-mcp",
+          sourceLabel: "native_config",
           transport: "stdio",
           command: "node",
           enabled: true,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "local-mcp",
+          sourceLabel: "host_override",
+          transport: "stdio",
+          command: "node",
+          enabled: false,
         },
       ],
       modelProviders: [
@@ -1091,6 +1101,20 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           modelProviderId: "openai",
           origin: "traycer_cloud",
           hidden: false,
+          sourceKind: "api_key",
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "native-api-key",
+          origin: "local_native",
+          hidden: false,
+          sourceKind: "api_key",
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "native-hidden-only",
+          origin: "local_native",
+          hidden: true,
         },
       ],
     });
@@ -1112,18 +1136,52 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       "keep:acct:claude",
       "keep:var:VAR_A",
       "keep:shell",
-      "keep:conn:github",
+      "depart:conn:github",
       "keep:xconn:claude::local-mcp",
+      "depart:xconn:codex::local-mcp",
       "keep:cli:claude",
       "keep:perm:claude",
       "keep:poptions:claude",
       "keep:penv:claude::API_BASE",
       "keep:cli:codex",
-      "keep:mprov:opencode::openai",
+      "keep:xmprov:opencode::native-api-key",
+      "keep:xmprov:opencode::native-hidden-only",
+      "depart:mprov:opencode::openai",
     ]);
     expect(plan.rows.find((row) => row.key === "conn:github")).toMatchObject({
       before: "Off for Codex",
-      after: "Off for Codex",
+      after: null,
+    });
+    expect(
+      plan.rows.find((row) => row.key === "xconn:codex::local-mcp"),
+    ).toMatchObject({
+      category: "depart",
+      label: "local-mcp · Off",
+      before: "Off",
+      after: null,
+    });
+    expect(
+      plan.rows.find((row) => row.key === "xconn:claude::local-mcp"),
+    ).toMatchObject({
+      category: "keep",
+      label: "local-mcp",
+      before: "On",
+      after: "On",
+    });
+    expect(
+      plan.rows.find((row) => row.key === "mprov:opencode::openai"),
+    ).toMatchObject({
+      category: "depart",
+      before: "Shown",
+      after: null,
+    });
+    expect(
+      plan.rows.find(
+        (row) => row.key === "xmprov:opencode::native-hidden-only",
+      ),
+    ).toMatchObject({
+      category: "keep",
+      label: "native-hidden-only · Hidden",
     });
     expect(plan.operations).toContainEqual({
       op: "delete_all_host_overrides",
