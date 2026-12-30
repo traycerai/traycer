@@ -13,6 +13,7 @@ export function followMovedComputer(input: {
   readonly targetEnvironmentId: string | null;
   readonly act: number;
   readonly commitGeneration: number;
+  readonly joiningClaim?: boolean;
 }): void {
   const { hostId, hostName, destination, targetEnvironmentId, act } = input;
   const picks = useSettingsEnvironmentPickStore.getState();
@@ -31,6 +32,7 @@ export function followMovedComputer(input: {
       hostId,
       configuration,
       commitGeneration: input.commitGeneration,
+      ...(input.joiningClaim ? { joiningClaimName: hostName } : {}),
     });
   if (useSettingsEnvironmentPickStore.getState().acts !== act) return;
   openHostPage({
