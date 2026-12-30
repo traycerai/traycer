@@ -37,11 +37,14 @@ async function untilWaiting(page: Page, dialog: Locator): Promise<Box[]> {
   return boxes;
 }
 
-async function endSignIn(page: Page, works: boolean): Promise<void> {
+async function endSignIn(
+  page: Page,
+  end: "signed-in" | "not-finished" | "code-rejected",
+): Promise<void> {
   await page.evaluate(
     (detail) =>
       window.dispatchEvent(new CustomEvent("end-sign-in", { detail })),
-    works,
+    end,
   );
 }
 
@@ -55,7 +58,7 @@ for (const { name, width, height } of VIEWPORTS) {
       }) => {
         const dialog = await openDialog(page, provider);
         const boxes = await untilWaiting(page, dialog);
-        await endSignIn(page, true);
+        await endSignIn(page, "signed-in");
         await expect(dialog.getByText("Finishing profile setup")).toBeVisible();
         boxes.push(await boxOf(dialog));
 
@@ -70,9 +73,29 @@ for (const { name, width, height } of VIEWPORTS) {
     }) => {
       const dialog = await openDialog(page, "claude-code");
       const [box] = await untilWaiting(page, dialog);
-      await endSignIn(page, false);
+      await endSignIn(page, "not-finished");
       await expect(dialog.getByRole("button", { name: "Retry" })).toBeVisible();
 
+      expect(await boxOf(dialog)).toEqual(box);
+    });
+
+    test("a code that did not work keeps the box too", async ({ page }) => {
+      const dialog = await openDialog(page, "claude-code");
+      const [box] = await untilWaiting(page, dialog);
+      const code = dialog.getByRole("textbox", { name: "Paste the code" });
+
+      await code.fill("abc");
+      await expect(dialog.getByText("The code should look like")).toBeVisible();
+      expect(await boxOf(dialog)).toEqual(box);
+
+      await code.fill("abc#xyz");
+      await code.press("Enter");
+      await expect(dialog.getByText("Couldn't send the code")).toBeVisible();
+      expect(await boxOf(dialog)).toEqual(box);
+
+      await endSignIn(page, "code-rejected");
+      await expect(dialog.getByText("That code didn't work")).toBeVisible();
+      await expect(code).toBeVisible();
       expect(await boxOf(dialog)).toEqual(box);
     });
   });

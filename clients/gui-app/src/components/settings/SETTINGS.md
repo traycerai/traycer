@@ -1026,7 +1026,8 @@ their form at once and hold the sign-in until the team's list has been read
 again; the same dialog then stays open through the sign-in and its result.
 **Add a profile** keeps one size from the form to the signed-in account: its
 steps share one grid cell with the room the fullest step needs
-(`waiting-step-room.tsx`), and its footer never leaves
+(`waiting-step-room.tsx`), a notice about a pasted code takes the place of a
+line already there, and its footer never leaves
 (`browser-tests/add-profile-dialog.spec.ts`). **Switch account** closes the
 dialog and opens **Add a profile**: another account is another profile, never a
 rebind of this one.

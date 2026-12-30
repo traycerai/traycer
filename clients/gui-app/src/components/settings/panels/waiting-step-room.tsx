@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { SUBMIT_ERROR_MESSAGE } from "./code-paste-field";
 import { waitingStepCopy } from "./waiting-step-copy";
 
 interface WaitingStepRowsProps {
-  readonly notice: ReactNode;
   readonly marker: ReactNode;
   readonly title: ReactNode;
   readonly guidance: ReactNode | null;
@@ -15,7 +15,6 @@ interface WaitingStepRowsProps {
 export function WaitingStepRows(props: WaitingStepRowsProps): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {props.notice}
       <div className="flex items-start gap-2.5">
         {props.marker}
         <div className="min-w-0">
@@ -40,17 +39,9 @@ export function WaitingStepRows(props: WaitingStepRowsProps): ReactNode {
 }
 
 export function WaitingStepPasteRows(props: {
-  readonly intro: ReactNode | null;
-  readonly field: ReactNode;
+  readonly children: ReactNode;
 }): ReactNode {
-  return (
-    <div className="flex flex-col gap-2 border-t border-border/50 pt-3">
-      {props.intro === null ? null : (
-        <p className="text-ui-xs text-muted-foreground">{props.intro}</p>
-      )}
-      {props.field}
-    </div>
-  );
+  return <div className="border-t border-border/50 pt-3">{props.children}</div>;
 }
 
 /** Takes the space of `text` without being text to find, select or read out. */
@@ -110,7 +101,6 @@ export function WaitingStepRoom(props: {
   return (
     <div aria-hidden className="invisible col-start-1 row-start-1">
       <WaitingStepRows
-        notice={null}
         marker={<span className="size-3.5 shrink-0" />}
         title={<TextRoom text={title} />}
         guidance={guidance === null ? null : <TextRoom text={guidance} />}
@@ -130,16 +120,20 @@ export function WaitingStepRoom(props: {
         }
         paste={
           takesPaste ? (
-            <WaitingStepPasteRows
-              intro={
-                antigravity ? null : (
+            <WaitingStepPasteRows>
+              <div className="flex flex-col gap-1.5">
+                <p className="text-ui-xs">
                   <TextRoom
-                    text={`${PASTE_FALLBACK_TITLE} ${PASTE_FALLBACK_GUIDANCE}`}
+                    text={
+                      antigravity
+                        ? SUBMIT_ERROR_MESSAGE
+                        : `${PASTE_FALLBACK_TITLE} ${PASTE_FALLBACK_GUIDANCE}`
+                    }
                   />
-                )
-              }
-              field={<span className="h-8" />}
-            />
+                </p>
+                <span className="h-8" />
+              </div>
+            </WaitingStepPasteRows>
           ) : null
         }
       />

@@ -27,8 +27,9 @@ import "@/index.css";
  * The real Add a profile dialog and sign-in flow over a mock computer.
  * `provider=claude-code` takes a pasted code; `provider=codex` shows one.
  * The computer holds each answer until the page is told: `start-sign-in` lets
- * the sign-in start, and `end-sign-in` ends it, signed in when its `detail` is
- * true. The profile's color is never saved, so a signed-in dialog stays open.
+ * the sign-in start, and `end-sign-in` ends it as its `detail` says:
+ * "signed-in", "not-finished" or "code-rejected". It never takes a sent code,
+ * and never saves the profile's color, so a signed-in dialog stays open.
  */
 const HOST_ID = "add-profile-host";
 const PROFILE_ID = "new-profile";
@@ -56,10 +57,12 @@ const signedIn = legacyProfile({
 });
 
 const started = Promise.withResolvers<null>();
-const ended = Promise.withResolvers<boolean>();
+let ended = Promise.withResolvers<unknown>();
 window.addEventListener("start-sign-in", () => started.resolve(null));
 window.addEventListener("end-sign-in", (event) => {
-  ended.resolve(event instanceof CustomEvent && event.detail === true);
+  const attempt = ended;
+  ended = Promise.withResolvers();
+  attempt.resolve(event instanceof CustomEvent ? event.detail : null);
 });
 
 recordNegotiatedHostManifest(
@@ -103,12 +106,15 @@ const { client } = buildEnvironmentClient({
       };
     },
     "providers.setEnabled": () => new Promise(() => undefined),
+    "providers.submitLoginCode": () =>
+      Promise.reject(new Error("The computer did not take the code.")),
     "providers.awaitLogin": async () => {
-      const works = await ended.promise;
+      const end = await ended.promise;
       return {
-        state: works ? { ...provider, profiles: [signedIn] } : null,
+        state:
+          end === "signed-in" ? { ...provider, profiles: [signedIn] } : null,
         existingProfileId: null,
-        codeRejected: false,
+        codeRejected: end === "code-rejected",
         refusal: null,
       };
     },

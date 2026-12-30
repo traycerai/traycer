@@ -616,11 +616,7 @@ function OnboardingLoginWaiting(props: {
         </div>
       ) : null}
       {codePaste.enabled && userCode === null ? (
-        <CodePasteField
-          codePaste={codePaste}
-          disabled={false}
-          visibleLabel={false}
-        />
+        <CodePasteField codePaste={codePaste} disabled={false} intro={null} />
       ) : null}
     </div>
   );

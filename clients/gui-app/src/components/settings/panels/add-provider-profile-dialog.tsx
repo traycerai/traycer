@@ -94,7 +94,7 @@ import {
 } from "@/components/providers/provider-signin-availability";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import { resolveProfileAccentColor } from "@/lib/providers/profile-accent-color";
-import { CodePasteField, CodePasteRestartNotice } from "./code-paste-field";
+import { CodePasteField } from "./code-paste-field";
 import { SignInCopyIconButton } from "./sign-in-copy-icon-button";
 import {
   openBrowserLabel,
@@ -240,6 +240,7 @@ export function AddProviderProfileDialog(
       providerId={props.state.providerId}
       profiles={props.state.profiles}
       checking={false}
+      computerUnanswered={false}
       blocked={null}
       switchSourceProfileId={null}
     />
@@ -263,7 +264,11 @@ export function PendingAddProviderProfileDialog(
   },
 ): ReactNode {
   return (
-    <ProviderProfileSignInDialog {...props} switchSourceProfileId={null} />
+    <ProviderProfileSignInDialog
+      {...props}
+      computerUnanswered
+      switchSourceProfileId={null}
+    />
   );
 }
 
@@ -278,6 +283,7 @@ export function SwitchAccountSignInDialog(
       providerId={props.state.providerId}
       profiles={props.state.profiles}
       checking={false}
+      computerUnanswered={false}
       blocked={null}
     />
   );
@@ -291,6 +297,7 @@ function ProviderProfileSignInDialog({
   profiles,
   state,
   checking,
+  computerUnanswered,
   blocked,
   client,
   isLocalHost,
@@ -306,6 +313,8 @@ function ProviderProfileSignInDialog({
   readonly profiles: readonly ProviderProfile[];
   readonly state: ProviderCliState | null;
   readonly checking: boolean;
+  /** Opened before the computer has said what it supports. */
+  readonly computerUnanswered: boolean;
   readonly blocked: ReactNode | null;
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
@@ -405,7 +414,7 @@ function ProviderProfileSignInDialog({
       providerId,
       existingProfileId: null,
       loginCapability,
-      computerUnanswered: checking,
+      computerUnanswered,
       startLogin,
       awaitLogin,
       cancelLogin,
@@ -1396,27 +1405,24 @@ function WaitingStepPasteFallback(props: {
     return null;
   }
   return (
-    <WaitingStepPasteRows
-      intro={
-        props.processingCode ||
-        props.codePaste.providerId === "antigravity" ? null : (
-          <>
-            <span className="font-medium text-foreground">
-              {PASTE_FALLBACK_TITLE}
-            </span>{" "}
-            {PASTE_FALLBACK_GUIDANCE}
-          </>
-        )
-      }
-      field={
-        <CodePasteField
-          key={props.codePaste.attemptId}
-          codePaste={props.codePaste}
-          disabled={props.cancelRequested}
-          visibleLabel={false}
-        />
-      }
-    />
+    <WaitingStepPasteRows>
+      <CodePasteField
+        key={props.codePaste.attemptId}
+        codePaste={props.codePaste}
+        disabled={props.cancelRequested}
+        intro={
+          props.processingCode ||
+          props.codePaste.providerId === "antigravity" ? null : (
+            <p className="text-ui-xs text-muted-foreground">
+              <span className="font-medium text-foreground">
+                {PASTE_FALLBACK_TITLE}
+              </span>{" "}
+              {PASTE_FALLBACK_GUIDANCE}
+            </p>
+          )
+        }
+      />
+    </WaitingStepPasteRows>
   );
 }
 
@@ -1514,21 +1520,32 @@ function WaitingStep({
     deviceCode,
   });
 
+  const waitingGuidance = readerCount === undefined ? guidance : null;
+  // The restart notice takes the guidance line's place, so the step keeps its
+  // size. A cancel or a slow start still says its own.
+  const showsRestart =
+    codePaste.restartNotice !== null &&
+    !cancelRequested &&
+    startingCopy === null;
+
   return (
     <div aria-live="polite">
       <WaitingStepRows
-        notice={
-          codePaste.restartNotice === null ? null : (
-            <CodePasteRestartNotice message={codePaste.restartNotice} />
-          )
-        }
         marker={<MutedAgentSpinner />}
         title={
           readerCount === undefined
             ? title
             : `Waiting for ${readerCount} ${readerCount === 1 ? "agent" : "agents"} on this profile`
         }
-        guidance={readerCount === undefined ? guidance : null}
+        guidance={
+          showsRestart ? (
+            <span className="text-warning-foreground">
+              {codePaste.restartNotice}
+            </span>
+          ) : (
+            waitingGuidance
+          )
+        }
         actions={waitingStepActions({
           processingCode,
           userCode,

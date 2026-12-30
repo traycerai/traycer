@@ -1,5 +1,11 @@
 import "./team-provider-profiles-test-support";
-import { configure, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  configure,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
@@ -130,6 +136,60 @@ describe("Team Providers sign-in preflight", () => {
         );
     },
   );
+
+  it("offers Sign in once a computer that could not sign in for the team can", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([]),
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [claudeLoginProviderRow()],
+          native: null,
+          offersSignIns: true,
+        }),
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+        "providers.awaitLogin": () =>
+          teamAwaitLoginOutcomeAnswer({ kind: "account-mismatch" }),
+      },
+      "providers",
+    );
+    negotiateMethods({
+      "providers.startLogin": { major: 1, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 3 },
+    });
+    await renderAdmittedTeamPage(harness);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    expect(
+      await within(dialog).findByText(/Use another computer/),
+    ).toBeTruthy();
+
+    act(() =>
+      negotiateMethods({
+        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.awaitLogin": { major: 2, minor: 5 },
+      }),
+    );
+
+    const signIn = await within(dialog).findByRole("button", {
+      name: "Sign in",
+    });
+    await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+    expect(within(dialog).queryByText(/Use another computer/)).toBeNull();
+    await userEvent.click(signIn);
+    await waitFor(() =>
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1),
+    );
+  });
 
   it("cancels nothing when Sign in again is closed before the pre-start read answers", async () => {
     teamProfileRecordHttpBoundary.list = {
