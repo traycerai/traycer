@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useClaimPlacement } from "@/hooks/auth/use-team-computers";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
 export function ClaimPlacementRow(props: {
@@ -19,6 +20,13 @@ export function ClaimPlacementRow(props: {
           disabled={keep.isPending}
           onClick={() => keep.mutate(placement.generation)}
         >
+          {keep.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="keep-local-progress"
+              variant={undefined}
+            />
+          ) : null}
           Keep it local
         </Button>
         {keep.isError ? (

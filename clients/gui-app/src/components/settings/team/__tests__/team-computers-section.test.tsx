@@ -491,21 +491,36 @@ describe("TeamComputersSection", () => {
       "editor",
       `handle-${ENVIRONMENT_ID}`,
     );
-    const cloud = fakeEnvironmentCloud((req) =>
-      req.method === "GET"
-        ? { status: 200, body: { personalAt: 7 } }
-        : { status: 204, body: null },
-    );
+    const offer = Promise.withResolvers<void>();
+    const cloud = fakeEnvironmentCloud(async (req) => {
+      if (req.method === "GET") {
+        await offer.promise;
+        return { status: 200, body: { personalAt: 7 } };
+      }
+      return { status: 204, body: null };
+    });
     vi.spyOn(harness.auth, "environmentCloud").mockReturnValue(cloud.cloud);
     const user = userEvent.setup();
     await screen.findByRole("button", { name: "Claim this computer" });
     const dialog = await openClaimDialog(user);
+    const confirm = within(dialog).getByRole("button", {
+      name: "Claim this computer",
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(
+      within(confirm).getByTestId("team-computer-claim-progress"),
+    ).toBeTruthy();
+    offer.resolve();
     expect(
       await within(dialog).findByRole("radio", {
         name: /^Personal/,
         checked: true,
       }),
     ).toBeTruthy();
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(confirm).queryByTestId("team-computer-claim-progress"),
+    ).toBeNull();
     await user.click(within(dialog).getByRole("radio", { name: /^Local/ }));
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     const reopened = await openClaimDialog(user);

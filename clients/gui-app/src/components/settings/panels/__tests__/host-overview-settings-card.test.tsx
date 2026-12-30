@@ -473,9 +473,13 @@ afterEach(() => {
 
 describe("<HostOverviewSettingsCard />", () => {
   it("lets the owner cancel the pending join at the generation shown", async () => {
+    const keep = Promise.withResolvers<void>();
     let wanted = true;
-    authnFixture = fakeEnvironmentCloud((req) => {
-      if (req.method === "POST") wanted = false;
+    authnFixture = fakeEnvironmentCloud(async (req) => {
+      if (req.method === "POST") {
+        await keep.promise;
+        wanted = false;
+      }
       return {
         status: 200,
         body: { state: wanted ? "wanted" : "local", generation: 8 },
@@ -489,9 +493,15 @@ describe("<HostOverviewSettingsCard />", () => {
       {},
     );
     await screen.findByText("Joins Personal when it's back online");
-    expect(screen.queryByText("Move to Personal…")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
-    await screen.findByText("Move to Personal…");
+    expect(
+      screen.queryByRole("button", { name: "Move to Personal…" }),
+    ).toBeNull();
+    const button = screen.getByRole("button", { name: "Keep it local" });
+    fireEvent.click(button);
+    await within(button).findByTestId("keep-local-progress");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    keep.resolve();
+    await screen.findByRole("button", { name: "Move to Personal…" });
     expect(
       authnFixture.requests.filter((req) => req.method === "POST"),
     ).toMatchObject([
@@ -527,7 +537,7 @@ describe("<HostOverviewSettingsCard />", () => {
         .map(([, value]) => value),
     ).toEqual([{ state: "wanted", generation: 8 }]);
     fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
-    await screen.findByText("Move to Personal…");
+    await screen.findByRole("button", { name: "Move to Personal…" });
     expect(
       authnFixture.requests.filter((req) => req.method === "POST"),
     ).toHaveLength(1);
@@ -547,7 +557,7 @@ describe("<HostOverviewSettingsCard />", () => {
     await screen.findByText(
       "This computer is yours, but it couldn't join Personal. It's local for now.",
     );
-    fireEvent.click(screen.getByText("Move to Personal…"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to Personal…" }));
     expect(useOnePlanMoveStore.getState().request).toMatchObject({
       hostId: "old",
       from: "local",
@@ -566,7 +576,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     const source = screen.getByTestId("host-settings-source");
-    expect(source.textContent).toContain("Local · settings stay on Old laptop");
+    expect(source.textContent).toContain("Local");
     expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
     fireEvent.click(screen.getByTestId("host-environment-move-personal"));
     expect(useOnePlanMoveStore.getState().request).toMatchObject({
@@ -676,7 +686,7 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(screen.getByText("Environment")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
   });
 
@@ -1139,7 +1149,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
@@ -1250,7 +1260,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(

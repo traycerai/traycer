@@ -46,6 +46,7 @@ export function TeamComputerClaimDialog(props: {
     computer === null ? null : props.environmentId,
   );
   const pending = claim.isPending;
+  const claimBusy = pending || offer.isLoading;
   const failure = claimFailureText(claim.error);
   // Whether this dialog is still there to show its claim's failure.
   const watched = useRef(false);
@@ -183,12 +184,12 @@ export function TeamComputerClaimDialog(props: {
           </Button>
           <Button
             type="button"
-            disabled={pending || offer.isLoading}
+            disabled={claimBusy}
             onClick={() => {
               if (computer !== null) claimComputer(computer.hostId);
             }}
           >
-            {pending ? (
+            {claimBusy ? (
               <AgentSpinningDots
                 className={undefined}
                 testId="team-computer-claim-progress"

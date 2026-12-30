@@ -281,7 +281,7 @@ it("re-enables a failed status observer when the route returns", async () => {
   expect(reads).toBe(2);
 });
 
-it("keeps the answers reader still while a failed computer is asked again", async () => {
+it("keeps a failed computer failed, and the answers reader still, while it is asked again", async () => {
   const hostId = "failing-host";
   let reads = 0;
   let failSecondRead: () => void = () => undefined;
@@ -341,8 +341,9 @@ it("keeps the answers reader still while a failed computer is asked again", asyn
     asked = queryClient.refetchQueries({ queryKey });
   });
   await waitFor(() =>
-    expect(statuses.result.current.failedHostIds.has(hostId)).toBe(false),
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("pending"),
   );
+  expect(statuses.result.current.failedHostIds.has(hostId)).toBe(true);
   await act(async () => {
     failSecondRead();
     await asked;

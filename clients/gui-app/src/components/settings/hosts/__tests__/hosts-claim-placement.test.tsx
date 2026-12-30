@@ -463,7 +463,7 @@ it.each(["personal", "refused"] as const)(
         "local",
       );
       expect(
-        screen.getByText(`Local · settings stay on ${MAC_NAME}`),
+        within(screen.getByTestId("host-settings-source")).getByText("Local"),
       ).toBeTruthy();
     } else {
       await screen.findByText(/couldn't join Personal/);
