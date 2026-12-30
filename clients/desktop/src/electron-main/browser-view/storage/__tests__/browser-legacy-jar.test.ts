@@ -139,6 +139,19 @@ describe("retireLegacyBrowserJarOnce", () => {
     ]);
   });
 
+  it("retires the shared jar when the kept forgets file is truncated", async () => {
+    await writeLegacyLedger();
+    await writeFile(paths.legacyForgetsPath, '{"accounts":[');
+    const clearLegacyJar = vi.fn(async () => undefined);
+
+    await keepLegacyBrowserForgetsIn(paths);
+    await retireLegacyBrowserJarOnce({ ...paths, clearLegacyJar });
+
+    expect(clearLegacyJar).toHaveBeenCalledTimes(1);
+    expect(await exists(paths.markerPath)).toBe(true);
+    expect(await exists(paths.legacyForgetsPath)).toBe(false);
+  });
+
   it("refuses to retire anything until each home's unacked forgets are kept", async () => {
     await writeLegacyLedger();
     const clearLegacyJar = vi.fn(async () => undefined);

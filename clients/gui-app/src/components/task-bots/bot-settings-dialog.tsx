@@ -1788,13 +1788,15 @@ function useProfileSave(input: {
       });
     }
     const target = { epicId, chatId: chat.id, hostId };
-    if (writesLook) {
+    if (writesLook || changed.mascot) {
       writes.push({
         field: MASCOT_FIELD,
-        write: () =>
-          setAppearance
+        write: () => {
+          if (!writesLook) return Promise.resolve(false);
+          return setAppearance
             .mutateAsync({ ...target, appearance: sent.mascot })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
     if (changed.description) {

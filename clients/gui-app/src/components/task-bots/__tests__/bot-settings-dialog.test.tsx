@@ -650,6 +650,34 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
   });
 
+  it("keeps the picked mascot when the bot moves to a computer without appearance support", async () => {
+    const hostId = "newer-computer";
+    recordNegotiatedHostManifest(hostId, MANIFEST);
+    const mounted = mountScenario(scenarioOf([botChat({ hostId })], {}));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Mascot: Blue" }));
+    act(() => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.renameChat": MANIFEST["epic.renameChat"],
+      });
+      seedTask(mounted.store, [botChat({})], []);
+    });
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await mounted.writesSettled();
+
+    expect(mounted.renames).toEqual(["Release captain"]);
+    expect(mounted.appearances).toEqual([]);
+    await screen.findByText("Couldn't save Mascot. Save again to retry.");
+    act(() => recordNegotiatedHostManifest(HOST_ID, MANIFEST));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expectLanded(mounted);
+    expect(mounted.appearances).toMatchObject([{ color: "#6aa7f5" }]);
+    expect(mounted.renames).toEqual(["Release captain"]);
+  });
+
   it("stays open and says the mascot was not saved when the host does not apply it", async () => {
     const mounted = mountDialog({ mascotWriteLands: false });
     await screen.findByRole("dialog");

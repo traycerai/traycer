@@ -11,7 +11,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
+import {
+  handedOverText,
+  sentBoxText,
+} from "@/lib/bots-in-tasks/sent-draft-box";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
@@ -375,9 +378,25 @@ export async function saveChatDraftLater(
   draft: Pick<ChatDraft, "userId" | "id">,
   read: () => JsonContent | null,
 ): Promise<void> {
-  await changeChatDraft(draft, (current) => {
-    const later = read();
-    return (current.later ?? null) === later ? current : { ...current, later };
+  await changeChatDraft(draft, {
+    includingMissing(current) {
+      if (current === undefined) {
+        // Another window can remove the delivered draft before this window sees the chat.
+        const delivered = useChatDrafts.getState().get(draft.id);
+        if (
+          delivered?.userId !== draft.userId ||
+          !awaitsHandOver(delivered) ||
+          handedOverText(draft.id) !== null
+        )
+          return null;
+        const later = read();
+        return later === null ? null : { ...delivered, later };
+      }
+      const later = read();
+      return (current.later ?? null) === later
+        ? current
+        : { ...current, later };
+    },
   });
 }
 
