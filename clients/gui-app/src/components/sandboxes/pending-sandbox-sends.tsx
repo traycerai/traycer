@@ -1,3 +1,4 @@
+import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -2559,6 +2560,42 @@ function useOpeningScope(
   };
 }
 
+function useWaitingDestination(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  target: SandboxSummary | null,
+): void {
+  const waiting =
+    send !== null &&
+    send.delivery === null &&
+    !send.dispatch &&
+    !send.stopRequested &&
+    !send.ended &&
+    !send.returnRequested &&
+    stage?.phase === "creating" &&
+    stage.failure === null &&
+    target !== null &&
+    target.hostId === stage.createdHostId &&
+    canWatchDestination(target);
+  useSendInterest(
+    waiting ? target.hostId : null,
+    send?.userId ?? null,
+    waiting && target.phase === "attaching",
+  );
+}
+
+function canWatchDestination(target: SandboxSummary): boolean {
+  return (
+    !target.capacityWait &&
+    !target.rateLimit &&
+    !target.frozen &&
+    (target.state === "creating" ||
+      target.state === "starting" ||
+      target.state === "resuming" ||
+      target.state === "awake")
+  );
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2572,13 +2609,14 @@ function useWatchedSandboxRow(
   readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
-  const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
+  const stage = useStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
   const row = usePendingSandboxRowFacts(
     sandboxId,
     send?.userId ?? null,
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
+  useWaitingDestination(send, stage, row.row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const { stamp, proof } = useAdmission(row.row);

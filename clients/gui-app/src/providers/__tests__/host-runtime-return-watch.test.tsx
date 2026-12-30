@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -710,4 +711,32 @@ describe("the active task on a phone", () => {
       }
     },
   );
+});
+
+it("holds a single parked dial for two pending sends and replaces it once on attachment", async () => {
+  authority.fleet.publish(authority.identity.current().generation, null, []);
+  sandbox = { ...sandboxFacts(null), state: "creating" };
+  relay.hostAvailable = false;
+  const view = await mountWindow(await signedInRunnerHost(), null);
+  if (!binding) throw new Error("missing runtime");
+  const { directory } = binding;
+  const group = waitingSends(directory);
+  const interest = { userId: USER_ID, hostId: REMOTE_ID, current: () => true };
+  expect(grantFetches()).toBe(0);
+  const first = group.hold(directory, interest);
+  const second = group.hold(directory, { ...interest });
+  try {
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
+    first.release();
+    await advance(31_000);
+    expect(grantFetches()).toBe(1);
+    relay.hostAvailable = true;
+    relay.sendHostAttachment("host_attached");
+    await vi.waitFor(() => expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true));
+    expect(grantFetches()).toBe(2);
+  } finally {
+    first.release();
+    second.release();
+    view.unmount();
+  }
 });

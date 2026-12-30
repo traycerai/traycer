@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { openHostNotificationsStream } from "@/stores/notifications/host-notifications-store";
@@ -731,4 +732,54 @@ describe("an idle, reachable fleet", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("spends one discovery read for overlapping arrivals, then uses a later listing only for the live sender", async () => {
+  let rows: RemoteHostDirectoryEntry[] = [];
+  const fetcher = vi.fn<RemoteHostFetcher>(() =>
+    Promise.resolve({ kind: "hosts", entries: rows }),
+  );
+  const directory = createDirectory(fetcher);
+  await directory.startSeeded();
+  await directory.refresh();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([]).sandboxes,
+    kernel,
+    directory,
+  );
+  const sends = waitingSends(directory);
+  const userId = createRequestContextFixture({}).identity.userId;
+  let current = true;
+  const a = sends.hold(directory, {
+    hostId: SANDBOX,
+    userId,
+    current: () => current,
+  });
+  const b = sends.hold(directory, {
+    hostId: OTHER_SANDBOX,
+    userId,
+    current: () => true,
+  });
+  const refresh = vi.spyOn(directory, "refresh");
+  try {
+    a.arrival();
+    await refresh.mock.results[0]?.value;
+    b.arrival();
+    a.arrival();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(sessions.acquired).toEqual([]);
+    current = false;
+    rows = [remoteEntry(SANDBOX, null), remoteEntry(OTHER_SANDBOX, null)];
+    await directory.refresh();
+    expect(sessions.acquired).toEqual([OTHER_SANDBOX]);
+    b.release();
+    expect(sessions.released).toEqual([OTHER_SANDBOX]);
+  } finally {
+    a.release();
+    b.release();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+  }
 });

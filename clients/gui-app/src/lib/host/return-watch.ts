@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -83,6 +84,7 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   options: ReturnWatchOptions<Registry>,
 ): { readonly dispose: () => void } {
+  const sends = waitingSends(options.directory);
   const held = new Map<
     string,
     {
@@ -173,6 +175,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
         watched.add(lease.hostId);
       }
     }
+    sends.addWanted(context.identity.userId, watched);
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
@@ -243,6 +246,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     }
   };
 
+  const releaseSends = sends.subscribe(() => update(false));
   const selection = options.kernel.onChange(() => {
     update(false);
   });
@@ -260,6 +264,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   return {
     dispose: () => {
       disposed = true;
+      releaseSends();
       selection.dispose();
       readiness();
       directory.dispose();

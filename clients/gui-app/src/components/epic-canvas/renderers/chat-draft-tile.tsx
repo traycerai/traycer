@@ -1,3 +1,4 @@
+import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { toast } from "sonner";
@@ -2288,6 +2289,12 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
+function useDraftSendInterest(userId: string, activeHostId: string) {
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
+  useSendInterest(sendingTo === activeHostId ? sendingTo : null, userId, false);
+  return setSendingTo;
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2328,6 +2335,7 @@ function DraftEditor(props: {
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
   const pending = slot.holder !== null;
+  const setSendingTo = useDraftSendInterest(userId, activeHostId);
   useFollowNewBotHost({
     draft,
     content: local.content,
@@ -2739,12 +2747,14 @@ function DraftEditor(props: {
         setProblem("This draft is already being sent.");
         return;
       }
+      if (currentTarget(activeHostId)) setSendingTo(activeHostId);
       await submitDraft().catch(sendFailed);
       if (preparing !== null)
         await restoreUnsentDraft(preparing).catch(saveFailed);
     })
       .catch(sendFailed)
       .finally(() => {
+        setSendingTo(null);
         started?.close();
         if (held && preparing === null) settleSentDraft(draft, saveFailed);
         else returnSentText(draft.id);
