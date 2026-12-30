@@ -1661,11 +1661,14 @@ function serializeParagraph(node: JsonContent, ctx: SerializerContext): string {
     const fallback = unresolvedImageSourceText(node);
     if (fallback !== null) return `${indent}${fallback}`;
   }
-  const children = serializeChildren(
+  const runs =
     ctx.escapeText && !ctx.inTableCell
       ? withoutTrailingHardBreaks(node.content)
-      : node.content,
-    ctx,
+      : node.content;
+  // An inline check cannot see trailing whitespace or breaks removed here.
+  const children = serializeChildren(
+    runs,
+    runs === node.content ? ctx : { ...ctx, checks: null },
   );
   const content =
     ctx.escapeText && !ctx.inTableCell

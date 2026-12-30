@@ -266,8 +266,8 @@ function repair(
   }
 }
 
-// Try the original, then the two schema orders on equal spans. Only then
-// try references and four whole-run delimiter choices, always from scratch.
+// Keep the original unless both readers recover the same text, marks and
+// targets in this container and a second write preserves the new bytes.
 export function protectMarkEdges(
   segments: Segment[],
   parts: string[],
@@ -283,11 +283,34 @@ export function protectMarkEdges(
     return copy.join("");
   }
   const original = join(parts);
-  // Lists expand tabs before inline parsing. Even an earlier reference
-  // can shift a tab stop in a later link destination or code span.
-  if (!fits(original) || original.includes("\t")) return original;
-  const expected: Run[] = [];
+  // Containers trim line ends, expand tabs and can read a final
+  // backslash or spaces as a break before inline parsing begins.
+  if (
+    /^\s/.test(segments[0].text) ||
+    /\s$/.test(segments[segments.length - 1].text) ||
+    /^\s|[\\\s]$|\t/.test(original) ||
+    !fits(original)
+  )
+    return original;
+
+  // Charge complex runs by coalesced source, not retries. A replay can
+  // still reuse its reservation, even when the page allowance is spent.
   let units = 0;
+  let simple = ends.size === 1;
+  for (const s of segments) {
+    units += s.text.length + 1 + s.marks.length;
+    if (s.break) simple = false;
+    for (const mark of s.marks) {
+      if (mark.type === "code") simple = false;
+      if (mark.type === "link")
+        units += (mark.href?.length ?? 0) + (mark.title?.length ?? 0);
+    }
+  }
+  const limit = Math.min(maxInlineUnits, units * 12);
+  const charge = simple ? 0 : limit * 8;
+  if (budget.remaining < charge && !budget.decisions.size) return original;
+
+  const expected: Run[] = [];
   for (const s of segments) {
     // The host resolves raw references even inside inline code. Angle
     // autolinks can enclose multiple segments and have no editable body.
@@ -315,32 +338,13 @@ export function protectMarkEdges(
       href: link?.href ?? null,
       title: link?.title || null,
     });
-    units +=
-      s.text.length +
-      1 +
-      s.marks.length +
-      (link?.href?.length ?? 0) +
-      (link?.title?.length ?? 0);
   }
-  const starts = new Set(ends.values());
-  const leaves: number[] = [];
-  let n = 0;
-  for (let i = 0; i < parts.length; i++) {
-    if (ends.has(i) || starts.has(i)) continue;
-    const s = segments[n++];
-    if (!s.break && !s.marks.some((m) => m.type === "code")) leaves.push(i);
-  }
-  const limit = Math.min(maxInlineUnits, units * 12);
-  const simple = ends.size === 1 && leaves.length === segments.length;
-  // A single isolated span gets its own allowance. Earlier paragraphs
-  // cannot consume it. Charge complex runs by coalesced source, not retries.
   const key = JSON.stringify([inline(original), original, expected]);
   const prior = budget.decisions.get(key);
   if (prior !== undefined) return prior;
-  if (!simple) {
-    if (budget.remaining < limit * 8) return original;
-    budget.remaining -= limit * 8;
-  }
+  if (budget.remaining < charge) return original;
+  budget.remaining -= charge;
+
   // Each spelling is checked once, including when both schemas choose the same order.
   const seen = new Set<string>();
   // Only a supported mismatch allows another attempt.
@@ -350,12 +354,17 @@ export function protectMarkEdges(
     seen.add(md);
     const body = inline(md);
     if (body.length > limit || !fits(body)) return original;
+    // Both document readers can consume an ordered marker (including
+    // letters and Roman numerals) before the inline lexer sees the line.
+    if (/^ {0,3}(?:\d+|[a-z]{1,2}|[ivxlcdm]+)[.)](?= |$)/im.test(body))
+      return original;
     const result = compareInline(body, expected);
     if (result === "unsupported") return original;
     if (result === "mismatch") return null;
     // The readers disagree about bare line feeds. A repair can encode
     // one as marked whitespace but cannot leave one in the new spelling.
-    return /(^|[^\\])\n/.test(body) ? original : md;
+    // Only an odd run of backslashes makes a line feed a hard break.
+    return /(^|[^\\])(?:\\\\)*\n/.test(body) ? original : md;
   }
   function attempt() {
     if (check(original) !== null) return original;
@@ -383,6 +392,14 @@ export function protectMarkEdges(
       const accepted = check(join(sorted));
       if (accepted !== null) return accepted;
       if (order[0] === "**") canonical = sorted;
+    }
+    const starts = new Set(ends.values());
+    const leaves: number[] = [];
+    let n = 0;
+    for (let i = 0; i < parts.length; i++) {
+      if (ends.has(i) || starts.has(i)) continue;
+      const s = segments[n++];
+      if (!s.break && !s.marks.some((m) => m.type === "code")) leaves.push(i);
     }
     for (let v = 0; v < 5; v++) {
       const next = canonical.slice();

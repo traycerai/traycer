@@ -65,7 +65,7 @@ const adjacency = [
   "\u3000",
   "𐐀",
 ];
-it("preserves mark edges and leaves literal tabs at their original columns", () => {
+it("preserves mark edges without moving outer whitespace or tabs", () => {
   const main = createHash("sha256"),
     prompts = createHash("sha256");
   // Main read these inputs with all text and marks intact.
@@ -89,9 +89,12 @@ it("preserves mark edges and leaves literal tabs at their original columns", () 
             ...(outside ? [text(outside + "p")] : []),
           ),
         ]) {
-          const hasTab = inside === "\t" || outside === "\t";
-          const md = hasTab ? bytes(doc) : roundTrip(doc);
-          if (hasTab) {
+          const frozen =
+            inside === "\t" ||
+            outside === "\t" ||
+            (!outside && /\s/.test(inside));
+          const md = frozen ? bytes(doc) : roundTrip(doc);
+          if (frozen) {
             const original = doc.content?.[0].content
               ?.map((n) => (n.marks ? fence + n.text + fence : n.text))
               .join("");
@@ -254,7 +257,7 @@ it.each([
 );
 
 it("keeps equal spans intact when whitespace or a strike separates the delimiters", () => {
-  expect(roundTrip(paragraph(text(" ", "link", "bold")))).toBe("**[ ](h)**");
+  expect(bytes(paragraph(text(" ", "link", "bold")))).toBe("[** **](h)");
   tied("!", ["italic", "strike", "bold"], "a***~~!~~***");
   tied("!", ["bold", "italic"], "&#97;***!***");
 });
@@ -262,8 +265,8 @@ it("keeps nesting when only one inner delimiter can open and close", () => {
   for (const [first, last] of [
     ["!", "c"],
     ["a", "!"],
-    [" ", "c"],
-    ["!", " "],
+    ["a ", "c"],
+    ["!", " c"],
   ])
     for (const [outer, inner] of [
       ["bold", "italic"],
@@ -280,10 +283,10 @@ it("keeps nesting when only one inner delimiter can open and close", () => {
       );
     }
 });
-it("preserves edge whitespace on the streaming path", () => {
-  for (const mark of marks)
+it("leaves whitespace at the boundaries of a marked paragraph alone", () => {
+  for (const [mark, fence] of Object.entries(fences))
     for (const value of [" ", "\n", "\n\n", "  lead  ", "tail  "])
-      roundTrip(paragraph(text(value, mark)));
+      expect(bytes(paragraph(text(value, mark)))).toBe(fence + value + fence);
 });
 it("keeps the first run of headings, lists and cells", () => {
   const content = [text("Note:", "bold"), text("text")];
@@ -311,11 +314,13 @@ it("keeps the first run of headings, lists and cells", () => {
 });
 
 it("keeps references distinct from adjacent escapes, ampersands and digits", () => {
-  for (const mark of marks) {
-    for (const count of [0, 1, 2, 3, 4]) {
+  for (const [mark, fence] of Object.entries(fences)) {
+    for (const [count, written] of [0, 1, 3, 5, 7].entries()) {
       const prefix = "x" + "\\".repeat(count);
       const marked = text(prefix + " ", mark);
-      roundTrip(paragraph(marked));
+      expect(bytes(paragraph(marked))).toBe(
+        fence + "x" + "\\".repeat(written) + " " + fence,
+      );
       roundTrip(paragraph(marked, text("a1;")));
       roundTrip(paragraph(text(prefix + "a"), text("!", mark)));
     }
@@ -450,6 +455,8 @@ it("leaves a block alone when the readers can disagree about its nodes", () => {
   const start = [text("a"), text("!", "bold")];
   for (const tail of [" chat:e/c", "\nz", "\rz", "\u2028z", "\u2029z"])
     expect(bytes(paragraph(...start, text(tail)))).toBe("a**!**" + tail);
+  expect(bytes(paragraph(...start, text("  ")))).toBe("a**!**");
+  expect(bytes(paragraph(...start, text("b\\\nz")))).toBe("a**!**b\\\\\nz");
   expect(bytes(paragraph(...start, text("chat:e/c", "code")))).toBe(
     "a**!**`chat:e/c`",
   );
@@ -572,6 +579,7 @@ it.each<[JsonContent, string]>([
     "<~~red~~ **green** >",
   ],
   [paragraph(text("chat:e/c", "bold")), "**chat:e/c**"],
+  [paragraph(text("a) "), text("!", "bold"), text("b.")), "a) **!**b."],
 ])(
   "preserves existing spelling outside the repair scope (%#)",
   (doc, original) => {
@@ -633,5 +641,101 @@ it.each([
         expect(bytes(saved)).toBe(md);
       }
     }
+  },
+);
+
+function list(type: string, content: JsonContent[]): JsonContent {
+  const item =
+    type === "taskList"
+      ? { type: "taskItem", attrs: { checked: true }, content }
+      : { type: "listItem", content };
+  return { type, content: [item] };
+}
+
+type Container = (content: JsonContent[]) => JsonContent;
+const containers: [string, string, string, Container][] = [
+  ["paragraph", "", "", (content) => ({ type: "paragraph", content })],
+  [
+    "heading",
+    "## ",
+    "",
+    (content) => ({ type: "heading", attrs: { level: 2 }, content }),
+  ],
+  [
+    "bullet",
+    "- ",
+    "",
+    (content) => list("bulletList", [{ type: "paragraph", content }]),
+  ],
+  [
+    "ordered",
+    "1. ",
+    "",
+    (content) => list("orderedList", [{ type: "paragraph", content }]),
+  ],
+  [
+    "task",
+    "- [x] ",
+    "",
+    (content) => list("taskList", [{ type: "paragraph", content }]),
+  ],
+  [
+    "nested",
+    "1. outer\n   - ",
+    "",
+    (content) =>
+      list("orderedList", [
+        { type: "paragraph", content: [text("outer")] },
+        list("bulletList", [{ type: "paragraph", content }]),
+      ]),
+  ],
+  [
+    "quote",
+    "> ",
+    "",
+    (content) => ({
+      type: "blockquote",
+      content: [{ type: "paragraph", content }],
+    }),
+  ],
+  [
+    "table",
+    "| ",
+    " |\n| --- |",
+    (content) => ({
+      type: "table",
+      content: [
+        {
+          type: "tableRow",
+          content: [
+            { type: "tableHeader", content: [{ type: "paragraph", content }] },
+          ],
+        },
+      ],
+    }),
+  ],
+];
+it.each(containers)(
+  "respects %s boundaries when repairing punctuation",
+  (name, prefix, suffix, wrap) => {
+    const doc = (...runs: JsonContent[]): JsonContent => ({
+      type: "doc",
+      content: [wrap(runs)],
+    });
+    const trailing = name === "paragraph" || name === "quote";
+    const padded = trailing
+      ? doc(text("a"), text("!", "bold"), text("b\\ "))
+      : doc(text(" a"), text("!", "bold"));
+    const original = prefix + (trailing ? "a**!**b\\" : " a**!**") + suffix;
+    expect(bytes(padded)).toBe(original);
+    const clean = doc(text("z"), text("?", "italic"));
+    const before = prefix + "z*?*" + suffix;
+    for (const reader of READERS) {
+      expect(reader.parse(original)).toEqual(
+        doc(text(trailing ? "a**!**b\\" : "a**!**")),
+      );
+      expect(reader.parse(before)).toEqual(doc(text("z*?*")));
+    }
+    expect(roundTrip(clean)).toBe(prefix + "&#122;*?*" + suffix);
   },
 );
