@@ -205,23 +205,27 @@ function dialog(answer: ProviderCliState | null): ReactNode {
 const container = document.getElementById("root");
 if (container === null) throw new Error("no root element");
 const root = createRoot(container);
+const queryClient = createPageQueryClient();
+// The runtime starts over when one of these changes, and the dialog with it.
+const messenger = new MockHostMessenger<HostRpcRegistry>({
+  registry: hostRpcRegistry,
+  requestId: () => "add-profile",
+  handlers: {},
+});
+const messengerFactory = () => messenger;
+const remoteFetcher = () =>
+  Promise.resolve({ kind: "hosts" as const, entries: [] });
 
 function show(answer: ProviderCliState | null): void {
   root.render(
-    <QueryClientProvider client={createPageQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
-          messengerFactory={({ registry }) =>
-            new MockHostMessenger<HostRpcRegistry>({
-              registry,
-              requestId: () => "add-profile",
-              handlers: {},
-            })
-          }
+          messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={remoteFetcher}
           fallback={null}
         >
           <TooltipProvider>{dialog(answer)}</TooltipProvider>
