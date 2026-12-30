@@ -64,12 +64,23 @@ The permission picker in the message box sets how much the bot can do before ask
 
 | Mode | Meaning |
 | --- | --- |
-| **Full access** | Runs everything. Nothing asks. |
-| **Auto** (Experimental) | A judge approves routine commands and asks you about risky ones. |
+| **Full access** | Runs commands and edits files without asking. [A few actions](#what-full-access-still-asks) still ask. |
+| **Auto** (Experimental) | Edits files without asking, except ones that decide what runs later, such as git hooks. A judge approves routine commands and asks you about risky ones. |
 
 A new conversation keeps the mode you last used on that computer. If there is none, it starts in the mode set under **New conversations start in** in [Settings › Permissions](/settings/permissions#modes), which is **Full access** unless you change it. Cursor, Amp and Hermes Agent run only in **Full access**.
 
 A change applies to the running turn. Switching to **Full access** also approves most requests that are already waiting. A few that need your own decision stay.
+
+### What Full access still asks
+
+Even in **Full access**, a bot needs your approval to:
+
+- make some changes in a connected service, or start following more of its messages after someone said no
+- archive a bot that has channels or triggers
+- turn on mobile simulators
+- create a worktree, if [Agent worktrees](/settings/worktrees#agent-worktrees) is set to **Ask first**. With **Never**, it is refused.
+
+The coding agent can also insist on asking. GitHub Copilot does this before it works outside its own sandbox.
 
 <a id="auto-mode" />
 
