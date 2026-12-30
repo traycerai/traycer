@@ -3,7 +3,10 @@ import {
   LIST_CHECK_ROUTES,
 } from "@traycer/protocol/common/list-check";
 import type { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
-import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  listVolume,
+  type SandboxPatchCounts,
+} from "@traycer/protocol/common/list-volume";
 import {
   LIST_READ_HEADER,
   type ListRead,
@@ -401,6 +404,7 @@ export interface SandboxListTransport {
   finish(
     id: number,
     outcome: "discard" | "accept" | "accept-whole",
+    patch: SandboxPatchCounts | void,
   ): Promise<void>;
 }
 
