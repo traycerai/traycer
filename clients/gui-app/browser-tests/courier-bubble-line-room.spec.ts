@@ -23,6 +23,7 @@ import {
   nextBubble,
   openFixture,
   openGroupFixture,
+  openLineRoom,
   restingRowHeights,
   subjectOf,
 } from "./support/courier-bubble-line-room.ts";
@@ -47,6 +48,8 @@ async function heightsOfRowsOf(
 
 interface PillReading {
   readonly pillHeight: number;
+  readonly topOffset: number;
+  readonly cornerInset: number;
   readonly sideGap: number;
   readonly firstLineOverlap: boolean;
   readonly authorElements: number;
@@ -70,6 +73,10 @@ async function readPill(subject: Subject): Promise<PillReading> {
       throw new Error("no pill or bubble");
     const p = pill.getBoundingClientRect();
     const b = bubble.getBoundingClientRect();
+    const column = pillGroup.getBoundingClientRect();
+    const startsAtLeft = b.left - column.left < column.right - b.right;
+    // At a short bubble's corner the buttons extend outwards.
+    const fitsInside = b.width >= p.width + 40;
     const textRects = (root: Element, requireFirstLine: boolean): DOMRect[] => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const rects: DOMRect[] = [];
@@ -134,6 +141,10 @@ async function readPill(subject: Subject): Promise<PillReading> {
       : Number.NaN;
     return {
       pillHeight: p.height,
+      topOffset: p.top - b.top,
+      cornerInset: startsAtLeft
+        ? b.right - (fitsInside ? p.right : p.left)
+        : (fitsInside ? p.left : p.right) - b.left,
       sideGap: p.left - b.right,
       firstLineOverlap,
       authorElements: authors.length,
@@ -144,7 +155,8 @@ async function readPill(subject: Subject): Promise<PillReading> {
   });
 }
 
-async function expectSidePill(
+async function expectPill(
+  position: "above" | "beside",
   subject: Subject,
   bubbleCase: BubbleCase,
   testInfo: TestInfo,
@@ -156,7 +168,12 @@ async function expectSidePill(
   });
   expect(reading.firstLineOverlap, JSON.stringify(reading)).toBe(false);
   expect(Math.abs(reading.pillHeight - 32)).toBeLessThanOrEqual(1);
-  expect(Math.abs(reading.sideGap - 6)).toBeLessThanOrEqual(1);
+  if (position === "above") {
+    expect(Math.abs(reading.topOffset + 19)).toBeLessThanOrEqual(1);
+    expect(Math.abs(reading.cornerInset - 20)).toBeLessThanOrEqual(1);
+  } else {
+    expect(Math.abs(reading.sideGap - 6)).toBeLessThanOrEqual(1);
+  }
   if (bubbleCase.onItsWay) {
     // While held by the host, the corner shows the waiting bar in place of the time
     // (no "waiting for" text); the bar is drawn over the bubble.
@@ -211,9 +228,27 @@ async function keepActionsBelowListTop(subject: Subject): Promise<void> {
   await nextFrames(subject.group.page(), 4);
 }
 
-/** Hovers the bubble's text area to show its side actions. */
+/** Hovers the bubble's text area to show its actions. */
 async function hoverBubble(subject: Subject): Promise<void> {
   await subject.bubble.hover({ position: { x: 30, y: 20 } });
+}
+
+async function checkHover(
+  page: Page,
+  testInfo: TestInfo,
+  bubbleCase: BubbleCase,
+  position: "above" | "beside",
+): Promise<PillReading> {
+  const subject = await subjectOf(page, bubbleCase);
+  await expect(subject.pill).toHaveCSS("position", "sticky");
+  await keepActionsBelowListTop(subject);
+  const rowsBefore = await rowBoxes(page);
+  await hoverBubble(subject);
+  await expectActionsShown(subject.pill);
+  await nextFrames(page, 4);
+  const reading = await expectPill(position, subject, bubbleCase, testInfo);
+  expect(await rowBoxes(page)).toEqual(rowsBefore);
+  return reading;
 }
 
 test.describe("desktop 1000x900", () => {
@@ -255,17 +290,7 @@ test.describe("desktop 1000x900", () => {
   for (const bubbleCase of ALL_CASES) {
     test(`hover: ${bubbleCase.name}`, async ({ page }, testInfo) => {
       await openFixture(page);
-      const subject = await subjectOf(page, bubbleCase);
-      await expect(subject.pill).toHaveCSS("position", "sticky");
-      await keepActionsBelowListTop(subject);
-      const rowsBefore = await rowBoxes(page);
-
-      await hoverBubble(subject);
-      await expectActionsShown(subject.actions);
-      await nextFrames(page, 4);
-
-      await expectSidePill(subject, bubbleCase, testInfo);
-      expect(await rowBoxes(page)).toEqual(rowsBefore);
+      await checkHover(page, testInfo, bubbleCase, "above");
       if (bubbleCase === FOOTER_CASE) {
         await picture(page, testInfo, "pill-review-footer");
       }
@@ -275,25 +300,31 @@ test.describe("desktop 1000x900", () => {
     });
   }
 
-  test("keyboard focus: the answered question's bubble reaches its right-side actions clear of the card", async ({
-    page,
-  }, testInfo) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await openFixture(page);
-    const subject = await subjectOf(page, ANSWERED_CASE);
-    await keepActionsBelowListTop(subject);
-    const rowsBefore = await rowBoxes(page);
+  for (const position of ["above", "beside"] as const) {
+    test(`keyboard focus: the answered question's actions ${position} stay clear of the card`, async ({
+      page,
+    }, testInfo) => {
+      if (position === "beside") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await openLineRoom(page, "?messageButtons=beside");
+      } else {
+        await openFixture(page);
+      }
+      const subject = await subjectOf(page, ANSWERED_CASE);
+      await keepActionsBelowListTop(subject);
+      const rowsBefore = await rowBoxes(page);
 
-    // From the bubble, which is not in the tab order itself, real Tab presses
-    // reach its first action: Reply.
-    await subject.bubble.focus();
-    await tabUntilFocused(page, "Reply");
-    await expectActionsShown(subject.actions);
-    await nextFrames(page, 4);
+      // From the bubble, which is not in the tab order itself, real Tab presses
+      // reach its first action: Reply.
+      await subject.bubble.focus();
+      await tabUntilFocused(page, "Reply");
+      await expectActionsShown(subject.pill);
+      await nextFrames(page, 4);
 
-    await expectSidePill(subject, ANSWERED_CASE, testInfo);
-    expect(await rowBoxes(page)).toEqual(rowsBefore);
-  });
+      await expectPill(position, subject, ANSWERED_CASE, testInfo);
+      expect(await rowBoxes(page)).toEqual(rowsBefore);
+    });
+  }
 
   for (const mode of ["light", "dark"] as const) {
     for (const [label, bubbleCase] of [
@@ -307,10 +338,10 @@ test.describe("desktop 1000x900", () => {
 
         await keepActionsBelowListTop(subject);
         await hoverBubble(subject);
-        await expectActionsShown(subject.actions);
+        await expectActionsShown(subject.pill);
         await nextFrames(page, 4);
 
-        await expectSidePill(subject, bubbleCase, testInfo);
+        await expectPill("above", subject, bubbleCase, testInfo);
         await picture(page, testInfo, `pill-${label}-${mode}`);
       });
     }
@@ -358,9 +389,9 @@ test.describe("desktop 1000x900", () => {
       const part = await subjectOf(page, bubbleCase);
       await keepActionsBelowListTop(part);
       await hoverBubble(part);
-      await expectActionsShown(part.actions);
+      await expectActionsShown(part.pill);
       await nextFrames(page, 4);
-      await expectSidePill(part, bubbleCase, testInfo);
+      await expectPill("above", part, bubbleCase, testInfo);
       await page.mouse.move(1, 1);
     }
   });
@@ -378,7 +409,7 @@ test.describe("desktop 1000x900", () => {
     expect(await atEnd()).toBeLessThanOrEqual(1);
 
     await hoverBubble(subject);
-    await expectActionsShown(subject.actions);
+    await expectActionsShown(subject.pill);
     for (let frame = 0; frame < 5; frame += 1) {
       await nextFrames(page, 6);
       expect(await atEnd()).toBeLessThanOrEqual(1);
@@ -406,18 +437,31 @@ test.describe("group chat, desktop 1000x900", () => {
   for (const bubbleCase of GROUP_CASES) {
     test(`hover: ${bubbleCase.name}`, async ({ page }, testInfo) => {
       await openGroupFixture(page);
-      const subject = await subjectOf(page, bubbleCase);
-      await expect(subject.pill).toHaveCSS("position", "sticky");
-      const rowsBefore = await rowBoxes(page);
-
-      await hoverBubble(subject);
-      await expectActionsShown(subject.actions);
-      await nextFrames(page, 4);
-
-      const reading = await expectSidePill(subject, bubbleCase, testInfo);
+      const reading = await checkHover(page, testInfo, bubbleCase, "above");
       expect(reading.authorElements).toBeGreaterThan(0);
       expect(reading.authorIntersections).toBe(0);
-      expect(await rowBoxes(page)).toEqual(rowsBefore);
+    });
+  }
+});
+
+test.describe("Beside, desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+  for (const bubbleCase of [
+    caseNamed("Person short:"),
+    caseNamed("Pair first:"),
+    GROUP_CASES[0],
+  ]) {
+    test(`hover: ${bubbleCase.name}`, async ({ page }, testInfo) => {
+      const group = GROUP_CASES.includes(bubbleCase);
+      await openLineRoom(
+        page,
+        group ? "?messageButtons=beside&group=1" : "?messageButtons=beside",
+      );
+      const reading = await checkHover(page, testInfo, bubbleCase, "beside");
+      if (group) {
+        expect(reading.authorElements).toBeGreaterThan(0);
+        expect(reading.authorIntersections).toBe(0);
+      }
     });
   }
 });

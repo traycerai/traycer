@@ -124,9 +124,6 @@ for (const layout of LAYOUTS) {
     test("offers Edit on the viewer's message but not the teammate's", async ({
       page,
     }) => {
-      if (!layout.touch) {
-        await page.setViewportSize({ width: 1440, height: layout.height });
-      }
       await openFixture(page, false);
 
       const teammate = page.locator(
@@ -435,7 +432,7 @@ for (const layout of WRAP_LAYOUTS) {
       await nextFrames(page, 60);
 
       // On a phone the text re-wraps in the narrower column. With a mouse the
-      // bubble's width is the column less the room for its actions, and the
+      // bubble ends 3rem before the edge of its column, and the
       // face column's 32px moves no paragraph this far down the message over a
       // line, so the height may stay: the reading line must hold either way.
       const heightAfter = await longMessageHeight(page);

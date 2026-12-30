@@ -82,18 +82,22 @@ function reply(name: string): string {
 }
 
 /** The shown Start Page's first message, sent, and its task opened to an answered chat. */
-async function openTask(digit: 1 | 2, name: string): Promise<Task> {
-  const editor = page.locator(
+async function openTask(
+  chatPage: Page,
+  digit: 1 | 2,
+  name: string,
+): Promise<Task> {
+  const editor = chatPage.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
   await expect(editor).toBeVisible();
   await editor.click();
-  await page.keyboard.type(`${name} question`);
-  const earlier = await page.evaluate<string | null>(
+  await chatPage.keyboard.type(`${name} question`);
+  const earlier = await chatPage.evaluate<string | null>(
     "window.__newTaskRealScreen.created()?.epicId ?? null",
   );
-  await page.keyboard.press("Enter");
-  await page.waitForFunction(
+  await chatPage.keyboard.press("Enter");
+  await chatPage.waitForFunction(
     (before) =>
       ![null, before].includes(
         window.__newTaskRealScreen?.created()?.epicId ?? null,
@@ -101,29 +105,29 @@ async function openTask(digit: 1 | 2, name: string): Promise<Task> {
     earlier,
   );
   if (digit === 1) {
-    await page.evaluate(
+    await chatPage.evaluate(
       "window.__reserved = window.__newTaskRealScreen.reserved()",
     );
-    await page.evaluate("window.__newTaskRealScreen.acknowledge()");
-    await page.waitForFunction(
+    await chatPage.evaluate("window.__newTaskRealScreen.acknowledge()");
+    await chatPage.waitForFunction(
       "window.__newTaskRealScreen.claimsFor(window.__reserved.tabId, window.__reserved.epicId) === 1",
     );
-    await page.evaluate("window.__newTaskRealScreen.grantOwnership()");
+    await chatPage.evaluate("window.__newTaskRealScreen.grantOwnership()");
   }
-  await page.waitForFunction(
+  await chatPage.waitForFunction(
     `window.__newTaskChat.transport().filter((line) => line === "stream:chat.subscribe").length === ${String(digit)}`,
   );
-  await page.evaluate("window.__newTaskRealScreen.deliverSnapshot()");
-  await page.evaluate("window.__newTaskChat.deliverChatSnapshot()");
-  await page.evaluate(
+  await chatPage.evaluate("window.__newTaskRealScreen.deliverSnapshot()");
+  await chatPage.evaluate("window.__newTaskChat.deliverChatSnapshot()");
+  await chatPage.evaluate(
     (text) => window.__newTaskChat?.deliverChatReply(text),
     reply(name),
   );
-  const shown = page.locator(`${RECORD}[aria-hidden="false"]`);
+  const shown = chatPage.locator(`${RECORD}[aria-hidden="false"]`);
   await expect(shown).toContainText(`${name} paragraph 60`);
   const testId = await shown.getAttribute("data-testid");
-  const record = page.locator(`[data-testid="${String(testId)}"]`);
-  const chatId = await page.evaluate(
+  const record = chatPage.locator(`[data-testid="${String(testId)}"]`);
+  const chatId = await chatPage.evaluate(
     () => window.__newTaskRealScreen?.created()?.chatId,
   );
   if (!chatId) throw new Error("task has no chat");
@@ -137,9 +141,10 @@ async function openTask(digit: 1 | 2, name: string): Promise<Task> {
 }
 
 async function show(task: Task): Promise<void> {
-  await page.keyboard.press(`Alt+Digit${String(task.digit)}`);
+  const chatPage = task.record.page();
+  await chatPage.keyboard.press(`Alt+Digit${String(task.digit)}`);
   await expect(task.record).toHaveAttribute("aria-hidden", "false");
-  await nextFrames(page, 4);
+  await nextFrames(chatPage, 4);
 }
 
 /** Alt and the tab's number, and then `text`, with no wait between any of the keys. */
@@ -321,6 +326,23 @@ function expectHeldFromFirstFrame(frames: readonly PaintedFrame[]): void {
   });
 }
 
+async function openTasks(
+  chatPage: Page,
+  position: "above" | "beside",
+): Promise<[Task, Task]> {
+  await chooseQueueSize(chatPage, "full");
+  const placement = position === "beside" ? "&messageButtons=beside" : "";
+  await chatPage.goto(
+    `${fixture("new-draft-shortcut")}?ack=held&started=1${placement}`,
+  );
+  const one = await openTask(chatPage, 1, "First");
+  await chatPage.keyboard.press("ControlOrMeta+N");
+  const two = await openTask(chatPage, 2, "Second");
+  await show(one);
+  await expect(two.record).toHaveAttribute("aria-hidden", "true");
+  return [one, two];
+}
+
 test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
@@ -328,13 +350,7 @@ test.beforeAll(async ({ browser }) => {
   page = await context.newPage();
   tileCrashes = recordTileCrashes(page);
   keys = await context.newCDPSession(page);
-  await chooseQueueSize(page, "full");
-  await page.goto(`${fixture("new-draft-shortcut")}?ack=held&started=1`);
-  first = await openTask(1, "First");
-  await page.keyboard.press("ControlOrMeta+N");
-  second = await openTask(2, "Second");
-  await show(first);
-  await expect(second.record).toHaveAttribute("aria-hidden", "true");
+  [first, second] = await openTasks(page, "above");
 });
 
 test.afterAll(async () => {
@@ -827,15 +843,20 @@ async function restyledInChats(): Promise<readonly [number, number]> {
 
 test.describe("return to the task restored at startup", () => {
   const dock = "[data-chat-lower-surfaces-overlay]";
-  test.beforeAll(async () => {
-    await show(first);
-    const original = await first.box.elementHandle();
-    await page.evaluate(() => window.__newDraftShortcut?.restoreFocusedTask());
-    await page.waitForFunction((box) => !box.isConnected, original);
+  async function restoreTask(task: Task): Promise<void> {
+    const chatPage = task.record.page();
+    await show(task);
+    const original = await task.box.elementHandle();
+    await chatPage.evaluate(() =>
+      window.__newDraftShortcut?.restoreFocusedTask(),
+    );
+    await chatPage.waitForFunction((box) => !box.isConnected, original);
     await original.dispose();
-    await expect(first.record.locator(dock).locator(BOX)).toBeVisible();
-    await expect(first.record).toContainText("First paragraph 60");
-  });
+    await expect(task.record.locator(dock).locator(BOX)).toBeVisible();
+    await expect(task.record).toContainText("First paragraph 60");
+  }
+
+  test.beforeAll(() => restoreTask(first));
 
   test(
     "keeps the selection and caret in the live editor",
@@ -919,10 +940,9 @@ test.describe("return to the task restored at startup", () => {
     // The timestamp can cover the paragraph's center.
     await question.hover({ position: { x: 8, y: 10 } });
     await first.record
-      .getByRole("button", { name: "Message actions" })
+      .getByRole("button", { name: "Edit", exact: true })
       .first()
       .click();
-    await page.getByRole("menuitem", { name: "Edit" }).click();
     const edit = first.record.locator("[data-courier-user-message-editor]");
     await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
     await show(second);
@@ -935,8 +955,19 @@ test.describe("return to the task restored at startup", () => {
     await edit.getByRole("button", { name: "Cancel" }).click();
   });
 
-  test("switching tasks closes an open message actions menu in both chats", async () => {
-    const question = first.record
+  // Keep the shared page on the default throughout the suite.
+  test("switching tasks closes an open Beside message actions menu in both chats", async ({
+    page: besidePage,
+  }) => {
+    await besidePage.setViewportSize({ width: 1280, height: 800 });
+    const crashes = recordTileCrashes(besidePage);
+    const [own, other] = await openTasks(besidePage, "beside");
+    await expect(besidePage.locator("html")).toHaveAttribute(
+      "data-message-buttons-position",
+      "beside",
+    );
+    await restoreTask(own);
+    const question = own.record
       .locator("[data-courier-bubble-group]")
       .filter({ hasText: "First question" });
     await question
@@ -944,29 +975,30 @@ test.describe("return to the task restored at startup", () => {
       .hover({ position: { x: 8, y: 10 } });
     const dots = question.getByRole("button", { name: "Message actions" });
     await dots.click();
-    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(besidePage.getByRole("menu")).toBeVisible();
 
-    await show(second);
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await show(other);
+    await expect(besidePage.getByRole("menu")).toHaveCount(0);
     await expect(
-      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+      other.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
     ).toHaveCount(0);
     await expect(
-      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+      own.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
     ).toHaveCount(0);
     expect(
-      await page.evaluate(
+      await besidePage.evaluate(
         () => document.activeElement?.closest('[aria-hidden="true"]') === null,
       ),
     ).toBe(true);
 
-    await show(first);
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await show(own);
+    await expect(besidePage.getByRole("menu")).toHaveCount(0);
     await expect(
-      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+      own.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
     ).toHaveCount(0);
     await expect(
-      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+      other.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
     ).toHaveCount(0);
+    expect(crashes, "a tile crashed").toEqual([]);
   });
 });
