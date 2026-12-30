@@ -37,6 +37,7 @@ import {
 } from "@/lib/providers/model-provider-error-copy";
 import { redactLogText } from "@/lib/logger";
 import { cn } from "@/lib/utils";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ProviderPackPreparing } from "@/components/providers/provider-pack-readiness";
 import { providerPackPreparingLabel } from "@/components/providers/provider-pack-readiness";
 import type { ModelProviderPendingAuthEntry } from "@/stores/settings/model-provider-pending-auth-store";
@@ -409,6 +410,7 @@ function useCustomProviderForm(
   providerId: ProviderId,
   configWrite: ConfigWriteOwner,
   canEdit: boolean,
+  confirmDeclaration: (values: CustomProviderValues) => Promise<boolean>,
 ): {
   /** The open form, or null. `initial` is what separates edit from declare. */
   readonly state: { readonly initial: CustomProviderValues | null } | null;
@@ -476,6 +478,25 @@ function useCustomProviderForm(
         env: values.env === null ? null : [...values.env],
       });
       submittedValues.set(values);
+      const settle = async (result: ModelProviderAuthResult | undefined) => {
+        if (result === undefined) return;
+        const failure = customSubmitError(result);
+        if (failure === null) {
+          setState(null);
+          return;
+        }
+        const submitted = submittedValues.read();
+        // A failed credential step can leave a declaration on disk.
+        // Only that case turns a failed create into an edit.
+        const editing = !declaring || (await confirmDeclaration(submitted));
+        if (!configWrite.isCurrent(token)) return;
+        setError(failure);
+        setState((current) =>
+          declaring && current === null
+            ? null
+            : { initial: editing ? submitted : null },
+        );
+      };
       auth.mutate(
         {
           providerId,
@@ -485,30 +506,25 @@ function useCustomProviderForm(
           },
         },
         {
-          onSuccess: (data) => {
-            // Guarded by identity, not by "is something pending": a completion
-            // that is no longer the current write must not touch the surface.
-            // The concrete case is a late REJECTION opening an error form over
-            // whatever the user did next, reporting a failure for a write that
-            // has already been superseded.
+          onSettled: (data) => {
             if (!configWrite.isCurrent(token)) return;
-            const submitted = submittedValues.read();
-            const failure = customSubmitError(data.result);
-            setError(failure);
-            // A failure lands the user in the form for THESE values, whether or
-            // not they came from one. A bare re-enable that the host refused
-            // otherwise reports itself on a row with no way to act on it, and
-            // the form is the surface that can.
-            setState(failure === null ? null : { initial: submitted });
-          },
-          onSettled: () => {
-            submittedValues.clear();
-            configWrite.release(token);
+            void settle(data?.result).finally(() => {
+              submittedValues.clear();
+              configWrite.release(token);
+            });
           },
         },
       );
     },
-    [auth, canEdit, configWrite, providerId, submittedAction, submittedValues],
+    [
+      auth,
+      canEdit,
+      configWrite,
+      confirmDeclaration,
+      providerId,
+      submittedAction,
+      submittedValues,
+    ],
   );
 
   const submit = useCallback(
@@ -532,7 +548,7 @@ function useCustomProviderForm(
   return {
     state,
     error,
-    isPending: auth.isPending,
+    isPending: configWrite.activeModelProviderId !== null,
     open,
     close,
     submit,
@@ -589,7 +605,30 @@ export function ProviderModelProvidersTab(props: {
   });
   const auth = useProvidersModelProviderAuth(null, null);
   const configWrite = useConfigWriteOwner();
-  const customForm = useCustomProviderForm(providerId, configWrite, canEdit);
+  const customForm = useCustomProviderForm(
+    providerId,
+    configWrite,
+    canEdit,
+    async (submitted) => {
+      const refreshed = await listQuery.refetch({ cancelRefetch: false });
+      if (
+        !refreshed.isSuccess ||
+        refreshed.fetchStatus !== "idle" ||
+        !refreshed.data.result.ok
+      )
+        return false;
+      return refreshed.data.result.providers.some(
+        (entry) =>
+          entry.configDeclaredCustom &&
+          entry.id === submitted.modelProviderId &&
+          jsonValuesEqual(customProviderValuesOf(entry), {
+            ...submitted,
+            key: null,
+            env: submitted.env ?? [],
+          }),
+      );
+    },
+  );
   const pendingAuthEntries = useModelProviderPendingAuthStore((s) => s.entries);
 
   const result: ModelProvidersListResult | undefined = listQuery.data?.result;

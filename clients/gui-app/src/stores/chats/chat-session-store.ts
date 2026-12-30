@@ -14925,6 +14925,7 @@ function buildChatSessionStore(
       const lifecycle = withInterviewLifecycleState(
         state.messages,
         state.liveAssistantMessage,
+        state.pendingInterviews,
         projection,
       );
       if (state.transcriptWindow.turns)
@@ -20072,7 +20073,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20092,15 +20093,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -20130,7 +20128,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20150,15 +20148,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -26145,14 +26140,16 @@ function upsertPendingInterview(
   return [...interviews, interview];
 }
 
+// A deferred snapshot may hold a different request under this block id.
 function withoutPendingInterview(
   interviews: ReadonlyArray<ChatPendingInterviewState>,
-  blockId: string,
-): ReadonlyArray<ChatPendingInterviewState> {
-  if (!interviews.some((interview) => interview.blockId === blockId)) {
-    return interviews;
-  }
-  return interviews.filter((interview) => interview.blockId !== blockId);
+  frame: { readonly blockId: string; readonly resolvedAt: number },
+): ChatPendingInterviewState[] {
+  return interviews.filter(
+    (interview) =>
+      interview.blockId !== frame.blockId ||
+      interview.requestedAt > frame.resolvedAt,
+  );
 }
 
 function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
@@ -27242,6 +27239,7 @@ function withInterviewLifecycleProjectionPass(
 function withInterviewLifecycleState(
   messages: ReadonlyArray<OpenMessage>,
   liveAssistantMessage: LiveAssistantMessage | null,
+  pendingInterviews: ReadonlyArray<ChatPendingInterviewState>,
   projection: InterviewLifecycleProjection,
 ): {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -27293,6 +27291,22 @@ function withInterviewLifecycleState(
         };
       }
     }
+  }
+  // An older settlement can be replayed after its own card left the window.
+  if (
+    pendingInterviews.some(
+      (pending) =>
+        pending.blockId === projection.blockId &&
+        pending.requestedAt > projection.resolvedAt,
+    )
+  ) {
+    return {
+      messages,
+      liveAssistantMessage,
+      matchedOwner: false,
+      resolvedPendingOwner: false,
+      rewrittenMessageId: null,
+    };
   }
   if (liveAssistantMessage !== null) {
     const liveMatched =

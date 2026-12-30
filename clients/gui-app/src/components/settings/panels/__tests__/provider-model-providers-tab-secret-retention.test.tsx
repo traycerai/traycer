@@ -470,6 +470,85 @@ function fillCustomProviderForm(key: string, header: string): void {
 }
 
 describe("custom provider form submitted inputs", () => {
+  it.each(["absent", "declared", "collision", "unavailable"])(
+    "retries a failed declaration with catalog result %s",
+    async (result) => {
+      const queryClient = createAppQueryClient();
+      queryClients.push(queryClient);
+      const actions: { action: string; modelProviderId: string }[] = [];
+      const provider = entry({
+        id: "retention-gateway",
+        name: "Retention gateway",
+        source: "config",
+        configDeclaredCustom: true,
+        custom: {
+          baseUrl:
+            result === "collision"
+              ? "https://other.example.test"
+              : "https://api.example.test/v1",
+          models: [{ id: "model-a", name: "Model A" }],
+          headers: [{ key: "Authorization", value: "test-header" }],
+          env: [],
+        },
+      });
+      createModelProviderRpcHarness(queryClient, {
+        "providers.listModelProviders": () => {
+          if (actions.length > 0 && result === "unavailable") {
+            return {
+              result: {
+                ok: false as const,
+                code: "server_unavailable" as const,
+                detail: "Offline",
+              },
+            };
+          }
+          return {
+            result: {
+              ok: true as const,
+              providers:
+                actions.length === 0 || result === "absent" ? [] : [provider],
+            },
+          };
+        },
+        "providers.modelProviderAuth": ({
+          action,
+        }: ProvidersModelProviderAuthRequest) => {
+          actions.push({
+            action: action.action,
+            modelProviderId: action.modelProviderId,
+          });
+          return actions.length === 1
+            ? {
+                result: {
+                  kind: "error" as const,
+                  code: "provider_auth_failed" as const,
+                  detail: "Save failed",
+                },
+              }
+            : { result: { kind: "done" as const } };
+        },
+      });
+      renderProviderTabWith(queryClient, ["createCustom", "updateCustom"]);
+      await screen.findByRole("button", { name: "Add custom provider" });
+      fillCustomProviderForm("test-key", "test-header");
+      await screen.findByRole("alert");
+      expect(
+        screen.getByLabelText("Provider ID").hasAttribute("disabled"),
+      ).toBe(result === "declared");
+      fireEvent.change(screen.getByLabelText("Display name"), {
+        target: { value: "Renamed gateway" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(actions).toEqual([
+        { action: "createCustom", modelProviderId: "retention-gateway" },
+        result === "declared"
+          ? { action: "updateCustom", modelProviderId: "retention-gateway" }
+          : { action: "createCustom", modelProviderId: "renamed-gateway" },
+      ]);
+    },
+  );
+
   it.each([
     { settles: "successfully" as const, fail: false },
     { settles: "with a typed refusal" as const, fail: true },

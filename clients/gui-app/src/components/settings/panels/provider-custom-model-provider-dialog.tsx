@@ -123,10 +123,7 @@ export function ProviderCustomModelProviderDialog(props: {
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
   );
-  // Whether the id is still following the name. An edit starts detached - the
-  // id is already fixed, and re-deriving it from a renamed provider would
-  // propose changing the key every stored model reference is built from.
-  const [idPinned, setIdPinned] = useState(editing);
+  const [idPinned, setIdPinned] = useState(false);
 
   useRelockAgainstCatalog({ stored: props.stored, setDraft });
 
@@ -163,12 +160,13 @@ export function ProviderCustomModelProviderDialog(props: {
       setDraft((current) => ({
         ...current,
         name,
-        providerId: idPinned
-          ? current.providerId
-          : suggestCustomProviderId(name),
+        providerId:
+          editing || idPinned
+            ? current.providerId
+            : suggestCustomProviderId(name),
       }));
     },
-    [idPinned],
+    [editing, idPinned],
   );
 
   const handleSubmit = useCallback(() => {

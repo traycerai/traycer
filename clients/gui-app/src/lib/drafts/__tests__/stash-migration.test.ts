@@ -87,7 +87,7 @@ vi.mock("sonner", () => ({
 
 interface SeedEntry {
   readonly id: string;
-  readonly createdAt: number;
+  readonly createdAt: number | string;
   readonly content: JsonContent;
   readonly blobHashes: readonly string[];
 }
@@ -434,7 +434,7 @@ describe("the local stash on desktop, taken in through main", () => {
     return { main, images, windows, windowsFolder, stash, requests };
   }
 
-  function textEntry(id: string, createdAt: number): SeedEntry {
+  function textEntry(id: string, createdAt: number | string): SeedEntry {
     return {
       id,
       createdAt,
@@ -451,6 +451,24 @@ describe("the local stash on desktop, taken in through main", () => {
     for (const main of mains.splice(0)) await main.close();
     for (const folder of folders.splice(0))
       await rm(folder, { recursive: true, force: true });
+  });
+
+  it("keeps a damaged row after browser import and reports the desktop scan unavailable", async () => {
+    await seedStashDb(
+      [textEntry("valid", 100), textEntry("damaged", "bad date")],
+      [],
+    );
+    await migrateLocalStash();
+    expect(draftTexts()).toEqual(["valid"]);
+    expect(await databaseNames()).toContain(STASH_DB_NAME);
+    const desktop = await openStashWindow(null);
+    await desktop.stash.migrateLocalStash();
+    expect(
+      desktop.requests
+        .filter(({ family }) => family === "stash")
+        .map(({ scan }) => scan.kind),
+    ).toEqual(["status", "unavailable"]);
+    expect(await databaseNames()).toContain(STASH_DB_NAME);
   });
 
   it("takes the stash into this window's saved drafts once, and deletes it", async () => {
