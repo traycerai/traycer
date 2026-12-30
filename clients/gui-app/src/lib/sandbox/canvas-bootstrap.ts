@@ -69,34 +69,41 @@ export function canvasBootstrap(
   const record = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
   // What the page's scripts make that no script can ask for later. A drawing
-  // would miss it: a property of their own, and a closed shadow.
+  // would miss it: a property of their own, and a closed shadow. The page gets
+  // what it called for, whatever it named its own things: all that is used here
+  // is the browser's, and is taken before a script of the page can change it.
   let hasUnseen = config.hasClosedShadow;
-  const APP_BARS = "[data-traycer-html-scrollbars]";
+  const { apply } = Reflect;
   const noteCalls = (
     owner: object,
     name: string,
-    isUnseen: (made: unknown, self: unknown) => boolean,
+    isUnseen: (made: unknown) => boolean,
   ): void => {
     const call: unknown = Reflect.get(owner, name);
     if (typeof call !== "function") return;
     const noted = new Proxy(call, {
       apply: (target, self, args: unknown[]): unknown => {
-        const made: unknown = Reflect.apply(target, self, args);
-        if (isUnseen(made, self)) hasUnseen = true;
+        const made: unknown = apply(target, self, args);
+        try {
+          hasUnseen ||= isUnseen(made);
+        } catch {
+          // The page has its answer, whatever comes of looking at it.
+          hasUnseen = true;
+        }
         return made;
       },
     });
     Reflect.set(owner, name, noted);
   };
   noteCalls(CSS, "registerProperty", () => true);
+  const modeOf = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, "mode");
+  const readMode: unknown = Reflect.get(modeOf ?? {}, "get");
   noteCalls(
     Element.prototype,
     "attachShadow",
-    // The app's own scroll bars are in one, and in no drawing.
-    (shadow, host) =>
-      shadow instanceof ShadowRoot &&
-      shadow.mode === "closed" &&
-      !(host instanceof Element && host.matches(APP_BARS)),
+    (shadow) =>
+      typeof readMode !== "function" ||
+      apply(readMode, shadow, []) === "closed",
   );
   const notify = (method: string, params: Record<string, unknown>): void => {
     if (ready)

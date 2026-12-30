@@ -1118,6 +1118,88 @@ test("a page with any of these, near to those as they are, is drawn", async ({
   expect(await askEach(page, DRAWN_ALONE)).toEqual(all(DRAWN_ALONE, "drawn"));
 });
 
+// The app watches the calls by which a page makes a closed shadow, and the call
+// stays the page's own.
+const FILL_SHADOW =
+  's.textContent="in";document.body.dataset.said=s.textContent';
+const ownElement = (fields: string, filled: string): string =>
+  `<script>customElements.define("x-own",class extends HTMLElement{${fields}connectedCallback(){const s=this.attachShadow({mode:"closed"});${filled}}})</script><x-own></x-own>`;
+const NAMED_BY_THE_PAGE: Readonly<Record<string, string>> = {
+  "an element with a field named matches": ownElement(
+    'matches=["a"];',
+    FILL_SHADOW,
+  ),
+  "other names of the page's own, and of the browser's": `<script>Object.defineProperty(ShadowRoot.prototype,"mode",{get(){throw new Error("mode")}});Reflect.apply=()=>{throw new Error("apply")};Function.prototype.call=()=>{throw new Error("call")};window.Element=null;window.ShadowRoot=null</script>${ownElement(
+    'closest="b";getAttribute=null;constructor(){super();for(const name of ["localName","nodeType","constructor"])Object.defineProperty(this,name,{get(){throw new Error(name)}})}',
+    `Object.defineProperty(s,"mode",{get(){throw new Error("mode")}});${FILL_SHADOW}`,
+  )}`,
+};
+/** Out of the picture, so only a closed shadow keeps the page from one. */
+const shadowFarOff = (mode: "open" | "closed"): string =>
+  `<div id="h" style="position:absolute;top:800px"></div><script>const s=h.attachShadow({mode:"${mode}"});${FILL_SHADOW}</script>`;
+
+const openScripted = (
+  page: Page,
+  kind: PageInput["kind"],
+  script: string,
+): Promise<OpenPage> =>
+  openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"></head><body><script>addEventListener("error",(event)=>{document.body.dataset.error=event.message})</script>${script}<div data-tid="t" style="width:100px;height:40px;background:#eee">Card</div></body></html>`,
+    kind,
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+
+/** What a page came to as it loaded: what its shadow holds, and its error. */
+async function cameTo(
+  frame: FrameLocator,
+): Promise<Readonly<Record<string, string | null>>> {
+  const body = frame.locator("body");
+  return {
+    said: await body.getAttribute("data-said"),
+    error: await body.getAttribute("data-error"),
+  };
+}
+
+test("a page fills its closed shadow as it loads, whatever it has named or replaced", async ({
+  page,
+}) => {
+  const got: Record<string, unknown> = {};
+  const wanted: Record<string, unknown> = {};
+  for (const kind of ["board", "page"] as const)
+    for (const [name, script] of Object.entries(NAMED_BY_THE_PAGE)) {
+      const { frame } = await openScripted(page, kind, script);
+      got[`${kind}, ${name}`] = await cameTo(frame);
+      wanted[`${kind}, ${name}`] = { said: "in", error: null };
+    }
+  expect(got).toEqual(wanted);
+});
+
+test("a page that has its closed shadow from the browser gets no picture, and one with an open shadow does", async ({
+  page,
+}) => {
+  const got: Record<string, unknown> = {};
+  const wanted: Record<string, unknown> = {};
+  for (const kind of ["board", "page"] as const)
+    for (const [mode, picture] of [
+      ["closed", "none"],
+      ["open", "drawn"],
+    ] as const) {
+      const { frame, draw } = await openScripted(
+        page,
+        kind,
+        shadowFarOff(mode),
+      );
+      got[`${kind}, ${mode}`] = {
+        ...(await cameTo(frame)),
+        picture: (await draw("t", "div")) === null ? "none" : "drawn",
+      };
+      wanted[`${kind}, ${mode}`] = { said: "in", error: null, picture };
+    }
+  expect(got).toEqual(wanted);
+});
+
 test("a list with a moved child is drawn with it in place, and refused once scrolled", async ({
   page,
 }) => {
