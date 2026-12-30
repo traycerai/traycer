@@ -242,8 +242,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
  *
  * Version 41 adds the artifact membership refresh call and its projection.
+ *
+ * Version 42 requires `streamed` in `apply-unlisted-chat-rows`. A worker that
+ * reads it throws on a frame without it, which is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 42;
 
 /**
  * The runtime facts main's books read between settlements.

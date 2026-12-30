@@ -131,7 +131,8 @@ describe("the bridge vocabulary and its version", () => {
     // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
     // 37 carries the required state line for a task-authorized declaration.
     // 38 carries whether the page supports task state selection.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(41);
+    // 42 carries the rows the stream named after a list was asked.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(42);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
