@@ -706,6 +706,13 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // The page revision each comment attached to a message on this device was made
+  // on (`attached-comment-revision-store.ts`).
+  {
+    camelName: "attachedCommentRevisions",
+    leaf: "attached-comment-revisions",
+    kind: "static",
+  },
   // How far the person got in the What's new tour on this device, and the bot
   // they made in it (`whats-new-progress-store.ts`).
   {

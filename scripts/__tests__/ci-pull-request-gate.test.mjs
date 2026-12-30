@@ -769,7 +769,7 @@ describe("a job that narrows a push run compares against the last green push", (
     );
   });
 
-  it("browser-regressions.yml: the filter reads the answer from the step's output", () => {
+  it("browser-regressions.yml: the filter reads the answer from the step's output and shards are contiguous 1..N", () => {
     const { workflow } = workflows.find(
       ({ file }) => file === "browser-regressions.yml",
     );
@@ -781,6 +781,11 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(finder.run).toContain('echo "sha=${base}" >> "$GITHUB_OUTPUT"');
     const filter = job.steps.find((step) => step.id === "filter");
     expect(filter.env.PUSH_BASE).toBe("${{ steps.base.outputs.sha }}");
+    const shards = workflow.jobs.browser.strategy.matrix.shard;
+    expect(shards.length).toBeGreaterThan(1);
+    expect(shards).toEqual(
+      Array.from({ length: shards.length }, (_unused, index) => index + 1),
+    );
   });
 });
 

@@ -377,6 +377,7 @@ function HtmlArtifactCommentFrame(
       playedBoard: page,
       commenting,
       setCommenting,
+      outlinesSelection: false,
       order,
       drawn: { pages: [], boards: order },
       sourceForBoard: (path) => pageSources.get(path) ?? null,

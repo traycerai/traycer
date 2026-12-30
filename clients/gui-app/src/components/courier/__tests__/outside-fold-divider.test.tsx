@@ -77,6 +77,28 @@ function openedItem(messages: ReadonlyArray<Message>): {
 }
 
 describe("opened outside activity cards", () => {
+  it("counts only messages on the line when the bot has posted a reply", () => {
+    const { drawn } = openedItem([
+      outsideRow(priya("question", DAY_ONE)),
+      turn("later", DAY_ONE + 1, [posted("post", DAY_ONE + 1, "question")]),
+    ]);
+    const head = drawn.rows.find(
+      (row) => row.kind === "hydrated" && row.activity?.content.kind === "head",
+    );
+    if (head?.kind !== "hydrated" || !head.activity)
+      throw new Error("Missing activity header");
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={head.activity} message={head.model}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    const button = screen.getByRole("button");
+    expect(button.textContent).not.toMatch(/answered/i);
+    expect(button.getAttribute("aria-label")).toBe("#eng · 1 message");
+  });
+
   it("hides the per-row Held label at phone width", () => {
     const { drawn, item } = openedItem([outsideRow(priya("queued", DAY_ONE))]);
     if (item.content.kind !== "preview") throw new Error("expected a preview");
@@ -128,6 +150,49 @@ describe("opened outside activity cards", () => {
       expect(preview.includes("Keep it.")).toBe(answered);
     },
   );
+
+  it("shows an answer without its Markdown marks and a question as written", () => {
+    const question = "Is **vinegar** safe?";
+    const { item } = openedItem([
+      outsideRow(priya(question, DAY_ONE)),
+      turn("later", DAY_ONE + 1, [
+        posted("**White vinegar.** Fill the kettle.", DAY_ONE + 1, question),
+      ]),
+    ]);
+    render(
+      <ConversationPreview
+        group={item.line.conversations[0]}
+        expanded={false}
+        heading={false}
+        toggle={vi.fn()}
+      />,
+    );
+    const preview = screen.getByRole("button").textContent;
+    expect(preview).toContain("White vinegar. Fill the kettle.");
+    expect(preview).toContain(question);
+  });
+
+  it.each([
+    [
+      "Act quickly, and **blot, don't rub**.",
+      "Act quickly, and blot, don't rub.",
+    ],
+    ["![](a.png) ![](b.png)", "![](a.png) ![](b.png)"],
+  ])("shows a message the bot started, %s, as %s", (text, shown) => {
+    const { drawn, item } = openedItem([
+      turn("alone", DAY_ONE, [posted(text, DAY_ONE, null)]),
+    ]);
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={drawn.rendered[0]}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    expect(screen.getByTestId("outside-activity-cards").textContent).toContain(
+      shown,
+    );
+  });
 
   it("shows the full date on hover without lengthening the card clock", async () => {
     const user = userEvent.setup();

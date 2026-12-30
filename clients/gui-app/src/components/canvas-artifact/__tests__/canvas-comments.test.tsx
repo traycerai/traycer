@@ -28,6 +28,7 @@ import {
   type MockInstance,
 } from "vitest";
 import {
+  attachedElement,
   canvasElement,
   realBridge,
   quotedSelection,
@@ -41,6 +42,7 @@ import {
   useTitleWidths,
 } from "../canvas-title-fit";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
@@ -59,6 +61,7 @@ import {
 } from "@/components/canvas-artifact/canvas-frame-registry";
 import {
   clearCommentEditorRegistryForTests,
+  requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
 import {
@@ -169,6 +172,7 @@ function viewOf(
     playedBoard: null,
     commenting,
     setCommenting: () => undefined,
+    outlinesSelection: true,
     order: [BOARD],
     drawn: { pages: [""], boards: [BOARD] },
     sourceForBoard: () => null,
@@ -414,6 +418,126 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
         .mapByKey[`${EPIC_ID}::${ARTIFACT_ID}`].positions.get(THREAD_ID),
     ).toBe(0);
   });
+});
+
+describe("<CanvasCommentIndex /> showing an attached comment's board", () => {
+  /** The view of a surface that draws `drawn`, and what was asked of it. */
+  function attachedView(
+    drawn: readonly string[],
+    extra: Partial<CanvasCommentView>,
+  ) {
+    const revealBoard = vi.fn(() => true);
+    const setCommenting = vi.fn<(enabled: boolean) => void>();
+    const view = viewOf(revealBoard, false, {
+      drawn: { pages: [""], boards: drawn },
+      setCommenting,
+      ...extra,
+    });
+    return { view, revealBoard, setCommenting };
+  }
+
+  it.each([
+    { artifactType: "canvas" as const, noun: "board" },
+    { artifactType: "html" as const, noun: "page" },
+  ])(
+    "says a $noun the artifact no longer has is gone, once, and moves nothing",
+    ({ artifactType, noun }) => {
+      const { view, revealBoard, setCommenting } = attachedView([], {
+        outlinesSelection: false,
+      });
+      registry.setView(view);
+      render(
+        wrap(
+          inFrontTile(
+            <CanvasCommentIndex
+              scope={{ ...scope, artifactType }}
+              registry={registry}
+              draftOwner={draftOwner}
+            />,
+          ),
+        ),
+      );
+      const before = toast.getHistory().length;
+
+      act(() =>
+        requestAttachedCommentReveal(PLACE, {
+          boardPath: BOARD,
+          element: attachedElement({}),
+          servedSha256: null,
+        }),
+      );
+      act(() => registry.setView({ ...view }));
+
+      expect(
+        toast
+          .getHistory()
+          .slice(before)
+          .map((shown) => ("title" in shown ? shown.title : null)),
+      ).toEqual([`This ${noun} is no longer in the artifact`]);
+      expect(revealBoard).not.toHaveBeenCalled();
+      expect(setCommenting).not.toHaveBeenCalled();
+    },
+  );
+
+  const element = attachedElement({});
+
+  it.each<{
+    readonly where: string;
+    readonly extra: Partial<CanvasCommentView>;
+    readonly on: CanvasElementCapture | null;
+    readonly switched: readonly boolean[];
+  }>([
+    {
+      where: "a document being played",
+      extra: { play: true },
+      on: element,
+      switched: [true],
+    },
+    {
+      where: "the board being tried out",
+      extra: { playedBoard: BOARD },
+      on: element,
+      switched: [true],
+    },
+    {
+      where: "a view that does not outline the selection",
+      extra: { outlinesSelection: false },
+      on: element,
+      switched: [true],
+    },
+    {
+      where: "a board the select tool outlines, with another one tried out",
+      extra: { playedBoard: "boards/other.html" },
+      on: element,
+      switched: [],
+    },
+    {
+      where: "a comment on the whole board",
+      extra: { playedBoard: BOARD, outlinesSelection: false },
+      on: null,
+      switched: [],
+    },
+  ])(
+    "brings the board into view and switches comment mode where it is needed: $where",
+    ({ extra, on, switched }) => {
+      const { view, revealBoard, setCommenting } = attachedView([BOARD], extra);
+      registry.setView(view);
+      render(tree(registry));
+
+      act(() =>
+        requestAttachedCommentReveal(PLACE, {
+          boardPath: BOARD,
+          element: on,
+          servedSha256: null,
+        }),
+      );
+
+      expect(revealBoard).toHaveBeenCalledExactlyOnceWith(BOARD);
+      expect(setCommenting.mock.calls.map(([enabled]) => enabled)).toEqual(
+        switched,
+      );
+    },
+  );
 });
 
 describe("<CanvasCommentPointPins />", () => {

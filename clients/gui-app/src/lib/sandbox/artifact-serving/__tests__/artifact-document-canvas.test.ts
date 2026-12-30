@@ -904,6 +904,42 @@ describe("the canvas bootstrap in a running page", () => {
       });
     });
 
+    it("finds an element by a selector that matches it alone", () => {
+      const page = runCanvasPage(TAGGED);
+      loaded(page);
+      const element = parseCanvasElement(
+        describeElement(page, 1, { selector: "p:nth-of-type(2)" })?.result
+          ?.element,
+      );
+      expect(element).toMatchObject({ tagName: "p", textPreview: "other" });
+    });
+
+    // Valid and matching one element, so only its length can refuse it.
+    const TOO_LONG = `[data-tid="hero"]${":not(.a)".repeat(130)}`;
+
+    it.each([
+      ["matches nothing", "article"],
+      ["matches two elements", "p"],
+      ["is not a selector", "#("],
+      ["is over the length limit", TOO_LONG],
+    ])(
+      "answers no element for a selector that %s, and goes on answering",
+      (_label, selector) => {
+        const page = runCanvasPage(TAGGED);
+        loaded(page);
+
+        expect(describeElement(page, 1, { selector })?.result).toEqual({
+          element: null,
+          nonce: NONCE,
+        });
+        expect(
+          parseCanvasElement(
+            describeElement(page, 2, { tid: "hero" })?.result?.element,
+          ),
+        ).toMatchObject({ tid: "hero" });
+      },
+    );
+
     it.each([
       ["an unknown tid", { tid: "missing" }],
       ["an unknown marker", { marker: 12345 }],

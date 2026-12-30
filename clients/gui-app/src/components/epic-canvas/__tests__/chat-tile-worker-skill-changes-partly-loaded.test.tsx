@@ -4,6 +4,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
 import {
+  setLegendListComposerDockHeight,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -125,6 +126,7 @@ describe("the skill changes of a bot's workers in a partly loaded chat", () => {
   });
 
   it("keeps the one line over several turns while the bot is woken and its host numbers the rows anew", async () => {
+    setLegendListComposerDockHeight(120);
     const chat = [
       opening(),
       botSend(),

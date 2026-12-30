@@ -38,11 +38,6 @@ export const SERVICE_ONLY = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
   (entry) => entry.connectScope === "environment",
 );
 export const ENTRIES = [...CATALOGUE, ...SERVICE_ONLY];
-// An entry with no connector provider has no bots, so it is never offered an
-// events part.
-export const WITH_BOTS = CATALOGUE.filter(
-  (entry) => connectorCatalogueProvider(entry.id) !== null,
-);
 const UPDATED_AT = "2026-12-12T08:30:00.000Z";
 const TEAMS_ADD_URL = "https://teams.microsoft.com/l/app/traycer";
 

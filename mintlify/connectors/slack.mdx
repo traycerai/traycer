@@ -1,25 +1,33 @@
 ---
 title: "Slack"
-description: "Add a bot to Slack, mention it in a channel, and answer approval requests in Slack."
+description: "Add a bot to Slack, mention it or send it a direct message, and answer approval requests in Slack."
 ---
 
-Mention a bot in a Slack channel to give it work without leaving the conversation.
+Mention a bot in a Slack channel, or send it a direct message, to give it work without leaving Slack. Each bot has its own name and picture there.
 
 <Steps>
   <Step title="Connect the workspace">
-    In **Settings › Connectors**, choose **Slack**. Check the workspace in the browser and approve the installation. If Slack requires an admin, use **Copy request** when offered. If Traycer shows **Finish in Slack**, follow that link to complete setup.
+    In **Settings › Connectors**, choose **Slack**. Check the workspace in the browser and approve the installation. If Slack requires an admin, use **Copy message** when offered. If Traycer shows **Finish in Slack**, follow that link to complete setup.
   </Step>
   <Step title="Add the bot">
-    Choose **Add a bot** or open **Edit bot › Channels** and choose **Slack**. Check the name shown for the bot. Make sure the app is in the channel where you want to use it.
+    Choose **Add a bot** or open **Edit bot › Channels** and choose **Slack**. Traycer adds it to Slack under its own name and picture. If the bot shows **Install in Slack**, choose it to finish.
   </Step>
   <Step title="Try a mention">
-    Pick the bot's mention in Slack and ask a short question. For a bot with the handle `scout`, try `@scout, summarize this thread`. Check the reply in Slack and the message in Traycer.
+    In a channel, mention the bot by its name and ask a short question. For a bot named Scout, try `@Scout, summarize this thread`. If Slack says the bot isn't in the channel, choose to add it. The bot answers in the thread.
   </Step>
 </Steps>
 
-## If Slack Won't Create the Mention
+## Send a Direct Message
 
-If the workspace plan or user group permissions prevent a bot from getting its own mention, check the address shown in **Channels**. When it shows `@Traycer scout`, pick **@Traycer** in Slack and type the bot's name after it. For example, `@Traycer scout, summarize this thread`. If the name is already taken, choose a different name.
+Choose **Open in Slack** on the bot's Slack row in Traycer, or find the bot by its name in Slack. In a direct message you don't need to mention it.
+
+## If a Bot Has No Name of Its Own
+
+If Traycer shows `@Traycer scout` for a bot, it uses the shared Traycer app. Pick **@Traycer** in Slack and type the bot's name after it, for example `@Traycer scout, summarize this thread`. It answers in channels, not in direct messages.
+
+## If Slack Needs an Admin
+
+Some workspaces require approved apps. See [Slack: For Workspace Admins](/agents-and-models/slack-admins).
 
 ## Approve a Request
 

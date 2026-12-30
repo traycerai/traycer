@@ -109,6 +109,7 @@ import {
 import { ChatHistoryIssueNotice } from "./chat-history-issue-notice";
 import {
   useChatViewPending,
+  useTranscriptHeldForList,
   useCourierChatSkin,
   useCourierViewSwitchOffered,
   useIsCourierChat,
@@ -6711,6 +6712,17 @@ function useChatTileSessionViewModel(
   const steerByDefault = useCourierChatSkin(node.id);
   const courierChat = useIsCourierChat(node.id);
   const viewPending = useChatViewPending(node.id, courierChat);
+  const isOthersChat =
+    sourceOwnerUserId !== null && sourceOwnerUserId !== profile?.userId;
+  const heldForList = useTranscriptHeldForList({
+    chatId: node.id,
+    // The task lists only the viewer's own chats. What says how to draw
+    // another's is waited for above (`statedChatAwaited`).
+    pending:
+      viewPending && !isCopy && (chatHostId === laneHostId || !isOthersChat),
+    loaded: sessionLoaded || transcript.snapshotLoaded,
+    onTaskHost: chatHostId === laneHostId,
+  });
   // A whole legacy transcript has no event lines to receive these messages.
   const { historyState } = useDrawnOldHistory(node.id, steerByDefault);
   const foldServiceMessages = steerByDefault && historyState !== "unfolded";
@@ -10048,7 +10060,7 @@ function useChatTileSessionViewModel(
     opensLoaded &&
     transcript.snapshotLoaded &&
     props.statedChatAwaited !== true &&
-    (isCopy || chatHostId !== laneHostId || !viewPending);
+    !heldForList;
   return {
     handle,
     node,

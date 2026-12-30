@@ -42,7 +42,8 @@ export interface CanvasPageError {
 }
 export type CanvasElementLocator =
   | { readonly marker: number }
-  | { readonly tid: string };
+  | { readonly tid: string }
+  | { readonly selector: string };
 export type CanvasMode = "edit" | "play";
 
 /**

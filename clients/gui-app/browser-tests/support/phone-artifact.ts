@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames, type Point } from "./fixtures.ts";
+import { serveArtifactFiles, type ServedFile } from "./serve-artifacts.ts";
 
 // For the specs of an artifact on a phone, on the real phone tile
 // (`src/__tests__/browser/phone-artifact-tile.tsx`). Its probe stands in for
@@ -14,12 +15,6 @@ export const KEYBOARD_PX = 336;
 export const SIDEWAYS_KEYBOARD_PX = 208;
 
 type Artifact = "pages" | "page" | "canvas";
-
-interface ServedFile {
-  readonly status: number;
-  readonly mediaType: string;
-  readonly base64: string;
-}
 
 interface PhoneArtifactWindow extends Window {
   __phoneArtifactProbe?: {
@@ -37,24 +32,12 @@ export async function openPhoneArtifact(
   page: Page,
   artifact: Artifact,
 ): Promise<void> {
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) =>
-          (window as PhoneArtifactWindow).__phoneArtifactProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
-      });
-    },
+  await serveArtifactFiles(page, (url) =>
+    page.evaluate(
+      (requested) =>
+        (window as PhoneArtifactWindow).__phoneArtifactProbe?.serve(requested),
+      url,
+    ),
   );
   await page.goto(`${fixture("phone-artifact-tile")}?artifact=${artifact}`);
 }

@@ -210,7 +210,7 @@ function paragraph(): CanvasElement {
 /** The page's answer for a locator: the element it names, or nothing. */
 function describedElement(locator: CanvasElementLocator): CanvasElement | null {
   if ("marker" in locator) return pageElement(locator.marker);
-  return locator.tid === "headline" ? headline() : null;
+  return "tid" in locator && locator.tid === "headline" ? headline() : null;
 }
 
 function selectionOf(element: CanvasElement): CanvasSelection {
