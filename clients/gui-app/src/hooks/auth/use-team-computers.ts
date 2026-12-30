@@ -1,11 +1,11 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ClaimPlacement,
   claimForPersonal,
   personalClaimOffer,
   claimPlacement,
 } from "@traycer-clients/shared/environment/team-computer-claim";
-import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
