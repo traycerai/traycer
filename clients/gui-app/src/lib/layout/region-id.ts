@@ -54,11 +54,13 @@ export type RailRegionId =
 
 /**
  * What the transcript itself draws: the activity rows that fold a run of tool
- * calls, the reasoning blocks, and the time on each user message. Each is a
- * thing on screen with its own right-click, so each is a region rather than a
- * Chat area row.
+ * calls, reasoning blocks, timestamps and message actions.
  */
-export type ChatDisplayRegionId = "toolActivity" | "thinking" | "timestamps";
+export type ChatDisplayRegionId =
+  | "toolActivity"
+  | "thinking"
+  | "timestamps"
+  | "messageButtons";
 
 /** The rail panels whose presence rule can leave them out, and so offer Auto. */
 export type AutoRailRegionId =

@@ -73,6 +73,26 @@ describe("a display change and a style change are two separate lines", () => {
   });
 });
 
+it("names the message button position change and restores the session's original choice", () => {
+  const entry = snapshotWithOverrides({
+    messageButtons: { position: "beside" },
+  });
+  const current = snapshotWithOverrides({
+    messageButtons: { position: "below" },
+  });
+
+  const { styles } = sessionChangeLines(entry, current);
+  expect(styles).toMatchObject([
+    {
+      key: "messageButtons.position",
+      label: "Message buttons: Position",
+      before: "Beside",
+      after: "Below",
+    },
+  ]);
+  expect(revertSessionLine(current, entry, styles[0].revert)).toEqual(entry);
+});
+
 describe("a non-`style`-keyed style row (Model's Reasoning control)", () => {
   it("names the line by the row's own label, and words the value by its example", () => {
     const snapshot = snapshotWithOverrides({

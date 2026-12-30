@@ -13,6 +13,7 @@ import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -1319,6 +1320,7 @@ if (AHEAD_ROWS > 0)
     availability: "live",
     driver: {
       start: () => undefined,
+      startLanding: () => undefined,
       end: () => undefined,
       setMuted: () => undefined,
     },
@@ -1719,6 +1721,7 @@ const router = createRouter({
   routeTree: rootRoute.addChildren([indexRoute]),
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
+setMessageButtonPositionFromLocation();
 createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {

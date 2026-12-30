@@ -369,3 +369,101 @@ test("a phone releases Stop clearance when the first turn ends without voice", a
   await expect(model).toBeVisible();
   expect((await boxOf(model)).x).toBeCloseTo(idle.x, 1);
 });
+
+for (const width of [1280, 390]) {
+  test(`an unsent landing box shows Call beside Send at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${fixture("landing-sandbox-setup-start")}?callPreview=1`);
+    const box = page.locator(BOX);
+    const call = box.getByTestId("composer-call");
+    const sendButton = box.getByRole("button", { name: "Send" });
+    await expect(call).toBeVisible();
+    await expect(call).toBeEnabled();
+    await expect(sendButton).toBeVisible();
+    await expect(sendButton).toBeDisabled();
+    await expectUsable(page, [call]);
+    const callBox = await boxOf(call);
+    const sendBox = await boxOf(sendButton);
+    expect(callBox.x + callBox.width).toBeLessThanOrEqual(sendBox.x);
+    await call.click();
+    await expect(page.getByTestId("composer-call-end")).toBeVisible();
+    await page.getByTestId("composer-call-end").click();
+    await expect(call).toBeVisible();
+    await expect(sendButton).toBeVisible();
+    await expect(page.getByTestId("voice-outcome-line")).toHaveCount(0);
+
+    await page.evaluate("window.__landingSandboxSetupStart.hideCall()");
+    await expect(sendButton).toBeVisible();
+    await expect(call).toHaveCount(0);
+    const model = box.getByRole("button", { name: "GPT-6.1-Sol" });
+    await expect(model).toBeVisible();
+    const modelBox = await boxOf(model);
+    const hiddenSend = await boxOf(sendButton);
+    const gap = hiddenSend.x - (modelBox.x + modelBox.width);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(hiddenSend.width / 2);
+    await expectNoSidewaysScroll(page);
+  });
+}
+
+test("End works in the text-only opening box while a typed task create is held", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    `${fixture("landing-sandbox-setup-start")}?callPreview=1&heldCall=1`,
+  );
+  const landing = page.locator(BOX);
+  await landing.locator("[data-composer-editor]").fill("Check the build");
+  await landing.getByTestId("composer-call").click();
+  await page.waitForFunction(
+    "window.__landingSandboxSetupStart.snapshot().calls.some((call) => call.method === 'epic.create')",
+  );
+  const opening = page.locator("[data-opening-chat-composer]");
+  const openingChatId = await opening.getAttribute(
+    "data-opening-chat-composer",
+  );
+  expect(openingChatId).not.toBeNull();
+  const end = opening.getByTestId("composer-call-end");
+  await expect(end).toBeVisible();
+  await end.click();
+  await expect(opening.getByTestId("composer-call-bar")).toHaveCount(0);
+  await expect(opening.getByTestId("composer-call")).toBeVisible();
+  await page.evaluate("window.__landingSandboxSetupStart.releaseCreate()");
+  await page.waitForFunction(
+    "window.__landingSandboxSetupStart.snapshot().opened.length === 1",
+  );
+  const result: unknown = await page.evaluate(`(() => {
+    const snapshot = window.__landingSandboxSetupStart.snapshot();
+    const calls = snapshot.calls.filter((call) => call.method === "epic.create");
+    const destination = snapshot.opened[0];
+    const request = calls[0]?.params;
+    return {
+      count: calls.length,
+      opened: destination != null,
+      chatId: destination?.target.chatId,
+      matchesRequest: destination != null &&
+        destination.target.epicId === request?.epic?.id &&
+        destination.target.chatId === request?.chat?.chatId &&
+        destination.target.hostId === request?.chat?.hostId,
+      content: request?.chat?.initialMessage?.content,
+    };
+  })()`);
+  expect(result).toEqual({
+    count: 1,
+    opened: true,
+    chatId: openingChatId,
+    matchesRequest: true,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Check the build" }],
+        },
+      ],
+    },
+  });
+});
