@@ -265,8 +265,16 @@ function isBotNamed(
   { providerId, entry }: RootSearchCandidate,
   words: ReadonlyArray<string>,
 ): boolean {
-  const label = entry.label.toLowerCase();
-  return providerId === "bots" && words.every((word) => label.includes(word));
+  return providerId === "bots" && labelHoldsWords(entry.label, words);
+}
+
+/** Whether `label` contains every one of `words` (lower case), in any order. */
+export function labelHoldsWords(
+  label: string,
+  words: ReadonlyArray<string>,
+): boolean {
+  const lowerLabel = label.toLowerCase();
+  return words.every((word) => lowerLabel.includes(word));
 }
 
 /**
