@@ -34,7 +34,7 @@ You pick a host wherever the work is about to start or the data lives on one com
 | Forking an agent | Chooses where the fork runs. |
 | **Settings › Worktrees** | Chooses whose worktrees you see. |
 
-Traycer uses the host on this computer when it can, then another of your online hosts. It never picks a sandbox for you this way. If none is online, it uses [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), so you can still open your Tasks.
+Traycer uses the host on this computer when it can, then another of your online hosts. It never picks a sandbox for you this way. If none is online, the desktop app uses [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), so you can still open your Tasks.
 
 <Note>
 Traycer on native Windows and Traycer inside WSL are separate hosts, each with its own folders, tools and agents.
@@ -50,7 +50,7 @@ A tab belongs to the host it was opened on, even while you work with another one
 | **Terminal** | Wait for the computer to reconnect. If the terminal has closed for good, start a new one. |
 | **File preview** and **Git diff** | They load again when the host is back. |
 
-Moving an agent takes its conversation. Commands it is running on the old computer stop. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
+Moving an agent takes its conversation and stops the commands it is running. If the old computer doesn't respond, only saved messages move and its commands may keep running. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
 
 Agents can also work with agents on your other hosts. See [Agent-to-agent](/concepts/agent-to-agent).
 
