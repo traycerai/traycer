@@ -310,6 +310,18 @@ const restoreButtons = (): HTMLButtonElement[] =>
     name: /Restore artifact/,
   });
 
+async function runPastListRetry(trigger: () => void): Promise<void> {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    trigger();
+    // The app query client allows one retry. TanStack's first retry delay
+    // is 1,000 ms, so advance beyond it while the cached list is still fresh.
+    await act(() => vi.advanceTimersByTimeAsync(1_001));
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** Lets whatever the last step queued run. */
 async function settle(): Promise<void> {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -481,8 +493,7 @@ describe("showing the Deleted tab on a paged task", () => {
       expect(host.listCursors).toEqual([null, "next"]);
 
       host.pages.set(null, { entries: [FRESH], nextCursor: "next" });
-      act(() => tile.noticeRestore());
-      await settle();
+      await runPastListRetry(() => act(() => tile.noticeRestore()));
       expect(listedTitles()).toEqual(["Newest", "Fresh", "Older"]);
       expect(restoreButton("Newest").disabled).toBe(false);
       expect(host.listCursors).toEqual([null, "next"]);
@@ -531,9 +542,10 @@ it("keeps the older index lane's fresh list when shown again", async () => {
   const view = render(draw(true));
   await findPreview("Newest");
 
-  view.rerender(draw(false));
-  view.rerender(draw(true));
-  await settle();
+  await runPastListRetry(() => {
+    view.rerender(draw(false));
+    view.rerender(draw(true));
+  });
   expect(listedTitles()).toEqual(["Newest"]);
   expect(host.listCursors).toEqual([null]);
 });
