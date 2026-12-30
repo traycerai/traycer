@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useHostBinding } from "@/lib/host";
 import { withListTrigger } from "@/lib/list-reads";
 import {
   useEffect,
@@ -29,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  readSandboxListForPress,
   sandboxListReadBoundary,
   sandboxListReadSequence,
   useSandboxListSelection,
@@ -147,6 +149,7 @@ function useRequestedSandbox(
     refreshMs === false ? "sandbox-page:user-action" : "sandbox-page:timer",
   );
   const { refetch } = list;
+  const auth = useHostBinding()?.auth;
   const client = useQueryClient();
   const answer = list.data ?? null;
   const answerSequence =
@@ -167,10 +170,10 @@ function useRequestedSandbox(
   if (idle && reread === null) setReread("asked");
   useEffect(() => {
     if (reread !== "asked") return;
-    void withListTrigger(client, "sandbox-page:mismatch", refetch).finally(() =>
-      setReread("answered"),
-    );
-  }, [reread, refetch, client]);
+    void readSandboxListForPress(client, auth, () =>
+      withListTrigger(client, "sandbox-page:mismatch", refetch),
+    ).finally(() => setReread("answered"));
+  }, [reread, refetch, client, auth]);
   return {
     sandbox,
     answeredAt: list.dataUpdatedAt,

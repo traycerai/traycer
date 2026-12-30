@@ -21,6 +21,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -46,6 +48,7 @@ import {
   requestSandboxPage,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -687,6 +690,91 @@ describe("a sandbox's page, asked for by its id", () => {
 
     await opensSandboxOverview();
     expect(said()).not.toContain("Couldn't open");
+  });
+
+  async function rotatingList(sandbox: SandboxSummary, change: string) {
+    const harness = mountAccount();
+    const { auth, queryClient } = harness;
+    if (change === "pending send")
+      account.sandboxes = [row({ state: "suspended" })];
+    const list = sandboxListQueryOptions(auth, "user-me", true);
+    await queryClient.fetchQuery(list);
+    const serverBaseUrl = "https://server.test";
+    const text = JSON.stringify({ sandboxes: [sandbox] });
+    const answer = { kind: "response", status: 200, hint: null, text } as const;
+    let generation = 1;
+    const outcomes: string[] = [];
+    const reader = new ListCheckReader({ bytes: 100000, count: 1 });
+    vi.spyOn(auth, "beginSandboxListQuery").mockImplementation(() => {
+      const credentialGeneration = generation;
+      return {
+        reader,
+        userId: "user-me",
+        credentialGeneration,
+        current: () => credentialGeneration === generation,
+        prepare: () =>
+          Promise.resolve({ id: credentialGeneration, serverBaseUrl }),
+        send: () => {
+          if (generation === 1) {
+            generation++;
+            if (change === "new sign-in")
+              vi.spyOn(auth, "signInCurrent").mockReturnValue(false);
+            if (change === "different account")
+              useAuthStore.setState({
+                contextMetadata: { userId: "other", username: "other" },
+              });
+          }
+          return Promise.resolve(answer);
+        },
+        finish: (_id, outcome) => {
+          outcomes.push(outcome);
+          return Promise.resolve();
+        },
+      };
+    });
+    return { harness, outcomes };
+  }
+
+  it.each(["same sign-in", "pending send", "new sign-in", "different account"])(
+    "checks a new wait across a credential rotation during Cancel (%s)",
+    async (change) => {
+      const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+      const sandbox = row({
+        state: "starting",
+        capacityWaitSupported: true,
+        wakeOperationId: operationId,
+        capacityWait: { operationId, since: 1_791_000_020_000 },
+      });
+      const { harness, outcomes } = await rotatingList(sandbox, change);
+      vi.spyOn(harness.auth, "supportsCapacityWait").mockReturnValue(true);
+      const cancel = vi
+        .spyOn(harness.auth, "cancelSandboxWake")
+        .mockResolvedValue({ kind: "ok" });
+      render(
+        <harness.Wrapper>
+          <SandboxCapacityWait summary={sandbox} />
+        </harness.Wrapper>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      if (change === "same sign-in" || change === "pending send") {
+        expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+        expect(outcomes).toEqual(["discard", "accept"]);
+      } else {
+        expect(cancel).not.toHaveBeenCalled();
+        expect(outcomes).toEqual(["discard"]);
+      }
+    },
+  );
+
+  it("opens a newly listed sandbox across a credential rotation during the one-shot reread", async () => {
+    const { harness, outcomes } = await rotatingList(row({}), "same sign-in");
+    listSandboxHost(null);
+    account.personalMembers = LISTED;
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await opensSandboxOverview();
+    expect(outcomes).toEqual(["discard", "accept"]);
   });
 
   it("reads an older list again before deciding, and never calls the sandbox destroyed", async () => {
