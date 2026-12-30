@@ -270,7 +270,7 @@ interface AppliedCloudState {
     readonly label: string | null;
   }>;
   readonly hostOverrides: Array<{
-    readonly kind: "host_mcp_server";
+    readonly kind: Extract<MoveOperation, { op: "put_host_override" }>["kind"];
     readonly key: string;
     readonly value: unknown;
   }>;
