@@ -274,6 +274,16 @@ describe("SideStripResizeHandle", () => {
     expect(handle.getAttribute("aria-valuenow")).toBe("320");
   });
 
+  it("uses the wider viewport cap before the strip itself resizes", () => {
+    useSideTabStripStore.setState({ widthPx: 320 });
+    render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);
+    const handle = screen.getByTestId("side-tab-strip-resize-handle");
+    screen.getByTestId("strip").style.maxWidth = "400px";
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(useSideTabStripStore.getState().widthPx).toBe(344);
+    expect(handle.getAttribute("aria-valuenow")).toBe("344");
+  });
+
   it("nudges from the capped rendered width and announces the result", () => {
     useSideTabStripStore.setState({ widthPx: 400 });
     render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);

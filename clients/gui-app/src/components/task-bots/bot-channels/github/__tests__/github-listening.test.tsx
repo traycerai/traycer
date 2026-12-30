@@ -316,6 +316,31 @@ describe("where the bot listens", () => {
     await rowSaying(`${ADDRESS} · only in acme/newer`);
   });
 
+  it("keeps Try again when Show more answers after a failed first-page refresh", async () => {
+    const server = githubServer([ACME], {
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(ADDRESS);
+    await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in GitHub",
+    });
+    const menu = await openRepositories(user, panel, "All repositories");
+    const more = await within(menu).findByRole("menuitem", {
+      name: "Show more",
+    });
+    const page = Promise.withResolvers<void>();
+    server.state.optionsGate = page.promise;
+    await user.click(more);
+    server.state.optionsGate = null;
+    server.state.optionsFailureByCursor = { root: { kind: "unavailable" } };
+    await view.readAgain();
+    page.resolve();
+    await within(menu).findByRole("menuitem", { name: "Try again" });
+  });
+
   it("keeps a refreshed first page when the previous final page arrives before the menu redraws", async () => {
     const server = githubServer([ACME], {
       mentions: limitedTo(3),

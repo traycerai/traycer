@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -73,7 +74,7 @@ export function SideStripResizeHandle(props: {
   const collapsed = useSideStripCollapsed();
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
-  const { floor, cap } = useExpandedBounds(stripRef, collapsed);
+  const { floor, cap, measure } = useExpandedBounds(stripRef, collapsed);
   const expandedWidth = Math.max(floor, Math.min(widthPx, cap));
 
   const preview = (deltaPx: number): void => {
@@ -139,7 +140,11 @@ export function SideStripResizeHandle(props: {
       state.setCollapsed(false);
     },
     onKeyNudge: (direction) => {
-      nudgeWidth(direction === sign ? 1 : -1, cap, floor);
+      // The viewport cap can change without resizing the strip itself.
+      const strip = stripRef.current;
+      const bounds =
+        strip === null || collapsed ? { cap, floor } : measure(strip);
+      nudgeWidth(direction === sign ? 1 : -1, bounds.cap, bounds.floor);
     },
   });
 
@@ -222,34 +227,35 @@ function useExpandedBounds(
     floor: SIDE_STRIP_MIN_WIDTH_PX,
     cap: SIDE_STRIP_MAX_WIDTH_PX,
   });
+  const measure = useCallback((strip: HTMLElement) => {
+    const style = getComputedStyle(strip);
+    const minimum = Number.parseFloat(style.minWidth);
+    const maximum = Number.parseFloat(style.maxWidth);
+    const floor = Number.isFinite(minimum)
+      ? Math.max(SIDE_STRIP_MIN_WIDTH_PX, Math.ceil(minimum))
+      : SIDE_STRIP_MIN_WIDTH_PX;
+    const cap =
+      style.maxWidth.endsWith("px") && Number.isFinite(maximum)
+        ? Math.min(SIDE_STRIP_MAX_WIDTH_PX, Math.floor(maximum))
+        : SIDE_STRIP_MAX_WIDTH_PX;
+    setBounds((previous) =>
+      previous.floor === floor && previous.cap === cap
+        ? previous
+        : { floor, cap },
+    );
+    return { floor, cap };
+  }, []);
   useEffect(() => {
     const strip = stripRef.current;
     if (strip === null || collapsed) return;
-    const measure = (): void => {
-      const style = getComputedStyle(strip);
-      const minimum = Number.parseFloat(style.minWidth);
-      const maximum = Number.parseFloat(style.maxWidth);
-      const floor = Number.isFinite(minimum)
-        ? Math.max(SIDE_STRIP_MIN_WIDTH_PX, Math.ceil(minimum))
-        : SIDE_STRIP_MIN_WIDTH_PX;
-      const cap =
-        style.maxWidth.endsWith("px") && Number.isFinite(maximum)
-          ? Math.min(SIDE_STRIP_MAX_WIDTH_PX, Math.floor(maximum))
-          : SIDE_STRIP_MAX_WIDTH_PX;
-      setBounds((previous) =>
-        previous.floor === floor && previous.cap === cap
-          ? previous
-          : { floor, cap },
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    measure(strip);
+    const observer = new ResizeObserver(() => measure(strip));
     observer.observe(strip);
     return () => {
       observer.disconnect();
     };
-  }, [stripRef, collapsed]);
-  return bounds;
+  }, [stripRef, collapsed, measure]);
+  return { ...bounds, measure };
 }
 
 /**

@@ -387,7 +387,8 @@ export function useBotTriggerScopeOptions(input: {
       return;
     const cached = queryClient.getQueryState(queryKey);
     if (
-      cached === undefined ||
+      cached?.status !== "success" ||
+      cached.isInvalidated ||
       cached.data !== query.data ||
       cached.dataUpdatedAt !== query.dataUpdatedAt
     )
