@@ -190,9 +190,10 @@ function ClaudeSessionNameField(props: {
   }, [saved]);
 
   const problem = templateProblem(draft.trim(), state.placeholders);
+  const [previewClock] = useState(() => sessionNameClockValues(new Date()));
   const preview = renderSessionName(draft, {
     ...PREVIEW_VALUES,
-    ...sessionNameClockValues(new Date()),
+    ...previewClock,
   });
 
   const commit = (next: string): void => {

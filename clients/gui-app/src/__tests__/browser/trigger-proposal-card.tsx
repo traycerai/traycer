@@ -127,7 +127,7 @@ const TRIGGER_STATUSES = [
 ] as const;
 
 function TriggerStatusesFixture() {
-  const askedAt = new Date().setHours(0, 1, 0, 0);
+  const [askedAt] = useState(() => new Date().setHours(0, 1, 0, 0));
   return (
     <main className={TRANSCRIPT}>
       {TRIGGER_STATUSES.flatMap(({ key, status, verdict }) =>
@@ -180,7 +180,7 @@ function PendingRequestsFixture() {
     "Secret",
     "Trigger",
   ];
-  const askedAt = new Date().setHours(0, 1, 0, 0);
+  const [askedAt] = useState(() => new Date().setHours(0, 1, 0, 0));
   const priorYear = new Date(2025, 8, 18, 0, 1).getTime();
   return (
     <main className={TRANSCRIPT}>
