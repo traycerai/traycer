@@ -1527,6 +1527,7 @@ function synthesizeStoredTeamDeclarative(
         const url = readStr(v, "url");
         hostMcps.push({
           scope: "machine_only",
+          sourceLabel: "host_override",
           harnessId: parts[0],
           name: parts[1],
           transport: tr,
@@ -1669,7 +1670,6 @@ function collectSourceSnapshotRows(
   mode: "depart" | "keep",
   hostOs: HostOs,
   telemetryPathVersions: Readonly<Record<string, string | null>>,
-  includeTeamMachineOverrides: boolean,
 ): readonly string[] {
   const harnesses = allHarnessesOrdered(collectDeclarativeHarnessKeys(d));
   const activeHarnesses = harnesses.filter((id) =>
@@ -1741,7 +1741,7 @@ function collectSourceSnapshotRows(
       if (
         mode === "keep"
           ? !activeSet.has(s.harnessId)
-          : !includeTeamMachineOverrides
+          : s.sourceLabel !== "host_override"
       )
         continue;
       emit(
@@ -2038,7 +2038,6 @@ function planTeamToLocal(
       "depart",
       context.sourceHostOs,
       telemetryPathVersions,
-      sourceDeclarative === null,
     );
   }
 
@@ -2090,7 +2089,6 @@ function planPersonalToLocal(
     "keep",
     context.sourceHostOs,
     telemetryPathVersions,
-    false,
   );
   const cliSelections: Record<string, HostEffectiveCliSelection> = {};
   for (const id of harnesses) {
@@ -2589,7 +2587,7 @@ function planToCloudEnvironment(
           source: sVal ?? null,
           dest: dVal,
           onConflict: offerChoice,
-          suppress: isToggled && (sVal === undefined || dVal === null),
+          suppress: isToggled && sVal === undefined,
           canMove: isFromLocalToPersonal,
           onMove: (value) => {
             putItem(
