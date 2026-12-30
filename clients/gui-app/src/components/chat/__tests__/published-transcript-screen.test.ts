@@ -606,6 +606,62 @@ describe("mounted manifest timeline", () => {
     expect(gaps?.waiting.has(81)).toBe(true);
   });
 
+  it.each([false, true])(
+    "keeps one history entry per place across 300 reconnects with isFinal=%s",
+    (isFinal) => {
+      let window = frame(
+        [group("anchor", [["anchor", 2]])],
+        ["a", "b", "anchor"],
+      );
+      let gaps = publishedRowGaps(window, null);
+      for (let epoch = 1; epoch <= 300; epoch++) {
+        const id = "replacement-" + epoch;
+        window = applySkeletonChunk(rebuildAtEpoch(window, 3, epoch), {
+          epoch,
+          recordIndexRevision: epoch,
+          fromOrdinal: 0,
+          isFinal,
+          entries: (isFinal ? [id, "b", "anchor"] : [id]).map(skeletonEntry),
+        });
+        const groups = [group(id, [[id, 0]]), group("anchor", [["anchor", 2]])];
+        for (const { manifest } of groups) {
+          manifest.placement.epoch = epoch;
+          manifest.placement.indexRevision = epoch;
+        }
+        window = installTurnPublication(window, publish(groups, []));
+        gaps = publishedRowGaps(window, gaps);
+        expect(window.invalidated).toBe(false);
+        expect(window.skeletonComplete).toBe(isFinal);
+        expect(gaps?.history).toEqual(
+          new Map([
+            [id, 0],
+            ["b", 1],
+            ["anchor", 2],
+          ]),
+        );
+      }
+    },
+  );
+
+  it("keeps moved IDs and drops out-of-range positions in a shorter partial index", () => {
+    const start = frame([], ["old", "moved", "tail", "gone"]);
+    const partial = applySkeletonChunk(rebuild(start, 3), {
+      epoch: 1,
+      recordIndexRevision: 1,
+      fromOrdinal: 0,
+      isFinal: false,
+      entries: ["moved", "old"].map(skeletonEntry),
+    });
+    const gaps = publishedRowGaps(partial, publishedRowGaps(start, null));
+    expect(gaps?.history).toEqual(
+      new Map([
+        ["moved", 0],
+        ["old", 1],
+        ["tail", 2],
+      ]),
+    );
+  });
+
   it("forgets removed IDs once a new epoch is complete and starts a fresh tile from its own index", () => {
     const start = frame([a], ["a", "cold"]);
     const before = publishedRowGaps(start, null);
@@ -780,13 +836,21 @@ describe("mounted manifest timeline", () => {
   }
 
   function rebuild(window: TranscriptWindow, rowCount: number) {
+    return rebuildAtEpoch(window, rowCount, 1);
+  }
+
+  function rebuildAtEpoch(
+    window: TranscriptWindow,
+    rowCount: number,
+    epoch: number,
+  ) {
     return applyWindowedSnapshot(
       window,
       {
-        epoch: 1,
+        epoch,
         rowCount,
-        recordGeneration: 1,
-        recordIndexRevision: 1,
+        recordGeneration: epoch,
+        recordIndexRevision: epoch,
         indexRevision: null,
         tail: { fromOrdinal: rowCount, messages: [], events: [] },
       },

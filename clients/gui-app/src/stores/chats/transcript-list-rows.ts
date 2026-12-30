@@ -1889,6 +1889,7 @@ export interface PublishedGaps {
 // without traversing the index or comparing the content of any row.
 function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
   return (
+    last.rowCount === window.rowCount &&
     last.seats === window.turnLayout?.rows &&
     last.skeleton === window.skeleton &&
     last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
@@ -1903,17 +1904,34 @@ function indexHistory(
   previous: PublishedGaps | null,
   owners: ReadonlyMap<string, string>,
 ) {
-  const history = new Map<string, number>(
-    window.skeletonComplete ? undefined : previous?.history,
-  );
   const retired = new Set<string>();
   for (const { rowId, turnId } of previous?.seats ?? []) {
     if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
       retired.add(rowId);
-      history.delete(rowId);
     }
   }
-  return { history, retired };
+  // A reconnect can end before its last chunk. Borrow a position only
+  // until its new occupant takes it, even across repeated partial indexes.
+  const history = new Map<string, number>();
+  const occupants: (string | undefined)[] = [];
+  function remember(id: string, ordinal: number, borrowed: boolean): void {
+    if (ordinal >= window.rowCount) return;
+    const old = occupants[ordinal];
+    if (old !== undefined) {
+      if (borrowed) return;
+      history.delete(old);
+    }
+    const from = history.get(id);
+    if (from !== undefined) occupants[from] = undefined;
+    occupants[ordinal] = id;
+    history.set(id, ordinal);
+  }
+  if (previous && !window.skeletonComplete) {
+    for (const [id, ordinal] of previous.history) {
+      if (!retired.has(id)) remember(id, ordinal, true);
+    }
+  }
+  return { history, retired, remember };
 }
 
 export function publishedRowGaps(
@@ -1936,7 +1954,7 @@ export function publishedRowGaps(
   const greetingEnd = courierGreetingEndRowId(window);
   const before = new Map<string | null, Placeholder[]>();
   const openingCount = previous?.openingCount ?? window.rowCount;
-  const { history, retired } = indexHistory(window, previous, owners);
+  const { history, retired, remember } = indexHistory(window, previous, owners);
   const waiting = new Set<number>();
   let next = 0;
   const fill = (id: string | null, end: number) => {
@@ -1955,7 +1973,7 @@ export function publishedRowGaps(
         waiting.add(next);
         continue;
       }
-      history.set(gap.key, next);
+      remember(gap.key, next, false);
       run.push(gap);
     }
     if (run.length) before.set(id, run);
@@ -1966,7 +1984,7 @@ export function publishedRowGaps(
     const position = ordinal ?? previous?.history.get(rowId);
     if (position !== undefined) {
       fill(rowId, position);
-      history.set(rowId, position);
+      remember(rowId, position, ordinal === null);
     }
     if (ordinal !== null) next = Math.max(next, ordinal + 1);
   }
