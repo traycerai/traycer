@@ -170,6 +170,7 @@ import {
   forgetSentText,
   laterEdit,
   laterText,
+  laterTextAfterRemoval,
   laterTextReader,
   laterTextToSave,
   noteSavedText,
@@ -717,9 +718,10 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
         useAuthStore.getState().profile?.userId !== draft.userId
       )
         return saved ?? null;
-      // Another window may already have moved the saved text into the chat.
       const later =
-        saved === undefined ? laterText(draft.id) : textToHandOver(saved);
+        saved === undefined
+          ? laterTextAfterRemoval(draft, laterText(draft.id))
+          : textToHandOver(saved);
       adoption.handled = true;
       if (
         current.issue === null &&

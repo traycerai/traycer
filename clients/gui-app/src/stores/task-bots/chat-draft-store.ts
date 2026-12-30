@@ -12,7 +12,7 @@ import type {
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
-  handedOverText,
+  laterTextAfterRemoval,
   sentBoxText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { contentHasInput } from "@/lib/composer/composer-content";
@@ -219,7 +219,10 @@ export async function changeChatDraft(
   change:
     | ((current: ChatDraft) => ChatDraft | null)
     | {
-        includingMissing: (current: ChatDraft | undefined) => ChatDraft | null;
+        /** Null removes the draft. Undefined leaves the window's copy alone. */
+        includingMissing: (
+          current: ChatDraft | undefined,
+        ) => ChatDraft | null | undefined;
       },
 ): Promise<ChatDraft | undefined> {
   const key = [address.userId, address.id];
@@ -227,22 +230,23 @@ export async function changeChatDraft(
     const current = await promisifyRequest<ChatDraft | undefined>(
       store.get(key),
     );
-    let next: ChatDraft | null;
+    let next: ChatDraft | null | undefined;
     if (typeof change === "function") {
-      if (current === undefined) return undefined;
+      if (current === undefined) return null;
       next = change(current);
     } else {
       next = change.includingMissing(current);
-      if (current === undefined && next === null) return undefined;
+      if (next === undefined || (current === undefined && next === null))
+        return next;
     }
     if (next === current) return current;
     if (next === null) store.delete(key);
     else store.put(next, key);
     await promisifyRequest(store.transaction);
-    return next ?? undefined;
+    return next;
   });
-  publish(address.id, result);
-  return result;
+  if (result !== undefined) publish(address.id, result ?? undefined);
+  return result ?? undefined;
 }
 
 export async function editChatDraft(
@@ -383,14 +387,11 @@ export async function saveChatDraftLater(
       if (current === undefined) {
         // Another window can remove the delivered draft before this window sees the chat.
         const delivered = useChatDrafts.getState().get(draft.id);
-        if (
-          delivered?.userId !== draft.userId ||
-          !awaitsHandOver(delivered) ||
-          handedOverText(draft.id) !== null
-        )
+        if (delivered?.userId !== draft.userId || !awaitsHandOver(delivered))
           return null;
-        const later = read();
-        return later === null ? null : { ...delivered, later };
+        const later = laterTextAfterRemoval(delivered, read());
+        // Keep the editor mounted until the chat arrives, even with nothing to save.
+        return later === null ? undefined : { ...delivered, later };
       }
       const later = read();
       return (current.later ?? null) === later
