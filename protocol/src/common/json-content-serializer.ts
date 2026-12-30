@@ -2157,18 +2157,88 @@ function tableImageDestination(value: string): string {
   return markdownDestination(value.replace(/\r\n?|\n/g, "<br>"));
 }
 
-function tickEnd(label: string, start: number): number {
-  let end = start;
-  while (label[end] === "`") end++;
-  return end;
+function precedingSlashes(label: string, at: number): number {
+  let from = at;
+  while (from > 0 && label[from - 1] === "\\") from--;
+  return at - from;
 }
 
-// Marked ends a span at the very next run. The table scanner needs the same
-// width, so only retain a span if both readers will close it inside the label.
-function tableImageLabel(alt: string): string {
+// Keep equal tick runs only when marked sees both delimiters together or neither after the outer link removes bracket escapes.
+function tableSpanEnd(
+  label: string,
+  start: number,
+  width: number,
+  linked: boolean,
+): number {
+  const next = label.indexOf("`", start);
+  if (next === -1) return -1;
+  let end = next;
+  while (label[end] === "`") end++;
+  if (end - next !== width) return -1;
+  if (!linked) return next;
+
+  const between = label.slice(start, next);
+  const first = between.search(/[\[\]]/);
+  if (first === -1) return next;
+  // Linked labels have only flat pairs. A delimiter inside one is literal,
+  // as is an already escaped single closing tick outside the pair.
+  const opensInside = between[first] === "]";
+  const closesInside = between.lastIndexOf("[") > between.lastIndexOf("]");
+  if (opensInside === closesInside) return next;
+  return opensInside && width === 1 && precedingSlashes(label, next) % 2 === 1
+    ? next
+    : -1;
+}
+
+type LabelBracket = {
+  part: number;
+  odd: boolean;
+  inside: boolean;
+  open: boolean;
+};
+
+// An odd run needs a structural bracket to survive marked's unescape. A bare
+// mate can complete the pair without adding a visible slash on either side.
+function pairLabelBrackets(parts: string[], brackets: LabelBracket[]): void {
+  // Track the most slashes saved by flat pairs so far, both with and
+  // without an open bracket. A bare mate can be worse than a later odd one.
+  const pairs = new Map<number, number>();
+  let saved = 0;
+  let withOpen = -1;
+  let open = -1;
+  for (const [i, bracket] of brackets.entries()) {
+    const gain = Number(bracket.odd);
+    if (bracket.inside) {
+      // Inside a flat pair, marked sees brackets even inside tick spans.
+      withOpen -= gain;
+    } else if (bracket.open) {
+      if (saved + gain > withOpen) {
+        withOpen = saved + gain;
+        open = i;
+      }
+    } else if (withOpen + gain > saved) {
+      saved = withOpen + gain;
+      pairs.set(i, open);
+    }
+  }
+  // Walk the selected disjoint pairs backwards, visiting each bracket once.
+  for (let i = brackets.length - 1; i >= 0; i--) {
+    const left = pairs.get(i);
+    if (left === undefined) continue;
+    parts[brackets[left].part] = brackets[left].odd ? "\\" : "";
+    parts[brackets[i].part] = brackets[i].odd ? "\\" : "";
+    for (let j = left + 1; j < i; j++) {
+      const inner = brackets[j];
+      if (inner.inside && inner.odd) parts[inner.part] = "\\\\";
+    }
+    i = left;
+  }
+}
+
+function tableImageLabel(alt: string, linked: boolean): string {
   const label = normalizeImageLabel(alt);
   const parts: string[] = [];
-  let openBracket = -1;
+  const brackets: LabelBracket[] = [];
   let closeTick = -1;
   let start = 0;
   for (const match of label.matchAll(/`+|[\[\]]|$/g)) {
@@ -2176,41 +2246,25 @@ function tableImageLabel(alt: string): string {
     parts.push(label.slice(start, at));
     const run = match[0];
     start = at + run.length;
-    let from = at;
-    while (from > 0 && label[from - 1] === "\\") from--;
-    const odd = (at - from) % 2;
+    const slashes = precedingSlashes(label, at);
+    const odd = slashes % 2 === 1;
     if (!run) {
       if (odd) parts.push("\\");
     } else if (run[0] === "`") {
-      if (at === closeTick) {
-        parts.push(run);
-        continue;
-      }
-      const next = label.indexOf("`", start);
-      const width = run.length - odd;
-      if (next !== -1 && tickEnd(label, next) - next === width) {
-        closeTick = next;
-        parts.push(run);
-      } else {
-        if (odd) parts.push("`");
-        parts.push("\\`".repeat(width));
-      }
+      const width = run.length - Number(odd);
+      if (at !== closeTick)
+        closeTick = tableSpanEnd(label, start, width, linked);
+      if (closeTick !== -1) parts.push(run);
+      else parts.push(odd ? "`" : "", "\\`".repeat(width));
     } else {
-      // Marked removes one slash before a bracket. With odd input parity
-      // the bracket stays structural, allowed only inside a span or flat pair.
-      let escape = "\\";
-      if (odd && at > closeTick) {
-        if (run === "]" && openBracket !== -1) {
-          parts[openBracket] = "\\";
-          openBracket = -1;
-        } else {
-          if (run === "[") openBracket = parts.length;
-          escape = "\\\\";
-        }
+      const inside = at < closeTick;
+      if (!linked && (odd || slashes === 0)) {
+        brackets.push({ part: parts.length, odd, inside, open: run === "[" });
       }
-      parts.push(escape, run);
+      parts.push(odd && !inside ? "\\\\" : "\\", run);
     }
   }
+  pairLabelBrackets(parts, brackets);
   return parts.join("");
 }
 
@@ -2246,7 +2300,7 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const format = table ? tableImageDestination : markdownDestination;
   const destination = format(src);
   const prefix = table
-    ? "![" + tableImageLabel(label) + "]("
+    ? "![" + tableImageLabel(label, linked) + "]("
     : artifactImageMarkdown(label, src).slice(0, -destination.length - 1);
   const inner = linked
     ? withTitle(destination.replace(/[\[\]`]/g, "\\$&"), title, true)
