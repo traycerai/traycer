@@ -26,7 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDown, ArrowUp, ChevronRight, GripVertical } from "lucide-react";
-import { toast } from "sonner";
+import { useTaskPinWithUndo } from "@/components/layout/tabs/use-task-pin-with-undo";
 import type {
   ListPinnedTasksResponse,
   ListTaskLight,
@@ -60,12 +60,9 @@ import {
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
 import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
   usePendingSetPinnedChanges,
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { useHostClient } from "@/lib/host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import { TaskListHeader } from "./task-list-header";
@@ -959,50 +956,17 @@ function pinnedRowHostId(
     : null;
 }
 
-/**
- * Unpins a pinned sidebar row from the mounted `TaskList` so the mutation
- * observer stays subscribed after the row leaves the pinned slice, letting
- * the confirmation toast and Undo action fire when the write succeeds.
- */
+/** The row leaves the pinned slice before the host confirms its write. */
 function useUnpinPinnedRow(): (input: PinnedRowUnpinInput) => void {
-  const hostClient = useHostClient();
-  const { mutate: setEpicPinned } = useEpicSetPinned();
+  const setEpicPinned = useTaskPinWithUndo();
   return useCallback(
-    (input) => {
-      const variables = {
-        epicId: input.epicId,
-        pinned: false,
-        isLocalHome: input.isLocalHome,
-        hostId: input.dispatchHostId,
-      };
-      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-        return;
-      }
-      setEpicPinned(variables, {
-        onSuccess: () => {
-          toast.success(`Unpinned “${input.title}”`, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                const undo = {
-                  epicId: input.epicId,
-                  pinned: true,
-                  isLocalHome: input.isLocalHome,
-                  hostId: input.dispatchHostId,
-                };
-                if (
-                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-                ) {
-                  return;
-                }
-                setEpicPinned(undo);
-              },
-            },
-          });
-        },
-      });
+    ({ epicId, isLocalHome, dispatchHostId, title }) => {
+      setEpicPinned(
+        { epicId, pinned: false, isLocalHome, hostId: dispatchHostId },
+        title,
+      );
     },
-    [hostClient, setEpicPinned],
+    [setEpicPinned],
   );
 }
 

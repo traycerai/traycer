@@ -428,9 +428,23 @@ async function readMcpServerItems(
   });
 }
 
-/** An `mcp_server` item's whole value: its server, tool switches and `offFor`. */
-function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
-  return a.mcpServerId === b.mcpServerId && sameMcpServerSwitches(a, b);
+function installations(
+  items: McpServerItem[],
+  serverId: string,
+): McpServerItem[] {
+  const id = serverId.toLowerCase();
+  return items.filter((row) => row.mcpServerId.toLowerCase() === id);
+}
+
+function preferredInstallation(aliases: McpServerItem[], name: string) {
+  return (
+    aliases.find((item) => item.key === connectorKey(name)) ??
+    aliases.find((item) => item.key === name) ??
+    aliases.reduce<McpServerItem | undefined>(
+      (first, item) => (!first || item.key < first.key ? item : first),
+      undefined,
+    )
+  );
 }
 
 /** Which agents use a server, and which of its tools. */
@@ -440,10 +454,16 @@ export function sameMcpServerSwitches(
   a: McpServerSwitches,
   b: McpServerSwitches,
 ): boolean {
-  const providers = Object.keys(a.toolToggles);
   return (
     a.offFor.length === b.offFor.length &&
     a.offFor.every((target, index) => b.offFor[index] === target) &&
+    sameToolToggles(a, b)
+  );
+}
+
+function sameToolToggles(a: McpServerSwitches, b: McpServerSwitches): boolean {
+  const providers = Object.keys(a.toolToggles);
+  return (
     providers.length === Object.keys(b.toolToggles).length &&
     providers.every((provider) => {
       const tools = a.toolToggles[provider];
@@ -597,7 +617,10 @@ export async function listConfigurationMcpServers(
   ]);
   return {
     servers: listed.map((server) => {
-      const item = items.find((row) => row.mcpServerId === server.id);
+      const item = preferredInstallation(
+        installations(items, server.id),
+        server.name,
+      );
       return {
         serverId: server.id,
         updatedAt: server.updatedAt,
@@ -661,13 +684,13 @@ function savedMcpServer(answer: EnvironmentAnswer): SavedMcpServer {
 }
 
 /**
- * `seenItemRevision`: the server item's revision the editor showed, null when it
+ * `seenItem` holds the key and revision the editor showed, null when it
  * showed none. An item moved since is a revision conflict.
  */
 export async function putConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationMcpServerPutRequestV11,
-  seenItemRevision: number | null,
+  seenItem: SeenMcpServerItem | null,
   fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
   const { credential, ...definition } = request;
@@ -686,7 +709,7 @@ export async function putConfigurationMcpServer(
       fields: credentialBody(credential, definition.serverId === null),
       awaitsSignIn: false,
     },
-    seenItemRevision,
+    seenItem,
     fence,
   );
   return { ...result, serverId: server?.id ?? null };
@@ -697,7 +720,7 @@ export async function writeConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: McpServerDefinitionWrite,
   credential: McpServerCredentialWrite,
-  seenItemRevision: number | null,
+  seenItem: SeenMcpServerItem | null,
   fence: RenderedMcpServerFence | null,
 ): Promise<McpServerWriteResult> {
   const { environmentId, serverId, offFor, ...body } = request;
@@ -736,16 +759,23 @@ export async function writeConfigurationMcpServer(
     };
   }
   const items = await readMcpServerItems(cloud, environmentId);
-  const held = items.find((row) => row.mcpServerId === serverId);
+  const aliases = installations(items, serverId);
   if (
     items.some(
       (row) =>
-        isConnectorKey(row.key, body.name) && row.mcpServerId !== serverId,
+        isConnectorKey(row.key, body.name) &&
+        row.mcpServerId.toLowerCase() !== serverId.toLowerCase(),
     )
   ) {
     return { outcome: "refused", reason: "name_taken", server: null };
   }
-  if ((held?.revision ?? null) !== seenItemRevision) {
+  // A new name can select a different alias, even one with the same revision.
+  const held = aliases.find((row) => row.key === seenItem?.key);
+  if (
+    seenItem === null
+      ? aliases.length > 0
+      : held?.revision !== seenItem.revision
+  ) {
     return { outcome: "refused", reason: "revision_conflict", server: null };
   }
   // One request: authn writes the row, its item and a rename's old key in one commit.
@@ -925,17 +955,8 @@ export async function deleteConfigurationMcpServer(
   }
   const items = await readMcpServerItems(cloud, request.environmentId);
   // The item first: its removal retires the server on every host.
-  for (const item of items.filter(
-    (row) => row.mcpServerId === request.serverId,
-  )) {
-    const removed = mutationOutcome(
-      await sendMcpWrite(cloud, "DELETE", `${path}/items/mcp_server`, {
-        key: item.key,
-        os: null,
-        revision: item.revision,
-        upload: null,
-      }),
-    );
+  for (const item of installations(items, request.serverId)) {
+    const removed = await removeInstallation(cloud, path, item);
     if (removed.outcome !== "saved") return removed;
   }
   const answer = await sendMcpWrite(
@@ -949,6 +970,21 @@ export async function deleteConfigurationMcpServer(
     parseSettings(answer, authnMcpServerDeleteResponseSchema);
   }
   return outcome;
+}
+
+async function removeInstallation(
+  cloud: EnvironmentCloud,
+  path: string,
+  item: McpServerItem,
+) {
+  return mutationOutcome(
+    await sendMcpWrite(cloud, "DELETE", `${path}/items/mcp_server`, {
+      key: item.key,
+      os: null,
+      revision: item.revision,
+      upload: null,
+    }),
+  );
 }
 
 /** A server's item as a list showed it. */
@@ -1008,10 +1044,25 @@ export async function setConfigurationMcpServerEnabled(
 ): Promise<McpServerSwitchAnswer> {
   const path = environmentPath(request.environmentId);
   const items = await readMcpServerItems(cloud, request.environmentId);
-  const held = items.find((row) => row.mcpServerId === request.serverId);
-  if (!request.enabled) {
-    if (held === undefined)
-      return itemUntouched({ outcome: "saved", reason: null });
+  const aliases = installations(items, request.serverId);
+  const [first] = aliases;
+  if (request.enabled === (first !== undefined))
+    return itemUntouched({ outcome: "saved", reason: null });
+  const definition = async () =>
+    (await readMcpServers(cloud, request.environmentId)).find(
+      (row) => row.id.toLowerCase() === request.serverId.toLowerCase(),
+    );
+  if (first !== undefined) {
+    let held = first;
+    if (aliases.some((item) => !sameToolToggles(item, first))) {
+      const server = await definition();
+      if (!server)
+        return itemUntouched({
+          outcome: "refused",
+          reason: "mcp_server_not_found",
+        });
+      held = preferredInstallation(aliases, server.name) ?? first;
+    }
     // A tool switch writes the item alone: the row keeps them while the server is off.
     const kept = mutationOutcome(
       await sendMcpWrite(
@@ -1022,38 +1073,44 @@ export async function setConfigurationMcpServerEnabled(
       ),
     );
     if (kept.outcome !== "saved") return itemUntouched(kept);
-    // A PATCH that moves a credential the row still held encrypted marks the
-    // item, moving its revision, and answers with the row alone. The re-read
-    // row's revision is adopted when its value matches the held one, so a server
-    // switched off and on elsewhere inside this round trip is removed too; any
-    // other change, or a failed read, sends the held revision.
-    let revision = held.revision;
+    // Keep the source of the saved switches until all other deletes succeed,
+    // so a retry cannot replace them with a different alias's switches.
+    const ordered = [...aliases.filter((item) => item !== held), held];
+    const byKey = new Map(ordered.map((item) => [item.key, item]));
+    // Moving credentials can mark several aliases. Keep the held revision
+    // for changed values so a concurrent edit is refused by its DELETE.
+    let refreshed: McpServerItem[] = [];
     try {
-      const marked = (
-        await readMcpServerItems(cloud, request.environmentId)
-      ).find(
-        (row) => row.key === held.key && sameMcpServerItemValue(row, held),
+      refreshed = installations(
+        await readMcpServerItems(cloud, request.environmentId),
+        request.serverId,
       );
-      if (marked !== undefined) revision = marked.revision;
     } catch {
-      // The DELETE below answers for the switch.
+      // The held revisions still fence the deletes.
     }
-    const removed = mutationOutcome(
-      await sendMcpWrite(cloud, "DELETE", `${path}/items/mcp_server`, {
-        key: held.key,
-        os: null,
-        revision,
-        upload: null,
-      }),
-    );
-    return removed.outcome === "saved"
-      ? { ...removed, itemWritten: { method: "DELETE", revision } }
-      : itemUntouched(removed);
+    for (const row of refreshed) {
+      const previous = byKey.get(row.key);
+      if (!previous)
+        return itemUntouched({
+          outcome: "refused",
+          reason: "revision_conflict",
+        });
+      if (sameMcpServerSwitches(row, previous)) byKey.set(row.key, row);
+    }
+    for (const item of byKey.values()) {
+      const removed = await removeInstallation(cloud, path, item);
+      if (removed.outcome !== "saved") return itemUntouched(removed);
+    }
+    return {
+      outcome: "saved",
+      reason: null,
+      itemWritten: {
+        method: "DELETE",
+        revision: byKey.get(held.key)?.revision ?? held.revision,
+      },
+    };
   }
-  if (held !== undefined)
-    return itemUntouched({ outcome: "saved", reason: null });
-  const servers = await readMcpServers(cloud, request.environmentId);
-  const server = servers.find((row) => row.id === request.serverId);
+  const server = await definition();
   if (server === undefined) {
     return itemUntouched({
       outcome: "refused",

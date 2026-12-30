@@ -1,3 +1,5 @@
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { useConfigurationSaving } from "@/hooks/environment/team/use-configuration-saving";
 import { useState, type ReactNode } from "react";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,7 @@ export function EnvironmentPolicy(): ReactNode {
         <TeamPolicyEditor
           key={query.data.revision}
           body={query.data.body}
+          refreshing={query.isFetching}
           revision={query.data.revision}
           onConflict={() => setConflict(true)}
         />
@@ -47,6 +50,7 @@ export function EnvironmentPolicy(): ReactNode {
 
 function TeamPolicyEditor(props: {
   readonly body: string;
+  readonly refreshing: boolean;
   readonly revision: number | null;
   readonly onConflict: () => void;
 }): ReactNode {
@@ -55,7 +59,16 @@ function TeamPolicyEditor(props: {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const namesThatCanChange = useConfigurationCanChangeNames();
-  const mutation = useConfigurationPolicyMutation();
+  const { saving, mutationKey } = useConfigurationSaving(
+    environmentMutationKeys.configurationPolicyPut(),
+    {
+      environmentId: source.kind === "pool" ? source.environmentId : null,
+      revision: props.revision,
+      item: null,
+    },
+    props.refreshing,
+  );
+  const mutation = useConfigurationPolicyMutation(mutationKey);
   const [body, setBody] = useState(props.body);
   const [confirm, setConfirm] = useState(false);
   const save = (text: string): void => {
@@ -85,7 +98,7 @@ function TeamPolicyEditor(props: {
         value={body}
         onChange={setBody}
         language="markdown"
-        readOnly={!canEdit || mutation.isPending}
+        readOnly={!canEdit || saving}
         placeholder={undefined}
         ariaLabel="Approval policy"
         testId="team-approval-policy"
@@ -97,7 +110,7 @@ function TeamPolicyEditor(props: {
             type="button"
             size="sm"
             variant="ghost"
-            disabled={mutation.isPending}
+            disabled={saving}
             onClick={() => setConfirm(true)}
           >
             Reset to default
@@ -105,10 +118,10 @@ function TeamPolicyEditor(props: {
           <Button
             type="button"
             size="sm"
-            disabled={body === props.body || mutation.isPending}
+            disabled={body === props.body || saving}
             onClick={() => save(body)}
           >
-            Save{mutation.isPending ? <MutedAgentSpinner /> : null}
+            Save{saving ? <MutedAgentSpinner /> : null}
           </Button>
         </div>
       ) : (
@@ -138,7 +151,7 @@ function TeamPolicyEditor(props: {
         }
         cascadeSummary={null}
         actionLabel="Reset to default"
-        isPending={mutation.isPending}
+        isPending={saving}
         blockedReason={null}
         onConfirm={() => save("")}
       />

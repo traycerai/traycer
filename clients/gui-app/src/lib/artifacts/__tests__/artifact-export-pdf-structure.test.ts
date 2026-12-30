@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installPdfCanvas, tablePictureRequest } from "./pdf-canvas";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
@@ -139,6 +140,187 @@ describe("PDF artifact export", () => {
         },
       ],
     });
+  });
+
+  it("uses a remote image's description without fetching or printing its signed URL", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected network request"));
+    onTestFinished(() => fetch.mockRestore());
+
+    await createArtifactExport({
+      artifacts: [
+        {
+          id: "diagram-pdf",
+          title: "Diagram",
+          parentId: null,
+          markdown: createBody(
+            "![System diagram](https://assets.example.test/diagram.png?signature=private-value)",
+          ),
+        },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+    });
+
+    const definition = JSON.stringify(pdfMake.state.definition);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(definition).not.toMatch(
+      /assets\.example\.test|diagram\.png|private-value/,
+    );
+    expect(JSON.stringify(pdfMake.state.definition?.content)).toContain(
+      "System diagram",
+    );
+  });
+
+  it("draws JPEG, WebP, GIF and sanitized SVG as still PNGs", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const canvas = installPdfCanvas().createCanvas(8, 8);
+    const decode = (base64: string) =>
+      Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const pictures = [
+      ...["image/jpeg", "image/webp"].map((mediaType) => ({
+        mediaType,
+        bytes: decode(canvas.toDataURL(mediaType).split(",")[1]),
+      })),
+      {
+        mediaType: "image/gif",
+        bytes: decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="),
+      },
+      {
+        mediaType: "image/svg+xml",
+        bytes: new TextEncoder().encode(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="rgb(20, 10, 50)"/></svg>',
+        ),
+      },
+    ];
+    const content = pictures.map(({ mediaType }, i) => ({
+      type: "image",
+      attrs: { attachmentHash: String(i).repeat(64), alt: mediaType },
+    }));
+    await createArtifactExport({
+      artifacts: [
+        {
+          id: "drawings",
+          title: "Drawings",
+          parentId: null,
+          markdown: null,
+          pdfBody: JSON.stringify({ type: "doc", content }),
+        },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+      readImage: (_id, hash) => Promise.resolve(pictures[Number(hash[0])]),
+    });
+    const rendered = JSON.stringify(pdfMake.state.definition?.content);
+    expect(rendered.match(/data:image\/png;base64,/g)).toHaveLength(
+      pictures.length,
+    );
+  });
+
+  function pictureRequest(signal: AbortSignal) {
+    const canvas = installPdfCanvas();
+    const png = canvas.createCanvas(4, 4).toDataURL("image/png").split(",")[1];
+    const bytes = Uint8Array.from(atob(png), (character) =>
+      character.charCodeAt(0),
+    );
+    return {
+      artifacts: [
+        {
+          id: "drawing",
+          title: "Drawing",
+          parentId: null,
+          markdown: null,
+          pdfBody: JSON.stringify({
+            type: "doc",
+            content: [
+              {
+                type: "image",
+                attrs: {
+                  attachmentHash: "e".repeat(64),
+                  alt: "Picture description",
+                },
+              },
+            ],
+          }),
+        },
+      ],
+      format: "pdf" as const,
+      archive: false,
+      archiveTitle: "ignored",
+      signal,
+      readImage: () => Promise.resolve({ bytes, mediaType: "image/png" }),
+    };
+  }
+
+  it.each(["timeout", "cancel"])(
+    "releases a stalled decode on %s",
+    async (reason) => {
+      const { createArtifactExport } = await import("@/lib/artifacts");
+      const controller = new AbortController();
+      const request = pictureRequest(controller.signal);
+      const decode = vi
+        .spyOn(Image.prototype, "decode")
+        .mockReturnValue(new Promise<void>(() => undefined));
+      const revoke = vi.spyOn(URL, "revokeObjectURL");
+      onTestFinished(() => {
+        decode.mockRestore();
+        revoke.mockRestore();
+        vi.useRealTimers();
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const exporting = createArtifactExport(request);
+      const settled = exporting.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(decode).toHaveBeenCalled());
+      if (reason === "cancel") controller.abort();
+      await vi.advanceTimersByTimeAsync(reason === "cancel" ? 0 : 30_000);
+      expect(revoke).toHaveBeenCalledTimes(1);
+      if (reason === "cancel") {
+        expect(await settled).toMatchObject({ name: "AbortError" });
+        expect(pdfMake.createPdf).not.toHaveBeenCalled();
+      } else {
+        await expect(exporting).resolves.toMatchObject({
+          suggestedName: "Drawing.pdf",
+        });
+        expect(JSON.stringify(pdfMake.state.definition?.content)).toContain(
+          "Picture description",
+        );
+      }
+    },
+  );
+
+  it("falls back to descriptions when both table layouts reject pictures", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const rejectLayout = () => ({
+      getBlob: () =>
+        Promise.reject(
+          new Error("Content cannot fit on a page within the available space."),
+        ),
+    });
+    pdfMake.createPdf
+      .mockImplementationOnce(rejectLayout)
+      .mockImplementationOnce(rejectLayout);
+
+    await createArtifactExport(tablePictureRequest("Picture description"));
+    expect(pdfMake.createPdf).toHaveBeenCalledTimes(3);
+    const originalLayout = JSON.stringify(pdfMake.createPdf.mock.calls[0]?.[0]);
+    const noHeaderRepeatLayout = JSON.stringify(
+      pdfMake.createPdf.mock.calls[1]?.[0],
+    );
+    expect(originalLayout).toContain('"headerRows":1');
+    expect(noHeaderRepeatLayout).not.toContain('"headerRows":1');
+    expect(originalLayout).toContain("data:image/png;base64,");
+    expect(noHeaderRepeatLayout).toContain("data:image/png;base64,");
+    const rendered = JSON.stringify(pdfMake.state.definition?.content);
+    expect(rendered).toContain("Picture description");
+    expect(rendered).toContain("Image unavailable");
+    expect(rendered).not.toContain("data:image/png;base64,");
   });
 
   it.each([

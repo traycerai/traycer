@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   grantedEnvironmentRole,
   type EnvironmentMembersResponseV12,
@@ -500,6 +501,71 @@ describe("EnvironmentPolicy", () => {
     },
   );
 
+  it("keeps the policy editor read-only until the saved revision is reread", async () => {
+    const reread = Promise.withResolvers<{
+      items: EnvironmentConfigurationItem[];
+    }>();
+    let reads = 0;
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => {
+        reads += 1;
+        if (reads > 1) return reread.promise;
+        return { items: [policy(3, "Allow reads")] };
+      },
+      "environment.members": () => members,
+      "environment.configuration.policy.put": () => ({
+        outcome: "saved",
+        reason: null,
+      }),
+    });
+    const view = render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+
+    const editor = await screen.findByRole("textbox", {
+      name: "Approval policy",
+    });
+    const initialView = EditorView.findFromDOM(editor);
+    if (initialView === null) throw new Error("no approval policy editor");
+    act(() => {
+      initialView.dispatch({
+        changes: {
+          from: 0,
+          to: initialView.state.doc.length,
+          insert: "Ask first",
+        },
+      });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(1);
+      expect(harness.queryClient.isMutating()).toBe(0);
+    });
+
+    expect(initialView.state.readOnly).toBe(true);
+    view.unmount();
+    render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    const remountedEditor = await screen.findByRole("textbox", {
+      name: "Approval policy",
+    });
+    const remountedView = EditorView.findFromDOM(remountedEditor);
+    if (remountedView === null) throw new Error("no remounted policy editor");
+    expect(remountedView.state.readOnly).toBe(true);
+    await act(async () => {
+      reread.resolve({ items: [policy(4, "Ask first")] });
+      await reread.promise;
+    });
+    await waitFor(() => {
+      const currentEditor = screen.getByRole("textbox", {
+        name: "Approval policy",
+      });
+      const currentView = EditorView.findFromDOM(currentEditor);
+      expect(currentView).not.toBe(remountedView);
+      expect(currentView?.state.readOnly).toBe(false);
+    });
+    expect(harness.paramsOf("environment.configuration.policy.put")).toEqual([
+      { environmentId: "env-a", body: "Ask first", policyVersion: "3" },
+    ]);
+  });
+
   it("keeps an unrecognized team role read-only", async () => {
     const viewerSource = poolSource("viewer");
     if (viewerSource.kind !== "pool")
@@ -732,14 +798,14 @@ describe("EnvironmentPolicy", () => {
     expect(harness.paramsOf("environment.configuration.policy.put")).toEqual([
       { environmentId: "env-a", body: "", policyVersion: "3" },
     ]);
-    expect(
-      await screen.findByText("Changed by another member a moment ago"),
-    ).toBeTruthy();
     await waitFor(() => {
       expect(
         screen.getByRole("textbox", { name: "Approval policy" }).textContent,
       ).toContain("Ask before writes");
     });
+    expect(
+      screen.getByText("Changed by another member a moment ago"),
+    ).toBeTruthy();
   });
 
   it("shows the policy-specific permission line when authn answers 403", async () => {

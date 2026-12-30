@@ -180,9 +180,14 @@ export const ModelPricingCalculator = () => {
   const activeProfileId =
     activeProfile === "custom"
       ? "custom"
-      : profileById[activeProfile]
+      : Object.hasOwn(profileById, activeProfile)
         ? activeProfile
         : defaultProfileId;
+
+  const effectiveSteps =
+    activeProfileId === "custom"
+      ? selectedSteps
+      : profileById[activeProfileId].steps;
 
   const formatReasoning = (reasoning) => {
     if (reasoning === "none") {
@@ -233,7 +238,7 @@ export const ModelPricingCalculator = () => {
     }
 
     const selectedDescriptorId =
-      selectedSteps[feature.id] ?? fallbackDescriptorId;
+      effectiveSteps[feature.id] ?? fallbackDescriptorId;
     const selectedDescriptor =
       descriptorById[selectedDescriptorId] ??
       descriptorById[fallbackDescriptorId];
@@ -412,7 +417,7 @@ export const ModelPricingCalculator = () => {
                       onChange={(event) => {
                         const nextModelId = event.target.value;
                         updateSelectedSteps({
-                          ...selectedSteps,
+                          ...effectiveSteps,
                           [row.id]: nextModelId,
                         });
                       }}

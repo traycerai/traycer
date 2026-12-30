@@ -242,26 +242,27 @@ function WorktreeScriptsDialogBody(props: {
   });
   const descriptor = describeTarget({ resolved, workspacePath });
 
-  const handleSave = (scripts: WorktreeEntryScripts): Promise<unknown> => {
+  const handleSave = async (scripts: WorktreeEntryScripts): Promise<void> => {
     if (
       resolved.kind === "new-branch-worktree" ||
       resolved.kind === "checkout-branch-worktree"
     ) {
       stageScripts(context.stagingKey, workspacePath, scripts);
-      return Promise.resolve();
+      return;
     }
     const targetPath =
       resolved.kind === "existing-worktree"
         ? resolved.worktreePath
         : workspacePath;
-    // `mutateAsync` rejects on a host/write failure, so the dialog won't show a
-    // false "Saved" (the mutation's onError still surfaces the toast).
-    return saveMutation.mutateAsync({
+    const result = await saveMutation.mutateAsync({
       epicId: context.epicId,
       workspacePath: targetPath,
       setup: scripts.setup,
       teardown: scripts.teardown,
     });
+    // A vanished checkout can resolve without writing. Only a completed
+    // write may advance the shared dialog to its saved state.
+    if (!result.updated) throw new Error("Repository scripts were not updated");
   };
 
   // Re-seed when the async source for this target resolves (cold cache only;

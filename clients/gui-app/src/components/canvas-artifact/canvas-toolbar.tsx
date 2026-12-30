@@ -229,14 +229,13 @@ function ShapeTools(props: {
   const activeShape = SHAPE_TOOLS.find(({ tool }) => tool === props.tool);
   const shown =
     activeShape ?? SHAPE_TOOLS.find(({ tool }) => tool === lastShape);
-  const pick = (tool: ShapeTool): void => {
-    setLastShape(tool);
-    props.onTool(tool);
-  };
+  if (activeShape !== undefined && activeShape.tool !== lastShape) {
+    setLastShape(activeShape.tool);
+  }
   if (shown === undefined) return null;
   return (
     <div className="flex items-center">
-      <ToolButton {...props} item={shown} onTool={() => pick(shown.tool)} />
+      <ToolButton {...props} item={shown} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon-xs" aria-label="More shapes">
@@ -245,7 +244,7 @@ function ShapeTools(props: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           {SHAPE_TOOLS.map(({ tool, label, key, icon: Icon }) => (
-            <DropdownMenuItem key={tool} onSelect={() => pick(tool)}>
+            <DropdownMenuItem key={tool} onSelect={() => props.onTool(tool)}>
               <Icon />
               {label}
               <DropdownMenuShortcut>{key}</DropdownMenuShortcut>
