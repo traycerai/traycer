@@ -10,6 +10,9 @@ import {
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
+import { CHAT_WINDOWS_SOFT_LIMIT_BYTES } from "@/stores/replica-memory/budget-limits";
+import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
@@ -97,6 +100,8 @@ function createStreamHarness(minor: number): StreamHarness {
         sameTurnSteeringProtocolSupported: () =>
           client.sameTurnSteeringProtocolSupported(),
         draftBlobBridgeSupported: () => client.draftBlobBridgeSupported(),
+        focusedIndexProtocolSupported: () =>
+          client.focusedIndexProtocolSupported(),
         heldRecordsLine: () => client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           client.requestTranscriptRange(request),
@@ -324,7 +329,7 @@ function revisitAfterEviction(host: HostTranscript, minor: number) {
 
 const BELOW_HELD_LINE = HELD_LINE - 1;
 
-describe("scrolling while viewport requests are pending", () => {
+describe("scrolling a windowed chat", () => {
   const coveringReadMs = 750;
   const settleMs = 100;
 
@@ -365,6 +370,89 @@ describe("scrolling while viewport requests are pending", () => {
         isOrdinalSeated(state().transcriptWindow, ordinal),
     };
   }
+
+  const row = (at: number) => ({ fromOrdinal: at, toOrdinal: at + 1 });
+
+  function cachedChat(fromOrdinal: number) {
+    const opened = openChat("focused", CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR);
+    const { harness, chat, report, ranges, seated } = opened;
+    const page = { fromOrdinal, toOrdinal: 16 };
+    report({ ...page, runs: [page] });
+    expect(ranges()).toEqual([[fromOrdinal, 15]]);
+    harness.deliverRange(hostHeldAnswer(chat, harness.requests()[0]));
+    expect(seated(fromOrdinal)).toBe(true);
+    report(null);
+
+    // Charge the pool for another window without allocating its bytes.
+    const { accountant } = getProcessMemoryRuntime();
+    const pool = BUDGET_PLANE_IDS.chatWindows;
+    const holder = "primer:cached-rows";
+    accountant.settle(pool, holder, CHAT_WINDOWS_SOFT_LIMIT_BYTES);
+    try {
+      accountant.reconcile(pool);
+    } finally {
+      accountant.release(pool, holder);
+    }
+    expect(seated(fromOrdinal)).toBe(false);
+    return { ...opened, state: harness.handle.store.getState };
+  }
+
+  // Each placeholder disappears as soon as its body arrives. The resulting
+  // report names just the next gap, with no intervening timer.
+  function reportElevenGaps() {
+    const opened = cachedChat(0);
+    for (let at = 0; at < 11; at++) {
+      if (at > 0 && !opened.seated(at - 1)) break;
+      opened.report({ ...row(at), runs: [row(at)] });
+    }
+    return opened;
+  }
+
+  it("yields after ten cached pages and keeps reads unsettled until the next gap is filled", () => {
+    const { seated, state, ranges } = reportElevenGaps();
+    expect(seated(9)).toBe(true);
+    expect(seated(10)).toBe(false);
+    expect(state().transcriptReadsSettled).toBe(false);
+    vi.advanceTimersByTime(0);
+    expect(seated(10)).toBe(true);
+    expect(state().transcriptReadsSettled).toBe(true);
+    expect(ranges()).toEqual([[0, 15]]);
+  });
+
+  it.each([
+    { source: "cache", fromOrdinal: 0 },
+    { source: "stream", fromOrdinal: 1 },
+  ])(
+    "reads the older page from the $source after the tenth restore",
+    ({ fromOrdinal }) => {
+      const { harness, chat, report, seated, ranges } = cachedChat(fromOrdinal);
+      for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
+      // The first continuous Focused view also asks for the page above it.
+      report(row(1));
+      expect(seated(1)).toBe(true);
+      expect(seated(0)).toBe(false);
+      expect(ranges()).toEqual([[fromOrdinal, 15]]);
+      vi.advanceTimersByTime(0);
+      if (fromOrdinal === 1) {
+        expect(ranges()).toEqual([
+          [1, 15],
+          [0, 0],
+        ]);
+        harness.deliverRange(hostHeldAnswer(chat, harness.requests()[1]));
+      }
+      expect(seated(0)).toBe(true);
+    },
+  );
+
+  it("cancels the pending cache restore on disposal", () => {
+    const { harness, seated, state, ranges } = reportElevenGaps();
+    expect(seated(10)).toBe(false);
+    harness.handle.dispose();
+    const disposed = state();
+    vi.advanceTimersByTime(0);
+    expect(state()).toBe(disposed);
+    expect(ranges()).toEqual([[0, 15]]);
+  });
 
   it.each([
     ["detailed", BELOW_HELD_LINE],

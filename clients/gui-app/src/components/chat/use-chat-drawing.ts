@@ -335,6 +335,10 @@ export function courierRowView({
     hidesUnloadedRow: (entry, ordinal) => {
       if (entry !== null && leftTheView(entry)) return true;
       if (!canHide(entry)) return false;
+      // Its body came and drew nothing, so not even a saved place waits for it.
+      // As a placeholder it would load again, and under memory pressure be
+      // dropped again, with no end.
+      if (entry !== null && rememberedOmitted(entry)) return true;
       if (
         ordinal >= tailStart &&
         (entry === null ||
@@ -345,10 +349,7 @@ export function courierRowView({
       }
       if (entry === null) return false;
       if (indexHides(entry)) return true;
-      return (
-        !holdsSavedPlace(entry) &&
-        (rememberedOmitted(entry) || hidesSilentLiveRow(entry, ordinal))
-      );
+      return !holdsSavedPlace(entry) && hidesSilentLiveRow(entry, ordinal);
     },
   };
 }
