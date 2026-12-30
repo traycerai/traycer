@@ -1,3 +1,4 @@
+import { publishedRowOwners } from "@/stores/chats/drawn-screen";
 import {
   type ClosedLayout,
   type ReadingRow,
@@ -11,7 +12,12 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
-import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import {
+  type SegmentBlockNode,
+  localBlockTarget,
+  segmentBlockChildren,
+  segmentContainsBlockId,
+} from "@/stores/chats/segment-block-ids";
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
@@ -78,6 +84,91 @@ function turnMessageWithBlock(
   );
 }
 
+/** Look up one paragraph in the old selection only at publication. */
+export function publishedReadingRecord(
+  window: TranscriptWindow,
+  rowId: string,
+  blockId: string,
+  head: string,
+): string | null {
+  if (!window.turnLayout) return null;
+  const owner = publishedRowOwners(window.turnLayout.rows).get(rowId);
+  if (!owner) return null;
+  const selection = window.turns?.published.get(owner);
+  if (!selection) return null;
+  const matches: string[] = [];
+  const paragraphs: string[] = [];
+  for (const { record } of selection.entries()) {
+    if (!("role" in record) || record.role !== "assistant") continue;
+    const block = record.blocks.find((block) => block.blockId === blockId);
+    if (!block) continue;
+    matches.push(record.messageId);
+    if (block.type === "text" && head && block.text.includes(head))
+      paragraphs.push(record.messageId);
+  }
+  if (matches.length === 1) return matches[0];
+  return paragraphs.length === 1 ? paragraphs[0] : null;
+}
+
+function* readingBlocks(
+  segments: readonly SegmentBlockNode[],
+  blockId: string,
+): Generator<SegmentBlockNode> {
+  for (const segment of segments) {
+    if (segment.id === blockId) yield segment;
+    const nested = segmentBlockChildren(segment);
+    if (nested.length) yield* readingBlocks(nested, blockId);
+  }
+}
+
+function unmarkedReadingMatches(
+  segment: SegmentBlockNode,
+  message: ChatMessageModel,
+  reading: NonNullable<ChatTimelineReaderAnchorCapture["reading"]>,
+) {
+  const { recordId, head } = reading;
+  if (
+    recordId &&
+    message.persistentMessageId !== recordId &&
+    !message.turnMessageIds?.includes(recordId)
+  )
+    return false;
+  if ("markdown" in segment && typeof segment.markdown === "string")
+    return head.length > 0 && segment.markdown.includes(head);
+  return !!recordId;
+}
+
+function publishedBlockRow(
+  messages: readonly ChatMessageModel[],
+  blockId: string,
+  reading: NonNullable<ChatTimelineReaderAnchorCapture["reading"]>,
+) {
+  const { recordId, localBlockId } = reading;
+  if (localBlockId) {
+    const rowId = messageIdForBlock(messages, localBlockId);
+    if (rowId !== null) return { rowId, target: localBlockId };
+  }
+  const fallback: string[] = [];
+  for (const message of messages) {
+    for (const segment of readingBlocks(message.segments, blockId)) {
+      // A steer can leave both slices naming every record in the turn.
+      // Match the record and the block on the same segment.
+      if (
+        recordId &&
+        "sourceMessageId" in segment &&
+        segment.sourceMessageId !== undefined
+      ) {
+        if (segment.sourceMessageId === recordId)
+          return { rowId: message.id, target: localBlockTarget(segment) };
+        continue;
+      }
+      if (unmarkedReadingMatches(segment, message, reading))
+        fallback.push(message.id);
+    }
+  }
+  return fallback.length === 1 ? { rowId: fallback[0], target: blockId } : null;
+}
+
 function readingCandidates(
   reading: ChatTimelineReaderAnchorCapture["reading"],
   messages: readonly ChatMessageModel[],
@@ -88,15 +179,24 @@ function readingCandidates(
   const { rowId, segmentId } = reading.row;
   const savedKey = segmentId === null ? rowId : rowId + "#" + segmentId;
   const blockId = reading.blockId ?? segmentId;
-  const owner =
-    blockId === null ? rowId : turnMessageWithBlock(messages, rowId, blockId);
+  let owner: string | null = rowId;
+  let target = blockId;
+  if (blockId !== null) {
+    if (reading.recordId === undefined)
+      owner = turnMessageWithBlock(messages, rowId, blockId);
+    else {
+      const match = publishedBlockRow(messages, blockId, reading);
+      owner = match?.rowId ?? null;
+      target = match?.target ?? blockId;
+    }
+  }
   // Navigation can target the beginning of a turn. That fallback says
   // nothing about whether a paragraph survived a change of view.
   if (switching && owner === null) return { savedKey, choices: [] };
   const mappedKey = chatTimelineRowKeyForBlock(
     messages,
     owner ?? rowId,
-    blockId,
+    target,
     splitLongTurns,
   );
   if (switching) return { savedKey, choices: [mappedKey] };
@@ -361,7 +461,11 @@ export function resolveReaderAnchorNode(
     readerAnchorNodeMatches(node, head);
   if (element && row.contains(element) && matches(element)) return element;
   if (blockId === null) return null;
-  const block = row.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
+  const block = reading.localBlockId
+    ? row.querySelector(
+        `[data-local-block-id="${CSS.escape(reading.localBlockId)}"]`,
+      )
+    : row.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
   if (block === null) return null;
   if (element === null || reading.occurrence === undefined) return null;
   return (
