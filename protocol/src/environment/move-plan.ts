@@ -939,7 +939,7 @@ interface ProjectedCloudState {
     { readonly pinnedVersion: string | null; readonly autoDownload: boolean }
   >;
   readonly variables: ReadonlyMap<string, string>;
-  readonly maskedVariables: ReadonlyMap<string, MoveEnvironmentOs>;
+  readonly maskedVariables: ReadonlySet<string>;
   readonly shell: HostEffectiveShell | null;
   readonly providerEnv: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly mcpServers: ReadonlyMap<
@@ -1120,15 +1120,15 @@ function projectCloudSnapshot(
   }
 
   const variables = new Map<string, string>();
-  const maskedVariables = new Map<string, MoveEnvironmentOs>();
-  for (const [k, { value: raw, os }] of projectPerOsItems(
+  const maskedVariables = new Set<string>();
+  for (const [k, { value: raw }] of projectPerOsItems(
     snapshot.items,
     "variable",
     hostOs,
   )) {
     const val = isRec(raw) ? readStr(raw, "value") : null;
     if (val !== null) variables.set(k, val);
-    else if (isRec(raw) && raw.value === null) maskedVariables.set(k, os);
+    else if (isRec(raw) && raw.value === null) maskedVariables.add(k);
   }
   const shell = readShellValue(
     projectPerOsItems(snapshot.items, "shell", hostOs).get("shell")?.value,
@@ -1625,7 +1625,7 @@ function synthesizeStoredTeamDeclarative(
   };
   return {
     ...base,
-    maskedVariableNames: [...projected.maskedVariables.keys()],
+    maskedVariableNames: [...projected.maskedVariables],
     mcpServers: [
       ...[...projected.mcpServers.values()].map((s) => ({
         scope: "environment" as const,
@@ -2631,7 +2631,7 @@ function planToCloudEnvironment(
       ...Object.keys(sourceDeclarative.variables),
       ...maskedNames,
       ...dest.variables.keys(),
-      ...dest.maskedVariables.keys(),
+      ...dest.maskedVariables,
     ]),
   ].sort(compareCodeUnits)) {
     const value = Object.hasOwn(sourceDeclarative.variables, name)
@@ -2639,37 +2639,25 @@ function planToCloudEnvironment(
       : undefined;
     const masked = value === undefined && maskedNames.has(name);
     const destination = dest.variables.get(name);
-    // A Local value still writes the "any" item. An OS-specific mask
-    // outranks that write, while an "any" mask is overwritten by it.
-    const moves =
-      value !== undefined && destination === undefined && isFromLocalToPersonal;
     if (destination !== undefined) projectedVariables.set(name, destination);
-    const moveValue = (v: string) =>
-      putItem(
-        "variable",
-        name,
-        "any",
-        { value: v },
-        isLaunchSensitiveEnvName(name),
-      );
-    const maskOs = dest.maskedVariables.get(name);
-    if (maskOs !== undefined && (!moves || maskOs !== "any")) {
-      if (moves) moveValue(value);
+    if (dest.maskedVariables.has(name)) {
       projectedVariables.set(name, null);
       const change = value === undefined ? "gain" : "replaced";
       const category = masked ? "same" : change;
       // Keep the null typed on the wire. The detail gives older reviews
       // the display text without confusing a literal "Unset" with a mask.
+      const row = makeRow(
+        category,
+        "variable",
+        `var:${name}`,
+        null,
+        name,
+        masked ? MOVE_UNSET_TEXT : (value ?? null),
+        masked ? MOVE_UNSET_TEXT : null,
+      );
+      if (category === "replaced") offerChoice(row.id);
       rows.push({
-        ...makeRow(
-          category,
-          "variable",
-          `var:${name}`,
-          null,
-          name,
-          masked ? MOVE_UNSET_TEXT : (value ?? null),
-          masked ? MOVE_UNSET_TEXT : null,
-        ),
+        ...row,
         afterDetail: masked ? null : MOVE_UNSET_TEXT,
         os: context.sourceHostOs,
       });
@@ -2698,7 +2686,14 @@ function planToCloudEnvironment(
         dest: destination ?? null,
         onConflict: offerChoice,
         canMove: isFromLocalToPersonal,
-        onMove: moveValue,
+        onMove: (v) =>
+          putItem(
+            "variable",
+            name,
+            "any",
+            { value: v },
+            isLaunchSensitiveEnvName(name),
+          ),
       });
     }
   }

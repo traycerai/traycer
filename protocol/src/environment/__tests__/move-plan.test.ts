@@ -5764,86 +5764,185 @@ it("retains local CLI options on an existing Personal and writes all options on 
   );
 });
 
-it("preserves global masks across Local and Personal moves and reviews mask replacement as Unset", () => {
-  const teamSource = makeHostSnapshot(
-    { variables: { VALUE: "fixture-value" } },
-    { maskedVariableNames: ["MASK"] },
-    {
-      hostId: "host-mask-team",
-      hostOs: "linux",
-      bindingKind: "team",
-      environmentId: "env-mask-team",
-      teamId: "team-mask",
-      sharingGeneration: 1,
-    },
-  );
-  const maskedPersonal = makeCloudSnapshot({
-    kind: "personal",
-    items: [
+it.each(["local_to_personal", "team_to_personal"] as const)(
+  "offers the computer value against any applicable Personal mask on %s",
+  (direction) => {
+    const fromTeam = direction === "team_to_personal";
+    const environmentId = fromTeam ? "env-mask-team" : null;
+    const teamId = fromTeam ? "team-mask" : null;
+    const source = makeHostSnapshot(
       {
-        kind: "variable",
-        key: "MASK",
-        os: "any",
-        value: { value: null },
+        variables: {
+          ANY_MASK: "any-source",
+          LINUX_MASK: "linux-source",
+          OTHER_OS: "other-source",
+        },
       },
+      { maskedVariableNames: ["BOTH", "SOURCE_ONLY"] },
       {
-        kind: "variable",
-        key: "VALUE",
-        os: "any",
-        value: { value: null },
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: fromTeam ? "team" : "local",
+        environmentId,
+        teamId,
+        sharingGeneration: 1,
       },
-    ],
-  });
-  const teamToPersonal = parsePlan(
-    computeMovePlan(
-      teamSource,
-      maskedPersonal,
-      makeContext({
-        direction: "team_to_personal",
-        sourceEnvironmentId: "env-mask-team",
-        sourceTeamId: "team-mask",
-      }),
-    ),
-  );
-  const mask = teamToPersonal.rows.find((row) => row.key === "var:MASK");
-  expect(mask).toMatchObject({
-    category: "same",
-    before: "Unset",
-    after: "Unset",
-  });
-  const value = teamToPersonal.rows.find((row) => row.key === "var:VALUE");
-  expect(value).toMatchObject({
-    category: "replaced",
-    before: "fixture-value",
-    after: null,
-  });
-  expect(value?.after ?? value?.afterDetail).toBe("Unset");
-  expect(teamToPersonal.choosableRowIds).toEqual([]);
-
-  // The migration still puts the local value at "any". A platform
-  // mask wins over that write, whereas an "any" mask is overwritten.
-  const local = computeMovePlan(
-    makeDeclarative({ variables: { MASK: "local", VALUE: "local" } }),
-    {
-      ...maskedPersonal,
-      items: maskedPersonal.items.map((item) =>
-        item.key === "MASK" ? { ...item, os: "linux" } : item,
+    );
+    const personal = makeCloudSnapshot({
+      hostCount: 2,
+      items: [
+        {
+          kind: "variable",
+          key: "ANY_MASK",
+          os: "any",
+          value: { value: null },
+        },
+        {
+          kind: "variable",
+          key: "LINUX_MASK",
+          os: "any",
+          value: { value: "fallback" },
+        },
+        {
+          kind: "variable",
+          key: "LINUX_MASK",
+          os: "linux",
+          value: { value: null },
+        },
+        {
+          kind: "variable",
+          key: "OTHER_OS",
+          os: "macos",
+          value: { value: null },
+        },
+        { kind: "variable", key: "BOTH", os: "any", value: { value: null } },
+        {
+          kind: "variable",
+          key: "SOURCE_ONLY",
+          os: "any",
+          value: { value: "personal" },
+        },
+      ],
+    });
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        personal,
+        makeContext({
+          direction,
+          sourceEnvironmentId: environmentId,
+          sourceTeamId: teamId,
+        }),
       ),
-    },
-    makeContext({}),
+    );
+    for (const [key, before] of [
+      ["var:ANY_MASK", "any-source"],
+      ["var:LINUX_MASK", "linux-source"],
+    ]) {
+      expect(plan.rows.find((row) => row.key === key)).toMatchObject({
+        category: "replaced",
+        before,
+        after: null,
+        afterDetail: "Unset",
+      });
+    }
+    expect(plan.rows.find((row) => row.key === "var:BOTH")).toMatchObject({
+      category: "same",
+      before: "Unset",
+      after: "Unset",
+    });
+    expect(
+      plan.rows.find((row) => row.key === "var:SOURCE_ONLY"),
+    ).toMatchObject({
+      category: "replaced",
+      before: "Unset",
+      after: "personal",
+    });
+    expect(plan.choosableRowIds).toEqual([
+      "replaced:var:ANY_MASK",
+      "replaced:var:LINUX_MASK",
+    ]);
+    expect(
+      plan.operations.flatMap((op) =>
+        op.op === "put_environment_item" && op.kind === "variable"
+          ? [op.key]
+          : [],
+      ),
+    ).toEqual(fromTeam ? [] : ["OTHER_OS"]);
+  },
+);
+
+it("shows the Team mask without offering a host choice", () => {
+  const plan = computeMovePlan(
+    makeDeclarative({ variables: { MASK: "local" } }),
+    makeCloudSnapshot({
+      kind: "team",
+      teamId: "team-mask",
+      items: [
+        { kind: "variable", key: "MASK", os: "any", value: { value: null } },
+      ],
+    }),
+    makeContext({ direction: "local_to_team" }),
   );
-  expect(local.rows.find((row) => row.key === "var:MASK")).toMatchObject({
+  expect(plan.choosableRowIds).toEqual([]);
+  expect(plan.rows.find((row) => row.key === "var:MASK")).toMatchObject({
     category: "replaced",
     after: null,
     afterDetail: "Unset",
   });
-  expect(local.rows.find((row) => row.key === "var:VALUE")).toMatchObject({
-    category: "move",
-    after: "local",
+});
+
+it("offers the usual choice for empty provider strings on either side", () => {
+  const envSource = makeDeclarative({
+    providerEnabled: { claude: true },
+    providerEnvOverrides: {
+      claude: { EMPTY: "", NONEMPTY: "fixture-value" },
+    },
+  });
+  const envPlan = parsePlan(
+    computeMovePlan(
+      envSource,
+      makeCloudSnapshot({
+        hostCount: 2,
+        items: [
+          {
+            kind: "env_override",
+            key: "claude:EMPTY",
+            os: "any",
+            value: { value: "cloud-value" },
+          },
+          {
+            kind: "env_override",
+            key: "claude:NONEMPTY",
+            os: "any",
+            value: { value: "" },
+          },
+        ],
+      }),
+      makeContext({ direction: "local_to_personal" }),
+    ),
+  );
+  expect(
+    envPlan.rows.find((row) => row.key === "penv:claude::EMPTY"),
+  ).toMatchObject({
+    category: "replaced",
+    before: "",
+    after: "cloud-value",
   });
   expect(
-    local.operations
-      .filter((op) => op.op === "put_environment_item")
-      .map((op) => op.key),
-  ).toEqual(["MASK", "VALUE"]);
+    envPlan.rows.find((row) => row.key === "penv:claude::NONEMPTY"),
+  ).toMatchObject({
+    category: "replaced",
+    before: "fixture-value",
+    after: "",
+  });
+  expect(envPlan.choosableRowIds).toEqual([
+    "replaced:penv:claude::EMPTY",
+    "replaced:penv:claude::NONEMPTY",
+  ]);
+  expect(
+    envPlan.operations.some(
+      (op) => op.op === "put_environment_item" && op.kind === "env_override",
+    ),
+  ).toBe(false);
 });
