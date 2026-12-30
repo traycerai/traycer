@@ -132,10 +132,9 @@ export const MESSAGE_BUTTONS_REGION: LayoutRegion<"messageButtons"> = {
   hint: null,
   keywords: [
     "actions",
-    "position",
     "focused",
     "hover",
-    ...BUTTON_POSITIONS,
+    ...Object.values(BUTTON_POSITION_LABELS),
     "reply",
     "react",
     "edit",
