@@ -91,7 +91,7 @@ const FAILURES: ReadonlyArray<PairReadFailure> = [
 ];
 
 /** Why `error` ended a read. */
-function readFailureOf(error: unknown): PairReadFailure {
+export function readFailureOf(error: unknown): PairReadFailure {
   if (!(error instanceof HostRpcError)) return "failed";
   if (isUnservedMethodCode(error.code)) return "unserved";
   // A host that refuses the app at its own door has not asked the cloud.

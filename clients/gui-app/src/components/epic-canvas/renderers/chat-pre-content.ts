@@ -25,6 +25,7 @@ import {
 } from "@/lib/report-issue-context";
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
 import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
+import type { ChatStateLine } from "./chat-state-line";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
@@ -138,6 +139,13 @@ export interface ChatLoadWait {
   readonly inheritsStreak: boolean;
 }
 
+/** A sandbox on its way to the chat, said in the loading line's place. */
+export interface ChatSandboxWait {
+  readonly line: ChatStateLine;
+  /** Its host answers all the same: a failed or overdue load is said instead. */
+  readonly hostAnswers: boolean;
+}
+
 /** What `ChatTile` hands both pre-content bodies from above its handle branch. */
 export interface ChatTilePreContentFrame {
   /** Null until the occurrence has shown a wait. */
@@ -161,10 +169,12 @@ export interface ChatTilePreContentFrame {
   /** See `ChatPreContentInput.hasReadySession`. */
   readonly hasReadySession: boolean;
   /**
-   * A resting or unreachable sandbox's footer under the tile says why the
-   * chat is not loading, so the body narrates no offline host of its own.
+   * What the chat's sandbox says of the wait, so the body narrates no offline
+   * host of its own: the wait for one on its way, or `footer` for a resting or
+   * unreachable one, said under the tile. Over a drawn transcript the footer
+   * says either.
    */
-  readonly sandboxFooter: boolean;
+  readonly sandbox: ChatSandboxWait | "footer" | null;
 }
 
 export interface ChatOriginalComputerRetry extends ChatOwnerRetryScope {
@@ -844,7 +854,9 @@ function describeFatalCopy(
   { chatKind, hostLabel }: Pick<ChatPreContentInput, "chatKind" | "hostLabel">,
 ): ChatTileFatalCopy {
   // The reason's `CODE: ` prefix repeats the code the report carries.
-  const reason = details.reason.replace(/^[A-Z_]+:\s*/, "");
+  const reason = details.reason
+    .replace(/^[A-Z_]+:\s*/, "")
+    .replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
   if (offersHostUpdate) {
     return {
       paneTitle: HOST_UPDATE_SKEW_COPY.title,

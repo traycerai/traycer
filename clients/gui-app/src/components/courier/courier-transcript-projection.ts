@@ -1,3 +1,4 @@
+import { segmentKey, segmentSources } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
   isReplyBubble,
@@ -517,7 +518,10 @@ function joinedExchangeRows(
     previous: kept,
     // A row the join takes in whole (a message another chat sent, or a turn
     // of nothing but sends) stood between runs; the line keeps it there.
-    next: withOpeningExchange(next, exchange, taken, kept === null),
+    next: withOpeningExchange(next, exchange, taken, {
+      opensRun: kept === null,
+      previous: lineAt(previous, -1),
+    }),
   };
   lineSources.set(lineAt(rows.next, 0), {
     line: lineAt(previous, -1),
@@ -667,18 +671,28 @@ function withOpeningExchange(
   row: ChatMessage,
   exchange: CourierExchange,
   taken: number,
-  opensRun: boolean,
+  {
+    opensRun,
+    previous,
+  }: { readonly opensRun: boolean; readonly previous: DrawnLine },
 ): ChatMessage {
+  const send =
+    "kind" in previous ? previous : courierExchangeOf(previous)?.send;
   if (row.role === "user") {
     // A segments array of its own, which the list compares.
     return markCourierExchange(
       { ...row, segments: [...row.segments] },
-      exchange,
+      send?.blockAddresses ? { ...exchange, send } : exchange,
     );
   }
   const [first, ...rest] = row.segments;
   const at = courierSegmentTime(first);
-  const line = markCourierExchange({ ...first }, exchange);
+  const sources = rest.slice(0, taken - 1);
+  if (send) sources.push(send);
+  const line = markCourierExchange(
+    { ...first, ...segmentSources(first, sources) },
+    exchange,
+  );
   if (opensRun || runOpeningLines.has(first)) runOpeningLines.add(line);
   return {
     ...row,
@@ -758,7 +772,10 @@ function joinedChangesLine(
       ? []
       : [
           timed(
-            markCourierDocuments({ ...line }, { documents: joined }),
+            markCourierDocuments(
+              { ...line, ...segmentSources(line, [following]) },
+              { documents: joined },
+            ),
             lineAt,
           ),
         ];
@@ -770,7 +787,15 @@ function joinedChangesLine(
   if (joined === null) return null;
   return joined.length === 0
     ? []
-    : [timed(markCourierSkillChanges({ ...line }, joined), lineAt)];
+    : [
+        timed(
+          markCourierSkillChanges(
+            { ...line, ...segmentSources(line, [following]) },
+            joined,
+          ),
+          lineAt,
+        ),
+      ];
 }
 
 /** The lines that took in a row standing between runs. */
@@ -1012,6 +1037,10 @@ function projectRow(
             failed: 0,
             failedPeers: [],
             messageId: row.id,
+            receiptPeer: {
+              agentId: row.agentSenderInfo.agentId,
+              direction: "received",
+            },
           },
         );
   }
@@ -1100,6 +1129,7 @@ function joinedExchangeLines(
     if (line !== null && next !== null) {
       // A line is a copy this projection made, so it can be marked again.
       line.exchange = next;
+      Object.assign(line.segment, segmentSources(line.segment, [segment]));
       markCourierExchange(line.segment, next);
       continue;
     }
@@ -1125,12 +1155,12 @@ function documentLines(
   let run: ArtifactOperationSegment[] = [];
   const closeRun = (): void => {
     if (run.length === 0) return;
-    const first = run[0];
+    const first = { ...run[0], ...segmentSources(run[0], run.slice(1)) };
     const documents = withDocumentChanges([], run);
     run = [];
     if (documents.length === 0) return;
     lines.push(
-      timed(markCourierDocuments({ ...first }, { documents }), first.changedAt),
+      timed(markCourierDocuments(first, { documents }), first.changedAt),
     );
   };
   for (const segment of segments) {
@@ -1205,11 +1235,12 @@ function projectSegment(
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":
-      return isSettledCardPart(row, segment.id) || isShownError(row, segment.id)
+      return isSettledCardPart(row, segmentKey(segment)) ||
+        isShownError(row, segmentKey(segment))
         ? [segment]
         : [];
     case "provider_notice":
-      return isShownNotice(row, segment.id) ? [segment] : [];
+      return isShownNotice(row, segment) ? [segment] : [];
     default:
       return [];
   }
@@ -1256,9 +1287,10 @@ function waitsForMessage(segment: MessageSegment): boolean {
  * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
  * safety warning, so it stays in the bot layout like a request card.
  */
-function isShownNotice(row: ChatMessage, segmentId: string): boolean {
+function isShownNotice(row: ChatMessage, segment: MessageSegment): boolean {
   return (
-    isSettledCardPart(row, segmentId) || isUncheckedCommandNotice(segmentId)
+    isSettledCardPart(row, segmentKey(segment)) ||
+    isUncheckedCommandNotice(segment.id)
   );
 }
 
@@ -1320,6 +1352,14 @@ function projectToolSegment(
                 failed: failed ? 1 : 0,
                 failedPeers: failed ? [peer] : [],
                 messageId: segment.agentMessageReceipt?.messageId ?? null,
+                ...(segment.agentMessageReceipt === null
+                  ? {}
+                  : {
+                      receiptPeer: {
+                        agentId: segment.agentMessageReceipt.receiverAgentId,
+                        direction: "sent" as const,
+                      },
+                    }),
               },
             ),
             segment.startedAt,
@@ -1350,6 +1390,9 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
+          ...(segment.assistantImageContext === undefined
+            ? {}
+            : { assistantImageContext: segment.assistantImageContext }),
           ...(segment.reading === undefined
             ? {}
             : { reading: segment.reading }),
@@ -1477,9 +1520,11 @@ function lineOnMessage(
   segment: ToolSegment,
   line: DrawnConnectorLine,
 ): ToolSegment {
+  // Only the bubble represents the stored send. Its caption has no block.
+  const { blockAddresses: _addresses, ...caption } = segment;
   const onMessage = connectorLine(
     {
-      ...segment,
+      ...caption,
       id: `${segment.id}:line`,
       agentMessageSend: null,
       externalReply: undefined,
@@ -1632,6 +1677,7 @@ export function courierAnsweredEvent(segment: MessageSegment): string | null {
 }
 
 function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  Object.assign(segment, segmentSources(call, []));
   const event = stampedEvent(call);
   if (event !== null) answeredEvents.set(segment, event);
   return segment;
@@ -1730,7 +1776,7 @@ function nestedKeptCalls(
   children: ReadonlyArray<SubagentChildSegment>,
   cardId: string,
 ): ReadonlyArray<MessageSegment> {
-  return children.flatMap((child) => {
+  return children.flatMap<MessageSegment>((child) => {
     if (child.kind === "subagent") {
       return nestedKeptCalls(child.children, cardId);
     }

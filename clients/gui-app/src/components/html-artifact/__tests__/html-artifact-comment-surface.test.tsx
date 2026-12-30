@@ -13,7 +13,16 @@ import {
   type Query,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -24,22 +33,37 @@ import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving/artifact-m
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
 import {
   clearCommentEditorRegistryForTests,
+  requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
+import {
+  canvasOfTiles,
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { Toaster } from "@/components/ui/sonner";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
+  attachedElement,
   canvasElement,
   disposeBridges,
   realBridge,
+  textSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import type { CanvasFrameEvents } from "@/components/canvas-artifact/canvas-frame";
 import { CanvasFrameEventsContext } from "@/components/canvas-artifact/canvas-surface-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 
 // The surface, the selection provider behind it, the pages frame and the
@@ -53,6 +77,7 @@ const frames = vi.hoisted(() => ({
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
   stamper: null as ElementStamper | null,
+  surface: null as CommentedSurface | null,
 }));
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -79,14 +104,17 @@ vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => commentThreads.current,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
-  // The real box reports a first comment's stamped id through this prop; the
-  // test calls it the way the box does.
+  // The real box reports a first comment's stamped id through this prop, and
+  // brings its element into view through the surface; the test calls them the
+  // way the box does.
   AnchoredDraftPopover: (props: {
+    readonly surface: CommentedSurface;
     readonly onTidInserted?: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
     readonly stamper?: ElementStamper;
   }) => {
+    frames.surface = props.surface;
     frames.onTidInserted = props.onTidInserted ?? null;
     frames.stamper = props.stamper ?? null;
     return null;
@@ -111,12 +139,41 @@ const SOURCE = {
   resolveOutsideReference: () => null,
 };
 
+/** A surface drawn in the tile `tileInstanceId`. */
+function inTile(tileInstanceId: string, surface: ReactNode) {
+  return (
+    <TileFindContext
+      key={tileInstanceId}
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      {surface}
+    </TileFindContext>
+  );
+}
+
+/** A thread opened from the list, for the page's tile to show. */
+function openPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread("epic-1", threadId);
+    requestCommentThreadAnchorReveal(
+      {
+        epicId: "epic-1",
+        artifactId: "html-1",
+        viewTabId: "tab-1",
+        tileInstanceId: "html-tile",
+      },
+      threadId,
+    );
+  });
+}
+
 function treeOn(
   client: QueryClient,
   source: SandboxSource & { kind: "artifact" },
   title: string,
 ) {
-  return (
+  return inTile(
+    "html-tile",
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <HtmlArtifactCommentSurface
@@ -138,7 +195,7 @@ function treeOn(
           commentable
         />
       </TooltipProvider>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -170,7 +227,10 @@ function provenBridge() {
   frames.bridge = bridge;
   const setHtmlView = vi.spyOn(bridge, "setHtmlView");
   const setMode = vi.spyOn(bridge, "setMode");
-  return { setHtmlView, setMode };
+  const revealElement = vi
+    .spyOn(bridge, "revealElement")
+    .mockResolvedValue(true);
+  return { setHtmlView, setMode, revealElement };
 }
 
 /** The page on show proves itself: it names its page, then says ready. */
@@ -208,10 +268,12 @@ function file(sha256: string, mediaType: string) {
 }
 
 beforeEach(() => {
+  putTileInFront("tab-1", "html-tile");
   frames.latest = null;
   frames.bridge = null;
   frames.onTidInserted = null;
   frames.stamper = null;
+  frames.surface = null;
   commentsFlag.enabled = true;
   commentThreads.current = [];
 });
@@ -629,19 +691,11 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     );
     markReady();
 
-    act(() => {
-      useCommentThreadsStore.getState().setActiveThread("epic-1", "thread-css");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-css");
-    });
+    openPlace("thread-css");
 
     expect(frames.latest?.pageNavigation?.path).toBe("index.html");
 
-    act(() => {
-      useCommentThreadsStore
-        .getState()
-        .setActiveThread("epic-1", "thread-report");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-report");
-    });
+    openPlace("thread-report");
 
     expect(frames.latest?.pageNavigation?.path).toBe("report.html");
     expect(
@@ -656,6 +710,245 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
     expect(frames.latest?.pageNavigation?.path).toBe("index.html");
+  });
+
+  it("shows the page an attached comment is on in comment mode, without opening a comment box", () => {
+    const { setMode } = provenBridge();
+    render(
+      tree({
+        ...SOURCE,
+        manifest: {
+          files: {
+            "index.html": file("a".repeat(64), "text/html"),
+            "report.html": file("b".repeat(64), "text/html"),
+          },
+        },
+      }),
+    );
+    markReady();
+
+    act(() =>
+      requestAttachedCommentReveal(
+        {
+          epicId: "epic-1",
+          artifactId: "html-1",
+          viewTabId: "tab-1",
+          tileInstanceId: "html-tile",
+        },
+        {
+          boardPath: "report.html",
+          element: attachedElement({}),
+          servedSha256: null,
+        },
+      ),
+    );
+
+    expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+    expect(
+      screen
+        .getByRole("button", { name: "Comments" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    prove("report.html");
+    expect(setMode).toHaveBeenLastCalledWith("edit");
+    expect(useAnchoredDraftStore.getState().byEpicId).toEqual({});
+  });
+
+  it("stays on its page for a deleted thread, and still opens the next opened thread's page", () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const { revealElement } = provenBridge();
+    commentThreads.current = [elementThread("thread-report", "report.html")];
+    render(
+      tree({
+        ...SOURCE,
+        manifest: {
+          files: {
+            "index.html": file("a".repeat(64), "text/html"),
+            "report.html": file("b".repeat(64), "text/html"),
+          },
+        },
+      }),
+    );
+    markReady();
+    const toasts = toast.getHistory().length;
+    const open = (threadId: string): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          threadId,
+        ),
+      );
+    };
+
+    open("deleted-thread");
+
+    expect(frames.latest?.pageNavigation?.path).toBe("index.html");
+    expect(
+      screen
+        .getByRole("button", { name: "Comments" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(revealElement).not.toHaveBeenCalled();
+    expect(toast.getHistory()).toHaveLength(toasts);
+
+    open("thread-report");
+
+    expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+    prove("report.html");
+    expect(revealElement).toHaveBeenLastCalledWith({ tid: "p" });
+  });
+
+  // The press on the line turns to the comment's page and waits for it, which
+  // the reader need not.
+  it.each([
+    {
+      since: "going back",
+      run: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      },
+    },
+    {
+      since: "a link to another page",
+      run: () => {
+        act(() => frames.latest?.pageNavigation?.onNavigate("other.html"));
+      },
+    },
+    { since: "another thread opened", run: () => openPlace("thread-entry") },
+  ])(
+    "leaves the comment's page where it is on a later visit, the line pressed and then $since before it was up",
+    ({ run: readerDoes }) => {
+      const panels = useLeftPanelStore.getState();
+      onTestFinished(() => {
+        useLeftPanelStore.setState(panels);
+        useAnchoredDraftStore.setState({ byEpicId: {} });
+      });
+      const { revealElement } = provenBridge();
+      commentThreads.current = [elementThread("thread-entry", "index.html")];
+      render(
+        tree({
+          ...SOURCE,
+          manifest: {
+            files: {
+              "index.html": file("a".repeat(64), "text/html"),
+              "report.html": file("b".repeat(64), "text/html"),
+              "other.html": file("c".repeat(64), "text/html"),
+            },
+          },
+        }),
+      );
+      markReady();
+      act(() =>
+        useAnchoredDraftStore.getState().setDraft("epic-1", {
+          draftId: "draft-1",
+          tileId: "html-tile",
+          artifactId: "html-1",
+          artifactType: "html",
+          anchor: {
+            kind: "element",
+            artboard: "report.html",
+            elementId: "far",
+            label: "Paragraph",
+          },
+          quotedText: "",
+          rect: canvasElement({}).box,
+          selection: {
+            ...textSelection(null, { tid: "far" }),
+            artifactId: "html-1",
+            boardPath: "report.html",
+            servedSha256: "b".repeat(64),
+          },
+          retargeted: false,
+        }),
+      );
+      const draft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+      act(() => {
+        if (draft !== undefined) frames.surface?.bringIntoView(draft);
+      });
+      expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+
+      readerDoes();
+      prove("report.html");
+
+      expect(revealElement).not.toHaveBeenCalledWith({ tid: "far" });
+    },
+  );
+
+  it("brings an opened thread's element into view again each time it is opened", () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const { revealElement } = provenBridge();
+    commentThreads.current = [elementThread("thread-p", "index.html")];
+    mount();
+    markReady();
+    const open = (): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          "thread-p",
+        ),
+      );
+    };
+
+    open();
+    expect(revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
+    open();
+
+    expect(revealElement).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not ask a replaced frame for a comment already shown, until it is opened again", async () => {
+    const panels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      useLeftPanelStore.setState(panels);
+    });
+    const shown = Promise.resolve(true);
+    const first = provenBridge();
+    first.revealElement.mockReturnValue(shown);
+    commentThreads.current = [elementThread("thread-p", "index.html")];
+    mount();
+    markReady();
+    const open = (): void => {
+      act(() =>
+        openCommentThread(
+          {
+            epicId: "epic-1",
+            artifactId: "html-1",
+            viewTabId: "tab-1",
+            tileInstanceId: "html-tile",
+            usesModal: false,
+          },
+          "thread-p",
+        ),
+      );
+    };
+    open();
+    await act(() => shown);
+    expect(first.revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
+
+    const next = provenBridge();
+    act(() => frames.latest?.onBridge?.(frames.bridge));
+    markReady();
+    expect(next.revealElement).not.toHaveBeenCalled();
+    open();
+
+    expect(next.revealElement).toHaveBeenCalledExactlyOnceWith({ tid: "p" });
   });
 
   it("re-reads a missing page when the thread on it is revealed", () => {
@@ -682,12 +975,7 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     const visit = frames.latest?.pageNavigation?.visit;
     if (visit === undefined) throw new Error("no visit");
 
-    act(() => {
-      useCommentThreadsStore
-        .getState()
-        .setActiveThread("epic-1", "thread-report");
-      requestCommentThreadAnchorReveal("epic-1", "html-1", "thread-report");
-    });
+    openPlace("thread-report");
 
     expect(frames.latest?.pageNavigation?.path).toBe("report.html");
     expect(frames.latest?.pageNavigation?.visit).toBe(visit + 1);
@@ -793,8 +1081,29 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
       height: 20,
     });
     addFailedComment();
+    showPageInItsTile();
     render(<Toaster />);
   });
+
+  /** The canvas as the app has it: the page's tile shows this artifact. */
+  function showPageInItsTile(): void {
+    const page = makeOpenableNodeRef({
+      id: "html-1",
+      instanceId: "html-tile",
+      type: "html",
+      name: "Page",
+      hostId: "host-test",
+    });
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        "tab-1": {
+          ...canvasOfTiles(["html-tile"], "html-tile"),
+          tilesByInstanceId: { "html-tile": page },
+        },
+      },
+    }));
+  }
 
   afterEach(() => {
     cleanup();
@@ -853,28 +1162,30 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
   const surfacesTree = (surfaces: readonly Surface[]) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        {surfaces.map((surface) => (
-          <HtmlArtifactCommentSurface
-            key={surface.id}
-            draftOwner={surface.card ? "chat-tile" : surface.id}
-            commentCardId={surface.card ? surface.id : undefined}
-            epicId="epic-1"
-            artifactId="html-1"
-            artifactTitle="Site"
-            hostId="host-1"
-            viewTabId="tab-1"
-            source={SOURCE}
-            caption={null}
-            height={null}
-            className="h-full w-full"
-            onSize={() => undefined}
-            onStatus={() => undefined}
-            toolbarControls={null}
-            menuItems={null}
-            raiseToComment={surface.card}
-            commentable
-          />
-        ))}
+        {surfaces.map((surface) =>
+          inTile(
+            surface.id,
+            <HtmlArtifactCommentSurface
+              draftOwner={surface.card ? "chat-tile" : surface.id}
+              commentCardId={surface.card ? surface.id : undefined}
+              epicId="epic-1"
+              artifactId="html-1"
+              artifactTitle="Site"
+              hostId="host-1"
+              viewTabId="tab-1"
+              source={SOURCE}
+              caption={null}
+              height={null}
+              className="h-full w-full"
+              onSize={() => undefined}
+              onStatus={() => undefined}
+              toolbarControls={null}
+              menuItems={null}
+              raiseToComment={surface.card}
+              commentable
+            />,
+          ),
+        )}
       </TooltipProvider>
     </QueryClientProvider>
   );
@@ -934,6 +1245,37 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
     expect(pins()).toHaveLength(1);
     expect(toasts()).toEqual([]);
   });
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: "html-1" },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    async ({ artifactInA }) => {
+      showTiles("tab-1", ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      const inB = vi.fn(() => true);
+      registerShownSurface(
+        { epicId: "epic-1", artifactId: artifactInA, tileInstanceId: "A" },
+        inA,
+      );
+      // Ahead of the page's own surface, so it is the one asked first.
+      registerShownSurface(
+        { epicId: "epic-1", artifactId: "html-1", tileInstanceId: "B" },
+        inB,
+      );
+      render(surfacesTree([{ id: "B", card: false }]));
+      markReady();
+      toggleComments();
+      await wait(RAISED_MS);
+      expect(pins()).toHaveLength(1);
+
+      fireEvent.click(pins()[0]);
+
+      expect(inB).toHaveBeenCalledExactlyOnceWith("thread-failed");
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
 
   it("has a toast as a chat card, which shows no pins inline", async () => {
     render(surfacesTree([card("card-1")]));

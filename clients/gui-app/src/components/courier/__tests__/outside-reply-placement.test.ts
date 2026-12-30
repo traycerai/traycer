@@ -167,9 +167,6 @@ describe.each([true, false])(
             parts: [{ answers: "B" }],
           });
           expect(
-            [...result.lines.values()].map((line) => line.answered),
-          ).toEqual(separate ? [1, 0] : [1]);
-          expect(
             loadedUnreadKey(
               "assistant:both",
               "mine",
@@ -220,9 +217,6 @@ describe.each([true, false])(
             line: bTarget.line,
             conversation: bTarget.conversation,
           });
-          expect(
-            [...result.lines.values()].map((line) => line.answered),
-          ).toEqual(separate ? [1, 0] : [1]);
           expect(
             loadedUnreadKey(
               "assistant:both",

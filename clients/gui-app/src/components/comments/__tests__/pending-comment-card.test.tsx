@@ -53,6 +53,7 @@ import {
   composerEditorAt,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const NEUTRAL = "The comment could not be saved. Try again.";
 const NOT_ALLOWED = "You can't comment on this task.";
@@ -151,6 +152,7 @@ describe("the comment box", () => {
         onClosed={onClosed}
         captureFrameDocument={() => () => true}
         sendToChat={null}
+        surface={STILL_COMMENT_SURFACE}
       />,
     );
     typeIntoEditor(composerEditorAt(0), "Needs attention");
@@ -317,8 +319,9 @@ describe("the card of a pending comment", () => {
       registerCommentEditor({
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
-        tileId: "tile-now",
+        tileInstanceId: "tile-now",
         isActive: true,
+        isOnScreen: true,
         draftOwner: { tileId: "tile-now" },
         reveal: () => true,
       }),
@@ -328,11 +331,11 @@ describe("the card of a pending comment", () => {
   const openDraft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
 
   it.each([
-    { code: "E_COMMENT_BOARD_STALE", selectAgain: true },
-    { code: "E_INVALID_ARGUMENT", selectAgain: false },
+    { code: "E_COMMENT_BOARD_STALE", elementLost: "save" },
+    { code: "E_INVALID_ARGUMENT", elementLost: undefined },
   ] as const)(
     "reopens the box with its text in the surface mounted now on Edit after $code",
-    async ({ code, selectAgain }) => {
+    async ({ code, elementLost }) => {
       mountSurface();
       const onActivateAnchor = vi.fn<() => void>();
       const entry = await renderRefused(code, onActivateAnchor);
@@ -343,7 +346,8 @@ describe("the card of a pending comment", () => {
         tileId: "tile-now",
         content: CONTENT,
         anchor: entry.draft.anchor,
-        selectAgain,
+        rect: entry.draft.rect,
+        elementLost,
       });
       expect(openDraft()?.draftId).not.toBe(entry.draft.draftId);
       expect(onActivateAnchor).toHaveBeenCalledOnce();
@@ -393,30 +397,6 @@ describe("the card of a pending comment", () => {
     expect(confirm).toHaveBeenCalledOnce();
     expect(openDraft()).toBe(other);
     expect(readPendingComment(EPIC_ID, threadIdOf(entry))).not.toBeNull();
-  });
-
-  it("opens the box at the pin in the tile that takes the draft", async () => {
-    mountSurface();
-    const entry = await renderRefused("E_INVALID_ARGUMENT", () => undefined);
-    const tiles = document.createElement("div");
-    document.body.appendChild(tiles);
-    onTestFinished(() => tiles.remove());
-    for (const [tileId, x] of [
-      ["tile-other", 1],
-      ["tile-now", 40],
-    ] as const) {
-      const tile = document.createElement("div");
-      tile.dataset.tileInstanceId = tileId;
-      const pin = document.createElement("button");
-      pin.dataset.commentPin = threadIdOf(entry);
-      pin.getBoundingClientRect = () => new DOMRect(x, 2, 3, 4);
-      tile.append(pin);
-      tiles.append(tile);
-    }
-
-    press("Edit");
-
-    expect(openDraft()?.rect).toEqual({ x: 40, y: 2, width: 3, height: 4 });
   });
 
   it("removes the comment on Discard", async () => {

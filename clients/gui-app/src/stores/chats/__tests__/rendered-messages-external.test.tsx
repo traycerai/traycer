@@ -850,7 +850,6 @@ function marksFor(
       unseen,
       greetedAt: null,
       teamChat: false,
-      group: false,
       authors: null,
       viewerUserId: null,
       ownerUserId: null,

@@ -516,6 +516,7 @@ function listing(
     model: null,
     standing: standingIs,
     need: null,
+    jiraWait: null,
     managed: true,
     blocked: false,
     words: [key],

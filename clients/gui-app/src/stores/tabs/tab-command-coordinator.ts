@@ -167,6 +167,7 @@ export type GuardedDraftEpicResult =
     };
 
 export interface ReplaceDraftWithDraftCommand {
+  readonly preserveSource?: boolean;
   readonly previousDraftId: string;
   readonly nextDraftId: string;
 }
@@ -1850,7 +1851,12 @@ export class TabCommandCoordinator {
           // `replaceLayoutForTransaction` runs: layout and source untouched.
           const forked = useLandingDraftStore
             .getState()
-            .forkDraft(command.previousDraftId, command.nextDraftId);
+            .forkDraft(
+              command.preserveSource
+                ? { preserve: command.previousDraftId }
+                : command.previousDraftId,
+              command.nextDraftId,
+            );
           if (!forked) {
             throw new Error(
               "Tab command draft fork was refused by the landing store",
@@ -1860,9 +1866,10 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         this.applyExpectedSourceMutation(() => {
-          useLandingDraftStore
-            .getState()
-            .applyHostDelete(command.previousDraftId);
+          const store = useLandingDraftStore.getState();
+          if (command.preserveSource)
+            store.dropLocalMirror(command.previousDraftId);
+          else store.applyHostDelete(command.previousDraftId);
         });
       },
     });

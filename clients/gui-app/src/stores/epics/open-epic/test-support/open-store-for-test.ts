@@ -295,6 +295,9 @@ function openStoreOver(
           .writeCommandFailure(commandId, narrowed, stoppedUnsent(standing));
       }
       handle.store.getState().laneWriteHandedOff(commandId, attempt, narrowed);
+      const mode = handle.store.getState().artifactRecordMode;
+      const writeAuthority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
       const sent = await options.writeCommand(commandId, narrowed);
       if (!("hostId" in sent)) {
         return handle.store
@@ -309,8 +312,20 @@ function openStoreOver(
             ),
           );
       }
-      const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
-      return { ok: true, ...sent, lane };
+      const { committedSeq, ...receipt } = sent;
+      const state = handle.store.getState();
+      const lane = state.laneWriteApplied(commandId, attempt);
+      if (
+        lane !== null ||
+        (narrowed.kind === "delete-artifact" && receipt.deleted === true)
+      )
+        state.noteArtifactWriteReceipt(
+          commandId,
+          narrowed,
+          writeAuthority,
+          committedSeq,
+        );
+      return { ok: true, ...receipt, lane };
     },
     // UNREACHABLE in this harness, and answered rather than defaulted so it
     // stays that way. `main/lane-unary` is issued only by the factories

@@ -140,6 +140,39 @@ describe("setting Telegram up on a computer", () => {
     },
   );
 
+  it("offers no help with a setup that a late cancel is ending", async () => {
+    const claimed = Promise.withResolvers<void>();
+    const server = createTelegramServer({ telegramClaimGate: claimed.promise });
+    const user = setupConnectorUser();
+    mountTelegram(server, DESKTOP_EDITOR);
+    await user.click(await screen.findByRole("button", { name: "Telegram" }));
+    await waitFor(() => expect(claims(server)).toHaveLength(1));
+    await user.click(button("Cancel"));
+    const cancelled = Promise.withResolvers<void>();
+    server.state.telegramWriteGate = cancelled.promise;
+
+    await act(async () => {
+      claimed.resolve();
+      await claimed.promise;
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+    );
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const help = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Having trouble?",
+    });
+    expect(help.disabled).toBe(true);
+
+    await act(async () => {
+      cancelled.resolve();
+      await cancelled.promise;
+    });
+    await waitFor(() => expect(button("Telegram").disabled).toBe(false));
+  });
+
   it("can be started again once a link cancelled in the making has ended", async () => {
     const server = createTelegramServer({});
     const user = setupConnectorUser();

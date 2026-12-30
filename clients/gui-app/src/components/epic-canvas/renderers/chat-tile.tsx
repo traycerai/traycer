@@ -6,6 +6,8 @@ import {
 import {
   heldPromptActions,
   transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
 } from "@/components/chat/transcript-queue";
 import { useAwayChatDraft } from "./use-away-chat-draft";
 import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
@@ -21,6 +23,12 @@ import {
   ChatRecovery,
   ChatPreparation,
 } from "../first-chat-wait";
+import {
+  FirstChatInstance,
+  isFirstChatHidden,
+  useFirstChatHidden,
+  useFirstTranscript,
+} from "../first-chat-pending";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -66,6 +74,10 @@ import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-s
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import {
+  OpenRequestsShownContext,
+  useOpenRequestsShownSlot,
+} from "@/components/chat/open-requests-shown";
+import {
   useDetailedViewForLink,
   useLandedViewPick,
 } from "@/stores/courier/courier-detailed-view-store";
@@ -99,6 +111,7 @@ import {
 import { ChatHistoryIssueNotice } from "./chat-history-issue-notice";
 import {
   useChatViewPending,
+  useTranscriptHeldForList,
   useCourierChatSkin,
   useCourierViewSwitchOffered,
   useIsCourierChat,
@@ -142,7 +155,11 @@ import {
   type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
-import { chatSandboxStateLine } from "./chat-sandbox-state-line";
+import {
+  chatSandboxStateLine,
+  sandboxFooterLine,
+  sandboxWaitLine,
+} from "./chat-sandbox-state-line";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
@@ -348,6 +365,12 @@ import {
   useJudgingApprovalIds,
 } from "@/components/chat/use-painted-chat-rows";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import {
+  QuoteSinkContext,
+  chatQuoteDestination,
+  type ReadQuoteDestination,
+} from "@/components/chat/quote/quote-sink-context";
+import { workerQuoteDestination } from "@/components/chat/quote/worker-quote";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import {
   ChatQuoteJumpContext,
@@ -491,11 +514,13 @@ import {
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
+import { isLocalBlockTarget } from "@/stores/chats/segment-block-ids";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
+  recordProjection,
   useRenderedMessages,
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
@@ -637,6 +662,7 @@ import {
   useShownChatSession,
 } from "@/hooks/chats/use-shown-chat-session";
 import {
+  useReachedBeforeOpening,
   useSandboxArrival,
   type SandboxArrival,
 } from "@/hooks/sandboxes/use-sandbox-arrival";
@@ -1384,6 +1410,28 @@ function computerAway(
   );
 }
 
+/**
+ * The arrival a chat says it waits for. A dropped chat is read from the cloud,
+ * so nothing arrives for it. One opened over the session waits for its sandbox
+ * only once refused for now, and until the cloud's copy leaves the tile: its
+ * message box may hold a word being composed.
+ */
+function useShownArrival(
+  tile: {
+    readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
+  },
+  opensForDropped: boolean,
+  arriving: boolean,
+  handle: ChatSessionStoreHandle | null,
+): SandboxArrival {
+  const [refused, setRefused] = useState(arriving);
+  const waits = arriving || (refused && handle?.servingHostId === POOL_HOST_ID);
+  if (waits !== refused) setRefused(waits);
+  if (opensForDropped) return null;
+  return tile.reachedBeforeOpening && !waits ? null : tile.arrival;
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -1392,6 +1440,7 @@ function useChatTileTranscript(
     readonly parked: boolean;
     readonly composing: boolean;
     readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
   },
 ) {
   const { hostId, chatId } = servingKey;
@@ -1471,6 +1520,7 @@ function useChatTileTranscript(
     cannotOpen,
     handle,
   });
+  const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
@@ -1504,6 +1554,7 @@ function useChatTileTranscript(
       hostRefuses: hostRefuses && !arriving,
     },
     hostCannotOpen: cannotOpen,
+    shownArrival,
     ownerRead,
     ...streamEvidence,
   };
@@ -2297,6 +2348,7 @@ function LiveChatTile(props: ChatTileProps) {
     };
   }, [node.instanceId, composition.composing]);
   const arrival = useSandboxArrival(tabHostId);
+  const reachedBeforeOpening = useReachedBeforeOpening(tabHostId);
   const {
     handle,
     snapshotLoaded,
@@ -2312,6 +2364,7 @@ function LiveChatTile(props: ChatTileProps) {
     ownerHandle,
     eviction,
     hostCannotOpen,
+    shownArrival,
     ownerRead,
     identityMismatch,
     hostLetsAct,
@@ -2323,6 +2376,7 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: useComposedWordHolds(composition.composing),
     arrival,
+    reachedBeforeOpening,
   });
   const unrecordedChat = useUnrecordedChat({
     epicId,
@@ -2363,19 +2417,24 @@ function LiveChatTile(props: ChatTileProps) {
   );
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
-  const { sandbox, sandboxState, startSandbox, explainsLoad, readOnlyNotice } =
-    useChatTileSandboxPresentation({
-      epicId,
-      node,
-      handle,
-      snapshotLoaded,
-      // A dropped chat is read from the cloud, so nothing arrives for it.
-      arrival: eviction.served ? null : arrival,
-      hostCannotOpen,
-      ownerRead,
-      tabHostId,
-      projectedOwnerUserId: chatRecord?.userId,
-    });
+  const {
+    sandbox,
+    sandboxState,
+    startSandbox,
+    explainsLoad,
+    sandboxBody,
+    readOnlyNotice,
+  } = useChatTileSandboxPresentation({
+    epicId,
+    node,
+    handle,
+    snapshotLoaded,
+    arrival: shownArrival,
+    hostCannotOpen,
+    ownerRead,
+    tabHostId,
+    projectedOwnerUserId: chatRecord?.userId,
+  });
   const liveCloneOwner =
     titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
@@ -2476,7 +2535,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      sandboxFooter: explainsLoad,
+      sandbox: sandboxBody,
     }),
     [
       wait,
@@ -2487,7 +2546,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      explainsLoad,
+      sandboxBody,
     ],
   );
   // A new task's chat is drawn from its first message by the record that
@@ -2591,7 +2650,7 @@ function LiveChatTile(props: ChatTileProps) {
           />
         </ChatStateLineContext>
         <ChatSandboxFooter
-          line={sandbox.line}
+          line={sandboxFooterLine(sandbox.line, !drawnOpening)}
           typingStarts={false}
           changeHost={<ChatFooterChangeHost chat={offerSource} />}
         />
@@ -2823,11 +2882,18 @@ function useChatTileSandboxPresentation(input: {
     copyFacts,
   });
   const { line } = sandbox;
+  const explainsLoad = line?.place === "footer" && !ownerReachable;
+  const sandboxBody = useMemo<ChatTilePreContentFrame["sandbox"]>(() => {
+    const wait = sandboxWaitLine(line);
+    if (wait === null) return explainsLoad ? "footer" : null;
+    return { line: wait, hostAnswers: ownerReachable };
+  }, [line, explainsLoad, ownerReachable]);
   return {
     sandbox,
     sandboxState,
     startSandbox: start.start,
-    explainsLoad: line?.place === "footer" && !ownerReachable,
+    explainsLoad,
+    sandboxBody,
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
@@ -4080,38 +4146,26 @@ function useDrawnOnce(
 }
 
 /**
- * The sandbox's line stands under the chat. Someone with no box of their own
- * reads a sandbox's on its way in the box's place instead.
+ * The sandbox's line stands under the chat. Of a sandbox on its way, a body
+ * that still loads the chat says it instead, and someone with no box of their
+ * own reads it in the box's place.
  */
 function useSandboxLinePlace(
   line: ChatSandboxLine | null,
-  isViewer: boolean,
+  chat: { readonly isViewer: boolean; readonly bodyLoads: boolean },
 ): {
   readonly boxStateLine: ChatStateLine | null;
   readonly footerLine: ChatSandboxLine | null;
 } {
+  const { isViewer, bodyLoads } = chat;
   const tileStateLine = use(ChatStateLineContext);
-  return useMemo(
-    () =>
-      isViewer && line?.place === "footer" && readInBoxPlace(line.state)
-        ? {
-            boxStateLine: chatSandboxStateLine(
-              { ...line, place: "slot" },
-              null,
-            ),
-            footerLine: null,
-          }
-        : { boxStateLine: tileStateLine, footerLine: line },
-    [isViewer, line, tileStateLine],
-  );
-}
-
-function readInBoxPlace(
-  state: Extract<ChatSandboxLine, { place: "footer" }>["state"],
-): boolean {
-  return (
-    state.kind === "moving" || (state.kind === "connecting" && !state.late)
-  );
+  return useMemo(() => {
+    const boxSays = isViewer ? sandboxWaitLine(line) : null;
+    return {
+      boxStateLine: boxSays ?? tileStateLine,
+      footerLine: sandboxFooterLine(line, isViewer || bodyLoads),
+    };
+  }, [isViewer, bodyLoads, line, tileStateLine]);
 }
 
 /** What picking a host in the message box's own computer control does. */
@@ -4521,14 +4575,19 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         return;
       }
       clearComposerHighlight();
+      const localCard = isLocalBlockTarget(transcriptWindow, blockId);
+      // A named jump has already chosen the occurrence and its row.
       const messageId =
-        heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
+        localCard && locatedRowId !== null
+          ? locatedRowId
+          : (heldRowOfBlock(messages, blockId, transcriptWindow) ??
+            locatedRowId);
       if (messageId === null) {
         // On a window of the chat, a block the held rows cannot place may sit
         // in an unloaded row, or in one Focused left out: park the press so
         // the host locates its first row, loads it when the view shows it, and
         // goes with the person to the other view.
-        if (transcriptWindow !== null) {
+        if (transcriptWindow !== null && !localCard) {
           useChatTranscriptJumpStore.getState().requestJump({
             tileInstanceId: jumpInstanceId,
             chatId,
@@ -4539,7 +4598,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         }
         return;
       }
-      openBlockCard(props.node.instanceId, blockId, card);
+      if (!localCard) openBlockCard(props.node.instanceId, blockId, card);
+      else if (
+        glide.jump?.target.kind === "block" &&
+        blockId.startsWith("part:")
+      ) {
+        openBlockCard(props.node.instanceId, glide.jump.target.blockId, card);
+      }
       issueScrollRequest({
         kind: "message",
         messageId,
@@ -5036,9 +5101,17 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     dock,
     props,
   );
-  const { boxStateLine, footerLine } = useSandboxLinePlace(
-    props.sandboxLine,
-    view.lower.access.isViewer,
+  const { boxStateLine, footerLine } = useSandboxLinePlace(props.sandboxLine, {
+    isViewer: view.lower.access.isViewer,
+    bodyLoads:
+      !view.transcriptLoaded && !view.drawsOpening && view.preContent !== null,
+  });
+
+  // Held here, over the transcript and the lower surfaces both: the arrows by
+  // the message box step to a request, and its card in the transcript is marked.
+  const requestsSlot = useOpenRequestsShownSlot(
+    view.currentEpicId,
+    view.node.id,
   );
 
   // The chat's reactions reach every bubble under it from here, around the
@@ -5470,7 +5543,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                       })}
                     >
                       <FirstComposerContext value={paint.reportComposer}>
-                        {tile}
+                        <OpenRequestsShownContext value={requestsSlot}>
+                          <QuoteSinkContext value={view.quoteDestination}>
+                            {tile}
+                          </QuoteSinkContext>
+                        </OpenRequestsShownContext>
                       </FirstComposerContext>
                     </ChatUnreadScope>
                   </ChatModelContext>
@@ -5526,10 +5603,12 @@ interface ChatReadReceiptProps {
   readonly transcriptWindow: TranscriptWindow | null;
 }
 
-// Keep presence changes local to the receipt. The transcript can install a
-// history hold in layout before the receipt rechecks focus in its effect.
+// Keep presence changes local to the receipt. The pane and transcript can
+// still register a cover or a history hold in layout after this render.
 function ChatReadReceipt(props: ChatReadReceiptProps) {
-  const visible = useTileBodyVisible();
+  const instance = use(FirstChatInstance) ?? "";
+  const covered = useFirstChatHidden(instance);
+  const visible = useTileBodyVisible() && !covered;
   const { session, snapshotLoaded, failed } = props;
   const identity = props.opening?.identity;
   const scope =
@@ -5537,10 +5616,20 @@ function ChatReadReceipt(props: ChatReadReceiptProps) {
       ? props.wholeMessages
       : props.transcriptWindow.screenScope;
   const hasRows = props.messages.length > 0;
-  useLayoutEffect(() => {
-    if (visible && snapshotLoaded && !failed && hasRows && identity && scope)
+  useEffect(() => {
+    if (!visible || isFirstChatHidden(instance)) return;
+    if (snapshotLoaded && !failed && hasRows && identity && scope)
       noteShownTranscript(scope, identity, session);
-  }, [visible, snapshotLoaded, failed, hasRows, identity, scope, session]);
+  }, [
+    visible,
+    instance,
+    snapshotLoaded,
+    failed,
+    hasRows,
+    identity,
+    scope,
+    session,
+  ]);
   useMarkCourierChatSeen({ ...props, visible });
   return null;
 }
@@ -5648,6 +5737,10 @@ function useChatArrival(
   const { access, runtime } = view.lower;
   const opening =
     hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
+  useFirstTranscript(
+    view.transcriptLoaded,
+    view.fatalClose !== null || access.accessPending,
+  );
   const paint = useFirstChatPaint({
     canResume: () =>
       props.opening !== null &&
@@ -6147,7 +6240,13 @@ function useStartSideChatFromComposer(tile: {
         startAsleepSandbox();
         return false;
       }
-      const side = sideConversationOf(epicId, chatId, hostId);
+      const sourceOwnerUserId = chat?.userId ?? null;
+      const side = sideConversationOf(
+        epicId,
+        chatId,
+        hostId,
+        sourceOwnerUserId,
+      );
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
@@ -6166,7 +6265,7 @@ function useStartSideChatFromComposer(tile: {
         userId: profile.userId,
         sourceChatId: chatId,
         sourceChatTitle: chat?.title ?? "",
-        sourceOwnerUserId: chat?.userId ?? null,
+        sourceOwnerUserId,
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
@@ -6580,7 +6679,6 @@ function useChatTileSessionViewModel(
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
       lastAcceptedStopId: s.lastAcceptedStopId,
-      drainingQueueItems: s.drainingQueueItems,
       currentComposerSettings: s.currentComposerSettings,
       worktreeBinding: s.worktreeBinding,
       missingWorktreePaths: s.missingWorktreePaths,
@@ -6632,10 +6730,17 @@ function useChatTileSessionViewModel(
   // Read live, hidden or not: the queue projection decides which queued prompt
   // an open queue edit still names, and the composer's signed-out defaults
   // apply only to a chat with no rows yet.
-  const userMessageIds = useStore(
+  const sends = transcriptSendSource(
     handle.store,
-    useShallow(selectUserMessageIds),
+    props.transcriptSession,
+    !!props.sessionTranscript.transcriptWindow.turns,
   );
+  const drainingQueueItems = useStore(sends, (s) => s.drainingQueueItems);
+  const directRows = useStore(
+    sends === handle.store ? drawnSession : sends,
+    useShallow(transcriptPendingRows),
+  );
+  const userMessageIds = useStore(sends, useShallow(selectUserMessageIds));
   useRetiredSentDraft(openingChat, userMessageIds);
   const transcriptEmpty = useStore(drawnSession, selectTranscriptEmpty);
   // An added bot whose own live session loads empty never showed the fixed
@@ -6650,7 +6755,7 @@ function useChatTileSessionViewModel(
       transcriptQueue(
         {
           queue: state.queue,
-          drainingQueueItems: state.drainingQueueItems,
+          drainingQueueItems,
           pendingActions: state.pendingActions,
           acceptedActions: state.acceptedActions,
         },
@@ -6661,13 +6766,24 @@ function useChatTileSessionViewModel(
       userMessageIds,
       state.pendingActions,
       state.queue,
-      state.drainingQueueItems,
+      drainingQueueItems,
     ],
   );
   // Switching views changes where pending sends appear without changing delivery.
   const steerByDefault = useCourierChatSkin(node.id);
   const courierChat = useIsCourierChat(node.id);
   const viewPending = useChatViewPending(node.id, courierChat);
+  const isOthersChat =
+    sourceOwnerUserId !== null && sourceOwnerUserId !== profile?.userId;
+  const heldForList = useTranscriptHeldForList({
+    chatId: node.id,
+    // The task lists only the viewer's own chats. What says how to draw
+    // another's is waited for above (`statedChatAwaited`).
+    pending:
+      viewPending && !isCopy && (chatHostId === laneHostId || !isOthersChat),
+    loaded: sessionLoaded || transcript.snapshotLoaded,
+    onTaskHost: chatHostId === laneHostId,
+  });
   // A whole legacy transcript has no event lines to receive these messages.
   const { historyState } = useDrawnOldHistory(node.id, steerByDefault);
   const foldServiceMessages = steerByDefault && historyState !== "unfolded";
@@ -6700,9 +6816,9 @@ function useChatTileSessionViewModel(
     () =>
       localSendHiddenPromptIds({
         queue: state.queue,
-        drainingQueueItems: state.drainingQueueItems,
+        drainingQueueItems,
       }),
-    [state.queue, state.drainingQueueItems],
+    [state.queue, drainingQueueItems],
   );
   // A follow-up's transcript rows yield to its row in the panel the same way.
   const transcriptQueuedIds = useMemo(
@@ -6997,19 +7113,14 @@ function useChatTileSessionViewModel(
   );
   const pendingUserMessages = useMemo(() => {
     const pending = pendingRowsWithParked(
-      state.pendingUserMessages,
+      directRows,
       parkedEvictedSends,
       profile?.userId,
     );
     return unsentMessages.length === 0
       ? pending
       : [...unsentMessages.map(unsentMessageRow), ...pending];
-  }, [
-    parkedEvictedSends,
-    profile?.userId,
-    state.pendingUserMessages,
-    unsentMessages,
-  ]);
+  }, [parkedEvictedSends, profile?.userId, directRows, unsentMessages]);
   const setupCardWindows = useMemo(
     () =>
       setupCardWindowsWithOwnedEvents(
@@ -7086,6 +7197,7 @@ function useChatTileSessionViewModel(
   );
   const renderedMessages = useRenderedMessages(
     {
+      ...recordProjection(transcript.transcriptWindow, props.courierSkin),
       messages: transcript.messages,
       events: transcript.events,
       // Published in the same `set` as `messages`, so the rows and what they
@@ -8507,10 +8619,24 @@ function useChatTileSessionViewModel(
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, readsTeams);
   // An agent's chat takes no person's message. The copy says so in its verdict
   // to the chat's creator only, and names the kind to everyone.
-  const isAgentChat = useStore(
-    drawnSession,
-    (s) => effectiveChatRole(s).kind === "agent",
-  );
+  const chatRole = useStore(drawnSession, (s) => effectiveChatRole(s).kind);
+  const isAgentChat = chatRole === "agent";
+  const quoteInBot =
+    isAgentChat || (chatRole === "pending" && chatKind === "agent");
+  const quoteDestination = useMemo<ReadQuoteDestination | null>(() => {
+    if (!quoteInBot) return inputClosed ? null : chatQuoteDestination;
+    if (!openEpic || !laneHostId || taskMoving) return null;
+    return () =>
+      workerQuoteDestination(openEpic, laneHostId, node.id, chatHostId);
+  }, [
+    quoteInBot,
+    inputClosed,
+    openEpic,
+    laneHostId,
+    taskMoving,
+    node.id,
+    chatHostId,
+  ]);
   const canParkMessage =
     isAtRest &&
     !inputClosed &&
@@ -9496,6 +9622,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: showingCopy,
+      noticeOffersMove: !isCopy,
       reserveComposer,
       awayDraft,
       isViewer: readsOnly,
@@ -9513,6 +9640,7 @@ function useChatTileSessionViewModel(
     }),
     [
       showingCopy,
+      isCopy,
       reserveComposer,
       awayDraft,
       readsOnly,
@@ -9989,7 +10117,7 @@ function useChatTileSessionViewModel(
     opensLoaded &&
     transcript.snapshotLoaded &&
     props.statedChatAwaited !== true &&
-    (isCopy || chatHostId !== laneHostId || !viewPending);
+    !heldForList;
   return {
     handle,
     node,
@@ -10061,6 +10189,7 @@ function useChatTileSessionViewModel(
     // would make the merge treat every rendered row as an unplaced tail row.
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
     workerSkillChanges,
+    quoteDestination,
     composerFocused,
     surfaceAttention,
     commandsScope,

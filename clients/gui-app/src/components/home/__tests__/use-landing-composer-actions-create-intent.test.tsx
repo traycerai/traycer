@@ -1274,7 +1274,6 @@ describe("useLandingComposerActions durable create intent", () => {
           current.result.current.actions.startTaskOnStagedSandbox({
             draftId,
             owner: null,
-            sandboxTeamId: null,
             text: SUBMITTED_PROMPT,
             hand,
           }),

@@ -65,7 +65,7 @@ afterEach(() => {
 
 type ComputerTab = "providers" | "variables";
 
-/** A computer's two tabs, one at a time, as its page draws them. */
+/** The two environment editors mounted one at a time for a picked computer. */
 function ComputerTabs({ first }: { readonly first: ComputerTab }) {
   const [tab, setTab] = useState<ComputerTab>(first);
   return (
@@ -75,7 +75,6 @@ function ComputerTabs({ first }: { readonly first: ComputerTab }) {
       </button>
       {tab === "providers" ? (
         <HostProvidersTab
-          layout="list"
           environmentId="env-a"
           hostId="host-a"
           canEdit
@@ -198,7 +197,7 @@ describe("a computer's page reading its own kinds", () => {
       await page.drawn();
 
       const rail = screen.getByRole("navigation", { name: "Providers" });
-      expect(within(rail).getByRole("button", { name: "Grok" })).toBeTruthy();
+      expect(within(rail).getByRole("button", { name: "GrokOn" })).toBeTruthy();
     },
   );
 

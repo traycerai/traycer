@@ -718,6 +718,27 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
+   * A registration may have appeared after a listing already in flight began.
+   * Only that listing can owe a follow-up. The first caller to start it moves
+   * the directory clock, satisfying all the other waiters on this read.
+   */
+  refreshAfterJoinedMiss(missing: () => boolean): void {
+    const joined = this.refreshInFlight;
+    if (!joined || !this.isCurrentEra(joined.era) || !missing()) return;
+    const order = this.order;
+    void joined.request.then(() => {
+      if (
+        this.started &&
+        order === this.order &&
+        this.isCurrentEra(joined.era) &&
+        this.refreshInFlight === null &&
+        missing()
+      )
+        void this.refresh();
+    });
+  }
+
+  /**
    * Refresh on behalf of an EXPLICITLY NAMED credential era.
    *
    * The context-change path must use this, not `refresh()`. An era assembled

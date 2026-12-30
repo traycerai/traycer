@@ -82,6 +82,7 @@ export interface FakeSandboxBinding {
   readonly auth: FakeSandboxAuth;
   readonly directory: {
     readonly refresh: Mock<() => void>;
+    readonly refreshAfterJoinedMiss: StagedSandboxRunDeps["directory"]["refreshAfterJoinedMiss"];
     /** A wake reads the host's sandbox facts (a team's asks first); none by default. */
     readonly findById: Mock<(hostId: string) => HostDirectoryEntry | null>;
     /** No computer of this machine's own: whether one is unavailable reads it. */
@@ -163,6 +164,7 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
     },
     directory: {
       refresh: vi.fn<() => void>(),
+      refreshAfterJoinedMiss: () => undefined,
       findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(
         () => null,
       ),

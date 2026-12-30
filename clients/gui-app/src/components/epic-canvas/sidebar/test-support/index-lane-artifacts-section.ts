@@ -16,7 +16,6 @@ import type {
 } from "@traycer/protocol/host/epic/index-questions";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { IndexLaneRig } from "@/lib/host/test-support/index-lane-session-rig";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -26,7 +25,10 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 
-export const NO_DESCENDANTS: ArtifactDescendantCounts = {
+export const NO_DESCENDANTS: Extract<
+  EpicIndexSummarizeSubtreesResponse,
+  { kind: "answer" }
+>["descendantsByKind"] = {
   spec: 0,
   ticket: 0,
   story: 0,
@@ -193,7 +195,10 @@ function renameError(code: "FORBIDDEN" | "E_IDEMPOTENCY_OUTCOME_UNKNOWN") {
  */
 export function holdRenames(): RenameComputer {
   const sent: unknown[] = [];
-  const waiting: PromiseWithResolvers<{ updated: boolean }>[] = [];
+  const waiting: PromiseWithResolvers<{
+    updated: boolean;
+    committedSeq: null;
+  }>[] = [];
   const request = Object.getOwnPropertyDescriptors(MockHostMessenger.prototype)
     .request.value;
   if (request === undefined)
@@ -206,7 +211,10 @@ export function holdRenames(): RenameComputer {
       options,
     ) {
       if (method === "epic.renameArtifact") {
-        const answer = Promise.withResolvers<{ updated: boolean }>();
+        const answer = Promise.withResolvers<{
+          updated: boolean;
+          committedSeq: null;
+        }>();
         sent.push(params);
         waiting.push(answer);
         // The handler is looked up as the request is made.
@@ -220,7 +228,8 @@ export function holdRenames(): RenameComputer {
     reply: (reply) => {
       const answer = waiting.shift();
       if (answer === undefined) throw new Error("no rename is waiting");
-      if (reply === "updated") answer.resolve({ updated: true });
+      if (reply === "updated")
+        answer.resolve({ updated: true, committedSeq: null });
       else if (reply === "refused") answer.reject(renameError("FORBIDDEN"));
       else answer.reject(renameError("E_IDEMPOTENCY_OUTCOME_UNKNOWN"));
     },

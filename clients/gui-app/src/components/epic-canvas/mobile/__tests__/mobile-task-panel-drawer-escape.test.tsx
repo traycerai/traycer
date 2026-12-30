@@ -12,10 +12,19 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { FailedCommentToasts } from "@/components/canvas-artifact/failed-comment-toasts";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import { composerEditorAt } from "@/components/comments/__tests__/comment-submit-test-support";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -43,6 +52,11 @@ import {
   clearCommentEditorRegistryForTests,
   registerCommentEditor,
 } from "@/lib/comments/comment-editor-registry";
+import {
+  installShellForm,
+  SHELL_WIDTH_TWO_TILES,
+} from "../../../../../__tests__/mobile-level2-form-harness";
+import { registerShownSurface } from "@/lib/comments/__tests__/comment-tile-test-support";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -73,6 +87,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -685,8 +700,9 @@ describe("a failed comment and the phone's drawer", () => {
     registerCommentEditor({
       epicId: COMMENT_EPIC_ID,
       artifactId: CANVAS_ID,
-      tileId: CANVAS_TILE,
+      tileInstanceId: CANVAS_TILE,
       isActive: true,
+      isOnScreen: true,
       draftOwner: { tileId: CANVAS_TILE },
       reveal: () => true,
     });
@@ -727,6 +743,7 @@ describe("a failed comment and the phone's drawer", () => {
                   onCreated={() => undefined}
                   onClosed={() => undefined}
                   sendToChat={null}
+                  surface={STILL_COMMENT_SURFACE}
                 />
               </SnapshotLoadingProvider>
             </EpicViewTabContext.Provider>
@@ -802,16 +819,11 @@ describe("a failed comment and the phone's drawer", () => {
     expect(readPendingComment(COMMENT_EPIC_ID, threadId)).not.toBeNull();
   });
 
-  it("ends with the drawer open on Show comment while another tile is in front", async () => {
-    window.innerWidth = 390;
-    const { handle } = await refuseCommentOnCanvas();
-    useEpicCanvasStore.getState().openTileInTab(commentTabId, {
-      id: "drawer-escape-spec",
-      instanceId: "drawer-escape-spec-tile",
-      type: "spec",
-      name: "Spec",
-      hostId: HOST_ID,
-    });
+  /**
+   * The failed comment's toasts and the phone's drawer over the tile in front,
+   * whose instance id the returned function reads.
+   */
+  function renderFailedToast(handle: OpenEpicStoreHandle): () => string | null {
     // A canvas that no longer has the comment's board, so no pin marks it.
     const registry = new CanvasFrameRegistry();
     registry.setView({
@@ -820,13 +832,16 @@ describe("a failed comment and the phone's drawer", () => {
       playedBoard: null,
       commenting: false,
       setCommenting: () => undefined,
+      outlinesSelection: true,
       order: [],
       drawn: { pages: [""], boards: [] },
       sourceForBoard: () => null,
       revealBoard: () => false,
       notePages: new Map(),
-      placedNotesOn: () => new Map(),
+      placedBoards: new Map(),
+      placedOn: () => ({ notes: new Map(), boards: new Map() }),
       revealCanvasPin: () => false,
+      page: null,
       clearNodeSelection: () => undefined,
     });
     const frontTile = (): string | null => {
@@ -874,6 +889,20 @@ describe("a failed comment and the phone's drawer", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
+    return frontTile;
+  }
+
+  it("ends with the drawer open on Show comment while another tile is in front", async () => {
+    window.innerWidth = 390;
+    const { handle } = await refuseCommentOnCanvas();
+    useEpicCanvasStore.getState().openTileInTab(commentTabId, {
+      id: "drawer-escape-spec",
+      instanceId: "drawer-escape-spec-tile",
+      type: "spec",
+      name: "Spec",
+      hostId: HOST_ID,
+    });
+    const frontTile = renderFailedToast(handle);
     await advance(1_100);
     expect(frontTile()).toBe("drawer-escape-spec-tile");
     expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
@@ -883,5 +912,46 @@ describe("a failed comment and the phone's drawer", () => {
 
     expect(frontTile()).toBe(CANVAS_TILE);
     expect(drawer()).toBeTruthy();
+  });
+
+  it("shows the place in a phone's second tile on Show comment, both tiles staying", async () => {
+    // The installed app at a width that fits two tiles.
+    const shell = installShellForm(SHELL_WIDTH_TWO_TILES);
+    onTestFinished(shell.dispose);
+    const reveal = vi.fn(() => true);
+    // Ahead of the surface the refused comment was written on.
+    registerShownSurface(
+      {
+        epicId: COMMENT_EPIC_ID,
+        artifactId: CANVAS_ID,
+        tileInstanceId: CANVAS_TILE,
+      },
+      reveal,
+    );
+    const { handle, threadId } = await refuseCommentOnCanvas();
+    useEpicCanvasStore.getState().openTileInTab(commentTabId, {
+      id: "drawer-escape-spec",
+      instanceId: "drawer-escape-spec-tile",
+      type: "spec",
+      name: "Spec",
+      hostId: HOST_ID,
+    });
+    useEpicCanvasStore.getState().setMobileSecondaryTile(commentTabId, {
+      instanceId: CANVAS_TILE,
+      transient: false,
+    });
+    const frontTile = renderFailedToast(handle);
+    await advance(1_100);
+    reveal.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show comment" }));
+    await advance(1_000);
+
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(threadId);
+    expect(frontTile()).toBe("drawer-escape-spec-tile");
+    expect(
+      useEpicCanvasStore.getState().mobileSecondaryTileByTabId[commentTabId]
+        ?.instanceId,
+    ).toBe(CANVAS_TILE);
   });
 });

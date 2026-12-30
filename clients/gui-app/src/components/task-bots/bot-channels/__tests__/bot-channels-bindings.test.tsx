@@ -445,7 +445,7 @@ describe("a connected bot's channels", () => {
     ["paid_plan_required", "A paid Slack plan is required."],
     [
       "admin_usergroups_required",
-      "Ask a Slack admin to allow managing user groups.",
+      "A Slack admin can allow user groups in Workspace settings, under Roles & permissions.",
     ],
   ] as const)(
     "keeps enabled Slack rename refusal %s through a reread on window focus and clears it on edit or install change",

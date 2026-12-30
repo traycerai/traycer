@@ -1,11 +1,21 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
+  apart,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+} from "./support/comment-line.ts";
+import {
   boxOf,
   fixture,
   wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
+import {
+  serveArtifactFiles,
+  type ServedFile,
+} from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, photographs
 // only what shows of the element in the canvas's pane, never what lies beside
@@ -28,11 +38,7 @@ const COMMENT = "This looks like a profile.";
 
 interface ProbeWindow extends Window {
   __sendProbe?: {
-    readonly serve: (url: string) => Promise<{
-      readonly status: number;
-      readonly mediaType: string;
-      readonly base64: string;
-    }>;
+    readonly serve: (url: string) => Promise<ServedFile>;
     readonly captures: () => readonly {
       readonly rect: Box;
       readonly base64: string;
@@ -64,24 +70,11 @@ async function open(page: Page): Promise<void> {
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
   );
-  // Boards come from an address no network answers; the page serves them.
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__sendProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
-      });
-    },
+  await serveArtifactFiles(page, (url) =>
+    page.evaluate(
+      (requested) => (window as ProbeWindow).__sendProbe?.serve(requested),
+      url,
+    ),
   );
   await page.goto(fixture("canvas-send-picture"));
   await expect(
@@ -269,6 +262,34 @@ test("an element panned out of view, a lookalike in its place, is sent without a
   await send(page);
 
   await expectSentWithoutPicture(page);
+});
+
+// Panned to where the first board was, the second shows an element that looks
+// the same, and the box comes to rest right under it.
+test("says its element is out of view, and points away from the lookalike it rests under", async ({
+  page,
+}) => {
+  await open(page);
+  await commentOnElement(page);
+  expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+  await panBy(page, TO_LOOKALIKE, 0);
+
+  // The first board is off to the left.
+  await expectPointing(commentBox(page), -90);
+  const copy = await elementOnScreen(page, "lookalike");
+  const box = await boxOf(commentBox(page));
+  expect(box.y - (copy.y + copy.height)).toBeCloseTo(8, 0);
+  expect(box.x).toBeLessThan(copy.x + copy.width);
+  const { arrow } = await lineSays(commentBox(page));
+  const toCopy =
+    (Math.atan2(
+      copy.x + copy.width / 2 - (box.x + box.width / 2),
+      box.y + box.height / 2 - (copy.y + copy.height / 2),
+    ) *
+      180) /
+    Math.PI;
+  expect(apart(arrow ?? Number.NaN, toCopy)).toBeGreaterThan(90);
 });
 
 test("after a declined press on a lookalike, a kept draft still sends its own element, without a picture", async ({

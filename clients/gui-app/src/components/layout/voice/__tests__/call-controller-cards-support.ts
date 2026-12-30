@@ -227,7 +227,7 @@ export async function raiseApproval(
 }
 
 /** An interview the bot's turn asks: its block, and the chat's pending entry. */
-function askInterview(
+export function askInterview(
   questions: ReadonlyArray<{
     readonly question: string;
     readonly options: ReadonlyArray<string>;

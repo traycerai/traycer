@@ -47,6 +47,7 @@ import {
 } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -127,7 +128,6 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
-const WORKER = VIEW === "activity" && LONG ? "invite-worker" : null;
 /**
  * `&provider=jira`: the same conversation with people on a Jira issue.
  * `&service=discord`: in a Discord server.
@@ -333,7 +333,6 @@ function comment(index: number, message: Said, access: string): ChatMessage {
     ...row,
     externalMessage: {
       ...externalMessage,
-      ...(WORKER && { workerAnswer: { chatId: WORKER, sendId: "response" } }),
       sender: {
         ...externalMessage.sender,
         provider: "github",
@@ -1074,15 +1073,8 @@ const SESSION = openFixtureSessionAtHost(
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
   chats: {
-    allIds: WORKER ? [CHAT_ID, WORKER] : [CHAT_ID],
+    allIds: [CHAT_ID],
     byId: {
-      ...(WORKER && {
-        [WORKER]: chatProjection(WORKER, {
-          title: "CheckoutReliabilityAndInternationalBillingEscalationsWorker",
-          hostId: HOST_ID,
-          chatKind: "agent",
-        }),
-      }),
       [CHAT_ID]: chatProjection(CHAT_ID, {
         title: "Reviewer",
         hostId: HOST_ID,
@@ -1218,6 +1210,15 @@ const SCOPE = {
   hostVersion: null,
   client: null,
   imageWaitsFor: null,
+};
+const COURIER_SCOPE = {
+  taskId: "task-outside",
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  botChatId: CHAT_ID,
+  botName: "Reviewer",
+  botTitle: null,
+  canCreateThread: false,
 };
 
 if (VIEW === "lists") {
@@ -1391,12 +1392,14 @@ function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
   );
   return (
     <ActivityGroupOpenStoreProvider store={null}>
-      <OutsideActivityView
-        node={node}
-        line={line}
-        onFilter={(filter) => setNode({ ...node, filter })}
-        onDemand={() => () => undefined}
-      />
+      <CourierChatScopeContext value={COURIER_SCOPE}>
+        <OutsideActivityView
+          node={node}
+          line={line}
+          onFilter={(filter) => setNode({ ...node, filter })}
+          onDemand={() => () => undefined}
+        />
+      </CourierChatScopeContext>
     </ActivityGroupOpenStoreProvider>
   );
 }

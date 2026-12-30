@@ -446,5 +446,6 @@ export function neighbourRowId(
 ): string | null {
   const index = rows.findIndex((row) => row.id === deletedId);
   if (index === -1) return null;
-  return rows.at(index + 1)?.id ?? rows.at(index - 1)?.id ?? null;
+  const remaining = rows.filter((row) => row.id !== deletedId);
+  return remaining.at(Math.min(index, remaining.length - 1))?.id ?? null;
 }

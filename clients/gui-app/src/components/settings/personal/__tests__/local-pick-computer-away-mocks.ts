@@ -8,6 +8,7 @@ import type { HostOptions } from "@/components/settings/host-scope/use-host-opti
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -20,6 +21,10 @@ export const world = {
   activeHostId: null as string | null,
   /** The window's own computer; the active one when unset. */
   localHostId: null as string | null,
+  /** The local host's service state, or `undefined` before it is read. */
+  localService: undefined as ServiceStatusSnapshot | undefined,
+  /** The local host controller is busy, as while an update is queued. */
+  localHostSettingUp: false,
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   /** Built once per change so every hook sees one list. */
   options: null as HostOptions | null,
@@ -121,12 +126,12 @@ export async function hostOptionsModule(): Promise<object> {
           registry: world.registry,
           localHostId: world.localHostId ?? world.activeHostId,
           activeHostId: world.activeHostId,
-          localService: undefined,
+          localService: world.localService,
           localPlatform: null,
           hasLiveSession: () => false,
           leases: world.leases,
           authorityAttached: true,
-          localHostSettingUp: false,
+          localHostSettingUp: world.localHostSettingUp,
           localHostTerminalRunNote: null,
           sandboxes,
           sandboxListFailed: false,

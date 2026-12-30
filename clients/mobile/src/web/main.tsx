@@ -66,6 +66,7 @@ import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
+import { CoveredAreasNative, startCoveredAreas } from "../covered-areas";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
@@ -301,6 +302,7 @@ function bootstrap(): void {
     });
   }
   installNativeCompositionEnd(nativePlatform, TextComposition);
+  if (nativePlatform === "ios") startCoveredAreas(CoveredAreasNative);
   installNativeClipboardTextRead(
     Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
   );

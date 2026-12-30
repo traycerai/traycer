@@ -174,6 +174,7 @@ describe("useProviderTerminalLogin", () => {
       "providers.startTerminalLogin",
       {
         providerId: "copilot",
+        profileId: null,
         scope: { kind: "epic", epicId: EPIC_ID },
         cols: 80,
         rows: 24,

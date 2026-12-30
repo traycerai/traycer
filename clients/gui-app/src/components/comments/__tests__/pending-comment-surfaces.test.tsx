@@ -26,12 +26,16 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { CanvasCommentPointPins } from "@/components/canvas-artifact/canvas-comments";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import {
   disposeBridges,
   realBridge,
   textSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import { ThreadAnchorHoverPopover } from "@/components/comments/thread-anchor-hover-popover";
 import { FileCommentContext } from "@/components/epic-canvas/document-preview/file-comment-context";
@@ -73,6 +77,7 @@ import {
 import {
   composerEditorAt,
   createDeferred,
+  typeIntoEditor,
 } from "./comment-submit-test-support";
 
 const SHA = "a".repeat(64);
@@ -131,15 +136,20 @@ afterEach(() => {
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 function renderInTask(children: ReactNode) {
-  return render(
-    <QueryClientProvider client={createAppQueryClient()}>
-      <EpicSessionContext.Provider value={getOpenEpicRegistry().peek(EPIC_ID)}>
-        <EpicSessionHostClientContext.Provider value={session.client}>
-          {children}
-        </EpicSessionHostClientContext.Provider>
-      </EpicSessionContext.Provider>
-    </QueryClientProvider>,
-  );
+  const queryClient = createAppQueryClient();
+  return render(children, {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider
+          value={getOpenEpicRegistry().peek(EPIC_ID)}
+        >
+          <EpicSessionHostClientContext.Provider value={session.client}>
+            {props.children}
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 /**
@@ -174,6 +184,7 @@ const sidebar = () => (
     laneDroppedAt={null}
     commentRoomAvailability={{ kind: "available" }}
     anchorPositions={{ positions: new Map() }}
+    anchorsRead
     currentUserId="viewer"
     canModerate
     onActivateThread={() => undefined}
@@ -245,6 +256,8 @@ describe("the canvas pins", () => {
               hostId: "host-1",
               viewTabId: "tab-1",
             }}
+            registry={new CanvasFrameRegistry()}
+            boards={new Map()}
             page="p1"
             viewport={{ x: 0, y: 0, zoom: 1 }}
             notes={new Map()}
@@ -281,6 +294,8 @@ describe("the canvas pins", () => {
           hostId: "host-1",
           viewTabId: "tab-1",
         }}
+        registry={new CanvasFrameRegistry()}
+        boards={new Map()}
         page="p1"
         viewport={{ x: 0, y: 0, zoom: 1 }}
         notes={
@@ -667,6 +682,7 @@ function TaskSidebar() {
       laneDroppedAt={useEpicLaneCommentThreadsDroppedAt()}
       commentRoomAvailability={{ kind: "available" }}
       anchorPositions={{ positions: new Map() }}
+      anchorsRead
       currentUserId="viewer"
       canModerate
       onActivateThread={() => undefined}
@@ -844,6 +860,8 @@ describe("a comment that is listed before its save is answered", () => {
             hostId: "host-1",
             viewTabId: "tab-1",
           }}
+          registry={new CanvasFrameRegistry()}
+          boards={new Map()}
           page="p1"
           viewport={{ x: 0, y: 0, zoom: 1 }}
           notes={new Map()}
@@ -872,4 +890,87 @@ describe("a comment that is listed before its save is answered", () => {
 
     expect(new Set(shown.slice(before))).toEqual(new Set(["1 card, 1 pin"]));
   });
+});
+
+describe("a comment's box whose view turns away while the comment is saved", () => {
+  const AT = { x: 10, y: 10, width: 100, height: 20 };
+  const IN_VIEW: CommentedSurface = {
+    ...STILL_COMMENT_SURFACE,
+    locate: () => ({ pressed: AT, whole: AT }),
+  };
+  const TURNED_AWAY: CommentedSurface = {
+    ...STILL_COMMENT_SURFACE,
+    locate: () => "another-page",
+  };
+
+  // Saving a first comment puts an id on the element. The live page says it has
+  // changed, or it leaves that to the computer, which refuses.
+  it.each([
+    {
+      save: "finds its page changed",
+      stamped: "page-changed" as const,
+      // Its page may only have been turned.
+      lost: undefined,
+    },
+    {
+      save: "the computer refuses",
+      stamped: "refused" as const,
+      lost: "save",
+    },
+  ])(
+    "says to go back, the element lost by $lost, when the answer of a save that $save comes then",
+    async ({ stamped, lost }) => {
+      const held = createDeferred<"page-changed" | "refused">();
+      const stamper: ElementStamper = {
+        stamp: () => held.promise,
+        isInFile: () => Promise.resolve(false),
+      };
+      useAnchoredDraftStore.getState().setDraft(
+        EPIC_ID,
+        pendingDraft({
+          anchor: {
+            kind: "element",
+            artboard: "index.html",
+            elementId: null,
+            label: "p",
+          },
+          selection: {
+            ...textSelection(null, { tid: null, marker: 6 }),
+            artifactId: ARTIFACT_ID,
+            servedSha256: SHA,
+          },
+        }),
+      );
+      const box = (surface: CommentedSurface) => (
+        <AnchoredDraftPopover
+          epicId={EPIC_ID}
+          artifactId={ARTIFACT_ID}
+          tileId="tile-1"
+          hostClient={session.client}
+          isOnPage={() => false}
+          onCreated={() => undefined}
+          onClosed={() => undefined}
+          surface={surface}
+          sendToChat={null}
+          stamper={stamper}
+        />
+      );
+      const view = renderInTask(box(IN_VIEW));
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+      view.rerender(box(TURNED_AWAY));
+
+      await act(async () => {
+        held.resolve(stamped);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Go back to the element to send this. Your text is kept.",
+      );
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.elementLost,
+      ).toBe(lost);
+    },
+  );
 });

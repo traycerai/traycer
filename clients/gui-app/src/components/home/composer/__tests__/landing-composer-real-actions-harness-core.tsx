@@ -38,6 +38,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -54,7 +55,10 @@ interface HostEntryFixture {
   readonly transportDialability: "dialable";
 }
 
-export interface HostDirectoryFixture {
+export interface HostDirectoryFixture extends Pick<
+  HostDirectoryService,
+  "refreshAfterJoinedMiss"
+> {
   readonly findById: (hostId: string) => HostEntryFixture | null;
   readonly refresh: () => Promise<ReadonlyArray<HostEntryFixture>>;
   readonly getLocalHostId: () => string | null;
@@ -347,28 +351,6 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", async (importOriginal) => ({
     isPending: false,
   }),
 }));
-vi.mock(
-  "@/hooks/epic/use-epic-attach-environment-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-attach-environment-mutation")
-    >()),
-    useEpicAttachmentClient: () => null,
-    useEpicAttachEnvironment: () => ({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    }),
-  }),
-);
-vi.mock(
-  "@/hooks/epic/use-epic-batch-delete-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
-    >()),
-    useEpicDiscardCreatedIfEmpty: () => vi.fn(() => Promise.resolve(false)),
-  }),
-);
 vi.mock(
   "@/hooks/harnesses/use-gui-harness-catalog",
   async (importOriginal) => ({
@@ -740,6 +722,7 @@ vi.mock("@/lib/host", () => {
     awaitsFirstListing: () => false,
     knownHostIds: () => [],
     refresh: vi.fn(),
+    refreshAfterJoinedMiss: () => undefined,
     findById: (hostId: string) =>
       host.poolDirectoryEntry?.hostId === hostId
         ? host.poolDirectoryEntry

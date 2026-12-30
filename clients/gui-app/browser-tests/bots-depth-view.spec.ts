@@ -211,6 +211,65 @@ test("a closed lane opens on a press, and a worker's block in an open lane opens
   await expect.poll(() => openedChatIds(page)).toContain(workerId);
 });
 
+for (const from of ["the drawing", "the list", "the tree"] as const) {
+  test(`a worker dragged from ${from} opens beside the pane it is dropped on`, async ({
+    page,
+  }, testInfo) => {
+    if (from === "the tree") {
+      await openTree(page);
+    } else {
+      await open(page);
+      await row(page, RELEASE_BOT).click();
+    }
+    const worker =
+      from === "the drawing"
+        ? lane(page, RELEASE_BOT).getByTestId("bots-depth-lane-worker").first()
+        : page.getByTestId("bots-depth-worker").first();
+    await worker.evaluate((element) =>
+      Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      ),
+    );
+    await worker.scrollIntoViewIfNeeded();
+    const name = (await worker.locator("span").first().textContent()) ?? "";
+    expect(name).not.toBe("");
+    const before = await layout(page);
+
+    const start = await centreOf(worker);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+    await expect(page.getByTestId("drag-overlay-marker")).toContainText(name);
+    const pane = await boxOf(page.getByTestId("bots-panel-main"));
+    await page.mouse.move(pane.x + pane.width - 20, pane.y + pane.height / 2, {
+      steps: 8,
+    });
+    await expect(page.getByTestId("tile-drop-overlay")).toHaveAttribute(
+      "data-position",
+      "right",
+    );
+    await page.screenshot({ path: testInfo.outputPath("dragging.png") });
+    // Nothing opens until the release: the press that began the drag is no click.
+    expect(await layout(page)).toBe(before);
+    await page.mouse.up();
+
+    await expect
+      .poll(() => layout(page))
+      .toBe(`horizontal(${before} [${name}])`);
+  });
+}
+
+async function openTree(page: Page): Promise<void> {
+  await open(page);
+  await page.getByRole("button", { name: "2D", exact: true }).click();
+  await expect(page.getByTestId("workers-tree")).toBeVisible();
+  await expect(page.getByTestId("bots-depth-drawing")).toHaveCount(0);
+}
+
+function layout(page: Page): Promise<string> {
+  return page.evaluate(() => window.__botsPanelProbe?.layout() ?? "");
+}
+
 function openedChatIds(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => window.__botsPanelProbe?.openedChatIds() ?? []);
 }

@@ -27,7 +27,12 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  ArtifactIndexSessionContext,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { createArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
 import {
   artifactIndexSelectionReducer,
   createArtifactIndexSelection,
@@ -205,6 +210,90 @@ afterEach(() => {
 });
 
 describe("useIndexExportEligibility", () => {
+  it("renews a paged selection's eligibility when an artifact moves without a deletion", async () => {
+    const pages = createArtifactPageSession(EPIC_ID, undefined);
+    const readers = createArtifactPageReaders(EPIC_ID, pages);
+    const authorityEpoch = rig.lane.authorityEpoch;
+    const attachment = pages.attach({
+      authorityEpoch,
+      current: () => true,
+      read: () => {
+        throw new Error("Eligibility must use its own host question");
+      },
+    });
+    rig.questions.answer("canExportSelection", YES);
+    const layout = layoutArtifactIndexTree(
+      readers.store.getState().levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(),
+        writes: NO_INDEX_WRITES,
+      },
+      TASK_ROOT,
+    );
+    const selection: ArtifactIndexSelectionState = {
+      ...createArtifactIndexSelection(EPIC_ID),
+      selection: {
+        positions: [
+          { kind: "folder", parent: { kind: "root" }, path: "plans" },
+        ],
+        include: [],
+        exclude: [],
+      },
+    };
+    const view = renderHook(
+      () =>
+        useIndexExportEligibility({
+          session: readers,
+          layout,
+          selection,
+          sort: SORT_BY_NAME,
+          enabled: true,
+        }),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <SwitchableWrapper>
+            <ArtifactIndexSessionContext.Provider value={readers}>
+              {children}
+            </ArtifactIndexSessionContext.Provider>
+          </SwitchableWrapper>
+        ),
+      },
+    );
+    try {
+      await waitFor(() => expect(view.result.current.eligible).toBe(true));
+      const requests = rig.questions.requests("canExportSelection");
+      expect(requests).toHaveLength(1);
+      const deletionCue = readers.store.getState().deletionsCue;
+
+      rig.questions.answer("canExportSelection", NO);
+      act(() =>
+        attachment.notice({
+          kind: "artifactsChanged",
+          hasBinaryPayload: false,
+          authorityEpoch,
+          revision: { published: 1, edits: 0 },
+          deletedIds: [],
+          deletionsOverflowed: false,
+        }),
+      );
+      await waitFor(() =>
+        expect(rig.questions.requests("canExportSelection")).toHaveLength(2),
+      );
+      await idle();
+      expect(readers.store.getState().deletionsCue).toBe(deletionCue);
+      expect(rig.questions.requests("canExportSelection")).toEqual([
+        requests[0],
+        requests[0],
+      ]);
+      expect(view.result.current.eligible).toBe(false);
+    } finally {
+      view.unmount();
+      readers.dispose();
+      attachment.close();
+    }
+  });
+
   it("asks the computer once for a selection the held rows cannot decide, and never on its own again", async () => {
     rig.questions.answer("canExportSelection", NO);
     const { view } = await mount(["a-1", "a-2"]);

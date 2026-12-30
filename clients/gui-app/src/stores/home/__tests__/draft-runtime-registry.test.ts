@@ -227,6 +227,49 @@ describe("DraftRuntimeRegistry", () => {
     });
   });
 
+  it("checks work on the replacement editor before resuming an install", async () => {
+    const id = "draft-a";
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    const first = draftRuntimeRegistry.attach(id);
+    if (!first) throw new Error("missing first editor");
+    const release = first.beginWork();
+    const install = vi.fn();
+    const ready = draftRuntimeRegistry.afterEditorWork(
+      id,
+      draftRuntimeRegistry.operationLifetime(),
+      install,
+    );
+    draftRuntimeRegistry.detachRuntime(first);
+    const replacement = draftRuntimeRegistry.attach(id);
+    if (!replacement) throw new Error("missing replacement editor");
+    expect(replacement).not.toBe(first);
+    const complete = replacement.beginWork();
+    await Promise.resolve();
+    expect(install).not.toHaveBeenCalled();
+    complete();
+    await ready;
+    release();
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels an install when the account goes away before the resume turn", async () => {
+    const id = "draft-a";
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    const runtime = draftRuntimeRegistry.attach(id);
+    if (!runtime) throw new Error("missing editor");
+    const release = runtime.beginWork();
+    const install = vi.fn();
+    const ready = draftRuntimeRegistry.afterEditorWork(
+      id,
+      draftRuntimeRegistry.operationLifetime(),
+      install,
+    );
+    release();
+    draftRuntimeRegistry.teardown();
+    await ready;
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it("keeps two visible draft mirrors and their pending writes independent", () => {
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);
     useLandingDraftStore.getState().createDraftWithId("draft-b", null);
@@ -626,7 +669,8 @@ describe("DraftRuntimeRegistry", () => {
     expect(durable).toMatchObject({
       content: localContent,
       selection: localSelection,
-      hostRevision: 2,
+      // The uninstalled document does not number these local words.
+      hostRevision: 0,
     });
     expect(durable?.generation).toBeGreaterThan(durable?.syncedGeneration ?? 0);
     expect(runtime.store.getState()).toMatchObject({

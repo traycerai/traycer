@@ -151,13 +151,16 @@ describe("CanvasFrameRegistry parsed text", () => {
       playedBoard: null,
       commenting: false,
       setCommenting: () => undefined,
+      outlinesSelection: true,
       order,
       drawn: { pages: [""], boards: order },
       sourceForBoard: () => null,
       revealBoard: () => true,
       notePages: new Map(),
-      placedNotesOn: () => new Map(),
+      placedBoards: new Map(),
+      placedOn: () => ({ notes: new Map(), boards: new Map() }),
       revealCanvasPin: () => true,
+      page: null,
       clearNodeSelection: () => undefined,
     };
   }

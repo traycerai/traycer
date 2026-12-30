@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, fixture } from "./support/fixtures.ts";
 import { notificationSeedRows } from "./support/notification-seed-rows.ts";
 import { swipeHorizontally } from "./support/touch.ts";
 
@@ -14,6 +14,7 @@ const IPAD_PORTRAIT = { width: 820, height: 1180 };
 const PHONE_LANDSCAPE = { width: 844, height: 402 };
 const PHONE_PORTRAIT = { width: 402, height: 844 };
 const DUO_LANDSCAPE = { width: 952, height: 669 };
+const DUO_UPRIGHT = { width: 669, height: 951 };
 const DUO_CLOSED = { width: 466, height: 678 };
 const DUO_CLOSED_SIDE = { width: 678, height: 466 };
 
@@ -25,7 +26,7 @@ const bell = (page: Page) => page.getByTestId("notifications-bell");
 
 async function open(
   page: Page,
-  shell: "touch" | "duo" | "duo&column=left",
+  shell: "touch" | "duo" | "duo&column=left" | "duo&column=top",
   viewport: { readonly width: number; readonly height: number },
 ): Promise<void> {
   await page.setViewportSize(viewport);
@@ -280,6 +281,137 @@ test("the closed Duo turned to its other side moves its buttons there, clear of 
   await page.screenshot({ path: testInfo.outputPath("duo-closed-right.png") });
 });
 
+test("the open Duo held upright keeps its buttons in the strip across the top, clear of the clock", async ({
+  page,
+}, testInfo) => {
+  await open(page, "duo&column=top", DUO_UPRIGHT);
+  const newTask = page.getByTestId("side-strip-new-task");
+  const usage = page
+    .locator("[data-mobile-status-rail]")
+    .getByRole("button", { name: "Usage limits" });
+  await expect(headerBell(page)).toHaveCount(0);
+  await expect(page.getByTestId("mobile-menu-unread-dot")).toHaveCount(0);
+
+  const boxes = [];
+  for (const button of [newTask, usage, bell(page)]) {
+    await expect(button).toBeVisible();
+    const box = await boxOf(button);
+    // A tap in the strip's top 20pt scrolls to the top. The clock is at its
+    // right end, from 545pt.
+    expect(box.y).toBeGreaterThanOrEqual(20);
+    expect(box.y + box.height).toBeLessThanOrEqual(82);
+    expect(box.x + box.width).toBeLessThanOrEqual(545);
+    boxes.push(box);
+  }
+  expect(boxes[0].x + boxes[0].width).toBeLessThan(boxes[1].x);
+  expect(boxes[1].x + boxes[1].width).toBeLessThan(boxes[2].x);
+  await page.screenshot({ path: testInfo.outputPath("duo-upright.png") });
+
+  // The sidebar's button takes taps from the glass's edge and in the free
+  // strip above it, a finger's size and more.
+  const toggle = await boxOf(showButton(page));
+  expect(boxes[0].x).toBeGreaterThan(toggle.x + toggle.width + 44);
+  for (const [x, y] of [
+    [2, toggle.y + 4],
+    [toggle.x + toggle.width - 2, 60],
+    [toggle.x + toggle.width / 2, toggle.y + toggle.height - 4],
+  ]) {
+    await page.touchscreen.tap(x, y);
+    await expect(hideButton(page)).toBeInViewport();
+    await hideButton(page).tap();
+    await expect(showButton(page)).toBeVisible();
+    await expect(strip(page)).not.toBeInViewport();
+  }
+
+  await bell(page).tap();
+  const center = page.getByRole("heading", { name: "Notifications" });
+  await expect(center).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("duo-upright-bell.png") });
+  await page.keyboard.press("Escape");
+
+  // Turned on its side, the same buttons are in the column.
+  await page.setViewportSize(DUO_LANDSCAPE);
+  await page.evaluate(() => {
+    const { style } = document.documentElement;
+    style.setProperty("--safe-area-inset-top", "0px");
+    style.setProperty("--safe-area-inset-right", "84px");
+  });
+  await expect(page.locator('[data-mobile-rail-bell="open"]')).toBeVisible();
+  expect((await boxOf(bell(page))).x).toBeGreaterThan(952 - 84);
+});
+
+for (const { name, shell, viewport, quiet, music } of [
+  {
+    name: "open and upright",
+    shell: "duo&column=top",
+    viewport: DUO_UPRIGHT,
+    quiet: { x: 525, y: 0, width: 144, height: 82 },
+    music: { x: 454, y: 0, width: 215, height: 82 },
+  },
+  {
+    name: "open on its side",
+    shell: "duo",
+    viewport: DUO_LANDSCAPE,
+    quiet: { x: 868, y: 0, width: 84, height: 124 },
+    music: { x: 868, y: 0, width: 84, height: 195 },
+  },
+  {
+    name: "closed and upright",
+    shell: "duo",
+    viewport: DUO_CLOSED,
+    quiet: { x: 382, y: 0, width: 84, height: 174 },
+    music: { x: 382, y: 0, width: 84, height: 245 },
+  },
+  {
+    name: "closed on its side",
+    shell: "duo&column=left",
+    viewport: DUO_CLOSED_SIDE,
+    quiet: { x: 0, y: 0, width: 84, height: 82 },
+    music: { x: 0, y: 0, width: 84, height: 153 },
+  },
+] as const) {
+  test(`the Duo ${name} moves its buttons clear of the clock while it is wider for music, and back`, async ({
+    page,
+  }, testInfo) => {
+    await open(page, shell, viewport);
+    const buttons = page
+      .locator(
+        "[data-mobile-rail-bell], [data-mobile-status-rail], [data-mobile-rail-new-task]",
+      )
+      .getByRole("button");
+    const cover = (area: typeof quiet | typeof music) =>
+      page.evaluate(
+        `window.__sideTabStripProbe.setCoveredAreas([${JSON.stringify(area)}])`,
+      );
+    const boxes = async () =>
+      Promise.all((await buttons.all()).map((button) => boxOf(button)));
+    const overlaps = async (area: typeof quiet | typeof music) =>
+      (await boxes()).filter(
+        (box) =>
+          box.x < area.x + area.width &&
+          box.x + box.width > area.x &&
+          box.y < area.y + area.height &&
+          box.y + box.height > area.y,
+      );
+    await expect(buttons.first()).toBeVisible();
+
+    await cover(quiet);
+    await expect.poll(() => overlaps(quiet)).toEqual([]);
+    const before = await boxes();
+    expect(before.length).toBeGreaterThanOrEqual(3);
+
+    await cover(music);
+    await expect.poll(() => overlaps(music)).toEqual([]);
+    for (const button of await buttons.all()) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+    await page.screenshot({ path: testInfo.outputPath("music.png") });
+
+    await cover(quiet);
+    await expect.poll(boxes).toEqual(before);
+  });
+}
+
 test("the open Duo keeps its rail when the app is laid out at another shape while away", async ({
   page,
 }) => {
@@ -302,14 +434,36 @@ test("the open Duo keeps its rail when the app is laid out at another shape whil
   await expect(rail).toHaveCount(1);
 });
 
-for (const { name, viewport, keyboard, headerStays } of [
-  { name: "open", viewport: DUO_LANDSCAPE, keyboard: 264, headerStays: false },
-  { name: "closed", viewport: DUO_CLOSED, keyboard: 300, headerStays: true },
+for (const { name, shell, viewport, keyboard, headerStays, newTask } of [
+  {
+    name: "open",
+    shell: "duo",
+    viewport: DUO_LANDSCAPE,
+    keyboard: 264,
+    headerStays: false,
+    newTask: 0,
+  },
+  {
+    name: "open, upright",
+    shell: "duo&column=top",
+    viewport: DUO_UPRIGHT,
+    keyboard: 340,
+    headerStays: true,
+    newTask: 1,
+  },
+  {
+    name: "closed",
+    shell: "duo",
+    viewport: DUO_CLOSED,
+    keyboard: 300,
+    headerStays: true,
+    newTask: 0,
+  },
 ] as const) {
   test(`the ${name} Duo keeps its rail in place while a message is typed`, async ({
     page,
   }, testInfo) => {
-    await open(page, "duo", viewport);
+    await open(page, shell, viewport);
     const rail = page
       .locator("[data-mobile-rail-bell], [data-mobile-status-rail]")
       .getByRole("button");
@@ -343,8 +497,72 @@ for (const { name, viewport, keyboard, headerStays } of [
         viewport.height - keyboard,
       );
     }
-    await expect(page.locator("[data-mobile-rail-new-task]")).toHaveCount(0);
+    await expect(page.locator("[data-mobile-rail-new-task]")).toHaveCount(
+      newTask,
+    );
     await page.screenshot({ path: testInfo.outputPath("rail-typing.png") });
+  });
+}
+
+for (const { name, viewport, inset, edge, ids, menus } of [
+  {
+    name: "an upright iPhone",
+    viewport: PHONE_PORTRAIT,
+    inset: 62,
+    edge: "top",
+    ids: ["mobile-nav-trigger", "mobile-nav-close"],
+    menus: 1,
+  },
+  {
+    name: "an upright iPad",
+    viewport: IPAD_PORTRAIT,
+    inset: 32,
+    edge: "top",
+    ids: ["mobile-sidebar-button", "side-tab-strip-collapse"],
+    menus: 0,
+  },
+  {
+    name: "an iPhone on its side",
+    viewport: PHONE_LANDSCAPE,
+    inset: 62,
+    edge: "left",
+    ids: ["mobile-sidebar-button", "side-tab-strip-collapse"],
+    menus: 0,
+  },
+] as const) {
+  test(`${name}'s sidebar button takes taps out to the corner, open and closed`, async ({
+    page,
+  }) => {
+    await open(page, "touch", viewport);
+    await page.evaluate(
+      ([side, px]) => {
+        document.documentElement.style.setProperty(
+          `--safe-area-inset-${side}`,
+          px,
+        );
+      },
+      [edge, `${String(inset)}px`],
+    );
+    // Down to 20 from the top, above which the tap is the status bar's.
+    const top = edge === "top" ? 21 : 2;
+    const openMenu = page.locator('[data-overlay-surface="open"]');
+    const [show, hide] = ids.map((id) => page.getByTestId(id));
+    await expect(show).toBeInViewport({ ratio: 1 });
+    const box = await boxOf(show);
+    for (const [x, y] of [
+      [2, top],
+      [box.x + box.width - 2, top],
+      [box.x + box.width / 2, box.y + box.height - 4],
+    ]) {
+      await page.touchscreen.tap(x, y);
+      await expect(hide).toBeInViewport({ ratio: 1 });
+      // The upright phone's menu says it is open or closed once it has landed.
+      await expect(openMenu).toHaveCount(menus);
+      expect(Math.abs((await boxOf(hide)).x - box.x)).toBeLessThan(1);
+      await page.touchscreen.tap(x, y);
+      await expect(hide).not.toBeInViewport();
+      await expect(openMenu).toHaveCount(0);
+    }
   });
 }
 

@@ -863,11 +863,7 @@ export interface ChatDraftTileRef {
   readonly name: string;
 }
 
-export type OutsideActivityFilter =
-  | "all"
-  | "answered"
-  | "unanswered"
-  | "failed";
+export type OutsideActivityFilter = "all" | "failed";
 
 /** A single stretch of activity, bound to the chat and view it came from. */
 export interface OutsideActivityTileRef {

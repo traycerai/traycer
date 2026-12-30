@@ -1,3 +1,14 @@
+import type { ChatAttachmentReadClient } from "@/components/chat/chat-attachment-scope-context";
+import {
+  localSendHiddenPromptIds,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import {
+  transcriptQueue,
+  transcriptPendingRows,
+} from "@/components/chat/transcript-queue";
+import { paintStream, attachmentClient } from "./chat-record-host";
+import { recordProjection } from "@/stores/chats/rendered-messages";
 import { moveJumpHold } from "@/stores/chats/__tests__/jump-hydration-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
@@ -37,14 +48,16 @@ import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-p
 import { renderedRowStamp } from "@/components/chat/chat-rendered-tail-proof";
 import {
   useLayoutEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { useStore } from "zustand";
+import { useStore, type StoreApi } from "zustand";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import type {
   ChatRequestInput,
@@ -119,6 +132,7 @@ import {
   createChatSessionStore,
   isWindowedTranscript,
   type ChatSessionStoreHandle,
+  type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
@@ -180,7 +194,24 @@ const HOST_ID = "host-scroll";
 /** One skeleton chunk per this many rows, as the host streams the index. */
 const SKELETON_CHUNK_ROWS = 64;
 
+const pictures = new Map<string, Promise<string>>();
+const pictureClient: ChatAttachmentReadClient = {
+  requestWithSignal() {
+    return Promise.reject(new Error("Unexpected artifact read"));
+  },
+  async requestWithOptions(_, { hash }) {
+    if (Reflect.get(window, "chatPictureMissing"))
+      return { ok: false, reason: "missing" };
+    const bytesBase64 = await pictures.get(hash);
+    if (!bytesBase64) throw new Error("Missing picture");
+    return { ok: true, bytesBase64, mediaType: "image/png" };
+  },
+};
+
 const params = new URLSearchParams(window.location.search);
+const paint = params.has("paint");
+let edits = 0;
+const paired = paint && params.has("paired");
 /**
  * `?shape=longTail`: a long chat whose replies are several parts each, mostly
  * one-liners with a tail of tall ones, so a row's height says little about its
@@ -1180,7 +1211,8 @@ class WindowedHostDouble {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-        chatRole: { kind: "bot" },
+        chatRole:
+          params.get("view") === "worker" ? { kind: "agent" } : { kind: "bot" },
         accessVerdict: { kind: "allowed" },
         publication: { kind: "published" },
         queue: { status: "idle", items: [] },
@@ -1228,6 +1260,37 @@ class WindowedHostDouble {
         },
       },
     });
+  }
+
+  showPicture(record: AssistantRecord): void {
+    const existing = this.records.find(
+      (row) => row.messageId === record.messageId,
+    );
+    const entry = record.imageResolutions.at(0);
+    if (existing && entry) {
+      this.cb().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: TASK_ID,
+        event: {
+          type: "image_resolution.updated",
+          timestamp: this.now(),
+          messageId: record.messageId,
+          turnId: record.turnId,
+          blockId: record.messageId,
+          entry,
+        },
+      });
+      return;
+    }
+    this.records = [
+      userRecord("before", promptContent("Before"), 1),
+      record,
+      userRecord("after", promptContent("After"), 3),
+    ];
+    this.epoch++;
+    this.restream();
   }
 
   /** Subscribe: the connection opens, then the index is streamed. */
@@ -2028,6 +2091,15 @@ class WindowedHostDouble {
 
 const host = new WindowedHostDouble();
 const handle: ChatSessionStoreHandle = createChatSessionStore({
+  ...(paired
+    ? {
+        transcriptViews: {
+          opensIn: INITIAL_VIEW === "bots" ? "focused" : "detailed",
+          streamClientFactory: (_epicId, _chatId, callbacks) =>
+            paintStream(callbacks, sendFromComposer, "beside"),
+        },
+      }
+    : {}),
   environment: createRendererRuntimeEnvironment(),
   hostId: HOST_ID,
   epicId: EPIC_ID,
@@ -2040,6 +2112,7 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
     BROWSER_STREAM_FLUSH_TIMERS,
   ),
   streamClientFactory: (_epicId, _chatId, callbacks) => {
+    if (paint) return paintStream(callbacks, sendFromComposer, "primary");
     host.attach(callbacks);
     return {
       sendAction: (frame) => {
@@ -2072,7 +2145,34 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
     };
   },
 });
-host.bootstrap();
+if (!paint) host.bootstrap();
+else {
+  const input = questionFor("q");
+  Reflect.set(window, "__paintQuestion", inputRequest("q", input, {}));
+}
+if (paired) {
+  Reflect.set(
+    window,
+    "__independentViews",
+    () =>
+      handle.transcripts?.storeOf("focused") !==
+      handle.transcripts?.storeOf("detailed"),
+  );
+  handle.transcripts?.openHeld("focused");
+  handle.transcripts?.openHeld("detailed");
+}
+if (params.has("pictures")) {
+  Reflect.set(
+    window,
+    "showChatPicture",
+    (message: AssistantRecord, hash: string, bytes: string) => {
+      const pending = Promise.withResolvers<string>();
+      pictures.set(hash, pending.promise);
+      Reflect.set(window, "releaseChatPicture", () => pending.resolve(bytes));
+      host.showPicture(message);
+    },
+  );
+}
 if (params.has("parkedBeforeIndex")) {
   Reflect.set(window, "__parkedBeforeIndex", {
     finish: () => host.finishPassiveFollowRestream(),
@@ -2091,7 +2191,7 @@ if (params.has("parkedBeforeIndex")) {
     },
   });
 }
-if (QUESTION !== null) {
+if (QUESTION !== null || paint) {
   __getChatSessionRegistryForTests().acquire(
     {
       epicId: EPIC_ID,
@@ -2295,15 +2395,6 @@ function sendFromComposer(text: string): string {
   return sent.messageId;
 }
 
-/** The tile's viewport and find bridges (`ChatTileSessionViewBody`). */
-function reportVisibleRange(range: OrdinalRange | null): void {
-  handle.store.getState().reportVisibleTranscriptRange(range);
-}
-
-function reportFindReadOrdinal(ordinal: number | null): void {
-  handle.store.getState().requestFindReadOrdinal(ordinal);
-}
-
 function noMessageActions(): null {
   return null;
 }
@@ -2322,24 +2413,28 @@ function editLastMessage(
     deliveryPhase: null,
     enabled: true,
     confirmingDelete: false,
-    editing: {
-      isActive,
-      initialContent: content,
-      currentContent: content,
-      pending: false,
-      canSubmit: true,
-      slashProviderId: "claude",
-      slashProfileId: null,
-      mentionRoots: [],
-      fallbackToGlobalMentionRoots: true,
-      currentEpicId: EPIC_ID,
-      currentChatId: TASK_ID,
-      clearsLaterMessages: true,
-      onSnapshot: () => undefined,
-      onSubmit: () => undefined,
-      onCancel: closeEditor,
-    },
-    onEdit: null,
+    editing: paint
+      ? null
+      : {
+          isActive,
+          initialContent: content,
+          currentContent: content,
+          pending: false,
+          canSubmit: true,
+          slashProviderId: "claude",
+          slashProfileId: null,
+          mentionRoots: [],
+          fallbackToGlobalMentionRoots: true,
+          currentEpicId: EPIC_ID,
+          currentChatId: TASK_ID,
+          clearsLaterMessages: true,
+          onSnapshot: () => undefined,
+          onSubmit: () => undefined,
+          onCancel: closeEditor,
+        },
+    onEdit: paint
+      ? () => Reflect.set(window, "__editDispatched", ++edits)
+      : null,
     onDeleteRequest: null,
     onDeleteConfirm: () => undefined,
     onDeleteCancel: () => undefined,
@@ -2365,12 +2460,6 @@ function ordinalOf(rowId: string): number | null {
     .getState()
     .transcriptWindow.skeleton.findIndex((entry) => entry?.rowId === rowId);
   return ordinal === -1 ? null : ordinal;
-}
-
-function rowIdAt(ordinal: number): string | null {
-  return (
-    handle.store.getState().transcriptWindow.skeleton[ordinal]?.rowId ?? null
-  );
 }
 
 const PLACEHOLDER = '[data-testid="chat-transcript-placeholder-row"]';
@@ -2653,6 +2742,7 @@ function UnreadFixture({ children }: { readonly children: ReactNode }) {
 }
 
 /** The chat a question card reads its live request from. */
+const fixtureClient = params.has("pictures") ? pictureClient : null;
 const QUESTION_SCOPE = {
   epicId: EPIC_ID,
   chatId: TASK_ID,
@@ -2661,7 +2751,7 @@ const QUESTION_SCOPE = {
   computerOutOfReach: false,
   imageWaitsFor: null,
   hostVersion: null,
-  client: null,
+  client: paint ? attachmentClient : fixtureClient,
 };
 
 if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
@@ -2669,17 +2759,20 @@ if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
 export function WindowedFixture(): ReactElement {
   const body = useMemo(
     () =>
-      QUESTION === null && !EDIT_LAST ? (
-        <WindowedFixtureBody />
+      QUESTION === null && !EDIT_LAST && !paint && !params.has("pictures") ? (
+        <WindowedFixtureBody initial={INITIAL_VIEW} reader={handle.store} />
       ) : (
         <TooltipProvider>
           <ChatAttachmentScopeContext value={QUESTION_SCOPE}>
             {QUESTION === "permission" ? (
               <TabHostContext value={HOST_ID}>
-                <WindowedFixtureBody />
+                <WindowedFixtureBody
+                  initial={INITIAL_VIEW}
+                  reader={handle.store}
+                />
               </TabHostContext>
             ) : (
-              <WindowedFixtureBody />
+              <PaintBody />
             )}
           </ChatAttachmentScopeContext>
         </TooltipProvider>
@@ -2867,13 +2960,80 @@ function FixtureInterviewCard(): ReactElement | null {
   );
 }
 
-function WindowedFixtureBody(): ReactElement {
-  const state = useStore(handle.store);
+function PaintBody(): ReactElement {
+  if (paired && handle.transcripts)
+    return <PaintPair views={handle.transcripts} />;
+  return <WindowedFixtureBody initial={INITIAL_VIEW} reader={handle.store} />;
+}
+function PaintPair(props: {
+  views: NonNullable<ChatSessionStoreHandle["transcripts"]>;
+}): ReactElement {
+  const { views } = props;
+  const focused = useSyncExternalStore(
+    (listener) => views.subscribe(listener),
+    () => views.storeOf("focused"),
+  );
+  const detailed = useSyncExternalStore(
+    (listener) => views.subscribe(listener),
+    () => views.storeOf("detailed"),
+  );
+  return (
+    <div className="grid h-full grid-cols-2">
+      <div className="min-h-0 min-w-0" data-pane="focused">
+        <WindowedFixtureBody initial="bots" reader={focused} />
+      </div>
+      <div className="min-h-0 min-w-0" data-pane="detailed">
+        <WindowedFixtureBody initial="detailed" reader={detailed} />
+      </div>
+    </div>
+  );
+}
+function fixtureProjection(state: ChatSessionState, view: FixtureView) {
+  const projection = paint
+    ? recordProjection(state.transcriptWindow, view === "bots")
+    : {};
+  if (!paired)
+    return {
+      ...projection,
+      pendingUserMessages: state.pendingUserMessages,
+      queuedPromptMessageIds: queuedPromptMessageIds(state.queue.items),
+    };
+  const queue = transcriptQueue(state, state.messages);
+  return {
+    ...projection,
+    pendingUserMessages: transcriptPendingRows(state),
+    queuedPromptMessageIds: localSendHiddenPromptIds(state),
+    queueItems: queue.items,
+    waitingPersonSends: splitWaitingPersonSends(queue, view === "bots").waiting,
+    skeleton: state.transcriptWindow.skeleton,
+  };
+}
+function WindowedFixtureBody({
+  reader,
+  initial,
+}: {
+  initial: FixtureView;
+  reader: StoreApi<ChatSessionState>;
+}): ReactElement {
+  const state = useStore(reader);
+  const reportVisibleRange = useCallback(
+    (range: OrdinalRange | null) =>
+      reader.getState().reportVisibleTranscriptRange(range),
+    [reader],
+  );
+  const reportFindReadOrdinal = useCallback(
+    (ordinal: number | null) =>
+      reader.getState().requestFindReadOrdinal(ordinal),
+    [reader],
+  );
   const [hideKind, setHideKind] = useState<HideKind>("none");
   const [editLast, setEditLast] = useState<"active" | "inactive" | null>(
     EDIT_LAST ? "inactive" : null,
   );
-  const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
+  const [instance, setInstance] = useState({
+    id: paired ? initial : "tile-1",
+    mount: 1,
+  });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
   const [reviewRequest, setReviewRequest] =
@@ -2889,7 +3049,7 @@ function WindowedFixtureBody(): ReactElement {
   const reviewPlacement = useRef<ReviewJumpPlacement | null>(null);
   const reviewIndexCommitted = useRef(false);
 
-  const [view, setView] = useState<FixtureView>(INITIAL_VIEW);
+  const [view, setView] = useState<FixtureView>(initial);
   const streamTimer = useRef<number | null>(null);
   const subagentDrillIn = useSubagentDrillIn(state.snapshotLoaded);
   const turnStatus = composerTurnStatus(state.runStatus);
@@ -2899,14 +3059,13 @@ function WindowedFixtureBody(): ReactElement {
   );
   const rendered = useRenderedMessages(
     {
+      ...fixtureProjection(state, view),
       messages: state.messages,
       events: state.events,
       rowContext: state.transcriptRowContext,
       setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
-      pendingUserMessages: state.pendingUserMessages,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
-      queuedPromptMessageIds: queuedPromptMessageIds(state.queue.items),
       withdrawnMessageId: null,
       liveAssistantMessage: state.liveAssistantMessage,
       activeTurn: state.activeTurn,
@@ -2929,7 +3088,7 @@ function WindowedFixtureBody(): ReactElement {
   useLayoutEffect(() => {
     if (!params.has("passiveFollow") && !params.has("proofSession")) return;
     Reflect.set(window, "__passiveFixtureWitness", (key: string) => {
-      const current = handle.store.getState();
+      const current = reader.getState();
       const windowState = current.transcriptWindow;
       const ordinal = windowState.skeleton.findIndex(
         (entry) =>
@@ -2967,7 +3126,7 @@ function WindowedFixtureBody(): ReactElement {
         stamp: node?.getAttribute("data-follow-stamp") ?? null,
       };
     });
-  }, [state]);
+  }, [reader, state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
     () =>
@@ -3018,8 +3177,10 @@ function WindowedFixtureBody(): ReactElement {
         intervalMs,
       );
     };
+    const rowIdAt = (ordinal: number) =>
+      reader.getState().transcriptWindow.skeleton[ordinal]?.rowId ?? null;
     const windowSummary = () => {
-      const current = handle.store.getState().transcriptWindow;
+      const current = reader.getState().transcriptWindow;
       const spanRange = (span: {
         readonly fromOrdinal: number;
         readonly rowIds: readonly string[];
@@ -3057,7 +3218,7 @@ function WindowedFixtureBody(): ReactElement {
       requestOrdinal: (ordinal: number): string => {
         const key = rowIdAt(ordinal);
         if (key === null) throw new Error("Jump ordinal was not indexed");
-        moveJumpHold(handle.store.getState(), ordinal);
+        moveJumpHold(reader.getState(), ordinal);
         setReviewConsumed(true);
         setReviewRequest({
           kind: "message",
@@ -3068,7 +3229,7 @@ function WindowedFixtureBody(): ReactElement {
         return key;
       },
       canIssue: (messageId: string) =>
-        handle.store
+        reader
           .getState()
           .messages.some((record) => record.messageId === messageId),
       issue: (messageId: string): void => {
@@ -3133,7 +3294,7 @@ function WindowedFixtureBody(): ReactElement {
           (reviewPlacement.current?.resumeSettlement ?? null) !== null,
         indexCommitted: reviewIndexCommitted.current,
         reports: reviewResults.current.slice(),
-        heldOrdinal: handle.store.getState().heldJumpOrdinals[0] ?? null,
+        heldOrdinal: reader.getState().heldJumpOrdinals[0] ?? null,
         readerMoves: readerMovedReports,
         geometry: readGeometry(),
       }),
@@ -3241,7 +3402,7 @@ function WindowedFixtureBody(): ReactElement {
       },
       windowState: () => {
         const summary = windowSummary();
-        const store = handle.store.getState();
+        const store = reader.getState();
         return {
           rowCount: summary.rowCount,
           spans: summary.spans,
@@ -3342,7 +3503,7 @@ function WindowedFixtureBody(): ReactElement {
         setBlank(true);
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const { rowCount } = handle.store.getState().transcriptWindow;
+            const { rowCount } = reader.getState().transcriptWindow;
             reportVisibleRange({
               fromOrdinal: keepFromOrdinal,
               toOrdinal: rowCount,
@@ -3420,7 +3581,7 @@ function WindowedFixtureBody(): ReactElement {
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
-        moveJumpHold(handle.store.getState(), ordinal),
+        moveJumpHold(reader.getState(), ordinal),
       readerMovedReports: (): number => readerMovedReports,
       reindex: (): void => host.reindex(),
       dropTurn: (turn: number): void => host.dropTurn(turn),
@@ -3443,7 +3604,7 @@ function WindowedFixtureBody(): ReactElement {
         };
       },
     });
-  }, [instance.id, view]);
+  }, [instance.id, reader, reportVisibleRange, view]);
 
   const hidden = hideKind !== "none";
   return (
@@ -3501,13 +3662,13 @@ function WindowedFixtureBody(): ReactElement {
                     systemOverlayActive={false}
                     scrollRequest={reviewRequest}
                     onScrollRequestSettled={(requestId, outcome) => {
-                      const reader = handle.store.getState();
+                      const current = reader.getState();
                       reviewResults.current.push({
                         requestId,
                         outcome,
-                        heldOrdinal: reader.heldJumpOrdinals[0] ?? null,
+                        heldOrdinal: current.heldJumpOrdinals[0] ?? null,
                       });
-                      moveJumpHold(reader, null);
+                      moveJumpHold(current, null);
                       setReviewRequest((request) =>
                         request?.requestId === requestId ? null : request,
                       );

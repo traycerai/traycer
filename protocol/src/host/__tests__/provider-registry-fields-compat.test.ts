@@ -34,9 +34,11 @@ import {
   providersSetEnabledResponseSchema,
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
+  providersStartTerminalLoginRequestSchemaV30,
   providersStartTerminalLoginResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  providersStartTerminalLoginDowngradeV30ToV20,
   providersStartTerminalLoginDowngradeV20ToV10,
   providersStartTerminalLoginUpgradeV10ToV20,
 } from "@traycer/protocol/host/registry";
@@ -1139,5 +1141,61 @@ describe("providers.startTerminalLogin gained a scope-based v2.0", () => {
       providersStartTerminalLoginDowngradeV20ToV10,
     );
     expect(entry.degrade).toEqual({ kind: "unsupported" });
+  });
+});
+
+describe("providers.startTerminalLogin profile-aware v3.0 downgrade", () => {
+  it("accepts an ambient login on an older host and refuses to drop a selected profile", () => {
+    const ambient = providersStartTerminalLoginRequestSchemaV30.parse({
+      profileId: null,
+      providerId: "kiro",
+      scope: { kind: "independent" },
+      cols: 120,
+      rows: 40,
+    });
+    expect(
+      providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(ambient),
+    ).toEqual({
+      ok: true,
+      value: {
+        providerId: "kiro",
+        scope: { kind: "independent" },
+        cols: 120,
+        rows: 40,
+      },
+    });
+
+    const managed = providersStartTerminalLoginRequestSchemaV30.parse({
+      providerId: "kiro",
+      scope: { kind: "independent" },
+      profileId: "account-b",
+      cols: 120,
+      rows: 40,
+    });
+    const refused =
+      providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(managed);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "DOWNGRADE_UNSUPPORTED" },
+    });
+  });
+
+  it("refuses through the registry downgrade traversal too", () => {
+    const downgraded = downgradeRequestAcrossMajors(
+      hostRpcRegistry["providers.startTerminalLogin"],
+      3,
+      2,
+      {
+        providerId: "kiro",
+        scope: { kind: "independent" },
+        profileId: "account-b",
+        cols: 120,
+        rows: 40,
+      },
+    );
+    expect(downgraded).toMatchObject({
+      ok: false,
+      error: { code: "DOWNGRADE_UNSUPPORTED" },
+    });
   });
 });

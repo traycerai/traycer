@@ -1539,8 +1539,12 @@ export interface ISystemBackHost {
  * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
  */
 export interface IStatusBarTapHost {
-  /** Fires once per tap on the status bar; carries nothing. */
-  onTap(handler: () => void): Disposable;
+  /**
+   * Fires once per tap on the status bar, with how far across the page it was
+   * in CSS pixels, or `null` where the OS does not say. The page never gets the
+   * touch itself.
+   */
+  onTap(handler: (x: number | null) => void): Disposable;
 }
 
 export interface IHapticsHost {
@@ -2214,7 +2218,7 @@ export interface IDeviceFlowHost {
  * statement about tokens, so it holds exactly like an expiry. It exists so the
  * copy can say the true thing, and so an operator reading a log can tell a
  * routine global sign-out from a fork-suspicious reject. `null` covers absent,
- * malformed AND unrecognised scopes — see {@link readRefreshRejectionScope} for
+ * malformed AND unrecognised scopes — see {@link readRefreshRejection} for
  * why that direction is not a default but a decision.
  */
 export type AuthRefreshRejection =
@@ -2239,7 +2243,12 @@ export type AuthTokenRefreshResult =
       readonly token: string;
       readonly refreshToken: string;
     }
-  | { readonly kind: "rejected"; readonly rejection: AuthRefreshRejection }
+  | {
+      readonly kind: "rejected";
+      readonly rejection: AuthRefreshRejection;
+      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
+      readonly needsReauth?: true;
+    }
   | { readonly kind: "network-error" };
 
 /**

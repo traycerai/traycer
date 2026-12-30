@@ -95,7 +95,10 @@
  * released floor (`released-floor.ts`), which is fail-closed on the name set.
  */
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
@@ -817,6 +820,28 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   for one cloud reply alone, the enveloped 404 `ROUTE_NOT_FOUND`. The three
  *   others are the cloud's own answer, handed on as they are. Any other 404, a
  *   denial, and a transient failure stay errors.
+ *
+ * ## Host 2.1 and environment 1.1
+ *
+ * `after` reads strictly newer messages and `around` centers one page on a
+ * receipt or stored position. Set at most one of `before`, `after` and
+ * `around`. Events are oldest first in every mode.
+ *
+ * Set the dispatch floor to host 2.1 or environment 1.1 for `after` and
+ * `around`. A lower minor can discard the new fields and return the newest
+ * page.
+ *
+ * A receipt identifies a sender, receiver and transcript message ID. The
+ * lookup is limited to that directed pair within the requested sides. The
+ * surrounding page covers the full requested sides. A receipt that cannot
+ * be resolved yields `not-found` without a reason. A supported, authorized
+ * position read always yields a page, including when the position has no
+ * message.
+ *
+ * Use `next` as the next `before` and `newer` as the next `after`.
+ * Either bound can name a message that was removed or could no longer be
+ * given when its payload was read. A page can be empty and still go on in
+ * either direction.
  */
 
 /**
@@ -936,6 +961,124 @@ export const environmentCommunicationGraphReadPairPageV10 = defineRpcContract({
   requestSchema: environmentCommunicationGraphPairPageRequestSchemaV10,
   responseSchema: hostCommunicationGraphPairPageResponseSchemaV20,
 });
+
+export const hostCommunicationGraphPairPageAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("receipt"),
+      senderAgentId: z.string().min(1).max(191),
+      receiverAgentId: z.string().min(1).max(191),
+      messageId: z.string().min(1).max(16_383),
+    }),
+    hostCommunicationGraphFeedPagePositionSchemaV10.extend({
+      kind: z.literal("position"),
+    }),
+  ]),
+);
+export type HostCommunicationGraphPairPageAnchor = z.infer<
+  typeof hostCommunicationGraphPairPageAnchorSchema
+>;
+
+export const hostCommunicationGraphPairPageRequestSchemaV21 = lazySchema(() =>
+  hostCommunicationGraphPairPageRequestSchemaV20
+    .extend({
+      /** Exclusive. Starts at the nearest message strictly newer than this position. */
+      after: hostCommunicationGraphFeedPagePositionSchemaV10
+        .nullable()
+        .optional(),
+      /** Centers one page on a receipt or stored position, within the same budgets. */
+      around: hostCommunicationGraphPairPageAnchorSchema.nullable().optional(),
+    })
+    .refine(
+      ({ before, after, around }) =>
+        Number(before !== null) +
+          Number(after != null) +
+          Number(around != null) <=
+        1,
+      "Specify at most one of before, after, and around",
+    ),
+);
+export type HostCommunicationGraphPairPageRequestV21 = z.infer<
+  typeof hostCommunicationGraphPairPageRequestSchemaV21
+>;
+
+export const hostCommunicationGraphPairPageResponseSchemaV21 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    hostCommunicationGraphPairPageResponseSchemaV20.options[0].extend({
+      /** The next older page's before on newest, before and around pages, or
+       * null once the reader has reached the older end in those modes.
+       * Always null on after pages, even if older messages exist. */
+      next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** The next newer page's after on after and around pages, or null once
+       * the reader has reached the newer end in those modes. Always null on
+       * newest and before pages, including upgrades from the previous minor,
+       * even if newer messages exist. */
+      newer: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** The position of the receipt or requested position for around. */
+      anchor: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+    }),
+    hostCommunicationGraphPairPageResponseSchemaV20.options[1],
+    /** The receipt did not resolve to a readable message in its directed pair. */
+    z.object({ result: z.literal("not-found") }),
+  ]),
+);
+export type HostCommunicationGraphPairPageResponseV21 = z.infer<
+  typeof hostCommunicationGraphPairPageResponseSchemaV21
+>;
+
+export const hostCommunicationGraphReadPairPageV21 = defineRpcContract({
+  method: "host.communicationGraph.readPairPage",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostCommunicationGraphPairPageRequestSchemaV21,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV21,
+});
+
+function upgradePairPageResponse(
+  response: HostCommunicationGraphPairPageResponseV20,
+): HostCommunicationGraphPairPageResponseV21 {
+  return response.result === "page"
+    ? { ...response, newer: null, anchor: null }
+    : response;
+}
+
+export const hostCommunicationGraphReadPairPageUpgradeV20ToV21 =
+  defineUpgradePath<
+    typeof hostCommunicationGraphReadPairPageV20,
+    typeof hostCommunicationGraphReadPairPageV21
+  >({
+    from: hostCommunicationGraphReadPairPageV20.schemaVersion,
+    to: hostCommunicationGraphReadPairPageV21.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: upgradePairPageResponse,
+  });
+
+export const environmentCommunicationGraphPairPageRequestSchemaV11 = lazySchema(
+  () =>
+    hostCommunicationGraphPairPageRequestSchemaV21.safeExtend({
+      environmentId: z.string().min(1).max(36),
+    }),
+);
+export type EnvironmentCommunicationGraphPairPageRequestV11 = z.infer<
+  typeof environmentCommunicationGraphPairPageRequestSchemaV11
+>;
+
+export const environmentCommunicationGraphReadPairPageV11 = defineRpcContract({
+  method: "environment.communicationGraph.readPairPage",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentCommunicationGraphPairPageRequestSchemaV11,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV21,
+});
+
+export const environmentCommunicationGraphReadPairPageUpgradeV10ToV11 =
+  defineUpgradePath<
+    typeof environmentCommunicationGraphReadPairPageV10,
+    typeof environmentCommunicationGraphReadPairPageV11
+  >({
+    from: environmentCommunicationGraphReadPairPageV10.schemaVersion,
+    to: environmentCommunicationGraphReadPairPageV11.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: upgradePairPageResponse,
+  });
 
 /**
  * # `host.communicationGraph.readPage@1.0` - one page of a task's history

@@ -1,0 +1,62 @@
+---
+title: "Environments"
+description: "Choose whose settings a computer or sandbox uses, and where to put variables and secrets."
+keywords: ['environment', 'personal', 'team', 'local', 'secrets', 'variables', 'roles', 'viewer', 'editor', 'admin']
+---
+
+An **environment** is a set of settings that computers and sandboxes share: provider accounts, connectors, skills, permissions, variables and secrets. Set something up once in **Personal**, and it works on every computer and sandbox that runs Personal.
+
+## Pick an environment
+
+In **Settings**, use the picker at the top of the **Environment** group.
+
+| Pick | What you're editing |
+|---|---|
+| **Personal** | Your own setup, shared by your computers and sandboxes that run Personal. |
+| A team | The team's setup. Changes affect everyone who uses the team's computers and sandboxes. |
+| **Local** | One computer's own settings. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage**. |
+
+The picker only changes which settings you see. **Local** here has nothing to do with the **Local** choice for a folder, which means a bot works [in the folder itself](/concepts/worktrees).
+
+To have a computer use Personal, [move it to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
+## Who can use a team sandbox?
+
+| Role | Can do |
+|---|---|
+| **Viewer** | See the team's settings. |
+| **Editor** | Also change them. |
+| **Admin** | Also invite and remove people, and change roles. |
+
+<Warning>
+  Everyone on the team, including Viewers, can use team sandboxes and connected services, spend team credits, and interrupt or permanently delete a team sandbox. Another member's bot can read files on it. A private conversation doesn't make the machine private.
+</Warning>
+
+[Sharing a Task](/panels/sharing) decides who sees the work in it. It doesn't share your Personal settings.
+
+## Variables
+
+Use **Variables & shells** for plain values, such as `NODE_ENV=test`. Choose **Add a variable**, enter the name and value, and save. The button names where it goes, such as **Save for Personal**.
+
+Anyone who can see the environment can read its variables. Use a secret for a token or password.
+
+## Secrets
+
+Open **Secrets** in Personal or a team, and click **Add secret** or **Add a secret**. For a model provider's key, use **Providers** instead.
+
+What you do next depends on the form that opens:
+
+- **It asks for a name and a value.** Enter both. To restrict where sandboxes can send the secret, choose **Limit domains**. Without a limit, it can go to any domain the environment allows. Click **Save secret**.
+- **It asks what kind of secret it is.**
+  - For an HTTPS service, choose **API key or token** and enter the name, value and **Server address**.
+  - For a database, choose **Database login** and enter the connection details. Its queries and results pass through Traycer in plaintext; check **I understand** if you agree.
+
+  Click **Continue**, review how the secret is handled, then click **Save**.
+
+On a sandbox, a bot can use a secret without seeing its value. Still, give it a login with only the access it needs.
+
+<Warning>
+  Check the secret's entry to see whether computers receive its value. If they do, domain limits don't apply there, and anyone who can run work on a team computer can read it.
+</Warning>
+
+If a credential leaks, revoke it at the service that issued it. Replacing it here isn't enough.

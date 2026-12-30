@@ -441,6 +441,30 @@ describe("floor-aware RPC registry validation", () => {
 });
 
 describe("served-majors restriction", () => {
+  it("caps installed paging minors when the client serves only released pairs", () => {
+    const served = {
+      "epic.state.subscribe": { latestMinorByMajor: { 1: 9, 2: 0 } },
+      "epic.status.subscribe": { latestMinorByMajor: { 1: 6 } },
+    };
+    const client = buildConnectionManifest(hostStreamRpcRegistry, served);
+    const host = buildConnectionManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    expect(host["epic.state.subscribe"]).toMatchObject({ major: 2, minor: 1 });
+    expect(host["epic.status.subscribe"]).toEqual({ major: 1, minor: 7 });
+    const selected = selectConnectionManifestForPeer(
+      hostStreamRpcRegistry,
+      client,
+      host,
+    );
+    expect(selected["epic.state.subscribe"]).toMatchObject({
+      major: 2,
+      minor: 0,
+    });
+    expect(selected["epic.status.subscribe"]).toEqual({ major: 1, minor: 6 });
+  });
+
   it("narrows supportedMajors to what this peer serves", () => {
     const served: ServedMajorsByMethod = { echo: [1] };
 
@@ -584,6 +608,7 @@ describe("supportedMajors on the wire", () => {
 describe("the epic.state.subscribe second line in a manifest", () => {
   const STATE = "epic.state.subscribe";
   const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
+  const V2_LATEST = hostStreamRpcRegistry[STATE][2].latestMinor;
   const dualOffer = buildConnectionManifest(
     hostStreamRpcRegistry,
     SERVES_EVERY_INSTALLED_MAJOR,
@@ -592,7 +617,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
   it("names exactly the other line's maximum for the dual-major entry", () => {
     expect(dualOffer[STATE]).toEqual({
       major: 2,
-      minor: 0,
+      minor: V2_LATEST,
       supportedMajors: [1, 2],
       nonCanonicalVersions: [{ major: 1, minor: V1_LATEST }],
     });
@@ -624,7 +649,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
     });
     expect(oldReader.parse(JSON.parse(JSON.stringify(entry)))).toEqual({
       major: 2,
-      minor: 0,
+      minor: V2_LATEST,
       supportedMajors: [1, 2],
     });
   });
@@ -678,7 +703,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
       major: 1,
       minor: 2,
       supportedMajors: [1, 2],
-      nonCanonicalVersions: [{ major: 2, minor: 0 }],
+      nonCanonicalVersions: [{ major: 2, minor: V2_LATEST }],
     });
   });
 });

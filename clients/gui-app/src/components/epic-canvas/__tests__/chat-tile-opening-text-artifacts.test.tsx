@@ -52,14 +52,29 @@ it.each([true, false])(
   },
 );
 
-it("never holds the ordinary snapshot for Artifacts", async () => {
-  const { stream } = await openSection(true, true);
-  await send(stream);
-  withheld();
-  sayYes(stream, chat);
-  await settleLegendList();
-  visible();
-});
+it.each([true, false])(
+  "keeps the first snapshot covered until the visible page answers, nonempty %s",
+  async (nonempty) => {
+    const { stream, lane } = await openSection(nonempty, true);
+    await send(stream);
+    withheld();
+    sayYes(stream, chat);
+    await settleLegendList();
+    visible();
+    expect(screen.getByTestId("first-chat-cover")).toBeTruthy();
+    expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
+    act(() => lane.flush());
+    await settleLegendList();
+    visible();
+    expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+    expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+    expect(
+      screen
+        .getByText(nonempty ? "Indexed plan" : "No artifacts yet.")
+        .closest("[inert]"),
+    ).toBeNull();
+  },
+);
 
 it.each([true, false])(
   "reveals an already answered page with the first chat, nonempty %s",

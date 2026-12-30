@@ -2,7 +2,10 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { sameSendRecordIds } from "./chat-stable-rows";
 import { memo, useCallback, type ReactElement, type ReactNode } from "react";
 import { sendRecordIdOf } from "@/components/courier/courier-reaction-pairing";
-import { ChatRowSendRecordContext } from "./chat-row-turn-context";
+import {
+  ChatRowSendRecordContext,
+  type ChatRecordKey,
+} from "./chat-row-turn-context";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage as ChatMessageModel,
@@ -385,6 +388,10 @@ function AssistantRowSendRecords(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { persistentMessageId } = props.message;
+  const imageRecordIds = useStableValue(
+    props.message.imageRecordIds,
+    sameSendRecordIds,
+  );
   // Keyed on the record facts alone, the map held by its entries: a streamed
   // token gives the row new text and a new map with the same entries, and must
   // hand the row's reaction readers no new value.
@@ -393,9 +400,11 @@ function AssistantRowSendRecords(props: {
     sameSendRecordIds,
   );
   const recordOf = useCallback(
-    (blockId: string) =>
-      sendRecordIdOf(persistentMessageId, sendRecordIds, blockId),
-    [persistentMessageId, sendRecordIds],
+    (target: ChatRecordKey) =>
+      typeof target === "string"
+        ? sendRecordIdOf(persistentMessageId, sendRecordIds, target)
+        : (imageRecordIds?.get(target) ?? persistentMessageId),
+    [persistentMessageId, sendRecordIds, imageRecordIds],
   );
   return (
     <ChatRowSendRecordContext value={recordOf}>

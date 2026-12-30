@@ -98,13 +98,13 @@ export function useWorkListQuery(input: {
     params,
     pageRequest: (cursor) => ({ ...params, cursor }),
     nextCursor: (page) => page.nextCursor,
-    checkPage: () => undefined,
+    acceptPage: (page) => page,
     select: joinedPages,
     preflight: () => undefined,
     responseTimeoutMs: null,
     enabled: input.enabled,
     freshness: {},
-  });
+  }).query;
 }
 
 /**

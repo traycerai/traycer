@@ -110,8 +110,8 @@ describe("an element whose file cannot take an id", () => {
         expect(screen.getByRole("dialog")).toBeDefined(),
       );
       expect(
-        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
-      ).toBe(false);
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.elementLost,
+      ).toBeUndefined();
     },
   );
 });
@@ -136,6 +136,7 @@ describe("an id the file never got", () => {
       order: [BOARD],
       drawn: { pages: [""], boards: [BOARD] },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
     typeIntoEditor(composerEditorAt(0), text);
     fireEvent.click(
@@ -561,8 +562,8 @@ describe("a refused first save", () => {
 
     expect(screen.getByRole("dialog").textContent).toContain("second words");
     expect(
-      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
-    ).toBe(true);
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.elementLost,
+    ).toBe("save");
   });
 });
 

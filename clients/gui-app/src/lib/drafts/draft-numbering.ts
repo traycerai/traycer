@@ -1,5 +1,8 @@
 import type { DraftPublication } from "@traycer/protocol/host";
 
+/** Names the cloud where a listing of a computer names its draft store. */
+export const CLOUD_DRAFT_STORE_ID = "5c0d1f5e-6d0b-4f0e-9a53-6b1d2f7c8e41";
+
 /**
  * Who numbers a draft's revisions: `"cloud"` for the person's cloud drafts,
  * absent for the computer the draft is for. Both count from 1, so a revision

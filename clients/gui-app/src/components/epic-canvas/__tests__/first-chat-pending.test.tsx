@@ -1,3 +1,7 @@
+import {
+  holdChatNotificationPresence,
+  readFocusedHostNotificationPresence,
+} from "@/lib/notifications/notification-presence";
 import { MergedFallback, SavedPane } from "../first-canvas-fallback";
 import {
   group,
@@ -14,7 +18,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
-import { onTestFinished } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -64,6 +68,27 @@ function ui(a: boolean, b: boolean, focused: boolean) {
     </>
   );
 }
+it("keeps the covered chat out of notification presence even when a history hold ends", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const store = useEpicCanvasStore;
+  const previous = store.getState();
+  onTestFinished(() => {
+    focus.mockRestore();
+    store.setState(previous, true);
+  });
+  const tab = store.getState().openEpicTab("task", "Task");
+  store.getState().openTileInTab(tab, chat);
+  const presence = () => readFocusedHostNotificationPresence()?.entity;
+  expect(presence()).toEqual({ epicId: "task", chatId: "chat" });
+  const view = render(ui(true, false, true));
+  expect.soft(presence()).toEqual({ epicId: "task" });
+  const releaseHistory = holdChatNotificationPresence(chat.instanceId);
+  releaseHistory();
+  expect.soft(presence()).toEqual({ epicId: "task" });
+  view.rerender(ui(false, false, true));
+  expect(presence()).toEqual({ epicId: "task", chatId: "chat" });
+});
+
 it("reveals each ready pane with the matching panel and never covers it again", () => {
   const { rerender } = render(ui(true, true, true));
   expect(screen.getByText("pending hidden")).toBeTruthy();
@@ -308,4 +333,26 @@ it("uses the same engaged chat before and after a merged pane replaces an empty 
   expect(screen.getByText("pending shown")).toBeTruthy();
   view.rerender(shell(true));
   expect(screen.getByText("pending hidden")).toBeTruthy();
+});
+
+it("keeps the answer when the saved pane hands over to the live pane", () => {
+  function scene(saved: boolean) {
+    return (
+      <FirstChatScope epicId="task" tabId="tab" enabled>
+        <FirstChatPane
+          key={saved ? "saved" : "live"}
+          tile={chat}
+          paneId="p"
+          engaged
+        />
+        <FirstChatSurface instanceId="a">
+          {saved ? "message" : <CalmChatWait />}
+        </FirstChatSurface>
+      </FirstChatScope>
+    );
+  }
+  const view = render(scene(true));
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+  view.rerender(scene(false));
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
 });

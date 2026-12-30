@@ -123,8 +123,7 @@ export interface PendingArtifactDelete {
   readonly nodeId: string;
   readonly baseline: true;
   readonly landed: boolean;
-  /** Keep a guarded delete visible while its membership check or reply is pending. */
-  readonly hideAfterAcknowledgement?: boolean;
+  /** The serving host has confirmed the deletion. */
   readonly deleteAcknowledged?: true;
 }
 
@@ -349,6 +348,8 @@ function chainFor(
 /** Writes a reader draws, with what each one's chain anchors on. */
 export interface PendingFieldWrites {
   readonly overlay: PendingMetadataOverlay;
+  /** Writes backed by a receipt and still waiting for its publication. */
+  readonly awaitingPublication?: ReadonlyMap<string, number>;
   /**
    * By write, the values its field may show from writes committed before it
    * that its baseline does not show. See {@link resolvePendingChain}.
@@ -369,6 +370,21 @@ export function resolvePendingField(
   authoritative: PendingMetadataValue,
 ): ResolvedPendingChain {
   const chain = chainFor(writes.overlay, kind, nodeId);
+  const last = chain.at(-1);
+  if (
+    last !== undefined &&
+    chain.some((mutation) =>
+      writes.awaitingPublication?.has(mutation.requestId),
+    )
+  ) {
+    const value = mutationTarget(last);
+    return {
+      value,
+      changed: value !== authoritative,
+      dead: false,
+      deadReason: null,
+    };
+  }
   return resolvePendingChain(
     authoritative,
     chain,
@@ -489,7 +505,7 @@ function applyPendingStatusOverrides(
 }
 
 /**
- * Ids with a pending, unlanded delete, plus everything that cascades under
+ * Ids of acknowledged deletes, plus everything that cascades under
  * them (a tombstoned parent removes every descendant, discovered to a
  * fixed point since `metadata.allIds` carries no depth ordering).
  */
@@ -504,9 +520,7 @@ function pendingArtifactRemovals(
       present,
       chainFor(overlay, "delete", id).filter(
         (mutation) =>
-          mutation.kind !== "delete" ||
-          !mutation.hideAfterAcknowledgement ||
-          mutation.deleteAcknowledged === true,
+          mutation.kind === "delete" && mutation.deleteAcknowledged === true,
       ),
       [],
     );
