@@ -4,14 +4,14 @@ description: "Follow and steer your Tasks from your phone or tablet, wherever th
 keywords: ['mobile', 'mobile app', 'iphone', 'iphone duo', 'ipad', 'ios', 'app store', 'android', 'phone', 'tablet', 'link mobile app', 'link-phone', 'qr code', 'push notifications', 'delete account', 'browser', 'minimap']
 ---
 
-The mobile app is Traycer on your phone: the same Tasks and conversations, with the bots running on your computers or in a [sandbox](/sandboxes-and-cloud/sandboxes). When your computers are offline, you can still open synced Tasks through [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud).
+The mobile app is Traycer on your phone: the same Tasks and conversations, with the bots running on your computers or in a [sandbox](/sandboxes-and-cloud/sandboxes). One of your computers has to be online, or you need a sandbox. [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), which opens Tasks while your computers are offline, is in the desktop app only.
 
 It's included on every plan.
 
 ## Get the app
 
-- **iPhone and iPad:** [App Store](https://apps.apple.com/app/traycer/id6800259174).
-- **Android phones and tablets:** [Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android).
+- **iPhone and iPad:** [App Store](https://apps.apple.com/app/traycer/id6800259174). Needs iOS or iPadOS 17.4 or later.
+- **Android phones and tablets:** [Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android). Needs Android 8 or later, with an up-to-date Android System WebView.
 
 ## Sign in
 
@@ -22,7 +22,7 @@ Link the phone from Traycer Desktop:
     On your computer, open **Settings › Link mobile app**.
   </Step>
   <Step title="Scan it on the phone">
-    In the mobile app, tap **Scan QR code**. If you can't use the camera, tap **Enter code manually** and type the code shown under the QR code. The phone then shows a two-digit number.
+    In the mobile app, tap **Scan QR code**. If you can't use the camera, tap **Enter code manually**, type the code shown under the QR code and tap **Sign in**. The phone then shows a two-digit number.
   </Step>
   <Step title="Approve on the desktop">
     The desktop asks "Does your phone show NN?". If the digits match and you just scanned the code yourself, click **Approve**. Otherwise click **Reject**.
@@ -41,6 +41,7 @@ On a computer where the CLI is signed in, run `traycer link-phone`, scan the QR 
 
 ## Tasks and agents
 
+- **Start a Task.** Open the menu and tap **New task**. It runs on one of your computers that is online, or in a sandbox.
 - **Switch Tasks.** Open the menu, or swipe from the left edge.
 - **Refresh the Task list.** Scroll to the top, pull down and release.
 - **Jump to a message.** In a conversation, tap the minimap button in the bar at the top. It lists your messages; tap one to go there.
@@ -50,17 +51,21 @@ To send messages in a shared Task, you need edit access to it.
 
 ## Tablets and iPhone Duo
 
-On an iPad, an Android tablet or an open iPhone Duo, the sidebar can stay docked beside the conversation. Swipe from the left edge or tap the sidebar button to dock it, and drag its edge to change its width. When there isn't room, it slides over the conversation instead.
+On an iPad, an Android tablet or an open iPhone Duo, the sidebar can stay docked beside the conversation. Tap the sidebar button to dock it, and drag its edge to change its width. On an open iPhone Duo, a swipe from the left edge docks it too. When there isn't room, it slides over the conversation instead.
 
 ## Browser tabs
 
-You can use a Task's [browser tabs](/panels/browsers) from your phone, including ones an agent is working in. Tap, type, scroll and pinch to zoom as on any page. To type in a page, tap a field.
+You can use a Task's [browser tabs](/panels/browsers) from your phone. Tap, type, scroll and pinch to zoom as on any page. To type in a page, tap a field.
 
-If one of your tabs is open in the desktop app, tap **Continue on phone** to take it over. On the computer, **Continue here** takes it back. If an agent is in the middle of something, wait a moment and try again.
+A tab that is open in the desktop app can't be shown on the phone at the same time. If you opened it yourself, tap **Continue on phone** to move it. The page reloads, and anything not saved on it is lost. On the computer, **Continue here** takes it back. A tab an agent opened stays on the computer. If an agent is in the middle of something, wait a moment and try again.
 
 ## Push notifications
 
 Open **Settings › Alerts** and tap **Enable** on the **Push notifications** row. If you turned notifications off for Traycer in the phone's settings, tap **Open Settings** instead. A **Push** switch on each kind chooses what reaches this phone. See [Alerts](/settings/alerts#push).
+
+## What needs a computer
+
+Keyboard shortcuts, linking another phone, app logs and sounds are set in the desktop app. Buy credits in the [web dashboard](https://traycer.ai/billing).
 
 ## Delete your account
 
@@ -69,7 +74,7 @@ Open **Settings › Alerts** and tap **Enable** on the **Push notifications** ro
     Open **Settings › Delete account**, tap **Request account deletion**, then **Continue**.
   </Step>
   <Step title="Submit the form">
-    A form opens in your browser with your email address filled in. Submit it to confirm.
+    A form opens in your browser. Check that your email address is filled in, then submit it to confirm.
   </Step>
   <Step title="Wait for the confirmation email">
     The Traycer team deletes the account within 30 days and emails you. It stays active until then.
