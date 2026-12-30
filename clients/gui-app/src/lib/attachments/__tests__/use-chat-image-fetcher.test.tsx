@@ -21,6 +21,11 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
+import {
+  rememberSentPictures,
+  clearSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
+import * as landing from "@/lib/composer/landing-image-store";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 import {
   imageBlobCache,
@@ -790,7 +795,8 @@ describe("useChatAttachmentByteReader", () => {
 });
 
 describe("a sent picture published after its message", () => {
-  const usePicture = () => useChatAttachmentBlobSrc(HASH, "image/png", null);
+  const usePicture = () =>
+    useChatAttachmentBlobSrc(HASH, "image/png", null, null);
   const mount = (host: string) =>
     renderHook(usePicture, { wrapper: wrapperFor(scopeValue(host, true)) });
   const advance = async (ms: number) =>
@@ -822,6 +828,109 @@ describe("a sent picture published after its message", () => {
     imageBlobCache.clear();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  function gallery() {
+    let layout: () => void = () => {
+      throw new Error("No observation");
+    };
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(update: () => void) {
+          layout = update;
+        }
+        observe() {}
+        unobserve() {}
+      },
+    );
+    const transcript = document.createElement("div");
+    transcript.dataset.chatTranscript = "";
+    transcript.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    const thumb = (top: number) => {
+      const current = document.createElement("button");
+      current.getBoundingClientRect = () => new DOMRect(0, top, 44, 44);
+      transcript.append(current);
+      return { current };
+    };
+    const wrapper = wrapperFor(scopeValue("gallery", true));
+    const picture = (hash: string, top: number) => {
+      const ref = thumb(top);
+      return renderHook(
+        () => useChatAttachmentBlobSrc(hash, "image/png", null, ref),
+        { wrapper },
+      );
+    };
+    return { picture, layout: () => layout() };
+  }
+
+  it("takes custody of a just-sent picture above the viewport before its handoff expires", async () => {
+    const { picture, layout } = gallery();
+    const offline = Promise.withResolvers<ReadChatAttachmentResponse>();
+    request.mockReturnValue(offline.promise);
+    const visible = picture("slow", 110);
+    layout();
+    await advance(0);
+    const digest = Promise.withResolvers<string>();
+    const spy = vi
+      .spyOn(landing, "sha256Hex")
+      .mockReturnValueOnce(digest.promise);
+    try {
+      rememberSentPictures(
+        scopeValue("gallery", true),
+        { clientActionId: "send", messageId: "message" },
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "photo",
+            b64content: "iVBORw0KGgoD",
+            mimeType: "image/png",
+          },
+        },
+        undefined,
+      );
+      const above = picture(HASH, -170);
+      layout();
+      digest.resolve(HASH);
+      await advance(31_000);
+      expect(visible.result.current.status).toBe("loading");
+      expect(above.result.current.status).toBe("ready");
+      expect(request.mock.calls.map(([, params]) => params.hash)).toEqual([
+        "slow",
+      ]);
+    } finally {
+      spy.mockRestore();
+      clearSentPictures();
+    }
+  });
+
+  it("starts visible gallery reads first, warms the closest next and reuses a warm lease immediately", async () => {
+    const { picture, layout } = gallery();
+    const first = Promise.withResolvers<ReadChatAttachmentResponse>();
+    publish();
+    request.mockReturnValueOnce(first.promise);
+    const far = picture("far", -300);
+    const near = picture("near", 650);
+    const shown = picture(HASH, 110);
+    const order = () => request.mock.calls.map(([, params]) => params.hash);
+    layout();
+    await advance(0);
+    expect(order()).toEqual([HASH]);
+    first.resolve({
+      ok: true,
+      bytesBase64: CHAT_PLANE_BASE64,
+      mediaType: "image/png",
+    });
+    await advance(17);
+    expect(order()).toEqual([HASH, "near"]);
+    expect(near.result.current.status).toBe("ready");
+    far.unmount();
+    shown.unmount();
+    const warm = picture(HASH, 120);
+    await advance(0);
+    expect(warm.result.current.status).toBe("ready");
+    await advance(32);
+    expect(order()).toEqual([HASH, "near"]);
   });
 
   it("recovers on its own after the first four reads miss", async () => {

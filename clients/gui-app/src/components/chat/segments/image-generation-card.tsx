@@ -138,6 +138,7 @@ function GeneratedImageContent(props: {
     props.result.attachmentHash,
     props.result.mediaType,
     null,
+    null,
   );
   const alt =
     props.result.alt ?? props.result.revisedPrompt ?? props.fallbackAlt;
