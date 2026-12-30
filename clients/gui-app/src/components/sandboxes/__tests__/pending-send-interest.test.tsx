@@ -141,3 +141,48 @@ it("keeps the established doorbell when Awake is stale without demanding another
   expect(holds.getSnapshot()).toContain(SANDBOX_HOST);
   expect(change).not.toHaveBeenCalled();
 });
+
+it("listens during a waking handoff after the staged runner has left", async () => {
+  const session = vi
+    .spyOn(remote, "hasReadyRemoteSession")
+    .mockImplementation((id) => id === SANDBOX_HOST);
+  onTestFinished(() => session.mockRestore());
+  const waking = sandboxSummaryFixture({
+    id: SANDBOX_ID,
+    hostId: SANDBOX_HOST,
+    state: "resuming",
+    phase: null,
+  });
+  seed({ ...SEEDED, phase: "handoff" });
+  mocks.listSandboxes.mockResolvedValue({
+    kind: "ok",
+    response: { sandboxes: [waking] },
+  });
+  mocks.getSandbox.mockResolvedValue({ kind: "ok", sandbox: waking });
+  answerSandboxRows([waking], Date.now() + 60_000);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const mounted = render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+  const rings = ringHoldsFor(client);
+  await waitFor(() => expect(rings.getSnapshot()).toContain(SANDBOX_HOST));
+  const before = mocks.getSandbox.mock.calls.length;
+  const lists = mocks.listSandboxes.mock.calls.length;
+  act(() => {
+    rings.ring(SANDBOX_HOST);
+    rings.ring(SANDBOX_HOST);
+  });
+  await waitFor(() =>
+    expect(mocks.getSandbox).toHaveBeenCalledTimes(before + 1),
+  );
+  expect(mocks.getSandbox).toHaveBeenLastCalledWith(SANDBOX_ID);
+  expect(mocks.listSandboxes).toHaveBeenCalledTimes(lists);
+  mounted.unmount();
+  expect(rings.getSnapshot()).toEqual([]);
+});

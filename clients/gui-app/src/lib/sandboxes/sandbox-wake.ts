@@ -58,6 +58,7 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { watchSendWakeRow } from "@/lib/sandboxes/send-wake-row";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
@@ -108,6 +109,7 @@ const wakesInFlight = new Map<
   string,
   {
     readonly answer: Promise<SandboxWakeOutcome>;
+    readonly sendJoined: () => void;
     readonly current: () => boolean;
     readonly automaticTileOpen: boolean;
   }
@@ -222,6 +224,7 @@ interface WakeListObservation {
    * a failed or rejected read resolves to `false`.
    */
   lastRead: Promise<boolean>;
+  readonly send: PromiseWithResolvers<void>;
 }
 
 function rowListsCapacityWait(row: SandboxSummary | null | undefined): boolean {
@@ -259,6 +262,41 @@ async function wakeSandboxHost(
   const unsubscribe = useAuthStore.subscribe(() => {
     if (!origin.current()) controller.abort();
   });
+  // A Send can join a wake begun by a picker. Keep the original POST
+  // and budget. Its observer alone decides what the new row means.
+  let release: (() => void) | null = null;
+  let interrupt: (() => void) | null = null;
+  let offered: SandboxSummary | null = null;
+  if (origin.gesture === "send") observed.send.resolve();
+  void observed.send.promise.then(() => {
+    if (
+      controller.signal.aborted ||
+      !origin.current() ||
+      !origin.userId ||
+      initial.state === "awake" ||
+      initial.frozen
+    )
+      return;
+    release = watchSendWakeRow({
+      client: origin.client,
+      auth,
+      userId: origin.userId,
+      row: initial,
+      current: origin.current,
+      offer: (row) => {
+        offered = row;
+        interrupt?.();
+      },
+    });
+  });
+  const waitForPoll = (ms: number) => {
+    if (offered !== null) return Promise.resolve();
+    const next = Promise.withResolvers<void>();
+    interrupt = next.resolve;
+    return Promise.race([sleep(ms), next.promise]).finally(() => {
+      interrupt = null;
+    });
+  };
   return ensureSandboxAwake({
     supportsCapacityWait,
     onCapacityWait: (sandboxId, operationId) => {
@@ -299,14 +337,20 @@ async function wakeSandboxHost(
       });
     },
     readFacts: () => {
-      const read = readListRow();
+      assertStillSignedIn(origin.current);
+      const read = offered === null ? readListRow() : Promise.resolve(offered);
+      offered = null;
       observed.lastRead = read.then(rowListsCapacityWait, () => false);
       return read;
     },
-    sleep,
+    sleep: waitForPoll,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
     limit: wakeLimit(controller.signal, first.wakeBudgetMs),
-  }).finally(unsubscribe);
+  }).finally(() => {
+    unsubscribe();
+    controller.abort();
+    release?.();
+  });
 }
 
 /** How long a wake of this sandbox may take before it counts as failed. */
@@ -374,6 +418,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     running?.current() &&
     (origin.automaticTileOpen || !running.automaticTileOpen)
   ) {
+    if (gesture === "send") running.sendJoined();
     const joined = await joinWake(running, current);
     if (joined.kind === "joined") return joined.run;
     return runSharedWake({
@@ -381,7 +426,9 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
       afterTermsRefusal: call.afterTermsRefusal || joined.afterTermsRefusal,
     });
   }
+  const send = Promise.withResolvers<void>();
   const observed: WakeListObservation = {
+    send,
     lastRead: Promise.resolve(false),
   };
   const answer = wakeSandboxHost(
@@ -392,6 +439,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
   );
   const flight = {
     answer,
+    sendJoined: send.resolve,
     current,
     automaticTileOpen: origin.automaticTileOpen,
   };

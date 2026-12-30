@@ -1,13 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  hasReadyRemoteSession,
-  subscribeRemoteSessionReadiness,
-} from "@traycer-clients/shared/host-transport/remote/index";
-import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
-import {
-  isDocumentVisible,
-  subscribeDocumentVisibility,
-} from "@/lib/dom/document-visibility";
+import { holdConnectedDoorbell } from "@/lib/host/connected-doorbell";
 import { useEffect, useRef } from "react";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { authLifetime, signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
@@ -72,23 +64,10 @@ export function useWaitingRowDoorbell(
     };
     const lifetime = authLifetime(binding.auth, drop);
     if (lifetime.ended) return;
-    const sync = () => {
-      if (
-        lifetime.ended ||
-        !isDocumentVisible() ||
-        !hasReadyRemoteSession(hostId)
-      )
-        return drop();
-      // The runner watches rings from before its read, even when another
-      // consumer already holds the doorbell.
-      release ??= ringHoldsFor(client).hold(hostId, () => {});
-    };
-    const offSession = subscribeRemoteSessionReadiness(sync);
-    const offVisibility = subscribeDocumentVisibility(sync);
-    sync();
+    // The runner watches from before its first read, including rings
+    // from a doorbell that another holder already has open.
+    release = holdConnectedDoorbell(client, hostId, () => {});
     return () => {
-      offSession();
-      offVisibility();
       lifetime.dispose();
       drop();
     };

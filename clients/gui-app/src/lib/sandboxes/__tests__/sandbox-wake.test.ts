@@ -76,7 +76,15 @@ vi.mock("@/lib/query-client", async () => {
   };
 });
 
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import * as remote from "@traycer-clients/shared/host-transport/remote/index";
+import {
+  ringCloudRecoveryHolds,
+  ringHoldsFor,
+} from "@/hooks/host/use-cloud-recovery-ring";
+import {
+  sandboxRowQueryOptions,
+  sandboxListQueryOptions,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryClient } from "@/lib/query-client";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -1190,6 +1198,151 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     if (live === null) throw new Error("Expected a host binding");
     return live;
   }
+
+  it.each([
+    "same",
+    "elsewhere",
+    "burst",
+    "silent",
+    "disconnected",
+    "joined send",
+  ])(
+    "uses the host's recovery ring during a Send wake (%s)",
+    async (source) => {
+      signInForWakeTerms();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const waking: SandboxSummary = {
+        ...resting,
+        state: "resuming",
+        wakeOperationId: OPERATION_B,
+      };
+      scriptRows(binding, [waking, awakeB]);
+      vi.spyOn(remote, "hasReadyRemoteSession").mockImplementation(
+        (id) => source !== "disconnected" && id === HOST_ID,
+      );
+      const start = Date.now();
+      const times: number[] = [];
+      binding.auth.getSandbox.mockImplementation((id) => {
+        expect(id).toBe(resting.id);
+        times.push(Date.now() - start);
+        return Promise.resolve({ kind: "ok", sandbox: awakeB });
+      });
+      const first = startSandboxWake(
+        queryClient,
+        liveBinding(),
+        HOST_ID,
+        source === "joined send" ? null : "send",
+      );
+      const joined =
+        source === "joined send"
+          ? startSandboxWake(queryClient, liveBinding(), HOST_ID, "send")
+          : null;
+      await vi.advanceTimersByTimeAsync(100);
+      const ring = () =>
+        ringCloudRecoveryHolds(
+          queryClient,
+          source === "elsewhere" ? "other" : HOST_ID,
+        );
+      if (source !== "silent") ring();
+      if (source === "burst") {
+        ring();
+        ring();
+      }
+      await vi.advanceTimersByTimeAsync(1899);
+      const heard =
+        source === "same" || source === "burst" || source === "joined send";
+      expect(times).toEqual(heard ? [100] : []);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await first).toEqual({ kind: "awake" });
+      if (joined) expect(await joined).toEqual({ kind: "awake" });
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(heard ? 1 : 2);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(ringHoldsFor(queryClient).getSnapshot()).toEqual([]);
+      ring();
+      expect(times).toEqual(heard ? [100] : []);
+    },
+  );
+
+  it.each(["failed", "unsupported"])(
+    "keeps the timed read when the ring's single is %s",
+    async (reason) => {
+      signInForWakeTerms();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const waking: SandboxSummary = {
+        ...resting,
+        state: "starting",
+        wakeOperationId: OPERATION_B,
+      };
+      scriptRows(binding, [waking, awakeB]);
+      vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+      if (reason === "unsupported")
+        Object.defineProperty(binding.auth, "getSandbox", {
+          value: undefined,
+          configurable: true,
+        });
+      else binding.auth.getSandbox.mockRejectedValue(new Error("offline"));
+      const wake = startSandboxWake(
+        queryClient,
+        liveBinding(),
+        HOST_ID,
+        "send",
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      ringCloudRecoveryHolds(queryClient, HOST_ID);
+      await vi.advanceTimersByTimeAsync(1899);
+      if (reason === "failed")
+        expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
+      expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await wake).toEqual({ kind: "awake" });
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("joins the older single, then observes one fresh row without spending a list or accepting a replaced operation", async () => {
+    signInForWakeTerms();
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const waking: SandboxSummary = {
+      ...resting,
+      state: "resuming",
+      wakeOperationId: OPERATION_A,
+    };
+    scriptRows(binding, [waking, awakeB]);
+    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+    const held = deferred<void>();
+    binding.auth.getSandbox
+      .mockImplementationOnce(async () => {
+        await held.promise;
+        return { kind: "ok", sandbox: waking };
+      })
+      .mockResolvedValue({ kind: "ok", sandbox: awakeB });
+    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(100);
+    const earlier = queryClient.fetchQuery(
+      sandboxRowQueryOptions(
+        liveBinding().auth,
+        WAKE_TERMS_VIEWER,
+        resting.id,
+        true,
+      ),
+    );
+    ringCloudRecoveryHolds(queryClient, HOST_ID);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
+    held.resolve();
+    await earlier;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
+    expect(await wake).toEqual({
+      kind: "failed",
+      detail: "another operation replaced the sandbox wake",
+    });
+  });
 
   it("observes the wake now listed when Retry follows a wake that ended replaced while its request is held", async () => {
     const binding = createFakeSandboxBinding();

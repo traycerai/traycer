@@ -214,6 +214,7 @@ import {
   recordSandboxStateSend,
   recordStoppedSandboxSend,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import { watchSendWakeRow } from "@/lib/sandboxes/send-wake-row";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   sandboxCapacityWait,
@@ -2637,21 +2638,56 @@ function destinationObservation(
   return target.phase === "attaching" ? "arriving" : "eligible";
 }
 
+/** Once the staged run hands off, the mounted reader owns any further
+ * wake. The row query updates it through the usual observation boundary. */
+function useWakingSendRow(
+  enabled: boolean,
+  facts: PendingSandboxRowFacts,
+  userId: string | null,
+): void {
+  const binding = useHostBinding();
+  const client = useQueryClient();
+  const target = facts.waitingRow;
+  const listening =
+    enabled &&
+    !facts.ready &&
+    !facts.failure &&
+    !facts.terminal &&
+    target !== null &&
+    canWatchDestination(target);
+  const hostId = listening ? target.hostId : null;
+  const id = listening ? target.id : null;
+  useEffect(() => {
+    if (!hostId || !id || !userId || !binding) return;
+    const { auth } = binding;
+    const chosen = auth.chosenSignIn();
+    if (chosen.userId !== userId) return;
+    return watchSendWakeRow({
+      client,
+      auth,
+      userId,
+      row: { hostId, id },
+      current: () => auth.signInCurrent(chosen),
+      offer: () => {},
+    });
+  }, [binding, client, hostId, id, userId]);
+}
+
 function useWaitingDestination(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
   sandboxId: string | null,
   facts: PendingSandboxRowFacts,
 ): void {
-  const hostId =
+  const waiting =
     awaitingDestination(send) &&
-    stage?.phase === "creating" &&
-    stage.failure === null &&
+    stage?.failure === null &&
     sandboxId !== null &&
-    sandboxId === stage.createdSandboxId
-      ? stage.createdHostId
-      : null;
+    sandboxId === stage.createdSandboxId;
+  const hostId =
+    waiting && stage.phase === "creating" ? stage.createdHostId : null;
   const userId = send?.userId ?? null;
+  useWakingSendRow(waiting && stage.phase === "handoff", facts, userId);
   const observation = destinationObservation(hostId, facts);
   useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
   useWaitingRowDoorbell(
@@ -4619,6 +4655,11 @@ function usePendingDispatchLifecycle(
   const { refetch, readNow } = row;
   const markedChat =
     Object.hasOwn(send, "landingSource") && send.request.kind === "chat";
+  useWakingSendRow(
+    owned && !environment.inFlight && plan.effects.includes("poll"),
+    row,
+    send.userId,
+  );
   useClaimedSendPolling({
     polling: !markedChat && plan.effects.includes("poll"),
     send,
