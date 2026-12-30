@@ -174,14 +174,21 @@ function parseStashEntry(value: unknown): StashEntryRecord | null {
   if (!isRecord(value)) return null;
   const { id, createdAt, content, blobHashes } = value;
   if (typeof id !== "string" || id.length === 0) return null;
-  if (typeof createdAt !== "number") return null;
   if (!isJsonContent(content, 0)) return null;
   const hashes =
     Array.isArray(blobHashes) &&
     blobHashes.every((hash): hash is string => typeof hash === "string")
       ? blobHashes
       : [];
-  return { id, createdAt, content, blobHashes: hashes };
+  return {
+    id,
+    createdAt:
+      typeof createdAt === "number" && Number.isFinite(createdAt)
+        ? createdAt
+        : 0,
+    content,
+    blobHashes: hashes,
+  };
 }
 
 function readStashEntries(db: IDBDatabase): Promise<unknown[]> {
@@ -510,11 +517,46 @@ export async function migrateLocalStash(): Promise<void> {
   }
 }
 
+async function readDesktopStash(): Promise<
+  | { readonly kind: "absent" | "unsupported" | "unavailable" }
+  | {
+      readonly kind: "open";
+      readonly db: IDBDatabase;
+      readonly entries: readonly StashEntryRecord[];
+      readonly hasUnreadableEntries: boolean;
+    }
+> {
+  let db: IDBDatabase | undefined;
+  try {
+    const opened = await openStashDb();
+    if (opened.kind === "blocked")
+      throw new Error("the stash database is blocked");
+    if (opened.kind !== "open") return opened;
+    db = opened.db;
+    const parsed = (await readStashEntries(db)).map(parseStashEntry);
+    const entries = parsed
+      .filter((entry) => entry !== null)
+      .toSorted((left, right) => right.createdAt - left.createdAt);
+    return {
+      kind: "open",
+      db,
+      entries,
+      hasUnreadableEntries: entries.length !== parsed.length,
+    };
+  } catch (error: unknown) {
+    db?.close();
+    appLogger.warn("[stash-migration] local stash unreadable", {
+      error: loggableDesktopStateIpcError(error),
+    });
+    return { kind: "unavailable" };
+  }
+}
+
 /**
  * The desktop's pass: the stash is taken in once, through main's legacy
  * import (`stash` family). Main answers first whether the family is decided;
- * once it is (taken in, or retired by a clear), the database is deleted
- * unread. Otherwise every entry no earlier conversion recorded in the
+ * even after a receipt, unreadable entries keep the database on disk.
+ * Otherwise every entry no earlier conversion recorded in the
  * converted map becomes a closed start-page draft under an id derived from
  * its stash id, its images put under the clear revision main answered. Main
  * installs the rows into this window's saved landing drafts, with the
@@ -528,56 +570,32 @@ async function migrateLocalStashToMain(
     family: "stash",
     scan: { kind: "status" },
   });
-  if (status.kind === "done") {
-    await deleteStashDb();
-    return;
-  }
   // Nothing is copied or deleted until main's ledger is proven.
   if (status.kind === "unsettled") return;
   const windowId = desktopWindowId();
   if (windowId === null) return;
-  let db: IDBDatabase;
-  let entries: StashEntryRecord[];
-  // An empty source tells main no draft id it held can come back.
-  const scanEmpty = (): Promise<unknown> =>
-    legacy.importLegacy({
-      family: "stash",
-      scan: { kind: "complete", batch: { windowId, rows: [] } },
-    });
-  try {
-    const opened = await openStashDb();
-    // Without IndexedDB nothing is known of the source.
-    if (opened.kind === "unsupported") return;
-    if (opened.kind === "absent") {
-      await scanEmpty();
-      return;
+  const stash = await readDesktopStash();
+  if (stash.kind === "unsupported") return;
+  if (status.kind === "done") {
+    if (stash.kind === "open") {
+      stash.db.close();
+      if (!stash.hasUnreadableEntries) await deleteStashDb();
     }
-    // A database another window holds at an older version is there, unread.
-    if (opened.kind === "blocked")
-      throw new Error("the stash database is blocked");
-    db = opened.db;
-    try {
-      const parsed = (await readStashEntries(db)).map(parseStashEntry);
-      if (!parsed.every((entry) => entry !== null))
-        throw new Error("the stash contains an unreadable entry");
-      entries = parsed.toSorted(
-        (left, right) => right.createdAt - left.createdAt,
-      );
-    } catch (error: unknown) {
-      db.close();
-      throw error;
-    }
-  } catch (error: unknown) {
-    appLogger.warn("[stash-migration] local stash unreadable", {
-      error: loggableDesktopStateIpcError(error),
-    });
-    await legacy.importLegacy({
-      family: "stash",
-      scan: { kind: "unavailable" },
-    });
     return;
   }
-  const source = db;
+  // An empty source tells main no draft id it held can come back.
+  const reportNoRows = (unavailable: boolean): Promise<unknown> =>
+    legacy.importLegacy({
+      family: "stash",
+      scan: unavailable
+        ? { kind: "unavailable" }
+        : { kind: "complete", batch: { windowId, rows: [] } },
+    });
+  if (stash.kind !== "open") {
+    await reportNoRows(stash.kind === "unavailable");
+    return;
+  }
+  const { db: source, entries, hasUnreadableEntries } = stash;
   const reservations: LandingImageBudgetReservation[] = [];
   const write = startImageWriteUnder(status.revision);
   try {
@@ -585,17 +603,14 @@ async function migrateLocalStashToMain(
     // with the record of those unreadable, none is offered.
     const converted = readConvertedMapStrictly();
     if (converted === null) {
-      await legacy.importLegacy({
-        family: "stash",
-        scan: { kind: "unavailable" },
-      });
+      await reportNoRows(true);
       return;
     }
     const pending = entries.filter(
       (entry) => !Object.hasOwn(converted, entry.id),
     );
     if (pending.length === 0) {
-      await scanEmpty();
+      await reportNoRows(hasUnreadableEntries);
       return;
     }
     const owner = currentDraftBlobOwnerId();
@@ -623,7 +638,7 @@ async function migrateLocalStashToMain(
         },
       },
     });
-    if (answer.kind !== "done") return;
+    if (answer.kind !== "done" || hasUnreadableEntries) return;
     source.close();
     await deleteStashDb();
   } finally {

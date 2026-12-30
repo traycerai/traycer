@@ -85,12 +85,9 @@ export function FactoryItemsWidget(props: {
   const note = useItemsNote(widget, supported, tooManyLabels);
   const data = query.data;
   const table = widget.visualization === "table";
-  const nothingYet =
-    data?.items.length === 0 &&
-    range.coversTask &&
-    labels === null &&
-    config.state === null &&
-    config.kinds === null;
+  const filtered =
+    labels !== null || config.state !== null || config.kinds !== null;
+  const nothingYet = data?.items.length === 0 && range.coversTask && !filtered;
   // Overview's work card already says nothing was delivered yet.
   if (nothingYet && table && tabId === "overview") return null;
   return (
@@ -115,6 +112,7 @@ export function FactoryItemsWidget(props: {
         <ItemsState
           widget={widget}
           query={query}
+          filtered={filtered}
           nothingYet={nothingYet}
           onRetry={() => retryDashboardRead(hostId, query.refetch)}
         />
@@ -238,6 +236,7 @@ function itemsStatDetails(
 function ItemsState(props: {
   readonly widget: ItemsWidget;
   readonly query: ItemsQuery;
+  readonly filtered: boolean;
   /** The task has no work at all, rather than none in this period. */
   readonly nothingYet: boolean;
   readonly onRetry: () => void;
@@ -262,7 +261,7 @@ function ItemsState(props: {
   }
   if (stat) return <ItemsStat widget={widget} data={data} />;
   if (data.items.length === 0) {
-    if (widget.query.state !== null || widget.query.kinds !== null) {
+    if (props.filtered) {
       return <p className={MUTED_TEXT}>No work matches these filters.</p>;
     }
     return (

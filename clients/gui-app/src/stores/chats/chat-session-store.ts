@@ -26149,12 +26149,15 @@ function upsertPendingInterview(
 // A deferred snapshot may hold a different request under this block id.
 function withoutPendingInterview(
   interviews: ReadonlyArray<ChatPendingInterviewState>,
-  frame: { readonly blockId: string; readonly resolvedAt: number },
+  frame: Pick<
+    InterviewLifecycleProjection,
+    "blockId" | "resolvedAt" | "delivery"
+  >,
 ): ChatPendingInterviewState[] {
   return interviews.filter(
     (interview) =>
       interview.blockId !== frame.blockId ||
-      interview.requestedAt > frame.resolvedAt,
+      (frame.delivery !== null && interview.requestedAt > frame.resolvedAt),
   );
 }
 
@@ -27298,8 +27301,10 @@ function withInterviewLifecycleState(
       }
     }
   }
-  // An older settlement can be replayed after its own card left the window.
+  // Only delivery updates replay older settlements. A first answer can
+  // predate its question if the host clock stepped back.
   if (
+    projection.delivery !== null &&
     pendingInterviews.some(
       (pending) =>
         pending.blockId === projection.blockId &&

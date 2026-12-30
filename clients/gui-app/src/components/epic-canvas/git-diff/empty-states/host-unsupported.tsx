@@ -13,6 +13,7 @@ function UpdateHostButton({ hostId }: { readonly hostId: string }) {
       variant="outline"
       size="sm"
       className="w-fit"
+      disabled={outcome === null}
       onClick={() => {
         // An unplaced host would send Updates to the previous selection.
         const target =

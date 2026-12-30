@@ -123,7 +123,7 @@ export function ProviderCustomModelProviderDialog(props: {
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
   );
-  // A create can become an edit after the user changed the draft ID mid-refresh.
+  // A partial save promotes the draft to an edit under the submitted ID.
   const draft = useMemo(
     () =>
       initialValues === null
@@ -226,7 +226,10 @@ export function ProviderCustomModelProviderDialog(props: {
             handleSubmit();
           }}
         >
-          <div className="flex w-full flex-col gap-4">
+          <fieldset
+            disabled={props.isPending}
+            className="flex w-full flex-col gap-4"
+          >
             <Field
               id={`${fieldId}-provider-id`}
               label="Provider ID"
@@ -326,9 +329,10 @@ export function ProviderCustomModelProviderDialog(props: {
                 }}
               />
             </Field>
-          </div>
+          </fieldset>
 
           <RowSection
+            disabled={props.isPending}
             label="Models"
             note={
               draft.models.some((model) => model.locked)
@@ -387,6 +391,7 @@ export function ProviderCustomModelProviderDialog(props: {
           </RowSection>
 
           <RowSection
+            disabled={props.isPending}
             label="Headers (optional)"
             note={
               draft.headers.some((header) => header.locked)
@@ -515,6 +520,7 @@ function Field(props: {
 }
 
 function RowSection(props: {
+  readonly disabled: boolean;
   readonly label: string;
   /** Why stored rows cannot be removed, or null when none can be. */
   readonly note: string | null;
@@ -523,7 +529,7 @@ function RowSection(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex w-full flex-col gap-3">
+    <fieldset disabled={props.disabled} className="flex w-full flex-col gap-3">
       <span className="text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </span>
@@ -541,7 +547,7 @@ function RowSection(props: {
         <Plus className="size-3.5" />
         {props.addLabel}
       </Button>
-    </div>
+    </fieldset>
   );
 }
 

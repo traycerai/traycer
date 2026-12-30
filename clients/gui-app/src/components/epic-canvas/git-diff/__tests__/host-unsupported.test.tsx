@@ -25,21 +25,27 @@ describe("HostUnsupported", () => {
     resetSettingsOpenIntentForTests();
   });
 
-  it.each(["removed", "loading"])(
-    "opens Hosts without a computer or tab when the computer is %s",
-    (hostId) => {
-      setSystemModalsAvailable(true);
-      render(<HostUnsupported hostId={hostId} reason="git unavailable" />, {
-        wrapper: withRouter({ Wrapper: ({ children }) => children }),
-      });
-      fireEvent.click(
-        screen.getByRole("button", { name: "Update Traycer Host" }),
-      );
-      expect(useSettingsSectionStore.getState().section).toBe("host");
-      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
-    },
-  );
+  function renderUpdate(hostId: string) {
+    setSystemModalsAvailable(true);
+    render(<HostUnsupported hostId={hostId} reason="git unavailable" />, {
+      wrapper: withRouter({ Wrapper: ({ children }) => children }),
+    });
+    return screen.getByRole("button", { name: "Update Traycer Host" });
+  }
+
+  it("disables Updates while the computer is still being looked up", () => {
+    const button = renderUpdate("loading");
+    fireEvent.click(button);
+    expect(useSettingsSectionStore.getState().section).toBeNull();
+    expect(button.matches(":disabled")).toBe(true);
+  });
+
+  it("opens Hosts without a computer or tab when the computer was removed", () => {
+    fireEvent.click(renderUpdate("removed"));
+    expect(useSettingsSectionStore.getState().section).toBe("host");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+  });
 
   it("shows the reason without an update action when there is no host", () => {
     render(<HostUnsupported hostId={null} reason="git not found in PATH" />, {

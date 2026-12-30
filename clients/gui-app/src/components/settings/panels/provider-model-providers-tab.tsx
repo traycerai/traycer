@@ -398,6 +398,20 @@ function useConfigWriteOwner(): ConfigWriteOwner {
   };
 }
 
+// The host reads models and headers back from objects, which can reorder numeric keys.
+function customDeclaration(values: CustomProviderValues | null) {
+  if (values === null) return null;
+  return {
+    name: values.name,
+    baseUrl: values.baseUrl,
+    models: Object.fromEntries(values.models.map(({ id, name }) => [id, name])),
+    headers: Object.fromEntries(
+      values.headers.map(({ key, value }) => [key, value]),
+    ),
+    env: values.env ?? [],
+  };
+}
+
 /**
  * The custom-provider form's own state and submit path.
  *
@@ -477,7 +491,8 @@ function useCustomProviderForm(
         // than an empty list it happens to be holding.
         env: values.env === null ? null : [...values.env],
       });
-      submittedValues.set(values);
+      // Only the auth action needs the key. A catalog refresh can outlive the dialog.
+      submittedValues.set({ ...values, key: null });
       const settle = async (result: ModelProviderAuthResult | undefined) => {
         if (result === undefined) return;
         const failure = customSubmitError(result);
@@ -621,11 +636,10 @@ export function ProviderModelProvidersTab(props: {
         (entry) =>
           entry.configDeclaredCustom &&
           entry.id === submitted.modelProviderId &&
-          jsonValuesEqual(customProviderValuesOf(entry), {
-            ...submitted,
-            key: null,
-            env: submitted.env ?? [],
-          }),
+          jsonValuesEqual(
+            customDeclaration(customProviderValuesOf(entry)),
+            customDeclaration(submitted),
+          ),
       );
     },
   );

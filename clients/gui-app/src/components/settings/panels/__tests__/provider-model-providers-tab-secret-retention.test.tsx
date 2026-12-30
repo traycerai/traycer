@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelProviderEntry } from "@traycer/protocol/host/provider-native-schemas";
@@ -28,6 +29,8 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useModelProviderPendingAuthStore } from "@/stores/settings/model-provider-pending-auth-store";
 
 const submittedInputs = vi.hoisted(() => ({
+  draftHadKey: null as boolean | null,
+  initialHadKey: null as boolean | null,
   records: [] as Array<{
     readonly message: string;
     readonly read: () => unknown;
@@ -92,7 +95,32 @@ vi.mock("@/hooks/use-submitted-secret-input", async (importOriginal) => {
         read: submitted.read,
         clear: submitted.clear,
       });
-      return submitted;
+      if (message !== "Custom provider draft input is unavailable.")
+        return submitted;
+      return {
+        ...submitted,
+        read: () => {
+          const value = submitted.read();
+          submittedInputs.draftHadKey = containsSecret(value, ["test-key"]);
+          return value;
+        },
+      };
+    },
+  };
+});
+
+vi.mock("../provider-custom-model-provider-dialog", async (importOriginal) => {
+  const { ProviderCustomModelProviderDialog } =
+    await importOriginal<
+      typeof import("../provider-custom-model-provider-dialog")
+    >();
+  return {
+    ProviderCustomModelProviderDialog: (
+      props: Parameters<typeof ProviderCustomModelProviderDialog>[0],
+    ) => {
+      if (props.initial !== null)
+        submittedInputs.initialHadKey = props.initial.key !== null;
+      return <ProviderCustomModelProviderDialog {...props} />;
     },
   };
 });
@@ -429,6 +457,8 @@ const queryClients: QueryClient[] = [];
 const clients: HostClient<HostRpcRegistry>[] = [];
 
 beforeEach(() => {
+  submittedInputs.draftHadKey = null;
+  submittedInputs.initialHadKey = null;
   submittedInputs.records.length = 0;
   useModelProviderPendingAuthStore.setState({ entries: {} });
 });
@@ -466,22 +496,24 @@ function fillCustomProviderForm(key: string, header: string): void {
   fireEvent.change(screen.getByLabelText("Value"), {
     target: { value: header },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
 }
 
 describe("custom provider form submitted inputs", () => {
   it.each([
-    { result: "absent" },
-    { result: "declared", change: "Provider ID" },
-    { result: "declared", change: "Display name" },
-    { result: "collision" },
-    { result: "unavailable" },
+    { result: "absent", change: "missing provider" },
+    { result: "declared", change: "edit during refresh" },
+    { result: "declared", change: "cancel during refresh" },
+    { result: "declared", change: "reordered rows" },
+    { result: "declared", change: "check initial values" },
+    { result: "collision", change: "different endpoint" },
+    { result: "unavailable", change: "offline" },
   ])(
-    "retries a failed declaration after catalog refresh %o",
+    "handles a failed declaration after catalog refresh ($result, $change)",
     async ({ result, change }) => {
       const queryClient = createAppQueryClient();
       queryClients.push(queryClient);
       const actions: { action: string; modelProviderId: string }[] = [];
+      const reordered = change === "reordered rows";
       const provider = entry({
         id: "retention-gateway",
         name: "Retention gateway",
@@ -492,11 +524,19 @@ describe("custom provider form submitted inputs", () => {
             result === "collision"
               ? "https://other.example.test"
               : "https://api.example.test/v1",
-          models: [{ id: "model-a", name: "Model A" }],
-          headers: [{ key: "Authorization", value: "test-header" }],
+          models: [
+            ...(reordered ? [{ id: "123", name: "Numeric" }] : []),
+            { id: "model-a", name: "Model A" },
+          ],
+          headers: [
+            ...(reordered ? [{ key: "123", value: "second" }] : []),
+            { key: "Authorization", value: "test-header" },
+          ],
           env: [],
         },
       });
+      const pause =
+        change === "edit during refresh" || change === "cancel during refresh";
       const refreshing = Promise.withResolvers<void>();
       const refreshed = Promise.withResolvers<void>();
       const other = {
@@ -506,7 +546,7 @@ describe("custom provider form submitted inputs", () => {
       };
       createModelProviderRpcHarness(queryClient, {
         "providers.listModelProviders": async () => {
-          if (actions.length > 0 && change) {
+          if (actions.length > 0 && pause) {
             refreshing.resolve();
             await refreshed.promise;
           }
@@ -550,15 +590,69 @@ describe("custom provider form submitted inputs", () => {
       renderProviderTabWith(queryClient, ["createCustom", "updateCustom"]);
       await screen.findByRole("button", { name: "Add custom provider" });
       fillCustomProviderForm("test-key", "test-header");
-      if (change) {
-        await refreshing.promise;
-        fireEvent.change(screen.getByLabelText(change), {
-          target: { value: change === "Provider ID" ? other.id : other.name },
+      if (reordered) {
+        fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+        fireEvent.change(screen.getAllByLabelText("ID")[1], {
+          target: { value: "123" },
         });
-        refreshed.resolve();
+        fireEvent.change(screen.getAllByLabelText("Name")[1], {
+          target: { value: "Numeric" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+        fireEvent.change(screen.getAllByLabelText("Header")[1], {
+          target: { value: "123" },
+        });
+        fireEvent.change(screen.getAllByLabelText("Value")[1], {
+          target: { value: "second" },
+        });
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+      if (pause) {
+        await refreshing.promise;
+        try {
+          if (change === "cancel during refresh") {
+            fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+            expect(screen.queryByRole("dialog")).toBeNull();
+            expect(submittedInputs.draftHadKey).toBe(false);
+          } else {
+            const user = userEvent.setup();
+            await user.type(
+              screen.getByLabelText("Provider ID"),
+              "{Control>}a{/Control}" + other.id,
+            );
+            await user.type(
+              screen.getByLabelText("API key"),
+              "{Control>}a{/Control}other-key",
+            );
+            expect(
+              screen
+                .getByRole("button", { name: "Add model" })
+                .matches(":disabled"),
+            ).toBe(true);
+            expect(screen.getByLabelText("Value").matches(":disabled")).toBe(
+              true,
+            );
+            expect(hasInputValue("Provider ID", provider.id)).toBe(true);
+            expect(hasInputValue("API key", "test-key")).toBe(true);
+          }
+        } finally {
+          refreshed.resolve();
+        }
+        if (change === "cancel during refresh") {
+          await waitFor(() =>
+            expect(
+              screen
+                .getByRole("button", { name: "Add custom provider" })
+                .matches(":disabled"),
+            ).toBe(false),
+          );
+          expect(screen.queryByRole("dialog")).toBeNull();
+          return;
+        }
       }
       await screen.findByRole("alert");
-      if (change) expect(hasInputValue("Provider ID", provider.id)).toBe(true);
+      if (change === "check initial values")
+        expect(submittedInputs.initialHadKey).toBe(false);
       expect(
         screen.getByLabelText("Provider ID").hasAttribute("disabled"),
       ).toBe(result === "declared");
@@ -619,6 +713,7 @@ describe("custom provider form submitted inputs", () => {
         ).toBeTruthy(),
       );
       fillCustomProviderForm(key, header);
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
       await waitFor(() => expect(requestCount(rpc.messenger)).toBe(1));
       await waitFor(() =>
         expect(latestMutation(queryClient).state.status).toBe("success"),
@@ -838,6 +933,7 @@ describe("custom provider form submitted inputs", () => {
       ).toBeTruthy(),
     );
     fillCustomProviderForm(key, header);
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() => expect(requestCount(rpc.messenger)).toBe(1));
     const inputSnapshot = readerFor(
       "Custom provider draft input is unavailable.",
