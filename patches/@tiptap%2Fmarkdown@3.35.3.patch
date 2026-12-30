@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 07e48db..b245315 100644
+index 07e48db..4c3380d 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -455,6 +455,22 @@ function htmlContainsUnrecognizedTag(html, schemaTags) {
@@ -121,8 +121,34 @@ index 07e48db..b245315 100644
  	}
  	/**
  	* Backslash-escape characters that have special meaning in markdown inline
+@@ -1246,6 +1236,25 @@ var MarkdownManager = class {
+ 	*/
+ 	renderNodesWithMarkBoundaries(nodes, parentNode, separator = "", level = 0) {
+ 		const result = /* @__PURE__ */ new Map();
++		if (!separator && nodes.some((node) => node.type === "text" && (node.marks || []).some((mark) => !this.nodeTypeRegistry.has(mark.type)))) {
++			const runs = [];
++			const byType = (node) => new Map((node.marks || []).map((mark) => [mark.type, mark]));
++			for (const node of nodes) {
++				if (node.type !== "text") {
++					runs.push(node);
++					continue;
++				}
++				const marks = (node.marks || []).filter((mark) => this.nodeTypeRegistry.has(mark.type));
++				const current = { ...node, marks };
++				const previous = runs[runs.length - 1];
++				if (previous && previous.type === "text" && this.markSetsEqual(byType(previous), byType(current))) {
++					previous.text = (previous.text || "") + (current.text || "");
++				} else {
++					runs.push(current);
++				}
++			}
++			nodes = runs;
++		}
+ 		const pieces = expelMarkWhitespace(nodes);
+ 		const activeMarks = /* @__PURE__ */ new Map();
+ 		const reopenWithHtmlOnNextOpen = /* @__PURE__ */ new Set();
 diff --git a/dist/index.js b/dist/index.js
-index 13477b3..e70eb8b 100644
+index 13477b3..5cb6ef0 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -454,6 +454,22 @@ function htmlContainsUnrecognizedTag(html, schemaTags) {
@@ -244,8 +270,34 @@ index 13477b3..e70eb8b 100644
  	}
  	/**
  	* Backslash-escape characters that have special meaning in markdown inline
+@@ -1245,6 +1235,25 @@ var MarkdownManager = class {
+ 	*/
+ 	renderNodesWithMarkBoundaries(nodes, parentNode, separator = "", level = 0) {
+ 		const result = /* @__PURE__ */ new Map();
++		if (!separator && nodes.some((node) => node.type === "text" && (node.marks || []).some((mark) => !this.nodeTypeRegistry.has(mark.type)))) {
++			const runs = [];
++			const byType = (node) => new Map((node.marks || []).map((mark) => [mark.type, mark]));
++			for (const node of nodes) {
++				if (node.type !== "text") {
++					runs.push(node);
++					continue;
++				}
++				const marks = (node.marks || []).filter((mark) => this.nodeTypeRegistry.has(mark.type));
++				const current = { ...node, marks };
++				const previous = runs[runs.length - 1];
++				if (previous && previous.type === "text" && this.markSetsEqual(byType(previous), byType(current))) {
++					previous.text = (previous.text || "") + (current.text || "");
++				} else {
++					runs.push(current);
++				}
++			}
++			nodes = runs;
++		}
+ 		const pieces = expelMarkWhitespace(nodes);
+ 		const activeMarks = /* @__PURE__ */ new Map();
+ 		const reopenWithHtmlOnNextOpen = /* @__PURE__ */ new Set();
 diff --git a/src/MarkdownManager.ts b/src/MarkdownManager.ts
-index 09b28dd..fe7a6e4 100644
+index 09b28dd..bf49ee1 100644
 --- a/src/MarkdownManager.ts
 +++ b/src/MarkdownManager.ts
 @@ -30,7 +30,6 @@ import {
@@ -417,3 +469,33 @@ index 09b28dd..fe7a6e4 100644
    }
  
    /**
+@@ -1321,6 +1301,29 @@ export class MarkdownManager {
+     level = 0,
+   ): string {
+     const result = new Map<number, string>()
++    // A mark without a Markdown renderer can split an autolink prefix
++    // (e.g. a comment on "https"). Escape each continuous visible run once.
++    if (!separator && nodes.some(node =>
++      node.type === 'text' && node.marks?.some(mark => !this.nodeTypeRegistry.has(mark.type)),
++    )) {
++      const runs: JSONContent[] = []
++      const byType = (node: JSONContent) => new Map(node.marks?.map(mark => [mark.type, mark]))
++      for (const node of nodes) {
++        if (node.type !== 'text') {
++          runs.push(node)
++          continue
++        }
++        const marks = node.marks?.filter(mark => this.nodeTypeRegistry.has(mark.type))
++        const current = { ...node, marks }
++        const previous = runs[runs.length - 1]
++        if (previous?.type === 'text' && this.markSetsEqual(byType(previous), byType(current))) {
++          previous.text = (previous.text || '') + (current.text || '')
++        } else {
++          runs.push(current)
++        }
++      }
++      nodes = runs
++    }
+     const pieces = expelMarkWhitespace(nodes)
+     const activeMarks: Map<string, any> = new Map()
+     const reopenWithHtmlOnNextOpen = new Set<string>()
