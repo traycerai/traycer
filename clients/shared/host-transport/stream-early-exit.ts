@@ -68,14 +68,18 @@ function closeClass(reason: string): StreamEarlyExit["closeClass"] {
   }
 }
 
+type PendingExit = {
+  exit: StreamEarlyExit;
+  stillArmed: (() => boolean) | null;
+};
+
 /** One record per physical attempt. Drop it on first delivery, otherwise
  * report the effective delay once synchronous retry decisions have settled. */
 export class EarlyExitTrace {
   private dialed: { hostId: string; url: string } | null = null;
   private readonly endpoint: HostEndpointProvider;
   private current: StreamEarlyExit | null = null;
-  private pending: { exit: StreamEarlyExit; stillArmed: () => boolean } | null =
-    null;
+  private pending: PendingExit | null = null;
 
   private readonly report: (exit: StreamEarlyExit) => void;
   private readonly method: string;
@@ -134,53 +138,47 @@ export class EarlyExitTrace {
   }
 
   scheduled(rung: number, delayMs: number, stillArmed: () => boolean): void {
-    // A reconnect listener can arm a timer inside another drop, and the
-    // outer drop can then replace it. Follow the last arm for this attempt.
-    if (this.pending) {
-      this.pending.exit.rung = rung;
-      this.pending.exit.delayMs = delayMs;
-      this.pending.stillArmed = stillArmed;
-      return;
-    }
-    const exit = this.take();
-    if (!exit) return;
-    exit.rung = rung;
-    exit.delayMs = delayMs;
-    const pending = { exit, stillArmed };
-    this.pending = pending;
-    // The probe can also cancel the wait and redial in this same stack.
-    queueMicrotask(() => {
-      if (this.pending === pending) this.pending = null;
-      if (!pending.stillArmed()) exit.delayMs = 0;
-      this.publish(exit);
-    });
+    // The last synchronous arm wins, including a reentrant reconnect or
+    // admission invalidation after the socket was already retired.
+    this.finish();
+    const pending = this.pending;
+    if (!pending) return;
+    pending.exit.rung = rung;
+    pending.exit.delayMs = delayMs;
+    pending.stillArmed = stillArmed;
   }
 
   finish(): void {
-    const exit = this.take();
-    if (exit) this.publish(exit);
-  }
-
-  private take(): StreamEarlyExit | null {
     const exit = this.current;
     const dialed = this.dialed;
+    if (!exit || !dialed) return;
     this.delivered();
-    if (!exit || !dialed) return null;
+
+    // Queue exactly once, in retirement order, even for a caller close or
+    // an immediate redial. begin() detaches this slot from later attempts
+    // without cancelling its publication.
+    const pending: PendingExit = {
+      exit,
+      stillArmed: null,
+    };
+    this.pending = pending;
+    queueMicrotask(() => {
+      if (this.pending === pending) this.pending = null;
+      if (pending.stillArmed && !pending.stillArmed()) exit.delayMs = 0;
+      try {
+        this.report(exit);
+      } catch {
+        // Diagnostics must not interrupt a redial or a close.
+      }
+    });
+
+    // Compare at exit, before a redial can change the directory row.
     try {
       const row = this.endpoint();
       exit.endpointSame =
         row?.hostId === dialed.hostId && row.websocketUrl === dialed.url;
     } catch {
       // No readable row to confirm a match.
-    }
-    return exit;
-  }
-
-  private publish(exit: StreamEarlyExit): void {
-    try {
-      this.report(exit);
-    } catch {
-      // A failed diagnostic must never prevent a redial or a close.
     }
   }
 }

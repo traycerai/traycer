@@ -7995,18 +7995,34 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
 describe("legacy early-exit diagnostics", () => {
   function diagnosticClient() {
     const { factory, sockets } = makeFactory();
+    const dialed = Promise.withResolvers<void>();
     const reports: EarlyExit[] = [];
+    const firstReport = Promise.withResolvers<EarlyExit>();
+    const secondReport = Promise.withResolvers<EarlyExit>();
     let endpoint: HostDirectoryEntry = mockLocalHostEntry;
     const client = makeClientWithEvidence({
-      factory,
+      factory: {
+        create(url, priority) {
+          const socket = factory.create(url, priority);
+          dialed.resolve();
+          return socket;
+        },
+      },
       authToken: "diagnostic-test-token",
       evidence: NO_TRANSPORT_EVIDENCE,
       endpoint: () => endpoint,
-      onEarlyExit: (fields) => reports.push(fields),
+      onEarlyExit: (fields) => {
+        reports.push(fields);
+        if (reports.length === 1) firstReport.resolve(fields);
+        if (reports.length === 2) secondReport.resolve(fields);
+      },
     });
     return {
       sockets,
       reports,
+      dialed: dialed.promise,
+      firstReport: firstReport.promise,
+      secondReport: secondReport.promise,
       client,
       moveEndpoint: (next: HostDirectoryEntry) => {
         endpoint = next;
@@ -8049,14 +8065,18 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("does not summarize a PID change before dial after the session delivers data and closes", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed } = diagnosticClient();
     replacementSignal();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
     const received: StreamFrameEnvelope[] = [];
-    session.onServerFrame((envelope) => received.push(envelope));
-    await vi.advanceTimersByTimeAsync(0);
+    const delivered = Promise.withResolvers<void>();
+    session.onServerFrame((envelope) => {
+      received.push(envelope);
+      delivered.resolve();
+    });
+    await dialed;
     completeHandshake(sockets[0].socket);
     sockets[0].socket.fireText({
       kind: "permissionChanged",
@@ -8064,20 +8084,21 @@ describe("legacy early-exit diagnostics", () => {
       permissionRole: "editor",
       hasBinaryPayload: false,
     });
+    session.close();
+    await delivered.promise;
     expect(received).toHaveLength(1);
     expect(received[0].kind).toBe("permissionChanged");
-    session.close();
-    await vi.advanceTimersByTimeAsync(0);
     expect(reports).toEqual([]);
     client.close("test complete");
   });
 
   it("marks an instance change between OPEN and ACK as ACK discarded", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     const first = sockets[0].socket;
     first.fireOpen();
     const openFrame = JSON.parse(first.textSent[0]) as {
@@ -8085,7 +8106,7 @@ describe("legacy early-exit diagnostics", () => {
     };
     replacementSignal();
     first.fireText({ kind: "openAck", manifest: openFrame.manifest });
-    await vi.advanceTimersByTimeAsync(0);
+    await firstReport;
     expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual(
       expected({
@@ -8099,13 +8120,14 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("accepts ACK before a PID change, then reports the next stale frame and delivers no stale data", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
     const received: StreamFrameEnvelope[] = [];
     session.onServerFrame((envelope) => received.push(envelope));
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     const first = sockets[0].socket;
     completeHandshake(first);
     replacementSignal();
@@ -8115,7 +8137,7 @@ describe("legacy early-exit diagnostics", () => {
       permissionRole: "editor",
       hasBinaryPayload: false,
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await firstReport;
     expect(first.closed).not.toBeNull();
     expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual(
@@ -8131,18 +8153,21 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("classifies a raw close and reports the scheduled delay exactly once", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed, firstReport, secondReport } =
+      diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     sockets[0].socket.fireClose(1006, "closed", false);
+    await firstReport;
     await vi.advanceTimersByTimeAsync(10);
     expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual(
       expected({ endpointSame: true, closeClass: "peer-close" }),
     );
     session.close();
+    await secondReport;
     expect(reports[1]).toEqual(
       expected({
         attempt: 2,
@@ -8156,9 +8181,9 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("reports the live outer wait after a status listener forces a nested reconnect", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, client, dialed, firstReport } = diagnosticClient();
     const session = client.subscribe("epic.subscribe", { epicId: "nested" });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     let forced = false;
     session.onStatusChange((status) => {
       if (status === "reconnecting" && !forced) {
@@ -8170,10 +8195,11 @@ describe("legacy early-exit diagnostics", () => {
       }
     });
     sockets[0].socket.fireClose(1006, "lost", false);
+    const log = await firstReport;
     await vi.advanceTimersByTimeAsync(19);
-    expect(reports).toEqual([
+    expect(log).toEqual(
       expected({ closeClass: "peer-close", rung: 2, delayMs: 20 }),
-    ]);
+    );
     expect(sockets).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(sockets).toHaveLength(2);
@@ -8181,12 +8207,21 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("compares the dial address with the live endpoint when a later socket closes before ACK", async () => {
-    const { sockets, reports, client, moveEndpoint } = diagnosticClient();
+    const {
+      sockets,
+      reports,
+      client,
+      moveEndpoint,
+      dialed,
+      firstReport,
+      secondReport,
+    } = diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic-move",
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     sockets[0].socket.fireClose(1006, "first close", false);
+    await firstReport;
     await vi.advanceTimersByTimeAsync(10);
     const second = sockets[1].socket;
     second.fireOpen();
@@ -8195,7 +8230,7 @@ describe("legacy early-exit diagnostics", () => {
       websocketUrl: "ws://127.0.0.1:59998/rpc",
     });
     second.fireClose(1006, "before ACK", false);
-    await vi.advanceTimersByTimeAsync(0);
+    await secondReport;
     expect(reports.at(-1)?.attempt).toBe(2);
     expect(reports.at(-1)?.endpointSame).toBe(false);
     session.close();
@@ -8203,14 +8238,15 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("reports stale OPEN with changed-at-open and no ACK, once despite late events", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     replacementSignal();
     sockets[0].socket.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
+    await firstReport;
     sockets[0].socket.fireText({ kind: "openAck", manifest: {} });
     sockets[0].socket.fireClose(1006, "late", false);
     expect(reports).toHaveLength(1);
@@ -8222,13 +8258,14 @@ describe("legacy early-exit diagnostics", () => {
   });
 
   it("classifies caller disposal without exposing caller text and emits once", async () => {
-    const { sockets, reports, client } = diagnosticClient();
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
     const session = client.subscribe("epic.subscribe", {
       epicId: "diagnostic",
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await dialed;
     session.close();
-    await vi.advanceTimersByTimeAsync(0);
+    await firstReport;
     sockets[0].socket.fireClose(1000, "late caller close", true);
     expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual(

@@ -550,6 +550,8 @@ describe("a host token ready when the local probe is refused", () => {
     initial: "empty" | "refused" | "registering",
   ) {
     const diagnostic = Promise.withResolvers<StreamEarlyExit>();
+    const nextDiagnostic = Promise.withResolvers<StreamEarlyExit>();
+    let diagnosticCount = 0;
     vi.useFakeTimers();
     const hosts = createReleasedHostMemory();
     hosts.observeInstance(hostId, "first");
@@ -606,7 +608,11 @@ describe("a host token ready when the local probe is refused", () => {
       auth: null,
       door,
       evidence: NO_TRANSPORT_EVIDENCE,
-      onEarlyExit: diagnostic.resolve,
+      onEarlyExit: (fields) => {
+        diagnosticCount += 1;
+        if (diagnosticCount === 1) diagnostic.resolve(fields);
+        else if (diagnosticCount === 2) nextDiagnostic.resolve(fields);
+      },
     });
     const { session, statuses } = subscribe(client);
     if (!signalsBackoff(session)) throw new Error("expected backoff signals");
@@ -623,6 +629,7 @@ describe("a host token ready when the local probe is refused", () => {
       tracked,
       statuses,
       diagnostic,
+      nextDiagnostic,
     };
   }
 
@@ -641,6 +648,22 @@ describe("a host token ready when the local probe is refused", () => {
       delayMs: 0,
     });
     session.close();
+    client.close("test complete");
+  });
+
+  it("reports immediate probe retry then synchronous caller close in diagnostic order", async () => {
+    const { client, sockets, session, diagnostic, nextDiagnostic } =
+      await start(PERSONAL_ROW, "empty");
+    sockets[0].fireText(namedRefusal("token_expired"));
+    session.close();
+    const [probeExit, callerExit] = await Promise.all([
+      diagnostic.promise,
+      nextDiagnostic.promise,
+    ]);
+    expect([probeExit, callerExit]).toMatchObject([
+      { attempt: 1, closeClass: "auth", rung: 1, delayMs: 0 },
+      { attempt: 2, closeClass: "caller", rung: 0, delayMs: 0 },
+    ]);
     client.close("test complete");
   });
 
