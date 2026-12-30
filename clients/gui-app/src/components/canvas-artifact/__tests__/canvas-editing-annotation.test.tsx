@@ -301,7 +301,8 @@ afterEach(() => {
 
 /**
  * The same canvas in another pane, whose board becomes ready: its provider
- * describes the selected element again and selects it once more.
+ * describes the selected element by its id and selects it again, under the
+ * selector that this load of the page gives it.
  */
 async function boardGetsReadyInAnotherView(): Promise<void> {
   const view: { events: CanvasFrameEvents | null } = { events: null };
@@ -318,7 +319,10 @@ async function boardGetsReadyInAnotherView(): Promise<void> {
   );
   const bridge = realBridge();
   vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
-  vi.spyOn(bridge, "describeElement").mockResolvedValue(WHOLE_ELEMENT.element);
+  vi.spyOn(bridge, "describeElement").mockResolvedValue({
+    ...RENDERED.element,
+    selector: "#load-2 > p",
+  });
   // The page's description of the element comes a turn after it is asked.
   await act(() => {
     view.events?.onBridge(BOARD_PATH, bridge);
@@ -348,7 +352,8 @@ const MEANWHILE: ReadonlyArray<{
     },
   },
   {
-    meanwhile: "another view's board gets ready and selects the element again",
+    meanwhile:
+      "another view's board gets ready and selects the element again by another selector",
     happens: boardGetsReadyInAnotherView,
   },
 ];
@@ -395,8 +400,21 @@ const LITERAL = quotedSelection("Hello big world", 6, 9, {
   tagName: "p",
   marker: 0,
 });
-/** That element with no words of it selected, as a view selects it again. */
-const WHOLE_ELEMENT: CanvasSelection = { ...LITERAL, textRange: null };
+/**
+ * An element with a Traycer id that the board's script renders: no marker in the
+ * file, and a selector that can differ from one load of the page to the next. No
+ * words of it are selected, as a view selects it again without any.
+ */
+const RENDERED: CanvasSelection = {
+  ...LITERAL,
+  element: {
+    ...LITERAL.element,
+    marker: null,
+    generated: true,
+    selector: "#load-1 > p",
+  },
+  textRange: null,
+};
 const GENERATED = quotedSelection("Hello big world", 6, 9, {
   generated: true,
   marker: null,
@@ -509,10 +527,11 @@ describe("what the action bar says became of Comment", () => {
   async function failToComment(): Promise<void> {
     comments.enabled = true;
     const bridge = mountOverlay();
-    vi.spyOn(bridge, "describeElement").mockRejectedValueOnce(
+    // What Comment asks a page first about what its script rendered.
+    vi.spyOn(bridge, "literalAncestor").mockRejectedValueOnce(
       new Error("the page is gone"),
     );
-    select(WHOLE_ELEMENT);
+    select(RENDERED);
     await userEvent.click(await screen.findByRole("button", comment));
     await waitFor(() => {
       expect(message()).not.toBeNull();
@@ -529,7 +548,7 @@ describe("what the action bar says became of Comment", () => {
       }),
     },
     // What the message asks for.
-    { picked: "the same element again", next: WHOLE_ELEMENT },
+    { picked: "the same element again", next: RENDERED },
   ])("says it no longer once $picked is picked", async ({ next }) => {
     await failToComment();
 
@@ -762,7 +781,7 @@ describe("attaching a selected range to a chat", () => {
         useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))]
           ?.browserAnnotations ?? [];
       mountOverlayOver([CHAT_ONE, CHAT_TWO]);
-      select(WHOLE_ELEMENT);
+      select(RENDERED);
       await screen.findByRole("button", CHOOSE_WHO);
       await addToChat();
 

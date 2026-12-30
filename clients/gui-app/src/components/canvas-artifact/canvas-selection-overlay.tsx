@@ -545,7 +545,7 @@ function CanvasSelectionPaint(props: {
           // Comment, ends as the reader picks and as something else is
           // selected. It stays as the app selects the same again, which it does
           // once another view's page is ready.
-          key={`${props.picks}:${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
+          key={`${props.picks}:${props.selection.servedSha256}:${props.selection.element.tid ?? props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
           frame={props.frame}
           box={props.box}
           hidden={props.capturing || props.concealAction}
