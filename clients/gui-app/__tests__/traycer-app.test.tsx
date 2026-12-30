@@ -38,11 +38,18 @@ import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { getHostBindingSnapshot, useHostClient } from "@/lib/host/runtime";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryClient } from "@/lib/query-client";
+import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import * as launchRouterModule from "@/components/host/launch-router";
@@ -775,6 +782,12 @@ describe("<TraycerApp />", () => {
       onTestFinished(() => launchSpy.mockRestore());
 
       onTestFinished(resetNegotiatedManifests);
+      clearModalApi();
+      useOnboardingTourOpenStore.getState().setOpen(false);
+      onTestFinished(clearModalApi);
+      onTestFinished(() =>
+        useOnboardingTourOpenStore.getState().setOpen(false),
+      );
       render(
         <TraycerApp
           runnerHost={host}
@@ -802,6 +815,14 @@ describe("<TraycerApp />", () => {
         expect(useAuthStore.getState().status).toBe("signed-in"),
       );
       const invitation = { name: "Move to Personal" };
+      const invitationIsPublished = (): boolean =>
+        toast
+          .getToasts()
+          .some(
+            (card) =>
+              typeof card.id === "string" &&
+              card.id.startsWith(MOVE_INVITATION_TOAST_ID),
+          );
       act(() => {
         mountTestSelectionAuthority({
           hosts: [
@@ -833,11 +854,25 @@ describe("<TraycerApp />", () => {
           "environment.status": { major: 1, minor: 1 },
         }),
       );
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(providersListQueryKey(localId))?.status,
+        ).toBe("success"),
+      );
+      // The local host answered before the What's new claim resolved.
+      expect(invitationIsPublished()).toBe(false);
+      act(() => useOnboardingTourOpenStore.getState().setOpen(true));
+      expect(invitationIsPublished()).toBe(false);
+      act(() => useOnboardingTourOpenStore.getState().setOpen(false));
+      expect(invitationIsPublished()).toBe(false);
+      act(publishModalApi);
       const onTask = await screen.findByRole("button", invitation);
       expect(followedHost.textContent).toBe(remoteId);
-      expect(callsFor(localId)).toEqual(
-        expect.arrayContaining(["environment.status", "providers.list"]),
-      );
+      expect(callsFor(localId)).toEqual([
+        "host.status",
+        "environment.status",
+        "providers.list",
+      ]);
       expect(callsFor(remoteId)).not.toContain("environment.status");
       const id = onTask
         .closest("[data-action-toast-id]")

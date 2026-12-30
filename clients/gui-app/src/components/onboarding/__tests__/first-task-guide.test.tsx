@@ -49,16 +49,19 @@ import {
   FirstTaskLandingGuide,
   MoveInvitationToastController,
 } from "@/components/onboarding/first-task-guide";
-import {
-  useOnboardingStore,
-  ONBOARDING_PERSIST_VERSION,
-} from "@/stores/onboarding/onboarding-store";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   hostUpdateAttempt,
   parkedHostStatus,
@@ -171,8 +174,12 @@ vi.mock("@/components/settings/move/this-computer", () => ({
 }));
 
 /** The accounts of this computer's coding agents, as the host lists them. */
-const agentIsSignedIn = vi.hoisted(() => ({ current: true }));
+const agentIsSignedIn = vi.hoisted(() => ({
+  current: true,
+  unavailable: false,
+}));
 function providersAnswer() {
+  if (agentIsSignedIn.unavailable) throw new Error("provider list unavailable");
   const own = profile("ambient", "ambient");
   const status = agentIsSignedIn.current ? "authenticated" : "unauthenticated";
   return {
@@ -397,8 +404,10 @@ const NOT_MOVED_STATUS = environmentStatusFixture({
 
 describe("FirstTaskLandingGuide getting-started toast", () => {
   beforeEach(() => {
+    publishModalApi();
     toastState.useReal = false;
     agentIsSignedIn.current = true;
+    agentIsSignedIn.unavailable = false;
     toastState.mockClear();
     toastState.dismiss.mockClear();
     toastState.reset();
@@ -424,6 +433,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     setMobileApp(false);
     setPhoneLayoutOnly(false);
     toastState.useReal = false;
+    clearModalApi();
     retireOnboardingReminder();
     resetNegotiatedManifests();
     resetTeamPageHarness();
@@ -759,6 +769,63 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       await expectMoveInvitation();
     });
 
+    it("waits for the guide and modal API independently before publishing", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      useFirstTaskGuideStore.setState({ status: "active" });
+      const harness = mountAuthn();
+      render(<MoveInvitationToastController />, {
+        wrapper: harness.Wrapper,
+      });
+      await waitFor(() =>
+        expect(
+          harness.queryClient.getQueryState(providersListQueryKey("old"))
+            ?.status,
+        ).toBe("success"),
+      );
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+
+      act(clearModalApi);
+      act(() => useFirstTaskGuideStore.setState({ status: "inactive" }));
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+      act(publishModalApi);
+      await expectMoveInvitation();
+    });
+
+    it("keeps an invitation through a failed provider refresh until a confirmed sign-out", async () => {
+      computerWithStatus(NOT_MOVED_STATUS);
+      agentIsSignedIn.unavailable = true;
+      const { Wrapper, queryClient } = mountAuthn();
+      const view = render(<MoveInvitationToastController />, {
+        wrapper: Wrapper,
+      });
+      const queryKey = providersListQueryKey("old");
+      const refresh = async (status: "error" | "success") => {
+        agentIsSignedIn.unavailable = status === "error";
+        await act(async () => {
+          await queryClient.refetchQueries({ queryKey, exact: true });
+        });
+        expect(queryClient.getQueryState(queryKey)?.status).toBe(status);
+        // Observe this result before a subsequent refetch can replace it.
+        view.rerender(<MoveInvitationToastController />);
+      };
+      await waitFor(() =>
+        expect(queryClient.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+
+      await refresh("success");
+      const invitation = await expectMoveInvitation();
+      await refresh("error");
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
+      await refresh("success");
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
+
+      agentIsSignedIn.current = false;
+      await refresh("success");
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
+    });
+
     it("uses the account registry team verdict while this host is not ready", async () => {
       const harness = mountAuthn();
       computerWithStatus(NOT_MOVED_STATUS);
@@ -889,24 +956,42 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     it("withdraws an outstanding toast when another window answers", async () => {
       computerWithStatus(NOT_MOVED_STATUS);
-      mountGuide();
+      const sender = mountGuide();
       await expectMoveInvitation();
 
       const key = persistKey(STORE_KEYS.onboarding);
-      const newValue = JSON.stringify({
-        version: ONBOARDING_PERSIST_VERSION,
-        state: {
-          ...useOnboardingStore.getState(),
-          moveInvitationAnswered: true,
-          setupReminderDismissed: true,
-        },
+      const write = vi.spyOn(preferenceStorage, "setItem");
+      act(() => toastState.invokeCancelFor(MOVE_INVITATION_TOAST_ID));
+      const onboardingWrites = write.mock.calls.filter(
+        ([writeKey]) => writeKey === key,
+      );
+      write.mockRestore();
+      expect(onboardingWrites).toHaveLength(1);
+      const newValue = onboardingWrites[0][1];
+      expect(JSON.parse(newValue)).toMatchObject({
+        state: { moveInvitationAnswered: true, setupReminderDismissed: true },
       });
+      sender.view.unmount();
+
+      useOnboardingStore.setState({
+        moveInvitationAnswered: false,
+        setupReminderDismissed: false,
+      });
+      toastState.reset();
+      mountGuide();
+      await expectMoveInvitation();
       window.localStorage.setItem(key, newValue);
       act(() => {
         window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
       });
       expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
       expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
+      expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
+      expect(toastState).not.toHaveBeenCalledWith(
+        "Getting started",
+        expect.anything(),
+      );
     });
 
     it("keeps one invitation when the Start page is left and comes back", async () => {

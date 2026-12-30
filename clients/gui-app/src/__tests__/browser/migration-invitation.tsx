@@ -13,6 +13,10 @@ import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migrat
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { MoveInvitationToastController } from "@/components/onboarding/first-task-guide";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { Toaster } from "@/components/ui/sonner";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostRpcRegistry, useHostBinding } from "@/lib/host";
@@ -173,6 +177,10 @@ declare global {
 
 export function MigrationInvitation() {
   const binding = useHostBinding();
+  useEffect(() => {
+    publishModalApi();
+    return clearModalApi;
+  }, []);
   const [invite, setInvite] = useState(false);
   const [open, setOpen] = useState(false);
   useEffect(() => {

@@ -24,13 +24,14 @@ export function useMoveInvitation(
   enabled: boolean,
 ): MoveInvitation {
   const move = useThisComputersMove(computer, enabled);
-  return useMoveInvitationForMove(computer, move);
+  const invitation = useMoveInvitationForMove(computer, move);
+  return invitation === "unavailable" ? "not_asked" : invitation;
 }
 
 export function useMoveInvitationForMove(
   computer: ThisComputer,
   move: ThisComputersMove,
-): MoveInvitation {
+): MoveInvitation | "unavailable" {
   const answered = useOnboardingStore((state) => state.moveInvitationAnswered);
   const waits = move === "not_moved" && !answered;
   const providers = useProvidersListForClient(computer.client, {
@@ -46,6 +47,8 @@ export function useMoveInvitationForMove(
   if (move === "pending") return "pending";
   if (!waits) return "not_asked";
   if (providers.isFetching && !settled) return "pending";
+  // A failed refresh cannot invite someone or revoke a standing invitation.
+  if (providers.isError) return "unavailable";
   return providers.isSuccess && providerSetUp(providers.data.providers)
     ? "asked"
     : "not_asked";

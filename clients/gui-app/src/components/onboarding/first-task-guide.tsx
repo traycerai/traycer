@@ -17,7 +17,10 @@ import { readShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { useThisComputer } from "@/components/settings/move/this-computer";
+import {
+  type ThisComputer,
+  useThisComputer,
+} from "@/components/settings/move/this-computer";
 import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import {
   useMoveInvitation,
@@ -31,6 +34,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { isMobileApp } from "@/lib/mobile-app";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
+import { useSystemTabModalApiPublished } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 export function FirstTaskImportBridge() {
@@ -106,10 +110,13 @@ export function FirstTaskChatGuide(props: {
   );
 }
 
-function useGuideOpen(): boolean {
+function useCanPresentMoveInvitation(): boolean {
+  // The local host can answer while What's new is still loading. The modal
+  // host mounts alongside the move sheet once the app takes over.
+  const canPresent = useSystemTabModalApiPublished();
   const guide = useFirstTaskGuideStore((state) => state.status === "active");
   const tour = useOnboardingTourOpenStore((state) => state.open);
-  return guide || tour;
+  return canPresent && !guide && !tour;
 }
 
 export function MoveInvitationToastController() {
@@ -121,11 +128,7 @@ export function MoveInvitationToastController() {
   return <MoveInvitationToast key={userId} userId={userId} />;
 }
 
-function MoveInvitationToast({ userId }: { readonly userId: string }) {
-  const computer = useThisComputer();
-  const { hostId, client } = computer;
-  const move = useThisComputersMove(computer, true);
-  const invitation = useMoveInvitationForMove(computer, move);
+function useMoveInvitationHostReady({ hostId, client }: ThisComputer): boolean {
   const { canExecute } = useReactiveHostReadiness(client);
   const supported = useHostSupportsMethod(hostId, "environment.status");
   const entry = useHostDirectoryEntry(hostId);
@@ -136,20 +139,29 @@ function MoveInvitationToast({ userId }: { readonly userId: string }) {
     stale: !supported && canExecute,
     incarnation: [entry?.version ?? null, entry?.transportDialability ?? null],
   });
+  return canExecute && supported;
+}
+
+function MoveInvitationToast({ userId }: { readonly userId: string }) {
+  const computer = useThisComputer();
+  const { hostId } = computer;
+  const move = useThisComputersMove(computer, true);
+  const invitation = useMoveInvitationForMove(computer, move);
+  const ready = useMoveInvitationHostReady(computer);
+  const canPresent = useCanPresentMoveInvitation();
 
   // A restart retains the local id. Keep an existing offer through the gap,
   // but wait for this computer's answer before putting up a new one.
   const publication = useMoveInvitationPublication();
-  const guideOpen = useGuideOpen();
   const sameComputer =
     publication?.userId === userId && publication.hostId === hostId;
-  const waiting = !canExecute || !supported || invitation === "pending";
+  const waiting =
+    !ready || invitation === "pending" || invitation === "unavailable";
   // The registry can establish team ownership even while the host is down.
   const withdrawn = move === "team" || move === "moving" || move === "moved";
   const show = waiting
     ? sameComputer && !withdrawn
-    : invitation === "asked" && (!guideOpen || sameComputer);
-  const dismiss = useOnboardingStore((state) => state.dismissSetupReminder);
+    : invitation === "asked" && (sameComputer || canPresent);
   const answerInvitation = useOnboardingStore(
     (state) => state.answerMoveInvitation,
   );
@@ -160,7 +172,6 @@ function MoveInvitationToast({ userId }: { readonly userId: string }) {
       if (!card.current()) return false;
       card.retire();
       answerInvitation();
-      dismiss();
       return true;
     };
     toast(
@@ -194,7 +205,7 @@ function MoveInvitationToast({ userId }: { readonly userId: string }) {
       },
     );
     return card.retire;
-  }, [answerInvitation, dismiss, hostId, show, userId]);
+  }, [answerInvitation, hostId, show, userId]);
   return null;
 }
 
