@@ -3,11 +3,12 @@ import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
 
 /**
- * The deadlock this rules out (`NO_EARLY_MAIN_FRAMES` in `support/fixtures.ts`)
- * is too rare to repeat here, so this holds what makes it possible: Chrome
- * tells each page's process whether to start frames early.
+ * The two hangs this rules out (`NO_EARLY_MAIN_FRAMES` and
+ * `COLLECT_ON_THE_PAGE_THREAD` in `support/fixtures.ts`) are too rare to repeat
+ * here, so this holds what makes them possible: Chrome tells each page's
+ * process whether to start frames early and how to collect garbage.
  */
-test("no page starts a frame before the last one is activated", async ({
+test("no page starts a frame early or collects garbage on other threads", async ({
   browser,
   page,
 }) => {
@@ -27,4 +28,10 @@ test("no page starts a frame before the last one is activated", async ({
   expect(commands.includes("--enable-main-frame-before-activation")).toBe(
     false,
   );
+  const pages = commands
+    .split("\n")
+    .filter((command) => command.includes("--type=renderer"));
+  expect(
+    pages.filter((command) => !command.includes("--single-threaded-gc")),
+  ).toEqual([]);
 });
