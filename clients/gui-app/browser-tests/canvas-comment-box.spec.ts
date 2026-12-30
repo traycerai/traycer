@@ -40,7 +40,6 @@ import {
 import {
   holdAnswers,
   holdBoardAnswers,
-  holdDescriptionAfterHit,
   installAnswerHold,
   releaseAnswers,
   waitForHeldAnswer,
@@ -1232,10 +1231,10 @@ test.describe("the box's label", () => {
 
   /** A press on board A's name, up to the description its comment waits for. */
   async function pressNameAndHoldItsDescription(page: Page): Promise<void> {
-    await holdBoardAnswers(page, "element", "A");
+    await holdBoardAnswers(page, "textSnapshot", "A");
     const at = await pointOnBoard(page, "A", NAME);
     await page.mouse.click(at.x, at.y);
-    await holdDescriptionAfterHit(page, "A");
+    await waitForHeldAnswer(page);
   }
 
   // Turning the canvas lets go of what was selected on the board, and its page

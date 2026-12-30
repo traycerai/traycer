@@ -62,7 +62,13 @@ export async function installAnswerHold(page: Page): Promise<void> {
         const result = event.data?.result;
         if (hold.key === null || released.has(event)) return;
         if (typeof result !== "object" || result === null) return;
-        if (!(hold.key in result)) return;
+        // `textSnapshot` is on a description's `element`, not on the result.
+        const holder =
+          hold.key === "textSnapshot" && "element" in result
+            ? result.element
+            : result;
+        if (typeof holder !== "object" || holder === null) return;
+        if (!(hold.key in holder)) return;
         if (
           hold.from !== null &&
           event.source !==
@@ -92,11 +98,12 @@ export async function holdAnswers(
 /**
  * As `holdAnswers` for one board's page alone, so that another's still arrive,
  * and for as long as it takes: the app waits for a held answer until then.
- * `element` is what a page says of the element it was asked to describe.
+ * A hit test and a description both answer with `element`. A description's alone
+ * has a `textSnapshot`, so holding that lets every other answer through.
  */
 export async function holdBoardAnswers(
   page: Page,
-  key: "drawn" | "stamped" | "element",
+  key: "drawn" | "stamped" | "element" | "textSnapshot",
   board: string,
 ): Promise<void> {
   await page.evaluate(
@@ -111,26 +118,6 @@ export async function holdBoardAnswers(
 
 export async function waitForHeldAnswer(page: Page): Promise<void> {
   await page.waitForFunction(() => (window.__answerHold?.held.length ?? 0) > 0);
-}
-
-/**
- * With a board's `element` answers held, lets the one for a press through and
- * holds the next from that board: its description of what was pressed, which a
- * new comment waits for.
- */
-export async function holdDescriptionAfterHit(
-  page: Page,
-  board: string,
-): Promise<void> {
-  await waitForHeldAnswer(page);
-  await page.evaluate((title) => {
-    const hold = window.__answerHold;
-    if (hold === undefined) return;
-    hold.release();
-    hold.key = "element";
-    hold.from = title;
-  }, board);
-  await waitForHeldAnswer(page);
 }
 
 /** Lets the held answers arrive, and holds no more. */
