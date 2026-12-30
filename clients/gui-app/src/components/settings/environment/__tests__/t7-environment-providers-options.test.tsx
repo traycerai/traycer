@@ -134,16 +134,16 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       { wrapper: harness.Wrapper },
     );
     await screen.findByRole("button", {
-      name: "Allow native subagents: 2 hosts differ",
+      name: "Allow native subagents: 2 hosts have their own",
     });
     expect(
       screen
         .getAllByTestId("hosts-differ-button")
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual([
-      "Allow native subagents: 2 hosts differ",
-      "Use a shorter skill list in agents started by another agent: 1 host differs",
-      "Session name template: 1 host differs",
+      "Allow native subagents: 2 hosts have their own",
+      "Use a shorter skill list in agents started by another agent: 1 host has its own",
+      "Session name template: 1 host has its own",
     ]);
     expect(screen.queryByText(/^Used by/)).toBeNull();
 
@@ -152,15 +152,19 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       return screen.findByRole("menu");
     };
     const leanSkills = await openMenu(
-      "Use a shorter skill list in agents started by another agent: 1 host differs",
+      "Use a shorter skill list in agents started by another agent: 1 host has its own",
     );
     expect(within(leanSkills).getByText("On for these hosts")).toBeTruthy();
     await userEvent.keyboard("{Escape}");
-    const template = await openMenu("Session name template: 1 host differs");
+    const template = await openMenu(
+      "Session name template: 1 host has its own",
+    );
     expect(within(template).getByText("Different on these hosts")).toBeTruthy();
     expect(within(template).getByText("other-{id}")).toBeTruthy();
     await userEvent.keyboard("{Escape}");
-    const subagents = await openMenu("Allow native subagents: 2 hosts differ");
+    const subagents = await openMenu(
+      "Allow native subagents: 2 hosts have their own",
+    );
     expect(within(subagents).getByText("Off on these hosts")).toBeTruthy();
     expect(within(subagents).getAllByRole("menuitem")).toHaveLength(2);
     const waitingFollow = useSettingsEnvironmentPickStore
@@ -211,12 +215,12 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     expect(
       await screen.findByRole("button", {
-        name: "Session name template: 1 host differs",
+        name: "Session name template: 1 host has its own",
       }),
     ).toBeTruthy();
     expect(
       screen.getByRole("button", {
-        name: "Model list timeout: 1 host differs",
+        name: "Model list timeout: 1 host has its own",
       }),
     ).toBeTruthy();
   });
@@ -865,7 +869,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       />,
       { wrapper: harness.Wrapper },
     );
-    await userEvent.click(screen.getByRole("button", { name: "Use default" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Use .*’s$/ }));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByText("Same for all providers (60 s)"),

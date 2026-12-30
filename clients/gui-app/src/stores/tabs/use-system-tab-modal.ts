@@ -83,6 +83,25 @@ export type {
   SystemOverlayKind,
 } from "@/stores/tabs/system-overlay-types";
 
+function resolveSettingsTarget(
+  opts: OpenSettingsModalOpts,
+): OpenSettingsModalOpts {
+  if (opts.section === null) return opts;
+  if (
+    opts.section === "host" &&
+    (opts.tab === "providers" || opts.tab === "variables")
+  ) {
+    return {
+      ...opts,
+      section: opts.tab === "providers" ? "providers" : "shell",
+      tab: opts.hostId === null ? null : "host-overrides",
+    };
+  }
+  const retired = RETIRED_SECTION_HOST_TABS[opts.section];
+  if (retired === undefined) return opts;
+  return { ...opts, section: "host", tab: opts.tab ?? retired };
+}
+
 export interface SystemTabModalApi {
   readonly active: SystemModalActive | null;
   readonly openSettings: (opts: OpenSettingsModalOpts) => void;
@@ -117,18 +136,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   const openSettings = useCallback(
     (rawOpts: OpenSettingsModalOpts) => {
       noteSystemModalRequest();
-      const retiredHostTab =
-        rawOpts.section === null
-          ? undefined
-          : RETIRED_SECTION_HOST_TABS[rawOpts.section];
-      const opts: OpenSettingsModalOpts =
-        retiredHostTab === undefined
-          ? rawOpts
-          : {
-              ...rawOpts,
-              section: "host",
-              tab: rawOpts.tab ?? retiredHostTab,
-            };
+      const opts = resolveSettingsTarget(rawOpts);
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with

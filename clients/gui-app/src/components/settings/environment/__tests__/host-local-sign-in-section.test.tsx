@@ -204,7 +204,6 @@ function renderSection(
 ): void {
   render(
     <HostProvidersTab
-      layout="list"
       environmentId={source.environmentId}
       hostId={reachableHost.hostId}
       canEdit={canEditSource(source)}

@@ -700,8 +700,8 @@ describe("GitHub beside the tools read", () => {
       const github = await githubItem();
       await waitForOffer(() => {
         const menu = menuOf(github);
-        expect(menu).toContain("Differs on Mac mini");
-        if (role === "viewer") expect(menu).toEqual(["Differs on Mac mini"]);
+        expect(menu).toContain("1 host has its own");
+        if (role === "viewer") expect(menu).toEqual(["1 host has its own"]);
         else expect(menu).toContain("Remove MCP server");
       });
     },

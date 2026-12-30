@@ -48,8 +48,6 @@ export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
   overview: null,
   running: null,
   updates: null,
-  providers: null,
-  variables: null,
   ports: null,
   simulators: null,
   data: null,
@@ -153,7 +151,7 @@ export function useHostsPageTabSelection(
   if (pending === tab && !needsDetail) setPending(null);
 
   // A suspended render can choose its body, but only a committed one can
-  // change the shared selection or clear a provider's focus key.
+  // change the shared selection.
   const selection = useSyncHostTabSelection(scope, pending ?? tab, setPending);
   useLayoutEffect(() => {
     if (pending === null) return;

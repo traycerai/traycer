@@ -146,11 +146,7 @@ const PRESENTATION = buildHostsListPresentation({
   envHosts: ENV_HOSTS,
   stillLocalHosts: STILL_LOCAL_HOSTS,
   query: "",
-  differs: false,
-  hostFilter: null,
-  hostFilterLabel: null,
-  stickHostId: null,
-  summaryByHostId: new Map(),
+  ownOnly: false,
   listSegment: "computers",
   suspendedExpanded: false,
   offlineShown: 0,
@@ -177,8 +173,6 @@ const BODIES: HostOverviewTabBodies = {
   ]),
   running: textBody("running", ["Running"]),
   updates: textBody("updates", ["Updates"]),
-  providers: textBody("providers", ["Providers"]),
-  variables: textBody("variables", ["Variables & shell"]),
   ports: textBody("ports", ["Ports"]),
   simulators: textBody("simulators", ["Simulators"]),
   data: textBody("data", ["Data"]),
@@ -244,12 +238,11 @@ export function HostsContent(): ReactNode {
           presentation={PRESENTATION}
           selectedHostId="mac-1111"
           query=""
-          differs={false}
+          ownOnly={false}
           listSegment="computers"
           reveal={null}
           onQueryChange={() => undefined}
-          onToggleDiffers={() => undefined}
-          onClearHostFilter={() => undefined}
+          onOwnOnlyChange={() => undefined}
           onSelectListSegment={() => undefined}
           onSelectHost={() => setMobileDetailOpen(true)}
           onExpandSuspended={() => undefined}

@@ -7,6 +7,7 @@ export type ScopedSettingsSection = "providers" | "shell";
 
 export interface ScopedProviderLocation {
   readonly providerId: ProviderId;
+  readonly focusKey?: string | null;
   readonly segment: HostProviderSegment | null;
   /** The Environment view's tab; null once a host view chose the segment. */
   readonly environmentTab: ProviderTabKey | null;

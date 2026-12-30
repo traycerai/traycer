@@ -12,7 +12,7 @@ import { useProviderNativeScope } from "@/components/settings/panels/use-provide
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import { openHostPage } from "@/stores/settings/hosts-page-store";
+import { openHostSettings } from "@/stores/settings/hosts-page-store";
 import { AddToConfigurationButton } from "./add-to-configuration-button";
 import {
   onHostOnlyHeading,
@@ -234,18 +234,14 @@ export function OnHostOnlyServersLine(props: {
         variant="link"
         size="inline-xs"
         onClick={() => {
-          openHostPage({
+          openHostSettings({
+            section: "providers",
             hostId: host.hostId,
-            tab: "providers",
-            providerId,
-            segment: "connectors",
-            focusKey: null,
-            returnTo: {
-              section: "mcp-servers",
-              label: "Connectors",
+            hostField: {
+              providerId,
+              segment: "connectors",
+              environmentTab: null,
             },
-            hostFilter: null,
-            hostFilterLabel: null,
           });
         }}
       >

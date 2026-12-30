@@ -24,6 +24,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { packIdForProviderInEnvironment } from "@traycer/protocol/host/provider-pack-map";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { useContext } from "react";
+import { HostsDifferMenu } from "./hosts-differ-menu";
+import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
+import { parseCliOverride } from "@/components/settings/hosts/tabs/providers/cli-path-model";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
@@ -1068,19 +1072,56 @@ interface CliHostChoice {
 /** A host-only setting has no environment value: the row opens one host's. */
 function CliPathHostRow(props: {
   readonly cliHosts: CliHostChoice;
+  readonly environmentId: string | null;
+  readonly providerId: ProviderId;
 }): ReactNode {
+  const complete = useContext(EnvironmentHostsCompleteContext);
+  const paths = useEnvironmentHostOverridesOfKindQuery({
+    environmentId: props.environmentId,
+    kind: "cli_path",
+    enabled: complete,
+  });
+  const harness = harnessIdOfProvider(props.providerId);
+  const byHost = new Map(
+    paths.data
+      ?.filter((row) => row.key === harness)
+      .map((row) => [row.hostId, parseCliOverride(row)]),
+  );
+  const differing = props.cliHosts.hosts.flatMap((host) => {
+    const path = byHost.get(host.hostId);
+    return path === null || path === undefined
+      ? []
+      : [
+          {
+            host,
+            value:
+              path.selection === "inherit"
+                ? path.customPaths.join(", ")
+                : path.path,
+          },
+        ];
+  });
   return (
     <SettingsRow
       row={PROVIDERS.definitions.installationCliPath}
       dataTestId="environment-cli-path-row"
       control={
-        <HostScopeDropdown
-          label="Choose host"
-          selectedHostId={null}
-          hosts={props.cliHosts.hosts}
-          os={null}
-          onChoose={props.cliHosts.choose}
-        />
+        complete && differing.length > 0 ? (
+          <HostsDifferMenu
+            settingName="CLI path"
+            heading="CLI path"
+            differing={differing}
+            onOpenHost={props.cliHosts.choose}
+          />
+        ) : (
+          <HostScopeDropdown
+            label="Choose host"
+            selectedHostId={null}
+            hosts={props.cliHosts.hosts}
+            os={null}
+            onChoose={props.cliHosts.choose}
+          />
+        )
       }
     />
   );
@@ -1124,7 +1165,13 @@ function EnvironmentProviderGeneralSection(props: {
               onOutcome={props.onOutcome}
             />
           ) : null}
-          {pathHosts !== null ? <CliPathHostRow cliHosts={pathHosts} /> : null}
+          {pathHosts !== null ? (
+            <CliPathHostRow
+              environmentId={props.environmentId}
+              providerId={props.providerId}
+              cliHosts={pathHosts}
+            />
+          ) : null}
         </SettingsGroup>
       ) : null}
       {props.environmentId !== null ? (

@@ -48,6 +48,7 @@ import {
   acknowledgeSettingsOpenIntent,
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntent,
+  useSettingsOpenIntentStore,
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -208,6 +209,46 @@ describe("settings section is store-backed, not URL-backed", () => {
     // Section nav is store-only: it must not re-render the root route.
     expect(navigateSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { requestedTab: "providers", expectedSection: "providers" },
+    { requestedTab: "variables", expectedSection: "shell" },
+  ] as const)(
+    "routes the host $requestedTab page to $expectedSection with its host selected",
+    async ({ requestedTab, expectedSection }) => {
+      const router = buildModalRouter();
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+      act(() => {
+        modalProbe.current?.openSettings({
+          section: "host",
+          resetToGeneral: false,
+          tab: requestedTab,
+          draft: null,
+          hostId: "studio",
+        });
+      });
+
+      await waitFor(() => {
+        expect(useSettingsSectionStore.getState().section).toBe(
+          expectedSection,
+        );
+        expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+          section: expectedSection,
+          tab: "host-overrides",
+          hostId: "studio",
+        });
+      });
+      expect(modalProbe.current?.active).toMatchObject({
+        kind: "settings",
+        section: expectedSection,
+      });
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    },
+  );
 
   it("opens Providers on Environment after a host-scoped page was retained", async () => {
     const router = buildModalRouter();

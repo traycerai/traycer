@@ -49,7 +49,11 @@ import {
 } from "@/components/settings/hosts/tabs/host-running-state";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
-import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openHostSettings } from "@/stores/settings/hosts-page-store";
+import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
@@ -186,30 +190,20 @@ export function HostOverviewUpdatesTab(
 
 /** The pages that hold this host's own settings and its worktrees. */
 function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
-  const openOverrides = (tab: "providers" | "variables"): void => {
-    const page = useHostsPageStore.getState();
-    const api = getSystemTabModalApi();
-    // Filtered comparisons keep their Save and next queue on Hosts.
-    if (page.hostFilter !== null || page.differs || api === null) {
-      page.selectTab(tab);
-      return;
-    }
-    api.openSettings({
-      section: tab === "providers" ? "providers" : "shell",
-      tab: "host-overrides",
+  const mobile = useIsMobileViewport();
+  const openOverrides = (tab: "providers" | "variables") =>
+    openHostSettings({
       hostId: props.hostId,
-      draft: null,
-      resetToGeneral: false,
+      section: tab === "providers" ? "providers" : "shell",
     });
-  };
   const compact = useSettingsDensity() === "compact";
   const { overrides, environmentName } = props;
-  const forProviders =
-    overrides?.filter((entry) => entry.harnessId !== null).length ?? null;
-  const forVariables =
-    overrides === null || forProviders === null
-      ? null
-      : overrides.length - forProviders;
+  const own = new Set(overrides?.map((row) => row.harnessId));
+  const providers = PROVIDER_ID_VALUES.filter((providerId) =>
+    own.has(harnessIdOfProvider(providerId)),
+  ).map((providerId) => PROVIDER_DISPLAY_NAMES[providerId]);
+  const from = overrides === null ? null : `From ${environmentName}`;
+  const label = mobile ? "Own" : "Own settings";
   return (
     <section className="flex min-w-0 flex-col">
       <h3
@@ -221,7 +215,6 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
         Settings for {props.hostName}
       </h3>
       <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
-        {/* The host can differ from an environment's Providers and Variables. */}
         {props.environmentId !== null && !props.isLocalSettingsHost ? (
           <>
             <HostOverviewLinkRow
@@ -230,7 +223,13 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               label="Providers"
               onOpen={() => openOverrides("providers")}
             >
-              <DiffersFrom count={forProviders} environment={environmentName} />
+              {providers.length > 0 ? (
+                <span className="text-foreground">
+                  {label}: {providers.join(", ")}
+                </span>
+              ) : (
+                from
+              )}
             </HostOverviewLinkRow>
             <HostOverviewLinkRow
               testId="host-settings-link-variables"
@@ -238,7 +237,11 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               label="Variables & shells"
               onOpen={() => openOverrides("variables")}
             >
-              <DiffersFrom count={forVariables} environment={environmentName} />
+              {own.has(null) ? (
+                <span className="text-foreground">Own settings</span>
+              ) : (
+                from
+              )}
             </HostOverviewLinkRow>
           </>
         ) : null}
@@ -261,21 +264,6 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
         </HostOverviewLinkRow>
       </div>
     </section>
-  );
-}
-
-function DiffersFrom(props: {
-  /** `null` while it isn't known, which is said by nothing at all. */
-  readonly count: number | null;
-  readonly environment: string;
-}): ReactNode {
-  const { count, environment } = props;
-  if (count === null) return null;
-  if (count === 0) return `Same as ${environment}`;
-  return (
-    <span className="text-foreground">
-      {`${count} ${count === 1 ? "differs" : "differ"} from ${environment}`}
-    </span>
   );
 }
 

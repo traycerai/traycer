@@ -19,7 +19,7 @@ const SOURCE_ICONS = {
 } as const;
 
 const SOURCE_WORDS = {
-  overridden: "Overridden here",
+  overridden: "This host only",
   "host-only": "This host only",
 } as const;
 
@@ -92,7 +92,7 @@ export function UseDefaultButton(props: {
         onClick={() => setOpen(true)}
       >
         <RotateCcw className="size-3.5" aria-hidden />
-        Use default
+        {`Use ${props.environmentName}’s`}
       </Button>
       <UseDefaultDialog
         open={open}
@@ -141,7 +141,7 @@ function UseDefaultDialog(props: {
             {`Use the ${environmentName} default?`}
           </DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {`This removes ${hostName}’s override for ${props.settingName}. Other hosts keep their settings.`}
+            {`This resets ${props.settingName} on ${hostName}. Other hosts keep their settings.`}
           </DialogDescription>
           <dl className="divide-y divide-border/60 rounded-lg border border-border/60 bg-foreground/3 text-ui-sm">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">

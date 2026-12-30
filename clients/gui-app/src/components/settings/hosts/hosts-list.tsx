@@ -1,4 +1,10 @@
-import "@/components/settings/environment/host-overrides.css";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from "@/components/ui/dropdown-menu";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -33,12 +39,11 @@ export interface HostsListPaneProps {
   readonly presentation: HostsListPresentation;
   readonly selectedHostId: string | null;
   readonly query: string;
-  readonly differs: boolean;
+  readonly ownOnly: boolean;
   readonly listSegment: HostsListSegment;
   readonly reveal: { readonly hostId: string; readonly at: number } | null;
   readonly onQueryChange: (query: string) => void;
-  readonly onToggleDiffers: () => void;
-  readonly onClearHostFilter: () => void;
+  readonly onOwnOnlyChange: (value: boolean) => void;
   readonly onSelectListSegment: (segment: HostsListSegment) => void;
   readonly onSelectHost: (host: HostListRowItem) => void;
   readonly onExpandSuspended: () => void;
@@ -63,73 +68,73 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       count: presentation.sandboxesCount,
     },
   ] as const;
-  const showTopControls =
-    presentation.searchVisible || presentation.differsButtonVisible;
 
   return (
     <div
       data-testid="hosts-list-pane"
       className="flex min-h-0 flex-1 flex-col gap-1.5 p-2"
     >
-      {showTopControls ? (
+      {presentation.searchVisible ? (
         <div className="flex shrink-0 items-center gap-1.5">
-          {presentation.searchVisible ? (
-            <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
-              <Search
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-hidden
-              />
-              <input
-                ref={searchRef}
-                type="text"
-                value={props.query}
-                onChange={(event) => props.onQueryChange(event.target.value)}
-                inputMode="search"
-                placeholder="Search hosts"
-                aria-label="Search hosts"
-                autoComplete="off"
-                data-testid="hosts-search-input"
-                className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground"
-              />
-              {props.query.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  data-testid="hosts-search-clear"
-                  onClick={() => {
-                    searchRef.current?.focus();
-                    props.onQueryChange("");
-                  }}
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {presentation.differsButtonVisible ? (
-            <button
-              type="button"
-              aria-pressed={props.differs}
-              data-testid="hosts-differs-toggle"
-              onClick={props.onToggleDiffers}
-              className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                props.differs
-                  ? "border-primary/40 bg-primary/15 text-foreground"
-                  : "border-border/60 bg-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
-                !presentation.searchVisible && "w-full justify-between",
-              )}
-            >
-              <span>Differs</span>
-              <span
-                data-testid="hosts-differs-count"
-                data-host-override-count-badge=""
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+            <Search
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <input
+              ref={searchRef}
+              type="text"
+              value={props.query}
+              onChange={(event) => props.onQueryChange(event.target.value)}
+              inputMode="search"
+              placeholder="Search hosts"
+              aria-label="Search hosts"
+              autoComplete="off"
+              data-testid="hosts-search-input"
+              className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground"
+            />
+            {props.query.length > 0 ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                data-testid="hosts-search-clear"
+                onClick={() => {
+                  searchRef.current?.focus();
+                  props.onQueryChange("");
+                }}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
               >
-                {presentation.totalDiffersCount}
-              </span>
-            </button>
-          ) : null}
+                <X className="size-3" aria-hidden />
+              </button>
+            ) : null}
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="outline" size="sm">
+                {props.ownOnly ? "With own settings" : "All"}
+                <ChevronDown aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-max">
+              <DropdownMenuRadioGroup
+                value={props.ownOnly ? "own" : "all"}
+                onValueChange={(v) => props.onOwnOnlyChange(v === "own")}
+              >
+                <DropdownMenuRadioItem value="all">
+                  All hosts{" "}
+                  <span className="ml-auto pl-3 text-muted-foreground">
+                    {presentation.totalHosts}
+                  </span>
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="own">
+                  With own settings{" "}
+                  <span className="ml-auto pl-3 text-muted-foreground">
+                    {presentation.ownCount}
+                  </span>
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       ) : null}
 
@@ -242,8 +247,8 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
             >
               <HostsVirtualRowView
                 item={entry}
+                showOwn={presentation.searchVisible}
                 selectedHostId={props.selectedHostId}
-                onClearHostFilter={props.onClearHostFilter}
                 onSelectHost={props.onSelectHost}
                 onExpandSuspended={props.onExpandSuspended}
                 onShowMoreOffline={props.onShowMoreOffline}
@@ -268,8 +273,8 @@ function focusShowOfflineSandboxes(from: HTMLElement): void {
 
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
+  readonly showOwn: boolean;
   readonly selectedHostId: string | null;
-  readonly onClearHostFilter: () => void;
   readonly onSelectHost: (host: HostListRowItem) => void;
   readonly onExpandSuspended: () => void;
   readonly onShowMoreOffline: () => void;
@@ -288,16 +293,6 @@ function HostsVirtualRowView(props: {
               {`· ${item.countText}`}
             </span>
           ) : null}
-          {item.showAllTotal !== null ? (
-            <button
-              type="button"
-              data-testid="hosts-filter-show-all"
-              onClick={props.onClearHostFilter}
-              className="ml-auto shrink-0 font-semibold text-primary normal-case tracking-normal hover:underline"
-            >
-              {`Show all ${item.showAllTotal}`}
-            </button>
-          ) : null}
         </div>
       );
     case "host":
@@ -305,8 +300,7 @@ function HostsVirtualRowView(props: {
         <HostRowButton
           host={item.host}
           selected={props.selectedHostId === item.host.hostId}
-          rightStatusOverride={item.rightStatusOverride}
-          sublabel={item.sublabel}
+          showOwn={props.showOwn}
           onSelect={() => props.onSelectHost(item.host)}
         />
       );
@@ -422,8 +416,7 @@ function HostStatusDot(props: {
 function HostRowButton(props: {
   readonly host: HostListRowItem;
   readonly selected: boolean;
-  readonly rightStatusOverride: string | null;
-  readonly sublabel: string | null;
+  readonly showOwn: boolean;
   readonly onSelect: () => void;
 }): ReactNode {
   const { host } = props;
@@ -431,7 +424,8 @@ function HostRowButton(props: {
     host.latestAvailableVersion === null
       ? "Update available"
       : `Can update to ${host.latestAvailableVersion}`;
-  const statusText = props.rightStatusOverride ?? host.statusWord;
+  const statusText =
+    props.showOwn && host.hasDifferences ? "Own settings" : host.statusWord;
   return (
     <button
       type="button"
@@ -465,11 +459,6 @@ function HostRowButton(props: {
             </span>
           ) : null}
         </span>
-        {props.sublabel === null ? null : (
-          <span className="min-w-0 truncate text-ui-xs font-normal text-muted-foreground">
-            {props.sublabel}
-          </span>
-        )}
       </span>
       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
         {statusText === null ? null : (
@@ -481,7 +470,7 @@ function HostRowButton(props: {
             {statusText}
           </span>
         )}
-        {props.rightStatusOverride === null && host.canUpdate ? (
+        {host.canUpdate ? (
           <TooltipWrapper
             label={updateTip}
             side="top"

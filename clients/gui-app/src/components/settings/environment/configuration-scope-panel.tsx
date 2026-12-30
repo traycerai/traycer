@@ -29,6 +29,7 @@ import {
   settingsOpenIntentHostId,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { OwnSandboxConfigurationSource } from "./own-sandbox-configuration-source";
 import { useCanEditConfiguration } from "./configuration-source";
 import {
   useEnvironmentOverrideHostList,
@@ -38,9 +39,6 @@ import {
 import { useConfigurationName } from "./team-pick-label";
 
 type Section = "providers" | "shell";
-
-const emptyDifferences = new Set<string>();
-const emptySummaries = new Map<string, string>();
 
 export function EditingScope(props: {
   readonly shared: boolean;
@@ -81,8 +79,7 @@ function ScopeHint(props: {
 }): ReactNode {
   let hint: string | null = null;
   if (props.shared) {
-    hint =
-      "These defaults apply to all hosts unless overridden. Choose a host to change just that one.";
+    hint = "Used by every host unless it has its own.";
   } else if (props.hostName !== null) {
     hint = `Changes apply only to ${props.hostName}.`;
   }
@@ -115,8 +112,6 @@ export function HostScopeDropdown(props: {
       testId="settings-scope-host"
       candidateHosts={hosts}
       selectedHostId={props.selectedHostId}
-      diffIds={emptyDifferences}
-      fieldSummariesByHostId={emptySummaries}
       osFilter={props.os}
       onOpenForHost={(id) => {
         useSettingsEnvironmentPickStore.getState().endFollows();
@@ -179,21 +174,29 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
   const { section, scopeKey } = props;
   const hostList = useEnvironmentOverrideHostList();
   const { hosts } = hostList;
-  const canEdit = useCanEditConfiguration();
+
   const name = useConfigurationName();
   const intent = useSettingsOpenIntent(section);
   useScopeLifecycle(section);
   const stored = useSettingsScopeStore((state) => state.entries[section]);
   const opens = useSettingsScopeStore((state) => state.opens[section]);
   const entry = stored?.key === scopeKey ? stored : null;
-  const hostId = entry?.hostId ?? null;
-  const provider = entry?.provider ?? null;
+  const requested = intent?.tab === "host-overrides" ? intent : null;
+  const hostId =
+    (requested === null ? null : settingsOpenIntentHostId(requested)) ??
+    entry?.hostId ??
+    null;
+  const provider = requested?.hostField ?? entry?.provider ?? null;
   const save = (next: {
     readonly hostId: string | null;
     readonly provider: ProviderLocation | null;
   }): void =>
     useSettingsScopeStore.getState().save(section, { key: scopeKey, ...next });
-  const choose = (id: string | null): void => save({ hostId: id, provider });
+  const choose = (id: string | null): void =>
+    save({
+      hostId: id,
+      provider: provider === null ? null : { ...provider, focusKey: null },
+    });
   const setProvider = (location: ProviderLocation): void =>
     save({ hostId, provider: location });
   // A link to a provider (a chat's "Manage variables for Codex") names the
@@ -208,14 +211,15 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       useSettingsScopeStore.getState().clear(section);
     }
   }, [providerLink, scopeKey, section]);
-  const requested = intent?.tab === "host-overrides" ? intent : null;
   useLayoutEffect(() => {
     if (requested === null) return;
     const current = useSettingsScopeStore.getState().entries[section];
     useSettingsScopeStore.getState().save(section, {
       key: scopeKey,
       hostId: settingsOpenIntentHostId(requested),
-      provider: current?.key === scopeKey ? current.provider : null,
+      provider:
+        requested.hostField ??
+        (current?.key === scopeKey ? current.provider : null),
     });
     acknowledgeSettingsOpenIntent(requested.id);
   }, [requested, scopeKey, section]);
@@ -248,7 +252,6 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       hosts={hosts}
       targetState={targetState}
       provider={provider}
-      canEdit={canEdit}
       onChooseHost={choose}
       onProviderChange={setProvider}
     />
@@ -264,7 +267,7 @@ function ScopedHostShell(props: {
   readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
   readonly targetState: EnvironmentOverrideHostList["state"];
   readonly provider: ProviderLocation | null;
-  readonly canEdit: boolean;
+
   readonly onChooseHost: (id: string | null) => void;
   readonly onProviderChange: (location: ProviderLocation) => void;
 }): ReactNode {
@@ -279,7 +282,7 @@ function ScopedHostShell(props: {
       description={
         host === undefined
           ? props.environmentName
-          : `in ${props.environmentName} · ${host.displayName}`
+          : `in ${props.environmentName}`
       }
       fillHeight={fillHeight}
       scopeControl={
@@ -307,15 +310,16 @@ function ScopedHostShell(props: {
         hostKnown={host !== undefined}
         listState={props.targetState}
       >
-        <HostEditor
-          key={props.hostId}
-          provider={props.provider}
-          onProviderChange={props.onProviderChange}
-          section={props.section}
-          environmentId={props.environmentId}
-          hostId={props.hostId}
-          canEdit={props.canEdit}
-        />
+        <OwnSandboxConfigurationSource own={host?.ownSandbox === true}>
+          <HostEditor
+            key={props.hostId}
+            provider={props.provider}
+            onProviderChange={props.onProviderChange}
+            section={props.section}
+            environmentId={props.environmentId}
+            hostId={props.hostId}
+          />
+        </OwnSandboxConfigurationSource>
       </ScopedHostBody>
     </SettingsPanelShell>
   );
@@ -325,7 +329,7 @@ function hostScopeLabel(
   host: EnvironmentOverrideHost | undefined,
   state: EnvironmentOverrideHostList["state"],
 ): string {
-  if (host !== undefined) return `Host: ${host.displayName}`;
+  if (host !== undefined) return host.displayName;
   return state === "ready" ? "Host unavailable" : "Host";
 }
 
@@ -363,9 +367,9 @@ function HostEditor(props: {
   readonly section: Section;
   readonly environmentId: string;
   readonly hostId: string;
-  readonly canEdit: boolean;
 }): ReactNode {
-  const { environmentId, hostId, canEdit } = props;
+  const { environmentId, hostId } = props;
+  const canEdit = useCanEditConfiguration();
   if (props.section === "shell")
     return (
       <HostVariablesTab
@@ -380,8 +384,7 @@ function HostEditor(props: {
       environmentId={environmentId}
       hostId={hostId}
       canEdit={canEdit}
-      focusKey={null}
-      layout="list"
+      focusKey={props.provider?.focusKey ?? null}
       providerId={props.provider?.providerId ?? null}
       segment={props.provider?.segment ?? null}
       onSelect={(id, next) => {

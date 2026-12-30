@@ -3,6 +3,7 @@ import { createContext, useMemo } from "react";
 import {
   HOST_OVERRIDE_KINDS,
   harnessIdOfOverride,
+  isOwnHostSetting,
   overrideKeyName,
   type HostOverrideKind,
   type HostOverrideSummaryEntryRead,
@@ -58,6 +59,7 @@ export interface EnvironmentOverrideHost {
   readonly name: string;
   readonly shortId: string;
   readonly duplicateName: boolean;
+  readonly ownSandbox?: boolean;
   /** `name` when unique, or `${name} · ${shortId}` when two hosts share a name. */
   readonly displayName: string;
   readonly kind: "computer" | "sandbox";
@@ -84,7 +86,8 @@ export function entryMatchesScope(
   entry: HostOverrideSummaryEntryRead,
   scope: OverrideScopeMatch,
 ): boolean {
-  if (!scope.kinds.includes(entry.kind)) return false;
+  if (!isOwnHostSetting(entry) || !scope.kinds.includes(entry.kind))
+    return false;
   if (scope.exactKey !== null && entry.key !== scope.exactKey) return false;
   if (scope.keyPrefix !== null && !entry.key.startsWith(scope.keyPrefix)) {
     return false;
@@ -158,19 +161,6 @@ export function formatUsedByLabel(total: number, differing: number): string {
     return `Used by all ${total} hosts`;
   }
   return `Used by ${using} of ${total} hosts`;
-}
-
-/** Formats `"Differs on Linux VM"` or `"Differs on 11 hosts"` (short ID on duplicate names). */
-export function formatDiffersLabel(
-  hosts: ReadonlyMap<string, Pick<EnvironmentOverrideHost, "displayName">>,
-  diffingIds: readonly string[],
-): string {
-  if (diffingIds.length === 1) {
-    const match = hosts.get(diffingIds[0]);
-    if (match !== undefined) return `Differs on ${match.displayName}`;
-    return "Differs on 1 host";
-  }
-  return `Differs on ${diffingIds.length} hosts`;
 }
 
 function deduplicateNamedHosts<
@@ -430,6 +420,7 @@ function buildOverrideHostEntries(args: {
       name,
       shortId,
       duplicateName,
+      ownSandbox: scopeById.get(hostId)?.sandbox?.ownerKind === "user",
       displayName: formatHostDisplayName({
         name,
         shortId,

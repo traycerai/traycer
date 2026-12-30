@@ -17,7 +17,6 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import * as hostScope from "@/components/settings/host-scope/use-host-scope";
 import { HostVariablesTab } from "../host-variables-tab";
-import { HostSaveFeedbackProvider } from "../providers/host-env-segment";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { hostProviderHasExistingAuth } from "../host-provider-standing";
 import { resolveCloudProviderEnabled } from "@/hooks/environment/use-provider-environment-items";
@@ -73,49 +72,8 @@ afterEach(() => {
   useHostsPageStore.getState().reset();
 });
 
-const OFFLINE_HOST = { ...reachableHost, hostId: "host-b", reachable: false };
-
-async function renderOfflineProviderTab() {
-  const harness = mountSignedInTeamPage(poolSource("editor"), {
-    ...providerHandlers(() => [
-      configurationItem({
-        kind: "provider_enabled",
-        key: "codex",
-        value: { enabled: false },
-      }),
-      configurationItem({
-        kind: "provider_enabled",
-        key: "opencode",
-        value: { enabled: false },
-      }),
-    ]),
-    "environment.host.list": () => ({ hosts: [OFFLINE_HOST] }),
-  });
-  await teamPageSignedIn();
-  admitCurrentUserToTeamWindow();
-  harness.cloudResponses.set(
-    "GET /api/v3/environments/env-a/host-overrides",
-    () => jsonEnvironmentAnswer({ overrides: [] }),
-  );
-  const { providerId, segment, focusKey, selectProvider } =
-    useHostsPageStore.getState();
-  render(
-    <HostProvidersTab
-      layout="menu"
-      environmentId="env-a"
-      hostId={OFFLINE_HOST.hostId}
-      canEdit
-      providerId={providerId}
-      segment={segment}
-      focusKey={focusKey}
-      onSelect={selectProvider}
-    />,
-    { wrapper: harness.Wrapper },
-  );
-}
-
 describe("HostProvidersTab navigation regressions", () => {
-  it("keeps a Differs target on its unavailable provider and explains that provider", async () => {
+  it("keeps an environment host selection on its unavailable provider and explains that provider", async () => {
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => [
         configurationItem({
@@ -130,7 +88,6 @@ describe("HostProvidersTab navigation regressions", () => {
     admitCurrentUserToTeamWindow();
     render(
       <HostProvidersTab
-        layout="menu"
         environmentId="env-a"
         hostId={reachableHost.hostId}
         canEdit
@@ -142,7 +99,7 @@ describe("HostProvidersTab navigation regressions", () => {
       { wrapper: harness.Wrapper },
     );
 
-    expect(await screen.findByText(/Enable OpenCode/)).toBeTruthy();
+    expect(await screen.findByText(/OpenCode is off/)).toBeTruthy();
     expect(screen.queryByRole("tabpanel")).toBeNull();
   });
 
@@ -190,9 +147,6 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(envTab.getAttribute("aria-controls")).toBe(panel.id);
     expect(panel.getAttribute("aria-labelledby")).toBe(envTab.id);
 
-    await user.click(screen.getByTestId("host-provider-menu-trigger"));
-    await user.click(screen.getByRole("menuitem", { name: /OpenCode/ }));
-    await waitFor(() => expect(document.activeElement).toBe(envTab));
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(
       screen.getByRole("tab", { name: "Permissions", selected: true }),
@@ -212,7 +166,6 @@ describe("HostProvidersTab navigation regressions", () => {
     );
     render(
       <HostProvidersTab
-        layout="menu"
         environmentId="env-a"
         hostId={reachableHost.hostId}
         canEdit
@@ -228,37 +181,10 @@ describe("HostProvidersTab navigation regressions", () => {
       name: "Who reviews Claude Code's commands",
     });
     await waitFor(() => expect(document.activeElement).toBe(selector));
-    const trigger = screen.getByTestId("host-provider-menu-trigger");
+    const trigger = screen.getByRole("tab", { name: "Env" });
     trigger.focus();
     await harness.queryClient.invalidateQueries();
     expect(document.activeElement).toBe(trigger);
-  });
-
-  it("falls back to an enabled CLI for a remembered Model Providers segment on another host", async () => {
-    useHostsPageStore.getState().selectTab("providers");
-    useHostsPageStore.getState().selectProvider("opencode", "model-providers");
-    useHostsPageStore.getState().noteDetailHost(OFFLINE_HOST.hostId);
-
-    await renderOfflineProviderTab();
-
-    expect(
-      await screen.findByRole("tabpanel", { name: "CLI & Args" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByTestId("host-provider-menu-trigger").textContent,
-    ).toContain("Claude Code");
-  });
-
-  it("Env destination lets an ordinary remembered OpenCode choice fall back to Claude Code", async () => {
-    useHostsPageStore.getState().selectTab("providers");
-    useHostsPageStore.getState().selectProvider("opencode", "env");
-
-    await renderOfflineProviderTab();
-
-    expect(await screen.findByRole("tabpanel", { name: "Env" })).toBeTruthy();
-    expect(
-      screen.getByTestId("host-provider-menu-trigger").textContent,
-    ).toContain("Claude Code");
   });
 });
 
@@ -307,7 +233,7 @@ it("distinguishes same-name team members without Hosts page or scope rows", asyn
   });
 });
 
-it("focuses the macOS-only REGION field on arrival at Beta when its directory platform is null", async () => {
+it("focuses the macOS-only REGION field on a direct link to Beta when its directory platform is null", async () => {
   const alpha = hostScopeOptionFixture({
     hostId: "host-a",
     name: "Alpha",
@@ -366,27 +292,12 @@ it("focuses the macOS-only REGION field on arrival at Beta when its directory pl
     .mockReturnValue(hostScopeFixture({ host: alpha, hosts: [alpha, beta] }));
   try {
     render(
-      <HostSaveFeedbackProvider
-        feedback={null}
-        arrival={{
-          arrival: {
-            token: 1,
-            environmentId: "env-a",
-            tab: "variables",
-            fromHostId: alpha.hostId,
-            hostId: beta.hostId,
-            field: { providerId: null, kind: "variable", key: "REGION" },
-          },
-          consumeArrival: vi.fn(),
-        }}
-      >
-        <HostVariablesTab
-          environmentId="env-a"
-          hostId={beta.hostId}
-          canEdit
-          focusKey={null}
-        />
-      </HostSaveFeedbackProvider>,
+      <HostVariablesTab
+        environmentId="env-a"
+        hostId={beta.hostId}
+        canEdit
+        focusKey="REGION"
+      />,
       { wrapper: harness.Wrapper },
     );
     const field = await screen.findByLabelText("Value for REGION on Beta");
@@ -456,7 +367,6 @@ function ControlledHostProvidersTab() {
   }>({ providerId: "claude-code", segment: "cli" });
   return (
     <HostProvidersTab
-      layout="menu"
       environmentId="env-a"
       hostId={reachableHost.hostId}
       canEdit

@@ -3,7 +3,6 @@ import {
   Box,
   Check,
   ChevronDown,
-  ChevronRight,
   Laptop,
   Layers,
   Monitor,
@@ -17,59 +16,26 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
-import {
-  openHostPage,
-  type HostPageReturn,
-  type HostPageTab,
-  type HostProviderSegment,
-} from "@/stores/settings/hosts-page-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import {
-  useConfigurationSource,
-  type ConfigurationSource,
-} from "./configuration-source";
+import { useConfigurationSource } from "./configuration-source";
 import {
   OS_LABEL,
-  firstByHostId,
   hostsReachedByRow,
   EnvironmentHostsCompleteContext,
   type OsRow,
-  formatDiffersLabel,
   formatUsedByLabel,
   type EnvironmentOverrideHost,
-  type ResolvedOverrideLandingTarget,
 } from "./environment-host-controls-model";
 import "./host-overrides.css";
 
 const HOST_SEARCH_THRESHOLD = 8;
 const HOST_MENU_PREVIEW_LIMIT = 5;
 const HOST_MENU_SEARCH_LIMIT = 8;
-
-function confirmedPlacementForHost(
-  source: ConfigurationSource,
-  match: EnvironmentOverrideHost | undefined,
-): {
-  readonly configuration: ConfigurationPick;
-  readonly hostName: string;
-} | null {
-  if (source.kind !== "pool" || match === undefined) return null;
-  const configuration: ConfigurationPick =
-    source.configuration === "team"
-      ? { kind: "team", environmentId: source.environmentId }
-      : { kind: "personal" };
-  return {
-    configuration,
-    hostName: match.name,
-  };
-}
 
 function HostKindIcon(props: {
   readonly kind: "computer" | "sandbox";
@@ -87,84 +53,6 @@ function HostKindIcon(props: {
   }
   return (
     <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-  );
-}
-
-/** Inline `Differs on … ›` link on a row that one or more hosts override. */
-export function DiffersOnLink(props: {
-  readonly inMenu?: boolean;
-  readonly hosts:
-    | readonly EnvironmentOverrideHost[]
-    | ReadonlyMap<string, EnvironmentOverrideHost>;
-  readonly diffingHostIds: readonly string[];
-  readonly filteredProviderTargets?: ReadonlyMap<
-    string,
-    ResolvedOverrideLandingTarget
-  >;
-  readonly tab: HostPageTab;
-  readonly providerId: string | null;
-  readonly segment: HostProviderSegment | null;
-  readonly focusKey: string | null;
-  readonly returnTo: HostPageReturn;
-  /** Shown as the heading of the narrowed Hosts list, e.g. "Codex · CLI path". */
-  readonly hostFilterLabel: string;
-  readonly className: string | undefined;
-}): ReactNode {
-  const source = useConfigurationSource();
-  const members =
-    "get" in props.hosts ? props.hosts : firstByHostId(props.hosts);
-  const activeDiffingIds =
-    source.kind === "pool"
-      ? props.diffingHostIds.filter((id) => members.has(id))
-      : props.diffingHostIds;
-  if (activeDiffingIds.length === 0) return null;
-  const firstHostId = activeDiffingIds[0];
-  const label = formatDiffersLabel(members, activeDiffingIds);
-  const button = (
-    <button
-      type="button"
-      data-testid="differs-on-link"
-      data-host-override-diff-link=""
-      data-host-override-focus-ring=""
-      onClick={() => {
-        const confirmedPlacement = confirmedPlacementForHost(
-          source,
-          members.get(firstHostId),
-        );
-        if (source.kind === "pool" && confirmedPlacement === null) return;
-        if (confirmedPlacement !== null) {
-          useSettingsEnvironmentPickStore.getState().endFollows();
-        }
-        openHostPage({
-          hostId: firstHostId,
-          tab: props.tab,
-          providerId:
-            props.filteredProviderTargets?.get(firstHostId)?.providerId ??
-            props.providerId,
-          segment: props.segment,
-          focusKey: props.focusKey,
-          returnTo: props.returnTo,
-          hostFilter: activeDiffingIds,
-          ...(props.filteredProviderTargets === undefined
-            ? {}
-            : { filteredProviderTargets: props.filteredProviderTargets }),
-          hostFilterLabel: props.hostFilterLabel,
-          ...(confirmedPlacement === null ? {} : { confirmedPlacement }),
-        });
-      }}
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-sm text-ui-xs",
-        props.className,
-      )}
-    >
-      <span>{label}</span>
-      <ChevronRight className="size-3 shrink-0" aria-hidden />
-    </button>
-  );
-  return props.inMenu ? (
-    <DropdownMenuItem asChild>{button}</DropdownMenuItem>
-  ) : (
-    button
   );
 }
 
@@ -253,29 +141,13 @@ export function HostPickerMenuItem(props: {
   );
 }
 
-function otherHostsHeading(
-  hasDiffering: boolean,
-  osFilter: HostOs | null,
-): string | null {
-  if (hasDiffering) {
-    return osFilter === null
-      ? "Other hosts"
-      : `Other ${OS_LABEL[osFilter]} hosts`;
-  }
-  if (osFilter !== null) {
-    return `${OS_LABEL[osFilter]} hosts`;
-  }
-  return null;
-}
-
 function HostPickerSearchedRows(props: {
   readonly filteredHosts: readonly EnvironmentOverrideHost[];
   readonly osFilter: HostOs | null;
   readonly selectedHostId: string | null;
-  readonly fieldSummariesByHostId: ReadonlyMap<string, string>;
   readonly onPick: (hostId: string) => void;
 }): ReactNode {
-  const { filteredHosts, osFilter, fieldSummariesByHostId, onPick } = props;
+  const { filteredHosts, osFilter, onPick } = props;
   const { selectedHostId } = props;
   if (filteredHosts.length === 0) {
     return (
@@ -291,7 +163,7 @@ function HostPickerSearchedRows(props: {
           key={host.hostId}
           host={host}
           osFilter={osFilter}
-          fieldSummary={fieldSummariesByHostId.get(host.hostId) ?? ""}
+          fieldSummary=""
           selected={host.hostId === selectedHostId}
           onPick={onPick}
         />
@@ -306,65 +178,21 @@ function HostPickerSearchedRows(props: {
 }
 
 function HostPickerGroupedRows(props: {
-  readonly differingHosts: readonly EnvironmentOverrideHost[];
   readonly otherHosts: readonly EnvironmentOverrideHost[];
   readonly searchable: boolean;
   readonly osFilter: HostOs | null;
   readonly selectedHostId: string | null;
-  readonly fieldSummariesByHostId: ReadonlyMap<string, string>;
-  readonly onOpenForHost: (
-    hostId: string,
-    hostFilter: readonly string[] | null,
-  ) => void;
+  readonly onOpenForHost: (hostId: string) => void;
 }): ReactNode {
-  const {
-    differingHosts,
-    otherHosts,
-    searchable,
-    osFilter,
-    selectedHostId,
-    fieldSummariesByHostId,
-    onOpenForHost,
-  } = props;
+  const { otherHosts, searchable, osFilter, selectedHostId, onOpenForHost } =
+    props;
   const visibleOthers = searchable
     ? otherHosts.slice(0, HOST_MENU_PREVIEW_LIMIT)
     : otherHosts;
-  const otherLabel = otherHostsHeading(differingHosts.length > 0, osFilter);
+  const otherLabel = osFilter === null ? null : `${OS_LABEL[osFilter]} hosts`;
 
   return (
     <>
-      {differingHosts.length > 0 ? (
-        <>
-          <DropdownMenuLabel>
-            Differs on {differingHosts.length}
-          </DropdownMenuLabel>
-          {differingHosts.slice(0, HOST_MENU_PREVIEW_LIMIT).map((host) => (
-            <HostPickerMenuItem
-              key={host.hostId}
-              host={host}
-              osFilter={osFilter}
-              fieldSummary={fieldSummariesByHostId.get(host.hostId) ?? ""}
-              selected={host.hostId === selectedHostId}
-              onPick={(id) => onOpenForHost(id, null)}
-            />
-          ))}
-          {differingHosts.length > HOST_MENU_PREVIEW_LIMIT ? (
-            <DropdownMenuItem
-              onSelect={() => {
-                onOpenForHost(
-                  differingHosts[0].hostId,
-                  differingHosts.map((host) => host.hostId),
-                );
-              }}
-            >
-              <span data-host-override-diff-link="" className="text-ui-xs">
-                See all {differingHosts.length}
-              </span>
-            </DropdownMenuItem>
-          ) : null}
-          {otherHosts.length > 0 ? <DropdownMenuSeparator /> : null}
-        </>
-      ) : null}
       {otherHosts.length > 0 ? (
         <>
           {otherLabel !== null ? (
@@ -377,7 +205,7 @@ function HostPickerGroupedRows(props: {
               osFilter={osFilter}
               fieldSummary=""
               selected={host.hostId === selectedHostId}
-              onPick={(id) => onOpenForHost(id, null)}
+              onPick={(id) => onOpenForHost(id)}
             />
           ))}
           {searchable && otherHosts.length > HOST_MENU_PREVIEW_LIMIT ? (
@@ -398,22 +226,10 @@ export function HostOverrideDropdown(props: {
   readonly candidateHosts: readonly EnvironmentOverrideHost[];
   /** The host a host view edits, marked in the menu. */
   readonly selectedHostId: string | null;
-  readonly diffIds: ReadonlySet<string>;
-  readonly fieldSummariesByHostId: ReadonlyMap<string, string>;
   readonly osFilter: HostOs | null;
-  readonly onOpenForHost: (
-    hostId: string,
-    hostFilter: readonly string[] | null,
-  ) => void;
+  readonly onOpenForHost: (hostId: string) => void;
 }): ReactNode {
-  const {
-    label,
-    candidateHosts,
-    diffIds,
-    fieldSummariesByHostId,
-    osFilter,
-    onOpenForHost,
-  } = props;
+  const { label, candidateHosts, osFilter, onOpenForHost } = props;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const pendingNavigation = useRef(false);
@@ -435,16 +251,11 @@ export function HostOverrideDropdown(props: {
           ),
         );
 
-  const differingHosts = candidateHosts.filter((host) =>
-    diffIds.has(host.hostId),
-  );
-  const otherHosts = candidateHosts.filter((host) => !diffIds.has(host.hostId));
-
-  const choose = (hostId: string, hostFilter: readonly string[] | null) => {
+  const choose = (hostId: string) => {
     pendingNavigation.current = true;
     setOpen(false);
     setQuery("");
-    onOpenForHost(hostId, hostFilter);
+    onOpenForHost(hostId);
   };
 
   return (
@@ -544,17 +355,14 @@ export function HostOverrideDropdown(props: {
             filteredHosts={filteredHosts}
             osFilter={osFilter}
             selectedHostId={props.selectedHostId}
-            fieldSummariesByHostId={fieldSummariesByHostId}
-            onPick={(id) => choose(id, null)}
+            onPick={(id) => choose(id)}
           />
         ) : (
           <HostPickerGroupedRows
-            differingHosts={differingHosts}
-            otherHosts={otherHosts}
+            otherHosts={candidateHosts}
             searchable={searchable}
             osFilter={osFilter}
             selectedHostId={props.selectedHostId}
-            fieldSummariesByHostId={fieldSummariesByHostId}
             onOpenForHost={choose}
           />
         )}

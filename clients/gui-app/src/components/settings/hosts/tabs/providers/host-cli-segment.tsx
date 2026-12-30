@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
-import { z } from "zod";
+import { parseCliOverride, type CliPathOverrideValue } from "./cli-path-model";
 import type {
   HostOverrideRow,
   HostOverrideWriteAnswer,
@@ -44,11 +44,6 @@ import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import type { HostRpcRegistry } from "@/lib/host";
 import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
-import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
-import {
-  CliSaveAndNext,
-  type NextCliHost,
-} from "@/components/settings/hosts/save-and-next";
 import {
   ANTIGRAVITY_CLI_MIN_VERSION,
   isBelowAntigravityCliMinVersion,
@@ -60,7 +55,6 @@ import { registerSettingsEscapeConsumer } from "@/components/settings/settings-e
 import { cn } from "@/lib/utils";
 import {
   HostOverrideWriteNotice,
-  HostCliSaveAndNextArrival,
   type HostOverrideWriteFailure,
 } from "./host-env-segment";
 import { resetHostFormOnSwitch, useHostFormScope } from "./use-host-form-scope";
@@ -102,28 +96,6 @@ export function HostProviderFocusKeyProvider(props: {
       {props.children}
     </HostProviderFocusKeyContext.Provider>
   );
-}
-
-const cliPathOverrideValueSchema = z.discriminatedUnion("selection", [
-  z.object({
-    selection: z.enum(["path", "custom"]),
-    path: z.string().min(1),
-    customPaths: z.array(z.string()).optional(),
-  }),
-  z.strictObject({
-    selection: z.literal("inherit"),
-    customPaths: z.array(z.string().min(1).max(4096)).min(1).max(32),
-  }),
-]);
-
-type CliPathOverrideValue = z.infer<typeof cliPathOverrideValueSchema>;
-
-function parseCliOverride(
-  cliOverride: HostOverrideRow | null,
-): CliPathOverrideValue | null {
-  if (cliOverride === null) return null;
-  const parsed = cliPathOverrideValueSchema.safeParse(cliOverride.value);
-  return parsed.success ? parsed.data : null;
 }
 
 function formatCliVersion(version: string): string {
@@ -309,7 +281,30 @@ function CustomPathVersionNotice(props: {
   return null;
 }
 
+function HostCliPathLabel(props: {
+  readonly path: string;
+  readonly custom: boolean;
+  readonly installedLabel: string;
+}): ReactNode {
+  return (
+    <span className="flex flex-col min-w-0">
+      {props.custom ? null : (
+        <span className="font-medium text-foreground">
+          {props.installedLabel}
+        </span>
+      )}
+      {props.path === "PATH" && !props.custom ? null : (
+        <span className="truncate font-mono text-ui-xs text-muted-foreground">
+          {props.path}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function HostCliCandidateRow(props: {
+  readonly radioLabel: string;
+  readonly installedLabel: string;
   readonly path: string;
   readonly radioGroupName: string;
   readonly isChecked: boolean;
@@ -356,12 +351,14 @@ function HostCliCandidateRow(props: {
           name={props.radioGroupName}
           checked={isChecked}
           disabled={!canEdit || pending || props.incompatible}
-          aria-label={`Use ${path}`}
+          aria-label={props.radioLabel}
           onChange={props.onSelect}
         />
-        <span className="truncate font-mono text-ui-xs text-foreground">
-          {path}
-        </span>
+        <HostCliPathLabel
+          path={path}
+          custom={isCustom}
+          installedLabel={props.installedLabel}
+        />
         <span
           className={cn(
             "text-right font-mono text-ui-xs",
@@ -459,7 +456,6 @@ interface CustomPathDraft {
 
 function HostCliCustomPathForm(props: {
   readonly cliOverride: HostOverrideRow | null;
-  readonly nextHost: NextCliHost | null;
   readonly providerId: ProviderId;
   readonly hostDisplayName: string;
   readonly readiness: HostLiveReadiness;
@@ -532,11 +528,7 @@ function HostCliCustomPathForm(props: {
   };
 
   return (
-    <div
-      ref={containerRef}
-      data-save-and-next-editor=""
-      className="flex flex-col gap-2 px-3 py-2.5"
-    >
+    <div ref={containerRef} className="flex flex-col gap-2 px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Input
           ref={inputRef}
@@ -574,14 +566,6 @@ function HostCliCustomPathForm(props: {
           {pending ? <MutedAgentSpinner /> : null}
           <span className="truncate">Save for {props.hostDisplayName}</span>
         </Button>
-        {props.nextHost !== null ? (
-          <CliSaveAndNext
-            target={props.nextHost}
-            providerId={providerId}
-            disabled={saveDisabled}
-            save={handleSave}
-          />
-        ) : null}
         <Button
           type="button"
           size="sm"
@@ -606,11 +590,12 @@ function resolveHostCliPaths(args: {
   readonly liveReadable: boolean;
   readonly liveState: ProviderCliState | null;
   readonly savedCustomPaths: ReadonlySet<string>;
-  readonly selectedPath: string | null;
+  readonly selection: { selection: "path" | "custom"; path: string } | null;
   readonly supportsManaged: boolean;
 }): {
   readonly detectedCandidates: readonly ProviderCliCandidate[];
   readonly allPaths: readonly string[];
+  readonly selectedPath: string | null;
   readonly defaultUnmanagedPath: string | null;
 } {
   const detectedCandidates = args.liveReadable
@@ -618,6 +603,13 @@ function resolveHostCliPaths(args: {
         (candidate) => candidate.kind !== "bundled",
       )
     : [];
+  const livePath =
+    detectedCandidates.find((c) => c.kind === "path" && c.available) ??
+    detectedCandidates.find((c) => c.kind === "path" && c.versionPending);
+  const selectedPath =
+    args.selection?.selection === "path"
+      ? (livePath?.path ?? args.selection.path)
+      : (args.selection?.path ?? null);
   const selectableDetectedPaths = detectedCandidates
     .filter((candidate) => candidate.available || candidate.versionPending)
     .map((candidate) => candidate.path);
@@ -625,18 +617,14 @@ function resolveHostCliPaths(args: {
     ...new Set([
       ...selectableDetectedPaths,
       ...args.savedCustomPaths,
-      ...(args.selectedPath !== null ? [args.selectedPath] : []),
+      ...(selectedPath !== null ? [selectedPath] : []),
     ]),
   ];
   const defaultUnmanagedPath =
-    !args.supportsManaged && args.selectedPath === null
-      ? (detectedCandidates.find(
-          (candidate) =>
-            candidate.kind === "path" &&
-            (candidate.available || candidate.versionPending),
-        )?.path ?? null)
+    !args.supportsManaged && selectedPath === null
+      ? (livePath?.path ?? null)
       : null;
-  return { detectedCandidates, allPaths, defaultUnmanagedPath };
+  return { detectedCandidates, allPaths, defaultUnmanagedPath, selectedPath };
 }
 
 function UnmanagedEmptyCliRow(props: {
@@ -811,7 +799,6 @@ function HostCliManagedRow(props: {
   readonly canEdit: boolean;
   readonly pending: boolean;
   readonly providerName: string;
-  readonly environmentName: string;
   readonly versionLabel: string;
   readonly unavailable: boolean;
   readonly onSelect: () => void;
@@ -841,12 +828,7 @@ function HostCliManagedRow(props: {
         aria-label={`Managed ${props.providerName} CLI`}
         onChange={props.onSelect}
       />
-      <span className="flex min-w-0 items-center gap-2">
-        <span className="font-medium text-foreground">Managed</span>
-        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
-          {props.environmentName}
-        </span>
-      </span>
+      <span className="font-medium text-foreground">Managed by Traycer</span>
       <div className="flex items-center justify-end">
         {menuData === null ? (
           <span
@@ -948,8 +930,8 @@ function useHostCliFocusEffect(args: {
 }
 
 function HostCliPathsTable(props: {
+  readonly installedLabel: string;
   readonly cliOverride: HostOverrideRow | null;
-  readonly nextHost: NextCliHost | null;
   readonly hostId: string;
   readonly providerId: ProviderId;
   readonly providerName: string;
@@ -994,13 +976,6 @@ function HostCliPathsTable(props: {
 
   return (
     <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(5.5rem,auto)_2rem] items-center gap-3 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
-        <span />
-        <span>Path</span>
-        <span className="text-right">Version</span>
-        <span />
-      </div>
-
       <div className="divide-y divide-border/50">
         {props.supportsManaged ? (
           <HostCliManagedRow
@@ -1013,7 +988,6 @@ function HostCliPathsTable(props: {
             canEdit={props.canEdit}
             pending={props.pending}
             providerName={props.providerName}
-            environmentName={props.environmentName}
             versionLabel={managedPresentation.versionLabel}
             unavailable={managedPresentation.unavailable}
             onSelect={resetSelection}
@@ -1050,6 +1024,10 @@ function HostCliPathsTable(props: {
           });
           return (
             <HostCliCandidateRow
+              radioLabel={
+                path === "PATH" && !isCustom ? "Installed" : `Use ${path}`
+              }
+              installedLabel={props.installedLabel}
               key={path}
               path={path}
               radioGroupName={radioGroupName}
@@ -1108,7 +1086,6 @@ function HostCliPathsTable(props: {
 
         {props.addingCustom ? (
           <HostCliCustomPathForm
-            nextHost={props.nextHost}
             providerId={props.providerId}
             hostDisplayName={props.hostDisplayName}
             readiness={props.readiness}
@@ -1165,15 +1142,14 @@ function resolveHostCliDerivedState(args: {
     ) ?? null;
   const stored = parseCliOverride(cliOverride);
   const activeOverride = stored?.selection === "inherit" ? null : stored;
-  const selectedPath = activeOverride?.path ?? null;
   const savedCustomPaths = savedPathsFor(stored);
   const activeSelectionKind = activeOverride?.selection ?? "path";
-  const { detectedCandidates, allPaths, defaultUnmanagedPath } =
+  const { detectedCandidates, allPaths, defaultUnmanagedPath, selectedPath } =
     resolveHostCliPaths({
       liveReadable: args.readiness.liveReadable,
       liveState: args.liveState,
       savedCustomPaths,
-      selectedPath,
+      selection: activeOverride,
       supportsManaged,
     });
   return {
@@ -1191,6 +1167,7 @@ function resolveHostCliDerivedState(args: {
 }
 
 export function HostCliSegment(props: {
+  readonly isMac?: boolean;
   readonly environmentId: string;
   readonly hostId: string;
   readonly hostDisplayName: string;
@@ -1257,20 +1234,6 @@ export function HostCliSegment(props: {
     optionsContainerRef,
   });
 
-  const navigation = useHostsListNavigation();
-  const nextHostId =
-    addingCustom && canEdit
-      ? (navigation?.readNextHostId(hostId) ?? null)
-      : null;
-  const nextHost =
-    nextHostId === null
-      ? null
-      : {
-          hostId: nextHostId,
-          environmentId,
-          items: envItems,
-          itemsReady: envItemsReady,
-        };
   const target = {
     environmentId,
     hostId,
@@ -1309,15 +1272,6 @@ export function HostCliSegment(props: {
         </p>
       ) : null}
 
-      <HostCliSaveAndNextArrival
-        environmentId={environmentId}
-        hostId={hostId}
-        providerId={providerId}
-        ready={addingCustom || (overridesReady && envItemsReady)}
-        canEdit={canEdit}
-        pending={pending}
-        onArrive={() => setAddingCustom(true)}
-      />
       <div
         ref={pathsContainerRef}
         role="group"
@@ -1325,9 +1279,12 @@ export function HostCliSegment(props: {
         tabIndex={-1}
         className="flex flex-col gap-2"
       >
+        <h3 className="text-ui-sm font-medium">Which {providerName} to run</h3>
         <HostCliPathsTable
+          installedLabel={
+            props.isMac === true ? "Installed on this Mac" : "Installed"
+          }
           cliOverride={derived.cliOverride}
-          nextHost={nextHost}
           hostId={hostId}
           providerId={providerId}
           providerName={providerName}

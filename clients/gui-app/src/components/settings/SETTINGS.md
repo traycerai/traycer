@@ -960,12 +960,12 @@ shorter skill list, and is absent for a provider with none of them.
 timeout is one menu that starts with **Same for all providers**; a host does
 not offer that choice while its environment sets a timeout, because a host with
 no value of its own follows the environment. Local keeps one group per setting.
-These rows mention hosts only where they differ. On the Environment view a row
-shows **N hosts differ**, once the host list is complete, and it opens a menu
-of those hosts (`hosts-differ-menu.tsx`); picking one opens that host. A host
-that stores the environment's own value is not counted. On a host's view only
-an overridden row is marked, with **Overridden here** and **Use default**, and
-each row resets alone.
+A row with host settings opens a menu labelled **1 host has its own** or
+**N hosts have their own** once membership is known. Picking a host opens
+that setting on the same page. A host row says **This host only** or
+**From Personal** (or the team name). A connector from provider configuration
+names its provider and stays out of own-setting counts and menus. A separate
+host toggle counts as its own setting.
 Other environment rows show **Used by all N**, **Used by both**, or **Used by K
 of N** once the host list is complete. OS rows count hosts with that OS; an `any` row
 skips hosts that have an OS-specific row. Host changes that match the
@@ -1924,27 +1924,23 @@ selected, previewed or searched. Hosts requests summaries without
 per-item reports or setup attempts. The move retrospective reads full reports
 separately to identify computers that applied configuration. Search
 hosts is shown only when the list has more than eight rows
-(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
-it. A Differs heading counts only hosts that still differ; while the summary
-has not loaded (`summaryByHostId === null`) the heading does not treat an
-empty map as "no differences". A host whose last difference just cleared stays
-visible for the open visit and is not counted, so the heading can read
-**No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
+(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). Beside search, **All hosts** and
+**With own settings** filter the list. **Own settings** marks the matching rows.
+**Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
 `latestAvailableVersion`, and one press is one batch. **Remove N offline
 sandboxes** offers only stopped or failed sandboxes. It excludes automation
 and frozen sandboxes. The server rechecks the freeze under the transition
 lock for both offline and idle batches. A target with sessions requires
-typed confirmation. Cancel sends nothing. **Save and next** walks the filtered Differs list
-(Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
+typed confirmation. Cancel sends nothing. **Add a host**
 opens the existing add-host dialog. The old "My Hosts" policy list is not a
 second page: per-host lifecycle stays on that host's Overview, and the fleet
 writes live on this list. Each of those writes takes `useWriteSlot` once per
 press.
 
-The host Overview has no Differs section. Its setting rows end with **Manage
-for <host>**, which opens that host's editor. The CLI row is **CLI paths and
-overrides**.
+Overview lists the providers with their own settings in provider order.
+The Variables & shells row indicates whether the host uses its own values.
+Both rows open the environment page with this host selected, under any filter.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -6124,8 +6120,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   one computer's editor, and **Environment** returns to the shared values.
   The selected provider follows the switch. An unavailable host shows no
   editor. A change of environment or viewer clears the choice. Local pages
-  keep their own editors. Direct field links and filtered comparisons can
-  still open a host editor in place for Save and next.
+  keep their own editors. A connector link selects the host, provider and field
+  on Providers. Older Hosts links for Providers or Variables open the same pages.
 
   A sandbox host's Overview opens with a titled **Sandbox** group: created for
   (with **Open task**, and no row when the server does not name the task to
@@ -7219,7 +7215,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".
     - **Settings for <host>**: links to its Providers and Variables & shells,
-      with how many differ from its environment, and to Worktrees. Secrets are
+      with the source of their settings, and to Worktrees. Secrets are
       not here, because they come from the environment.
     - **Host details** (`host-overview-details.tsx`): Host ID with copy, Added
       (and for a sandbox by whom and for which task), Size on a sandbox, then

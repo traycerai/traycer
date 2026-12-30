@@ -70,7 +70,7 @@ function present(input: {
   readonly envHosts: readonly HostListRowItem[];
   readonly stillLocalHosts: readonly HostListRowItem[];
   readonly query: string;
-  readonly differs: boolean;
+  readonly ownOnly: boolean;
   readonly localOfflineShown: boolean;
 }): HostsListPresentation {
   return buildHostsListPresentation({
@@ -78,11 +78,7 @@ function present(input: {
     envHosts: input.envHosts,
     stillLocalHosts: input.stillLocalHosts,
     query: input.query,
-    differs: input.differs,
-    hostFilter: null,
-    hostFilterLabel: null,
-    stickHostId: null,
-    summaryByHostId: new Map(),
+    ownOnly: input.ownOnly,
     listSegment: "computers",
     suspendedExpanded: false,
     offlineShown: 0,
@@ -93,10 +89,10 @@ function present(input: {
 type PaneOptions = Pick<
   HostsListPaneProps,
   | "query"
-  | "differs"
+  | "ownOnly"
   | "reveal"
   | "onQueryChange"
-  | "onToggleDiffers"
+  | "onOwnOnlyChange"
   | "onShowLocalOffline"
 > &
   Partial<Pick<HostsListPaneProps, "onSelectListSegment">>;
@@ -110,12 +106,11 @@ function pane(
       presentation={presentation}
       selectedHostId={null}
       query={extra.query}
-      differs={extra.differs}
+      ownOnly={extra.ownOnly}
       listSegment="computers"
       reveal={extra.reveal}
       onQueryChange={extra.onQueryChange}
-      onToggleDiffers={extra.onToggleDiffers}
-      onClearHostFilter={() => undefined}
+      onOwnOnlyChange={extra.onOwnOnlyChange}
       onSelectListSegment={extra.onSelectListSegment ?? (() => undefined)}
       onSelectHost={() => undefined}
       onExpandSuspended={() => undefined}
@@ -145,15 +140,15 @@ function computerPane(
       envHosts,
       stillLocalHosts: [],
       query,
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     }),
     {
       query,
-      differs: false,
+      ownOnly: false,
       reveal,
       onQueryChange,
-      onToggleDiffers: () => undefined,
+      onOwnOnlyChange: () => undefined,
       onShowLocalOffline: () => undefined,
     },
   );
@@ -341,7 +336,7 @@ function rowsFromRecords(
   });
 }
 
-describe("Hosts list virtualization, search, Differs, and short ids", () => {
+describe("Hosts list virtualization, search, own settings, and short ids", () => {
   beforeEach(() => {
     scrollTops = [];
     restoreLayout = installVirtualLayout(scrollTops);
@@ -360,16 +355,16 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts,
       stillLocalHosts: [],
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     expect(presentation.virtualItems).toHaveLength(HOST_COUNT);
     const handlers = {
       query: "",
-      differs: false,
+      ownOnly: false,
       reveal: null,
       onQueryChange: () => undefined,
-      onToggleDiffers: () => undefined,
+      onOwnOnlyChange: () => undefined,
       onShowLocalOffline: () => undefined,
     };
     const view = render(
@@ -377,12 +372,11 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         presentation={presentation}
         selectedHostId={null}
         query=""
-        differs={false}
+        ownOnly={false}
         listSegment="computers"
         reveal={null}
         onQueryChange={handlers.onQueryChange}
-        onToggleDiffers={handlers.onToggleDiffers}
-        onClearHostFilter={() => undefined}
+        onOwnOnlyChange={handlers.onOwnOnlyChange}
         onSelectListSegment={() => undefined}
         onSelectHost={() => undefined}
         onExpandSuspended={() => undefined}
@@ -418,12 +412,11 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         presentation={presentation}
         selectedHostId={null}
         query=""
-        differs={false}
+        ownOnly={false}
         listSegment="computers"
         reveal={{ hostId: "h282", at: 1 }}
         onQueryChange={handlers.onQueryChange}
-        onToggleDiffers={handlers.onToggleDiffers}
-        onClearHostFilter={() => undefined}
+        onOwnOnlyChange={handlers.onOwnOnlyChange}
         onSelectListSegment={() => undefined}
         onSelectHost={() => undefined}
         onExpandSuspended={() => undefined}
@@ -475,17 +468,17 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     const onSelectListSegment = vi.fn();
     vi.useFakeTimers();
     renderPane(presentation, {
       query: "",
-      differs: false,
+      ownOnly: false,
       reveal: null,
       onQueryChange: () => undefined,
-      onToggleDiffers: () => undefined,
+      onOwnOnlyChange: () => undefined,
       onShowLocalOffline: () => undefined,
       onSelectListSegment,
     });
@@ -542,7 +535,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       sandboxState: "awake",
     }));
     const rows = rowsFromRecords(records, []);
-    const emptySearch = { query: "", differs: false, localOfflineShown: false };
+    const emptySearch = { query: "", ownOnly: false, localOfflineShown: false };
     const sandboxOnly = present({ ...emptySearch, ...rows });
     expect(sandboxOnly.segmentToggleVisible).toBe(false);
     expect(sandboxOnly.searchVisible).toBe(false);
@@ -571,16 +564,16 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts: manyComputers(8),
       stillLocalHosts: [],
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     expect(eight.searchVisible).toBe(false);
     renderPane(eight, {
       query: "",
-      differs: false,
+      ownOnly: false,
       reveal: null,
       onQueryChange: () => undefined,
-      onToggleDiffers: () => undefined,
+      onOwnOnlyChange: () => undefined,
       onShowLocalOffline: () => undefined,
     });
     expect(screen.queryByTestId("hosts-search-input")).toBeNull();
@@ -604,7 +597,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it("filters by name or short id and offers Differs when a host differs", () => {
+  it("filters by name or short id and marks rows with own settings", () => {
     const built = rowsFromRecords(
       [
         record({ hostId: "aaaa1111", hostLabel: "Runner", overrideCount: 1 }),
@@ -619,39 +612,31 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       ],
       [],
     );
-    const onToggleDiffers = vi.fn();
+    const onOwnOnlyChange = vi.fn();
     const idle = present({
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
-    expect(idle.differsButtonVisible).toBe(true);
-    expect(idle.totalDiffersCount).toBe(1);
+    expect(idle.ownCount).toBe(1);
     renderPane(idle, {
       query: "",
-      differs: false,
+      ownOnly: false,
       reveal: null,
       onQueryChange: () => undefined,
-      onToggleDiffers,
+      onOwnOnlyChange,
       onShowLocalOffline: () => undefined,
     });
-    expect(
-      screen
-        .getByTestId("hosts-differs-count")
-        .hasAttribute("data-host-override-count-badge"),
-    ).toBe(true);
-    expect(screen.getByTestId("hosts-differs-count").textContent).toBe("1");
-    fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
-    expect(onToggleDiffers).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Own settings")).toBeTruthy();
     cleanup();
 
     const byShortId = present({
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "2222",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     expect(byShortId.filteredRows?.map((host) => host.hostId)).toEqual([
@@ -661,7 +646,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "zzzz",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     expect(missed.virtualItems.map((item) => item.kind)).toEqual(["empty"]);
@@ -683,15 +668,15 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         envHosts: built.envHosts,
         stillLocalHosts: [],
         query: "",
-        differs: false,
+        ownOnly: false,
         localOfflineShown: false,
       }),
       {
         query: "",
-        differs: false,
+        ownOnly: false,
         reveal: null,
         onQueryChange: () => undefined,
-        onToggleDiffers: () => undefined,
+        onOwnOnlyChange: () => undefined,
         onShowLocalOffline: () => undefined,
       },
     );
@@ -716,7 +701,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts: built.envHosts,
       stillLocalHosts: built.stillLocalHosts,
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: false,
     });
     const heading = hidden.virtualItems.find(
@@ -733,10 +718,10 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     ).toBe(false);
     renderPane(hidden, {
       query: "",
-      differs: false,
+      ownOnly: false,
       reveal: null,
       onQueryChange: () => undefined,
-      onToggleDiffers: () => undefined,
+      onOwnOnlyChange: () => undefined,
       onShowLocalOffline,
     });
     fireEvent.click(screen.getByTestId("hosts-more-local-offline"));
@@ -746,7 +731,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       envHosts: built.envHosts,
       stillLocalHosts: built.stillLocalHosts,
       query: "",
-      differs: false,
+      ownOnly: false,
       localOfflineShown: true,
     });
     expect(

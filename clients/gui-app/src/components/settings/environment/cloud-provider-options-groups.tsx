@@ -39,7 +39,6 @@ import {
 } from "@/hooks/environment/use-provider-environment-items";
 import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
-import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -74,7 +73,7 @@ type SwitchOptionKey = Exclude<
   ProviderOptionKey,
   "claudeSessionNameTemplate" | "catalogProbeTimeoutSeconds"
 >;
-type OptionAction = ProviderOptionKey | "next";
+type OptionAction = ProviderOptionKey;
 type OptionWrite = OptionAction | `reset:${ProviderOptionKey}`;
 type ResetOption = (key: ProviderOptionKey) => Promise<boolean>;
 type WriteOptions = (
@@ -540,15 +539,12 @@ function SessionNameTemplateRow(): ReactNode {
   const canSave = templateChanged && canEdit && !emptyHostDraft;
   const saving = pending === "claudeSessionNameTemplate";
 
-  const saveTemplate = async (
-    action: "claudeSessionNameTemplate" | "next",
-  ): Promise<boolean> => {
-    if (!canSave) return false;
-    const ok = await write(action, {
+  const saveTemplate = async (): Promise<void> => {
+    if (!canSave) return;
+    const ok = await write("claudeSessionNameTemplate", {
       claudeSessionNameTemplate: trimmed.length === 0 ? undefined : trimmed,
     });
     if (ok) setTemplateDraft(null);
-    return ok;
   };
 
   return (
@@ -580,28 +576,19 @@ function SessionNameTemplateRow(): ReactNode {
             data-testid="cloud-claude-session-name-input"
           />
           {canSave ? (
-            <>
-              <Button
-                className="max-w-full min-w-0 shrink"
-                type="button"
-                size="sm"
-                disabled={pending !== null}
-                aria-busy={saving}
-                onClick={() => {
-                  void saveTemplate("claudeSessionNameTemplate");
-                }}
-              >
-                {saving ? <MutedAgentSpinner /> : null}
-                <span className="truncate">Save for {target}</span>
-              </Button>
-              {mode.kind === "host" ? (
-                <SaveAndNextButton
-                  hasField={() => true}
-                  disabled={pending !== null}
-                  save={() => saveTemplate("next")}
-                />
-              ) : null}
-            </>
+            <Button
+              className="max-w-full min-w-0 shrink"
+              type="button"
+              size="sm"
+              disabled={pending !== null}
+              aria-busy={saving}
+              onClick={() => {
+                void saveTemplate();
+              }}
+            >
+              {saving ? <MutedAgentSpinner /> : null}
+              <span className="truncate">Save for {target}</span>
+            </Button>
           ) : null}
         </>
       }

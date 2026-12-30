@@ -119,13 +119,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     view.unmount();
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Host: Scope host" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Scope host" })).toBeTruthy();
     const rail = screen.getByRole("navigation", { name: "Providers" });
     expect(
       within(rail)
-        .getByRole("button", { name: "Codex" })
+        .getByRole("button", { name: /^CodexOn$/ })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
@@ -251,7 +249,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("tab", { name: "CLI & Args", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
-      "Host: Linux box",
+      "Linux box",
     );
   });
 
@@ -295,7 +293,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("tab", { name: "Env", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
-      "Host: Linux box",
+      "Linux box",
     );
   });
 
@@ -644,7 +642,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(
       <HostProvidersTab
-        layout="menu"
         environmentId="env-a"
         hostId="host-offline"
         canEdit
@@ -671,9 +668,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         "Plugins",
       ]);
     });
-    await userEvent.click(screen.getByTestId("host-provider-menu-trigger"));
     expect(
-      within(document.body).getByRole("menuitem", { name: /^OpenCode/ }),
+      within(screen.getByTestId("host-providers-tab")).getByText("OpenCode"),
     ).toBeTruthy();
   });
 

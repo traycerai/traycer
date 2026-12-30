@@ -1,3 +1,4 @@
+import type { ScopedProviderLocation } from "@/stores/settings/settings-scope-store";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -31,6 +32,7 @@ import type {
  * outlived a reload would appear in a section the user did not just ask for.
  */
 export interface SettingsOpenIntent {
+  readonly hostField?: ScopedProviderLocation;
   readonly id: number;
   readonly section: SettingsSectionId;
   readonly tab: string | null;
@@ -119,6 +121,7 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
     intent: {
       id,
       section,
+      ...(opts.hostField === undefined ? {} : { hostField: opts.hostField }),
       tab,
       draft,
       hostId,

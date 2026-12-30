@@ -3,7 +3,6 @@
  * Update that file whenever this settings surface changes.
  */
 import "@/components/settings/environment/host-overrides.css";
-import { ArrowRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useOneRowFit } from "@/components/settings/panels/use-provider-section-layout";
 import {
@@ -67,12 +66,6 @@ export function HostOverviewTabs(props: {
     (value) => props.bodies[value] !== null,
   );
   const tab = tabs.includes(props.tab) ? props.tab : DEFAULT_HOST_OVERVIEW_TAB;
-  // Field links and filtered Save and next visits can still target a host
-  // editor. Only machine tools belong in the navigation strip.
-  const tools = tabs.filter(
-    (value) => value !== "providers" && value !== "variables",
-  );
-  const editor = tab === "providers" || tab === "variables";
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
@@ -81,7 +74,7 @@ export function HostOverviewTabs(props: {
   // The select has no tab triggers to label its panes, so each pane names itself
   // and drops the `aria-labelledby` Radix would point at a missing trigger.
   const contentLabel = (value: HostOverviewTab) =>
-    showSelect || value === "providers" || value === "variables"
+    showSelect
       ? {
           "aria-labelledby": undefined,
           "aria-label": HOST_OVERVIEW_TAB_GROUPS[value].label,
@@ -97,21 +90,12 @@ export function HostOverviewTabs(props: {
       className="gap-0 md:min-h-0"
     >
       <div className="shrink-0 px-5">
-        {showSelect && editor ? (
-          <button
-            type="button"
-            className="text-ui-sm font-medium"
-            onClick={() => props.onSelectTab("overview")}
-          >
-            Back to overview
-          </button>
-        ) : null}
-        {showSelect && !editor ? (
+        {showSelect ? (
           <HostOverviewTabSelect
             tab={tab}
             onSelect={props.onSelectTab}
             badges={props.badges}
-            tabs={tools}
+            tabs={tabs}
           />
         ) : null}
         {props.isMobile ? null : (
@@ -122,7 +106,7 @@ export function HostOverviewTabs(props: {
                 data-one-row=""
                 className="flex min-w-max items-center gap-1"
               >
-                {tools.map((value) => {
+                {tabs.map((value) => {
                   const label = HOST_OVERVIEW_TAB_GROUPS[value].label;
                   return (
                     <TabsTrigger
@@ -166,30 +150,7 @@ export function HostOverviewTabs(props: {
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
-            {value === "providers" || value === "variables" ? (
-              <HostOverviewTabSections>
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-ui-sm font-medium">
-                    {HOST_OVERVIEW_TAB_GROUPS[value].label}
-                  </h3>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      props.onSelectTab(
-                        value === "variables" ? "providers" : "variables",
-                      )
-                    }
-                  >
-                    {value === "variables" ? "Providers" : "Variables & shells"}{" "}
-                    <ArrowRight className="size-3.5" aria-hidden />
-                  </button>
-                </div>
-                {props.bodies[value]}
-              </HostOverviewTabSections>
-            ) : (
-              props.bodies[value]
-            )}
+            {props.bodies[value]}
           </TabsContent>
         ))}
       </div>
