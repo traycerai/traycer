@@ -1,3 +1,4 @@
+import { directoryGetTimings } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -1392,14 +1393,22 @@ export class DesktopRunnerHost implements IRunnerHost {
   async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(bearerToken);
-    if (result.kind !== "ok") return result;
+    if (result.kind !== "ok") {
+      if (result.getTiming) directoryGetTimings.set(result, result.getTiming);
+      return result;
+    }
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
         fence,
         revision: result.adoptedInFleetRevision,
       });
     }
-    return { kind: "ok", response: result.response };
+    const listing: HostListFetchResult = {
+      kind: "ok",
+      response: result.response,
+    };
+    if (result.getTiming) directoryGetTimings.set(listing, result.getTiming);
+    return listing;
   }
 
   listUserSessions(

@@ -1,4 +1,8 @@
 import {
+  landingTiming,
+  LandingWriteTiming,
+} from "../desktop-state/landing-write-timing";
+import {
   pendingLandingConfirmExistingSchema,
   pendingLandingReturnPrepareSchema,
   pendingLandingSourceRemoveSchema,
@@ -55,11 +59,15 @@ export function registerPendingLandingReturnIpc(
     async (
       event,
       raw,
+      measure: unknown,
     ): Promise<
       | PendingLandingReturnPrepared
       | PendingLandingSourceRemoveResult
       | PendingLandingConfirmExistingResult
-      | { readonly kind: "source-retired" }
+      | {
+          readonly kind: "source-retired";
+          readonly timing?: LandingWriteTiming["fields"];
+        }
     > => {
       const frame = event.senderFrame;
       const windowId = bridge.windowRegistry.getRecordByWebContentsId(
@@ -74,15 +82,18 @@ export function registerPendingLandingReturnIpc(
         return { kind: "held" };
       const removal = pendingLandingSourceRemoveSchema.safeParse(raw);
       if (removal.success) {
-        const token = await returns.removeSource(
-          event.sender,
-          frame,
-          windowId,
-          removal.data,
+        const trace = new LandingWriteTiming();
+        const token = await landingTiming.run(trace, () =>
+          returns.removeSource(event.sender, frame, windowId, removal.data),
         );
+        const timing = trace.finish();
         return token === null
           ? { kind: "held" }
-          : { kind: "source-removed", token };
+          : {
+              kind: "source-removed",
+              token,
+              ...(measure === true && { timing }),
+            };
       }
       const existing = pendingLandingConfirmExistingSchema.safeParse(raw);
       if (existing.success)
@@ -93,15 +104,16 @@ export function registerPendingLandingReturnIpc(
           existing.data,
         );
       const retirement = pendingLandingSourceRetireSchema.safeParse(raw);
-      if (retirement.success)
-        return (await returns.retireSource(
-          event.sender,
-          frame,
-          windowId,
-          retirement.data,
-        ))
-          ? { kind: "source-retired" }
+      if (retirement.success) {
+        const trace = new LandingWriteTiming();
+        const retired = await landingTiming.run(trace, () =>
+          returns.retireSource(event.sender, frame, windowId, retirement.data),
+        );
+        const timing = trace.finish();
+        return retired
+          ? { kind: "source-retired", ...(measure === true && { timing }) }
           : { kind: "held" };
+      }
       const request = pendingLandingReturnPrepareSchema.safeParse(raw);
       if (!request.success) return { kind: "held" };
       const result = await returns.prepare(

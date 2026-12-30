@@ -1377,7 +1377,7 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, measure: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
@@ -1417,21 +1417,24 @@ export function registerAuthIpc(
           };
         }
       }
+      const start = Date.now();
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
       );
+      const end = Date.now();
+      const timing = measure === true ? { getTiming: { start, end } } : {};
       if (bridge.authSession.get() !== session)
-        return { kind: "network-error" };
-      if (result.kind !== "ok") return result;
+        return { kind: "network-error", ...timing };
+      if (result.kind !== "ok") return { ...result, ...timing };
       const isCurrent = (): boolean => bridge.authSession.get() === session;
       const admitted = await applyHostKeyPinsGuarded(
         result.response.hosts,
         isCurrent,
       );
-      if (!isCurrent()) return { kind: "network-error" };
+      if (!isCurrent()) return { kind: "network-error", ...timing };
       admitted.notify();
-      if (!isCurrent()) return { kind: "network-error" };
+      if (!isCurrent()) return { kind: "network-error", ...timing };
       const hosts = admitted.hosts.filter((host) =>
         isHostKeyRowAdmitted(
           host.hostId,
@@ -1441,6 +1444,7 @@ export function registerAuthIpc(
       );
       return {
         kind: "ok",
+        ...timing,
         response: registeredHostList({
           hosts,
           offered: result.response.hosts,

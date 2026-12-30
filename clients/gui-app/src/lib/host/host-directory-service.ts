@@ -1,3 +1,4 @@
+import { directoryStep } from "./directory-timing";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -753,8 +754,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
+      directoryStep(this, "directoryJoined");
       return inFlight.request;
     }
+    directoryStep(this, "directoryIssued");
     this.order += 1;
     const startedAt = this.order;
     const request = this.performRefresh(era, startedAt).finally(() => {

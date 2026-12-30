@@ -38,7 +38,11 @@ export function buildUndeliveredSendsBridge(): UndeliveredSendsBridge {
         : { kind: "unavailable", reason: "main did not answer" };
     },
     prepareLandingReturn: (request): Promise<unknown> =>
-      ipcRenderer.invoke(RunnerHostInvoke.pendingLandingReturnPrepare, request),
+      ipcRenderer.invoke(
+        RunnerHostInvoke.pendingLandingReturnPrepare,
+        request,
+        true,
+      ),
     finishLandingReturn: (request): unknown =>
       ipcRenderer.sendSync(RunnerHostSync.pendingLandingReturn, request),
     onChange: (handler) =>

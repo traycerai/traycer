@@ -1,3 +1,4 @@
+import { landingTiming } from "../desktop-state/landing-write-timing";
 import { MAX_EARLIER_KEPT_EDITS } from "../../ipc-contracts/window-types";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
@@ -1946,7 +1947,10 @@ export class PerWindowState {
 
     const pending = this.pendingLandingWrite();
     if (pending !== null) {
+      const trace = landingTiming.getStore();
+      trace?.mark("priorMs");
       await pending;
+      trace?.mark("priorEndMs");
       if (!current()) return false;
     }
     if (expected.closedOnThisDevice) return false;

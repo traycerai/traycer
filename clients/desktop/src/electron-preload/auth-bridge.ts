@@ -357,6 +357,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
+        true,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>

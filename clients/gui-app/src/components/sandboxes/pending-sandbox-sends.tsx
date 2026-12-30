@@ -3,6 +3,7 @@ import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   finishSandboxDelivery,
+  markSandboxCreate,
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
@@ -1342,6 +1343,7 @@ function executePendingStageRun(
   stage: StagedSandbox,
   runner: StagedSandboxRunner,
 ): void {
+  markSandboxCreate(send.id, "driverObserved");
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (send.request.kind === "terminal" && !stage.openTerminal)
     useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });

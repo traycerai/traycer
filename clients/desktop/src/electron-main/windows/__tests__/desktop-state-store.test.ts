@@ -16,6 +16,10 @@ import type {
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { newPendingIndexWriteId } from "../../desktop-state/pending-index-write";
+import {
+  landingTiming,
+  LandingWriteTiming,
+} from "../../desktop-state/landing-write-timing";
 import { PerWindowState, type PerWindowStateChange } from "../per-window-state";
 import { DesktopStateStore } from "../desktop-state-store";
 import { isRecord } from "../../browser-view/guards";
@@ -642,6 +646,103 @@ describe("DesktopStateStore writes", () => {
       "window-d": "Delta",
       "window-e": "Echo",
     });
+  });
+});
+
+describe("landing write timing", () => {
+  function timedSave(
+    store: DesktopStateStore,
+    trace: LandingWriteTiming,
+    windowId: string,
+    name: string,
+  ): Promise<void> {
+    return landingTiming.run(trace, () =>
+      store.savePendingLandingReturn(windowId, snapshotWithTab("tab", name)),
+    );
+  }
+
+  it("counts one batch and one sync for each save sharing a write", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const first = new LandingWriteTiming();
+    const second = new LandingWriteTiming();
+
+    await afterBatch(
+      Promise.all([
+        timedSave(store, first, "window-a", "Alpha"),
+        timedSave(store, second, "window-b", "Bravo"),
+      ]),
+    );
+
+    expect(faults.tempOpens).toBe(1);
+    for (const trace of [first, second]) {
+      expect(trace.fields).toMatchObject({
+        waits: 1,
+        batches: 1,
+        joinedBatches: 1,
+        syncs: 1,
+      });
+      expect(trace.fields.busy).toBeUndefined();
+      expect(trace.fields.unchanged).toBeUndefined();
+    }
+  });
+
+  it("gives a save queued behind a running write its own batch and sync", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const syncing = Promise.withResolvers<void>();
+    const synced = Promise.withResolvers<void>();
+    faults.syncDirectory = () => {
+      syncing.resolve();
+      return synced.promise;
+    };
+    const first = new LandingWriteTiming();
+    const writing = timedSave(store, first, "window-a", "Alpha");
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await syncing.promise;
+    const second = new LandingWriteTiming();
+
+    const queued = timedSave(store, second, "window-b", "Bravo");
+    faults.syncDirectory = null;
+    synced.resolve();
+    // The next batch is timed only once the running write has finished.
+    await vi.waitUntil(() => vi.getTimerCount() === 1);
+    await afterBatch(Promise.all([writing, queued]));
+
+    expect(second.fields).toMatchObject({ busy: 1, batches: 1, syncs: 1 });
+    expect(first.fields).toMatchObject({ batches: 1, syncs: 1 });
+    for (const trace of [first, second])
+      expect(trace.fields.joinedBatches).toBeUndefined();
+  });
+
+  it("tells a write that changed nothing from a synced one", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await afterBatch(
+      timedSave(store, new LandingWriteTiming(), "window-a", "Alpha"),
+    );
+    const repeated = new LandingWriteTiming();
+
+    await afterBatch(timedSave(store, repeated, "window-a", "Alpha"));
+
+    expect(repeated.fields.unchanged).toBe(1);
+    expect(repeated.fields.syncs).toBeUndefined();
+  });
+
+  it("records no sync for a write whose directory sync failed", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
+    const trace = new LandingWriteTiming();
+
+    await expect(
+      afterBatch(timedSave(store, trace, "window-a", "Alpha")),
+    ).rejects.toThrow();
+
+    expect(trace.fields.syncs).toBeUndefined();
+    expect(trace.fields.failures).toBe(1);
+    faults.syncDirectory = null;
+    await store.flush();
   });
 });
 

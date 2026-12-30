@@ -1,3 +1,4 @@
+import { connectionBoundary } from "./connection-timing";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
   hostDispatchIsCurrent,
@@ -3690,10 +3691,12 @@ export class RemoteSession<
     const grantRequestedAt = Date.now();
     const attachCurrent = (): boolean =>
       generation === this.connectGeneration && !this.isClosed();
+    connectionBoundary(this.options.hostId, "grantMs");
     const provision = await dial.grantProvider({
       current: attachCurrent,
       leg: "dial",
     });
+    connectionBoundary(this.options.hostId, "grantEndMs");
     if (!attachCurrent()) {
       return;
     }
@@ -3888,10 +3891,12 @@ export class RemoteSession<
     };
     void (async () => {
       const grantRequestedAt = Date.now();
+      connectionBoundary(this.options.hostId, "grantMs");
       const provision = await grantProvider({
         current: ownsSession,
         leg: "admitted",
       });
+      connectionBoundary(this.options.hostId, "grantEndMs");
       if (!ownsSession()) {
         return;
       }
@@ -4397,6 +4402,7 @@ export class RemoteSession<
    */
   private onLegOpen(generation: number): void {
     if (this.isCurrent(generation)) {
+      connectionBoundary(this.options.hostId, "socketOpenMs");
       this.armPhaseTimer(
         generation,
         ATTACH_ACK_TIMEOUT_MS,
@@ -5529,6 +5535,7 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
+    connectionBoundary(this.options.hostId, "negotiatedMs");
     this.releaseDoorAdmission();
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
@@ -6654,6 +6661,8 @@ export class RemoteSession<
     }
     const { streamId, entry } = pending;
     this.clearPendingUnary(streamId);
+    if (entry.method === "environment.status")
+      connectionBoundary(this.options.hostId, "settingsAnswerMs");
     this.traffic?.end(streamId, false);
     // The response ends the exchange; the client sends nothing further here.
     this.retireOutboundSeq(streamId);
@@ -9209,7 +9218,12 @@ export class RemoteSession<
         : undefined,
       null,
       declaration,
-      reportWritten,
+      pending?.method === "environment.status"
+        ? () => {
+            connectionBoundary(this.options.hostId, "settingsWireMs");
+            reportWritten();
+          }
+        : reportWritten,
       index,
     );
   }
