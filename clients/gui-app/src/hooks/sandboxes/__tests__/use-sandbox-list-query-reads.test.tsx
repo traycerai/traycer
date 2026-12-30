@@ -8,6 +8,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { listActivity, withListTrigger } from "@/lib/list-reads";
+import { readListedRow } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetListedSandboxStates,
@@ -100,6 +102,46 @@ function signIn(userId: string): void {
       [],
     );
 }
+
+it("logs numeric refresh counts and a wake joining the pending list through the real logger", async () => {
+  vi.useFakeTimers();
+  const logs = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  onTestFinished(() => {
+    logs.mockRestore();
+    vi.useRealTimers();
+  });
+  const {
+    client,
+    binding: { auth },
+  } = accountReader();
+  signIn("user");
+  auth.listSandboxes.mockResolvedValue(listIn("awake"));
+  const options = sandboxListQueryOptions(auth, "user", true);
+  const pending = withListTrigger(client, "account-refresh:timer", () =>
+    client.fetchQuery(options),
+  );
+  const joined = readListedRow(auth, "box", {
+    client,
+    userId: "user",
+    current: () => true,
+  });
+  await pending;
+  expect(await joined).toMatchObject({ hostId: "box" });
+  expect(auth.listSandboxes).toHaveBeenCalledTimes(1);
+  listActivity.count("account-refresh:ring", "discard", 1);
+  vi.advanceTimersByTime(60_000);
+  const lines = logs.mock.calls.map(([line]) => String(line)).join("\n");
+  for (const counter of [
+    "account-refresh:timer:trigger",
+    "sandbox-wake:mutation:join",
+    "account-refresh:ring:discard",
+  ]) {
+    expect(lines).toContain(JSON.stringify({ counter, count: 1 }));
+  }
+  expect(lines).toContain(
+    JSON.stringify({ counter: "account-refresh:timer:observers", count: 0 }),
+  );
+});
 
 it("hashes a sandbox list read and its pending lookup independently of cache size", async () => {
   async function hashesForRead(unrelated: number) {
