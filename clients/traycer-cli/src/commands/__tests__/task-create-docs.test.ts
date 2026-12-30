@@ -18,6 +18,12 @@ const RUNNER_FLAGS: ReadonlySet<string | undefined> = new Set(
   addRunnerFlags(new Command("probe")).options.map((option) => option.long),
 );
 
+function optionsUnder(heading: string): string {
+  const [, after] = COMMANDS_MDX.split(`\n### ${heading}\n`);
+  if (after === undefined) throw new Error(`No "${heading}" on the page`);
+  return after.split("\n## ")[0].split("\n### ")[0];
+}
+
 beforeEach(() => {
   vi.stubEnv("TRAYCER_AGENT_ID", "");
 });
@@ -27,9 +33,9 @@ afterEach(() => {
 });
 
 describe("cli/commands.mdx: traycer task create", () => {
-  it("has a command row and names every option the command registers", () => {
-    expect(COMMANDS_MDX).toMatch(
-      /^\| `traycer task create[^|]*\[--model <id>\]` \|/m,
+  it("shows the command and names every option it registers", () => {
+    expect(COMMANDS_MDX).toContain(
+      "`traycer task create --message <text> --harness <id>`",
     );
 
     const program = buildProgram();
@@ -43,7 +49,8 @@ describe("cli/commands.mdx: traycer task create", () => {
         (long): long is string => long !== undefined && !RUNNER_FLAGS.has(long),
       );
     expect(own.length).toBeGreaterThan(0);
-    const missing = own.filter((long) => !COMMANDS_MDX.includes(`\`${long}`));
+    const documented = optionsUnder("Task create options");
+    const missing = own.filter((long) => !documented.includes(`| \`${long}`));
     expect(
       missing,
       `undocumented task create options: ${missing.join(", ")}`,
@@ -52,19 +59,19 @@ describe("cli/commands.mdx: traycer task create", () => {
 
   it("documents that task create is refused inside an agent session", () => {
     expect(COMMANDS_MDX).toMatch(
-      /\| Neither, and refused when either is set \| `task create` \|/,
+      /^\| Refused in an agent session \|[^|]*`task create`/m,
     );
   });
 
   it("documents the host option for listing a harness's models", () => {
-    expect(COMMANDS_MDX).toContain(
-      "`traycer agent list-harness-models <harness> [--host <name-or-id>]`",
+    expect(COMMANDS_MDX).toMatch(
+      /^\| `traycer agent list-harness-models <harness>` \|[^|]*`--host`/m,
     );
   });
 });
 
 describe("cli/commands.mdx: traycer agent create", () => {
-  it("documents the registered host option under Create Options", () => {
+  it("documents the registered host option among the create options", () => {
     const program = buildProgram();
     const agent = program.commands.find((child) => child.name() === "agent");
     const create = agent?.commands.find((child) => child.name() === "create");
@@ -72,9 +79,8 @@ describe("cli/commands.mdx: traycer agent create", () => {
     if (host === undefined)
       throw new Error("agent create --host is not registered");
 
-    const options = /### Create Options\n([\s\S]*?)(?=\n### )/.exec(
-      COMMANDS_MDX,
+    expect(optionsUnder("Create, fork, and configure options")).toContain(
+      `| \`${host.flags}\` | \`create\` |`,
     );
-    expect(options?.[1]).toContain(`| \`${host.flags}\` |`);
   });
 });
