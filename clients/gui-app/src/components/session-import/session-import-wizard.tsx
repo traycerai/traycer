@@ -927,12 +927,8 @@ function ImportedVisibilityToggle(props: {
   );
 }
 
-/**
- * The one silhouette the whole scope row wears, so the window picker and the
- * provider pills are measurably the same object - same height, radius, padding
- * and type size - rather than two controls that merely resemble each other.
- */
-const SCOPE_PILL_SHAPE = "h-6 gap-1.5 rounded-full border px-2.5 text-ui-xs";
+/** The picker and provider pills share a shape. The picker sets its type with size="xs". */
+const SCOPE_PILL_SHAPE = "h-6 gap-1.5 rounded-full border px-2.5";
 
 /**
  * How far back the scan looks. Picking a value IS the scan: the hook watches
@@ -964,11 +960,12 @@ function ScanWindowSelect(props: {
           and carries no hover - so each of those is squared with the pills
           explicitly here. */}
       <SelectTrigger
+        size="xs"
         aria-label="How far back to look"
         data-testid="session-import-scan-window"
         className={cn(
           SCOPE_PILL_SHAPE,
-          "py-0 data-[size=default]:h-6",
+          "py-0 data-[size=xs]:h-6 data-[size=xs]:rounded-full",
           "text-muted-foreground/70 hover:bg-foreground/6 hover:text-muted-foreground dark:bg-transparent dark:hover:bg-foreground/6",
           "focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5",
           tone.border,
@@ -1108,6 +1105,7 @@ function ProviderPill(props: {
       className={cn(
         "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         SCOPE_PILL_SHAPE,
+        "text-ui-xs",
         provider.enabled ? tone.pillOn : tone.pillOff,
       )}
     >

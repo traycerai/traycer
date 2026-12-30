@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
+import { expectQueued } from "./support/message-queue.ts";
 
 /**
  * A new task from the Start Page's Send to its first snapshot, with the
@@ -11,8 +12,9 @@ import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
  * under the task. Then the answer, the task's first snapshot and the chat's
  * own arrive, and the follow-up goes out through the chat. In every frame
  * from Enter, the sidebar, the strip item, the tile slot, the message box and
- * its editor are painted and stay the same nodes, and every message bubble
- * is painted where it settles.
+ * its editor are painted and stay the same nodes, every message bubble is
+ * painted where it settles, and each follow-up is counted on the Message
+ * queue's chip.
  */
 
 let tileCrashes: readonly string[] = [];
@@ -57,6 +59,8 @@ interface SendFrames {
   readonly firstSeen: Record<KeptPart, number | null>;
   /** Every painted message bubble, in order, per frame. */
   readonly bubbles: Rect[][];
+  /** The count painted on the Message queue's chip, per frame; 0 with no chip. */
+  readonly queued: number[];
   /** How the box's Stop button is painted, per frame; null when it is not. */
   readonly stopButton: Array<string | null>;
   stopped: boolean;
@@ -123,6 +127,7 @@ async function recordFromEnter(page: Page): Promise<void> {
       replaced: perPart(() => []),
       firstSeen: perPart(() => null),
       bubbles: [],
+      queued: [],
       stopButton: [],
       stopped: false,
     };
@@ -164,6 +169,11 @@ async function recordFromEnter(page: Page): Promise<void> {
             return [x, y, width, height] as const;
           }),
       );
+      const chip = Array.from(
+        document.querySelectorAll('[data-testid="chat-dock-chip-queue"]'),
+      ).find(painted);
+      const label = chip?.getAttribute("aria-label") ?? "";
+      record.queued.push(Number(/(\d+) messages?/.exec(label)?.[1] ?? 0));
       const stop = Array.from(
         document.querySelectorAll(
           '[data-chat-composer] [data-testid="chat-stop-button"]',
@@ -547,13 +557,12 @@ test("a new task's box takes text only before the host answers, nothing it does 
   // Enter queues it behind the first message, and a message that starts like
   // a command is queued as written.
   await page.keyboard.press("Enter");
-  await expect(page.locator(BUBBLE)).toHaveCount(2);
-  await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+  await expectQueued(page, 1);
   await expect(box).toHaveText("");
   await page.keyboard.type(COMMAND_LIKE);
   await page.keyboard.press("Enter");
-  await expect(page.locator(BUBBLE)).toHaveCount(3);
-  await expect(page.locator(BUBBLE).nth(2)).toContainText(COMMAND_LIKE);
+  await expectQueued(page, 2);
+  await expect(page.locator(BUBBLE)).toHaveCount(1);
   await expect(box).toHaveText("");
   await page.keyboard.type(UNSENT);
   for (let index = 0; index < CARET_BACK; index += 1)
@@ -611,12 +620,15 @@ test("a new task's box takes text only before the host answers, nothing it does 
     expect(record.absent[name], `${name} not painted in frames`).toEqual([]);
     expect(record.replaced[name], `${name} replaced in frames`).toEqual([]);
   }
-  // One bubble for the first message from the first frame, one more from the
-  // frame each queued message is drawn in, never another copy, and each where
-  // it settles, to the pixel.
-  const counts = record.bubbles.map((frame) => frame.length);
-  expect(counts[0]).toBe(1);
-  expect(counts.at(-1)).toBe(3);
+  // One bubble for the first message in every frame, where it settles to the
+  // pixel, and each follow-up counted on the queue's chip from the frame it is
+  // queued in.
+  expect(new Set(record.bubbles.map((frame) => frame.length))).toEqual(
+    new Set([1]),
+  );
+  const counts = record.queued;
+  expect(counts[0]).toBe(0);
+  expect(counts.at(-1)).toBe(2);
   expect(counts).toEqual(counts.toSorted((a, b) => a - b));
   // Stop is drawn as for a running turn from the first frame and is painted
   // the same in every frame, whether or not the chat can act yet.
@@ -775,7 +787,7 @@ test("whatever is typed in a new task's box before the answer is queued and sent
     // Lines of text, and nothing else: no block, link or mark.
     await expect(box.locator("*:not(p):not(br)")).toHaveCount(0);
     await page.keyboard.press("Enter");
-    await expect(page.locator(BUBBLE)).toHaveCount(index + 2);
+    await expectQueued(page, index + 1);
     await expect(box).toHaveText("");
   }
 
@@ -841,8 +853,7 @@ test.describe("on a phone", () => {
     await page
       .locator("[data-chat-composer] [data-queues-follow-up] button")
       .tap();
-    await expect(page.locator(BUBBLE)).toHaveCount(2);
-    await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+    await expectQueued(page, 1);
     await expect(box).toHaveText("");
   });
 });

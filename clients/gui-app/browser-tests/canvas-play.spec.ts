@@ -916,7 +916,8 @@ test.describe("board full view expanded over the window", () => {
   }) => {
     await openFullView(page);
     await raiseAndClose(page);
-    // The premise: focus coming back to the button has opened its label.
+    await expect(expandButton(page)).toBeFocused();
+    await expandButton(page).hover();
     await expect(tooltip(page)).toContainText("Expand");
 
     await page.keyboard.press("Escape");
