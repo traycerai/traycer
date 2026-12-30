@@ -73,7 +73,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | Command | Purpose |
 | --- | --- |
 | `traycer host status` | Show whether the host is running, its recent activity, and how the last update ended. |
-| `traycer host doctor` | Find problems and print the commands that fix them, where there is one. See [Doctor](/reference/troubleshooting#doctor). |
+| `traycer host doctor` | Find problems and print a fix command where there is one. See [Doctor](/reference/troubleshooting#doctor). |
 | `traycer host logs` | Print the last 200 lines of the host log. `--tail <n>` changes the number; `--follow` keeps printing new lines. |
 | `traycer host start` | Run the host in the foreground until you press Ctrl-C. `--cwd <path>` sets its working directory; the default is the host's own folder. |
 | `traycer host restart` | Restart the host if it isn't busy. This also tries to apply a waiting CLI upgrade. |
@@ -326,11 +326,11 @@ With `--json`, the result has `taskId`, `agentId` and `alreadyCreated`. If a run
 | `--key <key>` | A stable key for this value, such as `PAY-123/triage`, up to 191 characters. |
 | `--value <number>` | The value. For a ratio, the numerator. |
 | `--occurred-at <time>` | When it happened: epoch milliseconds or an ISO 8601 time. |
-| `--denominator <number>` | For a ratio: the denominator. |
+| `--denominator <number>` | Ratios only, and required for them. It must be above zero, and the value can't be larger. |
 | `--label <key=value>` | A label for one of the metric's dimensions. Repeatable. |
 | `--stdin` | Read up to 100 values as JSON instead. |
 
-Everything except `--denominator` and `--label` is required unless you use `--stdin`. A key counts once per metric version, so it is safe to repeat a publish with nothing changed, including the time, denominator and labels. Anything different under a used key is refused.
+The options above `--denominator` are required unless you use `--stdin`. A key counts once per metric version, so it is safe to repeat a publish with nothing changed, including the time, denominator and labels. Anything different under a used key is refused.
 
 ```bash
 traycer metrics publish --stdin <<'EOF'
@@ -351,7 +351,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 | `traycer agent create` | Create a child agent. |
 | `traycer agent fork --agent-id <id>` | Copy an agent on this host, from its latest checkpoint. |
 | `traycer agent configure --agent-id <id> --harness <id> --model <id> --profile <profile>` | Change what an agent runs with from its next turn. |
-| `traycer agent send --to <id> --message <text>` | Send a message. |
+| `traycer agent send --to <id> --message <text>` | Send a message. One to another team's bot is held for that team's review; with `--json`, `data.screening` is then set. |
 | `traycer agent transcript --agent-id <id>` | Print an agent's conversation. |
 | `traycer agent rename <id> <name>` | Rename an agent on this host. |
 | `traycer agent stop --agent-id <id>` | Stop an agent's current turn and background work. A later message wakes it. `--cascade` also stops the agents it delegated to. |
@@ -376,7 +376,7 @@ Use full agent IDs.
 | `--service-tier <id>` | all | A speed from `list-harness-models`. Overrides `--fast` and can cost more. |
 | `--profile <profile>` | all | `ambient` or a profile ID. |
 | `--permission-mode <mode>` | all | `auto` or `full_access` (the default). |
-| `--cwd <path>` | `create`, `fork` | Working directory. |
+| `--cwd <path>` | `create`, `fork` | Working directory. Use full paths for this and the two options below. |
 | `--workspace-path <path>` | `create`, `fork` | Another folder the agent can use. Repeatable. |
 | `--workspace-entry <source>=<run>` | `create`, `fork` | Use a worktree in place of a folder. Repeatable. |
 
@@ -394,7 +394,7 @@ An agent that isn't in `full_access` itself can only give `auto`.
 
 | Option | Purpose |
 | --- | --- |
-| `--expect-reply` | Ask for a reply. Without it, you hear back only if the other agent's turn fails. |
+| `--expect-reply` | Ask for a reply. Without it, you hear back only if the other agent's turn fails, or when another team has reviewed your message. |
 | `--response-id <id>` | Answer a request you received. |
 | `--workspace <path>` | A folder for the other agent to work in, if it has none yet. |
 
