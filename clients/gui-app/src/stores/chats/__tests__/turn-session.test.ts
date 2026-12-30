@@ -7,6 +7,7 @@ import type {
 import { createTurnSession } from "../turn-session";
 import { servedWhole } from "./range-record-fixtures";
 import {
+  applyWindowedSnapshot,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
 } from "../transcript-window";
@@ -98,6 +99,22 @@ function open() {
     },
   };
 }
+
+it("requests the missing visible replacement before checking a frozen row", () => {
+  const h = open();
+  const previous = message("x", "previous");
+  const before = manifest("t/x", previous);
+  before.placement.rows.push({
+    ordinal: 0,
+    rowId: "assistant:x",
+    context: {},
+    hidden: false,
+  });
+  h.reply(turn([before], previous));
+  h.reopen();
+  h.adapter.plan(h.window, { fromOrdinal: 0, toOrdinal: 2 }, null, []);
+  expect(h.requests.map((f) => f.request.turnId)).toEqual(["t/y", "t/x"]);
+});
 
 it("drops the failed read and every unsent sibling when a batch throws", () => {
   const h = open();
@@ -233,6 +250,50 @@ it("keeps the margin owner and seven visible reads while the ninth waits for cre
   h.plan(1);
   h.plan(1);
   expect(h.sent).toHaveLength(8);
+});
+
+it("keeps a preview assistant visible without declaring its cached copy to either reader", () => {
+  const frames: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
+  const adapter = createTurnSession(scope, (frame) => {
+    frames.push(frame);
+    return true;
+  });
+  const preview = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: 1,
+      indexRevision: 4,
+      rowCount: 11,
+      tail: { ...bodies(x), fromOrdinal: 10, rowIds: ["assistant:x"] },
+    },
+    null,
+    null,
+  );
+  const rebuilding = applyWindowedSnapshot(
+    adapter.opening(preview),
+    {
+      epoch: 1,
+      indexRevision: null,
+      recordGeneration: 1,
+      recordIndexRevision: 4,
+      rowCount: 11,
+      tail: { messages: [], events: [], fromOrdinal: 11 },
+    },
+    null,
+    null,
+  );
+  const window = adapter.snapshot(rebuilding, {
+    turns: [],
+    liveTurnIds: [],
+    tail: { ...bodies(), fromOrdinal: 11 },
+  });
+  expect(window.turns?.frozen.has("t/x")).toBe(true);
+  const screen = { fromOrdinal: 10, toOrdinal: 11 };
+  expect(adapter.declare(window, { fromOrdinal: 0, toOrdinal: 11 })).toBeNull();
+  adapter.plan(window, screen, null, []);
+  expect(frames).toMatchObject([
+    { kind: "readTurn", request: { turnId: "t/x", held: [] } },
+  ]);
 });
 
 it("pairs an unavailable turn row with its ordinal only until its body arrives", () => {

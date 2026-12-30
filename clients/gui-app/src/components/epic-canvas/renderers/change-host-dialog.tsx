@@ -1,23 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
-import { hostChoiceConsequence } from "@/components/settings/host-scope/host-choice-consequence";
-import {
-  hostChoice,
-  type HostChoice,
-} from "@/components/settings/host-scope/host-choice-model";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
-import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { MoveDialog } from "./move-dialog";
+import { useMoveWorkspace } from "./use-move-workspace";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import {
   useChatMove,
@@ -58,7 +45,6 @@ interface ChangeHostDialogProps {
 
 /** What the dialog says, and which of its actions go with it. */
 interface ChangeHostStep {
-  readonly title: string;
   readonly description: string;
   readonly showsList: boolean;
   /** Stands under the list. */
@@ -88,7 +74,13 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const target =
     destinations.hosts.find((host) => host.hostId === pickedHostId) ?? null;
   const beingWoken = useHostBeingWoken(pickedHostId ?? "");
-  const { move, waking, moving, refusal } = useChatMove({
+  const workspace = useChatFolders(chat, destinations, {
+    target,
+    pickedHostId,
+    allowFolders: clones,
+  });
+  const { move, waking, moving, refusal, rejectedFolders } = useChatMove({
+    worktreeIntent: workspace.intent,
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
@@ -114,7 +106,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const late = useLoadDeadline(chat.chatId, DISCOVERY_WAIT_MS);
   const forkAvailable = useChatCloneAvailable(chat);
   const step = confirming
-    ? confirmStep(target, pickable || busy, noun)
+    ? confirmStep(target, pickable || busy, noun, destinations.failed)
     : chooseStep({
         destinations,
         refusal,
@@ -130,66 +122,77 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const pick = (hostId: string): void => {
     const host = destinations.offered.find((row) => row.hostId === hostId);
     if (host === undefined) return;
+    if (hostId === pickedHostId) workspace.reset();
     setPickedHostId(hostId);
     wakeSandboxOnPick(host, null);
   };
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !moving) onClose();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{step.title}</DialogTitle>
-          <DialogDescription>
-            {step.description}
-            {step.offersFork
-              ? " Fork to make a copy and keep the original here."
-              : null}
-          </DialogDescription>
-        </DialogHeader>
-        {step.showsList ? (
-          <DestinationList
-            hosts={destinations.offered}
-            note={step.note}
-            onChoose={pick}
-            onDismiss={onClose}
-          />
-        ) : null}
-        <DialogFooter>
-          <Button variant="outline" disabled={moving} onClick={onClose}>
-            Cancel
-          </Button>
+    <MoveDialog
+      title={`Move ${noun}`}
+      description={
+        step.description +
+        (step.offersFork
+          ? " Fork to make a copy and keep the original here."
+          : "")
+      }
+      source={destinations.source}
+      target={target}
+      hosts={destinations.offered}
+      showPicker={step.showsList}
+      checking={destinations.isLoading}
+      note={step.note}
+      onChoose={pick}
+      workspace={workspace}
+      rejectedFolders={rejectedFolders}
+      moving={moving}
+      busy={busy}
+      move={confirming && pickable ? move : null}
+      onClose={onClose}
+      actions={
+        <>
           {step.offersRetry ? (
-            <Button variant="outline" onClick={destinations.retry}>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={destinations.retry}
+            >
               Try again
             </Button>
           ) : null}
           <CopyAction step={step} chat={chat} onClose={onClose} />
-          {confirming ? (
-            <Button
-              disabled={!pickable || busy}
-              aria-busy={busy}
-              onClick={move}
-            >
-              {busy ? (
-                <AgentSpinningDots
-                  className="shrink-0"
-                  testId="chat-move-spinner"
-                  variant={undefined}
-                  tone={undefined}
-                />
-              ) : null}
-              Move
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    />
   );
+}
+
+function useChatFolders(
+  chat: ChatOfferSource,
+  destinations: ChatMoveDestinations,
+  {
+    target,
+    allowFolders,
+    pickedHostId,
+  }: {
+    target: HostScopeOption | null;
+    allowFolders: boolean;
+    pickedHostId: string | null;
+  },
+) {
+  return useMoveWorkspace({
+    epicId: chat.epicId,
+    chatId: chat.chatId,
+    sourceHostId: chat.sourceHostId,
+    online: destinations.source !== null && hostAnswersNow(destinations.source),
+    targetHostId: pickedHostId,
+    unavailable:
+      !allowFolders ||
+      destinations.sourceCannotGive ||
+      target === null ||
+      !hostAnswersNow(target) ||
+      !destinations.offered.includes(target),
+  });
 }
 
 /** A wake of this host runs in this window, or its lists still catch up. */
@@ -207,6 +210,7 @@ function confirmStep(
   target: HostScopeOption,
   available: boolean,
   noun: string,
+  offersRetry: boolean,
 ): ChangeHostStep {
   let description =
     "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.";
@@ -215,13 +219,12 @@ function confirmStep(
   else if (!hostAnswersNow(target))
     description = `The move starts once ${target.name} is awake. ${description}`;
   return {
-    title: `Move to ${target.name}?`,
     description,
-    showsList: false,
+    showsList: true,
     note: null,
     offersClone: false,
     offersFork: false,
-    offersRetry: false,
+    offersRetry,
   };
 }
 
@@ -260,7 +263,6 @@ function chooseStep(input: {
 }): ChangeHostStep {
   const { destinations, refusal, pickedHostId, noun, clones } = input;
   const step: ChangeHostStep = {
-    title: "Change host",
     description: `Choose where to move this ${noun}.`,
     showsList: false,
     note: null,
@@ -404,47 +406,6 @@ function refusalMessage(
   if (input.sourceIsOlder)
     return `Update Traycer on ${name} and open this task there first. Then this ${noun} can move.${instead}`;
   return `Open this task on ${name} first. Then this ${noun} can move.`;
-}
-
-function DestinationList(props: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly note: string | null;
-  readonly onChoose: (hostId: string) => void;
-  readonly onDismiss: () => void;
-}): ReactNode {
-  const choices = props.hosts.map((host) =>
-    hostChoice(host, {
-      inTask: false,
-      disabled: false,
-      immediate: true,
-      consequence: hostChoiceConsequence(host, "transfer"),
-      mode: "transfer",
-    }),
-  );
-  return (
-    <>
-      <HostChoiceList
-        choices={choices}
-        selectedId={null}
-        recentIds={[]}
-        heading=""
-        alwaysShowSearch={false}
-        onChoose={props.onChoose}
-        onDismiss={props.onDismiss}
-        renderRow={(choice: HostChoice) => {
-          const host = props.hosts.find((row) => row.hostId === choice.hostId);
-          return host === undefined ? null : (
-            <HostOptionRow host={host} choiceName={choice.name} />
-          );
-        }}
-        footer={null}
-        refreshControl={null}
-      />
-      {props.note === null ? null : (
-        <p className="text-ui-sm text-muted-foreground">{props.note}</p>
-      )}
-    </>
-  );
 }
 
 /** Closes the dialog once the clone was made or refused. */

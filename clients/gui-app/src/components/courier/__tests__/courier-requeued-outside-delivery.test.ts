@@ -71,7 +71,6 @@ describe("a waiting service message", () => {
           count: 2,
           held: 2,
           active: 0,
-          answered: 0,
           counts: ["2 messages", "2 held"],
         },
       ]);
@@ -91,7 +90,7 @@ describe("a waiting service message", () => {
       ),
     ).toHaveLength(1);
     expect([...drawn.lines.values()]).toMatchObject([
-      { count: 1, held: 1, active: 0, answered: 0 },
+      { count: 1, held: 1, active: 0 },
     ]);
   });
 
@@ -102,13 +101,13 @@ describe("a waiting service message", () => {
       drawn.rendered.filter((row) => row.id === "same-message"),
     ).toHaveLength(1);
     expect([...drawn.lines.values()]).toMatchObject([
-      { count: 1, held: 1, active: 0, answered: 0 },
+      { count: 1, held: 1, active: 0 },
     ]);
   });
 });
 
 describe("an outside message as its held send resumes", () => {
-  it("keeps one fold entry as held, in progress, then answered", () => {
+  it("keeps one fold entry as held, in progress, then sent", () => {
     const item = queued("outside-held", "slack-message-a", "slack", DAY_ONE);
     const message = externalMessage(item.messageId, "slack-message-a", "slack");
     const arrival = { ...outsideRow(priya(item.messageId, DAY_ONE)), message };
@@ -133,7 +132,7 @@ describe("an outside message as its held send resumes", () => {
       [],
       asListed,
     );
-    const answered = drawRun(
+    const sent = drawRun(
       [
         { ...arrival, message: { ...message, ended: true } },
         turn("replied", DAY_ONE + 2, [
@@ -147,23 +146,22 @@ describe("an outside message as its held send resumes", () => {
 
     const heldLine = [...held.lines.values()][0];
     const activeLine = [...active.lines.values()][0];
-    const answeredLine = [...answered.lines.values()][0];
+    const sentLine = [...sent.lines.values()][0];
     expect(heldLine).toMatchObject({
       count: 1,
       held: 1,
       active: 0,
-      answered: 0,
     });
-    expect(activeLine).toMatchObject({ count: 1, active: 1, answered: 0 });
-    expect(answeredLine).toMatchObject({ count: 1, active: 0, answered: 1 });
+    expect(activeLine).toMatchObject({ count: 1, active: 1 });
+    expect(sentLine).toMatchObject({ count: 1, active: 0 });
     expect(activeLine.held).toBeUndefined();
-    expect(answeredLine.held).toBeUndefined();
+    expect(sentLine.held).toBeUndefined();
     expect(activeLine.id).toBe(heldLine.id);
-    expect(answeredLine.id).toBe(heldLine.id);
+    expect(sentLine.id).toBe(heldLine.id);
     expect(held.targets.get("outside-held")?.line).toBe(heldLine.id);
     expect(active.targets.get("outside-held")?.line).toBe(activeLine.id);
-    expect(answered.targets.get("outside-held")?.line).toBe(answeredLine.id);
-    for (const drawn of [held, active, answered]) {
+    expect(sent.targets.get("outside-held")?.line).toBe(sentLine.id);
+    for (const drawn of [held, active, sent]) {
       expect(
         drawn.rendered.filter((row) => row.id === "outside-held"),
       ).toHaveLength(1);

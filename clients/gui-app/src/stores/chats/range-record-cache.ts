@@ -101,6 +101,8 @@ export function declareTurnRecords(
       if (!selection) continue;
       for (const entry of selection.entries()) {
         const { record, bytes, tag } = entry;
+        // The opening can be drawn before any tag has been proved.
+        if (!tag) continue;
         const body =
           "role" in record
             ? { kind: "message" as const, id: record.messageId, record }
