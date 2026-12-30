@@ -268,6 +268,17 @@ export const hostEffectiveTelemetrySchema = lazySchema(() =>
         z.record(z.string().min(1).max(256), z.boolean()),
       )
       .optional(),
+    /** Review-only local state. None of these are writes for the destination. */
+    maskedVariableNames: z.array(z.string().min(1).max(256)).optional(),
+    retainedProviderOptions: z
+      .record(
+        z.string().min(1).max(64),
+        hostEffectiveProviderOptionsSchema.pick({
+          claudeSessionNameTemplate: true,
+          catalogProbeTimeoutSeconds: true,
+        }),
+      )
+      .optional(),
     /** No managed build exists on this host, so PATH is the default. */
     unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     /** Key slots on a Personal host, split by ownership for the team move review. */

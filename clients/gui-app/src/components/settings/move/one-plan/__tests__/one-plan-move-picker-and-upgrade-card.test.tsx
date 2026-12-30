@@ -703,6 +703,67 @@ function makeMoveRow(input: {
 }
 
 describe("Move review", () => {
+  it("reviews a shared connector as removed for Claude Code and kept for Codex's native copy", () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        providerEnabled: { claude: true, codex: true },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "shared-c",
+            transport: "stdio",
+            command: "shared-c",
+            enabledByHarness: { claude: true, codex: true },
+          },
+        ],
+      },
+      nativeMcpServers: { codex: { "shared-c": true } },
+    });
+    const plan = buildServerMovePlanResponse({
+      planIndex: 1,
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+      sourceHostOs: "macos",
+      direction: "personal_to_local",
+      sourceEnvironmentId: TEST_PERSONAL_ENV_ID,
+      sourceEnvironmentLabel: "Personal",
+      sourceTeamId: null,
+      sourceSnapshot: snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      isThisHost: true,
+      sourceOnline: true,
+      skills: { before: [], after: [] },
+    }).response;
+    const review = buildMoveReview({
+      plan,
+      hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
+      destination: { kind: "local" },
+    });
+    const removed = review.sections.find(
+      (section) => section.kind === "depart",
+    );
+    const kept = review.sections.find((section) => section.kind === "keep");
+
+    expect(removed).toMatchObject({
+      kind: "depart",
+      groups: [
+        { id: "claude", title: "Claude Code", connectors: ["shared-c"] },
+      ],
+    });
+    expect(kept).toMatchObject({
+      kind: "keep",
+      groups: [{ id: "codex", title: "Codex", connectors: ["shared-c"] }],
+    });
+  });
+
   it("preserves spaces in both replacement values and blocks Confirm during submission", () => {
     const before = 'shell "a b"';
     const after = 'shell "a  b"';

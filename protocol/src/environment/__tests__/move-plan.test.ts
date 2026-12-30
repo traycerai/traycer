@@ -1384,51 +1384,87 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     }
   });
 
-  it("removes a shared connector only where Personal leaves no native copy", () => {
-    const snapshot = makeHostSnapshot(
-      {
-        providerEnabled: { claude: true, codex: true },
-        mcpServers: ["docs", "both"].map((name) => ({
+  it("names only active providers losing an enabled shared connector when another keeps it", () => {
+    const declarative = makeDeclarative({
+      providerEnabled: {
+        claude: true,
+        codex: true,
+        kiro: false,
+        opencode: true,
+      },
+      mcpServers: [
+        ...["docs", "both", "duplicate", "shared-only"].map((name) => ({
           scope: "environment" as const,
           name,
           transport: "stdio" as const,
           command: name,
-          enabledByHarness: { claude: true, codex: true },
+          enabledByHarness: {
+            claude: true,
+            codex: true,
+            kiro: true,
+            opencode: false,
+          },
         })),
-      },
-      {
-        nativeMcpServers: {
-          claude: { docs: true, both: true },
-          codex: { both: true },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "duplicate",
+          sourceLabel: "host_override",
+          transport: "stdio",
+          command: "manual-copy",
+          enabled: true,
         },
-      },
-      {
-        hostId: "host-1",
-        hostOs: "linux",
-        bindingKind: "personal",
-        environmentId: "env-personal",
-        teamId: null,
-        sharingGeneration: 1,
-      },
-    );
-    const plan = parsePlan(
-      computeMovePlan(
-        snapshot,
-        null,
-        makeContext({
-          direction: "personal_to_local",
-          sourceEnvironmentId: "env-personal",
-        }),
-      ),
-    );
-    expect(
-      plan.rows.map(({ id, before, after }) => [id, before, after]),
-    ).toEqual([
-      ["depart:conn:docs", "On", null],
-      ["keep:xconn:claude::both", "On", "On"],
-      ["keep:xconn:claude::docs", "On", "On"],
-      ["keep:xconn:codex::both", "On", "On"],
-    ]);
+      ],
+    });
+    const nativeMcpServers = {
+      claude: { docs: false, both: true, duplicate: true },
+      codex: { both: true },
+    };
+    for (const direction of ["personal_to_local", "team_to_local"] as const) {
+      const team = direction === "team_to_local";
+      const plan = parsePlan(
+        computeMovePlan(
+          makeHostSnapshot(
+            declarative,
+            { nativeMcpServers },
+            {
+              hostId: "host-1",
+              hostOs: "linux",
+              bindingKind: team ? "team" : "personal",
+              environmentId: team ? "env-team" : "env-personal",
+              teamId: team ? "team-a" : null,
+              sharingGeneration: 1,
+            },
+          ),
+          null,
+          makeContext({
+            direction,
+            sourceEnvironmentId: team ? "env-team" : "env-personal",
+            sourceTeamId: team ? "team-a" : null,
+          }),
+        ),
+      );
+      const connectorRows = plan.rows.filter(
+        (row) =>
+          row.settingKind === "connector" ||
+          row.settingKind === "machine_connector",
+      );
+      expect(
+        connectorRows.map(({ id, before, after }) => [id, before, after]),
+      ).toEqual([
+        ["depart:xconn:codex::docs", "On", null],
+        ["depart:xconn:codex::duplicate", "On", null],
+        ["depart:conn:shared-only", "Off for OpenCode", null],
+        ...(team
+          ? []
+          : [
+              ["keep:xconn:claude::both", "On", "On"],
+              ["keep:xconn:claude::docs", "On", "Off"],
+              ["keep:xconn:claude::duplicate", "On", "On"],
+              ["keep:xconn:codex::both", "On", "On"],
+            ]),
+      ]);
+    }
   });
 
   it("uses active native names to suppress shared connectors and never keeps connectors on Team departure", () => {
@@ -5400,4 +5436,209 @@ it("shows when a Personal provider needs this computer's sign-in to stay on in a
       after: "Off",
     },
   ]);
+});
+
+it("combines options outside the cleared store with explicit destination options", () => {
+  const retained = {
+    claudeSessionNameTemplate: "fixture",
+    catalogProbeTimeoutSeconds: 90,
+  };
+  const source = makeHostSnapshot(
+    {
+      providerEnabled: { claude: true },
+      providerOptions: { claude: { ...retained, nativeMemory: false } },
+    },
+    { retainedProviderOptions: { claude: retained } },
+    {
+      hostId: "host-1",
+      hostOs: "linux",
+      bindingKind: "team",
+      environmentId: "env-team",
+      teamId: "team",
+      sharingGeneration: 1,
+    },
+  );
+  const binding = { sourceEnvironmentId: "env-team", sourceTeamId: "team" };
+  const plan = parsePlan(
+    computeMovePlan(
+      source,
+      makeCloudSnapshot({
+        items: [
+          {
+            kind: "provider_options",
+            key: "claude",
+            os: "any",
+            value: { catalogProbeTimeoutSeconds: 120 },
+          },
+        ],
+      }),
+      makeContext({ ...binding, direction: "team_to_personal" }),
+    ),
+  );
+  expect(plan.rows.find((row) => row.key === "poptions:claude")).toMatchObject({
+    category: "replaced",
+    after: "Session template fixture · Catalog timeout 120s",
+  });
+  const local = parsePlan(
+    computeMovePlan(
+      source,
+      null,
+      makeContext({ ...binding, direction: "team_to_local" }),
+    ),
+  );
+  expect(local.rows.find((row) => row.key === "poptions:claude")).toMatchObject(
+    { category: "depart", before: "Memory Off" },
+  );
+});
+
+it("lists lost global masks when joining a team", () => {
+  const source = makeHostSnapshot(
+    {},
+    {
+      maskedVariableNames: ["MASK", "EMPTY"],
+    },
+    {
+      hostId: "host-1",
+      hostOs: "linux",
+      bindingKind: "personal",
+      environmentId: "env-personal",
+      teamId: null,
+      sharingGeneration: 1,
+    },
+  );
+  const destination = makeCloudSnapshot({
+    kind: "team",
+    label: "Team",
+    teamId: "team-mask",
+    items: [
+      {
+        kind: "variable",
+        key: "MASK",
+        os: "any",
+        value: { value: "team-value" },
+      },
+    ],
+  });
+  const context = makeContext({
+    direction: "personal_to_team",
+    sourceEnvironmentId: "env-personal",
+  });
+  const plan = parsePlan(computeMovePlan(source, destination, context));
+  expect(plan.rows.find((row) => row.key === "var:MASK")).toMatchObject({
+    category: "replaced",
+    before: "Unset",
+    after: "team-value",
+  });
+  expect(plan.rows.find((row) => row.key === "var:EMPTY")).toMatchObject({
+    before: "Unset",
+    after: "Not in Team",
+  });
+  const legacy = computeMovePlan(source.declarative, destination, context);
+  expect(plan.operations).toEqual(legacy.operations);
+  expect(plan.sourceSnapshotHash).toEqual(legacy.sourceSnapshotHash);
+});
+
+it("distinguishes clearing a native OpenCode visibility preference from keeping it", () => {
+  const source = makeDeclarative({
+    providerEnabled: { opencode: true },
+    modelProviders: [
+      {
+        harnessId: "opencode",
+        modelProviderId: "fixture",
+        origin: "local_native",
+        sourceKind: "config",
+        hidden: true,
+      },
+    ],
+  });
+  const teamDestination = makeCloudSnapshot({
+    kind: "team",
+    label: "Team",
+    teamId: "team-opencode",
+    items: [
+      {
+        kind: "provider_enabled",
+        key: "opencode",
+        os: "any",
+        value: { enabled: true },
+      },
+    ],
+  });
+  const toTeam = parsePlan(
+    computeMovePlan(
+      source,
+      teamDestination,
+      makeContext({
+        direction: "personal_to_team",
+        sourceEnvironmentId: "env-personal",
+      }),
+    ),
+  );
+  expect(toTeam.rows).toContainEqual(
+    expect.objectContaining({
+      key: "xmprov:opencode::fixture",
+      category: "replaced",
+      settingKind: "machine_model_provider",
+      before: "Hidden",
+      after: "Shown",
+    }),
+  );
+
+  const toPersonal = parsePlan(
+    computeMovePlan(
+      source,
+      makeCloudSnapshot({
+        kind: "personal",
+        hostCount: 2,
+        modelProviderKeys: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "fixture",
+            sourceKind: "api_key",
+          },
+        ],
+      }),
+      makeContext({ direction: "local_to_personal" }),
+    ),
+  );
+  expect(toPersonal.rows).toContainEqual(
+    expect.objectContaining({
+      key: "mprov:opencode::fixture",
+      category: "same",
+      before: "Hidden",
+      after: "Hidden",
+    }),
+  );
+
+  const teamSource = makeHostSnapshot(
+    source,
+    {},
+    {
+      hostId: "host-hidden-provider",
+      hostOs: "linux",
+      bindingKind: "team",
+      environmentId: "env-team-hidden",
+      teamId: "team-opencode",
+      sharingGeneration: 1,
+    },
+  );
+  const toLocal = parsePlan(
+    computeMovePlan(
+      teamSource,
+      null,
+      makeContext({
+        direction: "team_to_local",
+        sourceEnvironmentId: "env-team-hidden",
+        sourceTeamId: "team-opencode",
+      }),
+    ),
+  );
+  expect(toLocal.rows).toContainEqual(
+    expect.objectContaining({
+      key: "xmprov:opencode::fixture",
+      category: "depart",
+      before: "Hidden",
+      after: null,
+    }),
+  );
 });

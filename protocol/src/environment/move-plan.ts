@@ -925,6 +925,11 @@ function diffScalarSetting(
 
 // ── Cloud environment projection (dest[sourceHostOs] ?? dest["any"]) ────────
 
+// A model key can be present without a visibility setting.
+interface ProjectedModelProvider {
+  readonly hidden: boolean | null;
+}
+
 interface ProjectedCloudState {
   readonly explicitEnabled: ReadonlyMap<string, boolean>;
   readonly autoJudge: ReadonlyMap<string, "traycer" | "provider">;
@@ -947,7 +952,7 @@ interface ProjectedCloudState {
   >;
   readonly modelProviders: ReadonlyMap<
     string,
-    ReadonlyMap<string, { readonly hidden: boolean }>
+    ReadonlyMap<string, ProjectedModelProvider>
   >;
   readonly accountsByHarness: ReadonlyMap<string, readonly string[]>;
 }
@@ -1023,12 +1028,12 @@ function projectCloudSnapshot(
       readonly config: NormalizedConnectorConfig;
     }
   >();
-  const modelProviders = new Map<string, Map<string, { hidden: boolean }>>();
+  const modelProviders = new Map<string, Map<string, ProjectedModelProvider>>();
   const accountsMap = new Map<string, string[]>();
 
-  const ensureMprov = (id: string): Map<string, { hidden: boolean }> => {
+  const ensureMprov = (id: string): Map<string, ProjectedModelProvider> => {
     const cur =
-      modelProviders.get(id) ?? new Map<string, { hidden: boolean }>();
+      modelProviders.get(id) ?? new Map<string, ProjectedModelProvider>();
     modelProviders.set(id, cur);
     return cur;
   };
@@ -1041,7 +1046,7 @@ function projectCloudSnapshot(
   for (const mp of snapshot.modelProviderKeys ?? []) {
     const map = ensureMprov(mp.harnessId);
     if (!map.has(mp.modelProviderId)) {
-      map.set(mp.modelProviderId, { hidden: false });
+      map.set(mp.modelProviderId, { hidden: null });
     }
   }
   for (const pk of snapshot.providerKeys ?? []) {
@@ -1615,7 +1620,7 @@ function synthesizeStoredTeamDeclarative(
         harnessId,
         modelProviderId,
         origin: "traycer_cloud" as const,
-        hidden: cfg.hidden,
+        hidden: cfg.hidden ?? false,
       })),
     ),
   };
@@ -1740,6 +1745,14 @@ function collectSourceSnapshotRows(
     const val = d.variables[k];
     if (val !== undefined) emitOs("variable", `var:${k}`, null, k, val);
   }
+  if (mode === "depart") {
+    for (const name of [...new Set(telemetry?.maskedVariableNames)].sort(
+      compareCodeUnits,
+    )) {
+      if (!Object.hasOwn(d.variables, name))
+        emitOs("variable", `var:${name}`, null, name, MOVE_UNSET_TEXT);
+    }
+  }
   if (d.shell !== null) {
     const s = shellText(d.shell);
     emitOs("shell", "shell", null, `Shell · ${s}`, s);
@@ -1772,43 +1785,65 @@ function collectSourceSnapshotRows(
       ),
     );
   };
+  // A shared connector and a host override can have the same name on one provider.
+  const departingConnectors = new Set<string>();
+  const departConnector = (
+    id: string,
+    name: string,
+    enabled: boolean,
+  ): void => {
+    const key = `xconn:${id}::${name}`;
+    if (departingConnectors.has(key)) return;
+    departingConnectors.add(key);
+    emit(
+      "depart",
+      "machine_connector",
+      key,
+      id,
+      mode === "depart"
+        ? `${harnessName(id)} · ${name}`
+        : enabled
+          ? name
+          : `${name} · Off`,
+      onOff(enabled),
+    );
+  };
   const effectiveSwitches = new Map<string, boolean>();
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
       const providers = mode === "depart" ? harnesses : activeHarnesses;
-      const leaving: string[] = [];
-      for (const id of providers) {
-        if (!Object.hasOwn(s.enabledByHarness, id)) continue;
-        if (activeSet.has(id) && remains(id, s.name)) {
-          if (mode === "keep")
-            effectiveSwitches.set(`${id}:${s.name}`, s.enabledByHarness[id]);
-        } else {
-          leaving.push(id);
-        }
-      }
-      if (leaving.length === 0) continue;
-      const { label, state } = sharedItemDisplay(
-        s.name,
-        s.enabledByHarness,
-        leaving,
+      const known = providers.filter((id) =>
+        Object.hasOwn(s.enabledByHarness, id),
       );
-      emit("depart", "connector", `conn:${s.name}`, null, label, state);
+      if (known.length === 0) continue;
+      // When the name survives, only providers losing an active connection
+      // belong in Removed. Otherwise retain the shared switch summary.
+      const retained = new Set(
+        activeHarnesses.filter((id) => remains(id, s.name)),
+      );
+      if (retained.size > 0) {
+        for (const id of known) {
+          if (!activeSet.has(id)) continue;
+          if (retained.has(id)) {
+            if (mode === "keep")
+              effectiveSwitches.set(`${id}:${s.name}`, s.enabledByHarness[id]);
+          } else if (s.enabledByHarness[id]) {
+            departConnector(id, s.name, true);
+          }
+        }
+      } else {
+        const { label, state } = sharedItemDisplay(
+          s.name,
+          s.enabledByHarness,
+          known,
+        );
+        emit("depart", "connector", `conn:${s.name}`, null, label, state);
+      }
       continue;
     }
     const { harnessId: id, name } = s;
     if (s.sourceLabel === "host_override" && !remains(id, name)) {
-      emit(
-        "depart",
-        "machine_connector",
-        `xconn:${id}::${name}`,
-        id,
-        mode === "depart"
-          ? `${harnessName(id)} · ${name}`
-          : s.enabled
-            ? name
-            : `${name} · Off`,
-        onOff(s.enabled),
-      );
+      departConnector(id, name, s.enabled);
     } else if (
       native?.[id] === undefined &&
       mode === "keep" &&
@@ -1897,6 +1932,15 @@ function collectSourceSnapshotRows(
     }
 
     const opts = normalizeProviderOptions(d.providerOptions[id]);
+    const retained = telemetry?.retainedProviderOptions?.[id];
+    if (mode === "depart" && retained) {
+      if (opts.claudeSessionNameTemplate === retained.claudeSessionNameTemplate)
+        delete opts.claudeSessionNameTemplate;
+      if (
+        opts.catalogProbeTimeoutSeconds === retained.catalogProbeTimeoutSeconds
+      )
+        delete opts.catalogProbeTimeoutSeconds;
+    }
     if (!isOptsEmpty(opts)) {
       emit(
         mode,
@@ -1929,8 +1973,11 @@ function collectSourceSnapshotRows(
     // A hidden preference alone has no key, and native API keys stay on disk.
     const losesKey =
       isCloud && mp.harnessId === "opencode" && mp.sourceKind === "api_key";
+    const losesVisibility = mp.harnessId === "opencode" && mp.hidden;
     if (
-      mode === "depart" ? !isCloud : !losesKey && !activeSet.has(mp.harnessId)
+      mode === "depart"
+        ? !isCloud && !losesVisibility
+        : !losesKey && !activeSet.has(mp.harnessId)
     )
       continue;
     const base = isCloud
@@ -1941,7 +1988,7 @@ function collectSourceSnapshotRows(
       isCloud ? "model_provider" : "machine_model_provider",
       `${isCloud ? "mprov" : "xmprov"}:${mp.harnessId}::${mp.modelProviderId}`,
       mp.harnessId,
-      mode === "keep" && mp.hidden ? `${base} · Hidden` : base,
+      (mode === "keep" || !isCloud) && mp.hidden ? `${base} · Hidden` : base,
       mp.hidden ? "Hidden" : "Shown",
     );
   }
@@ -2561,12 +2608,34 @@ function planToCloudEnvironment(
   }
 
   // Global Variables (`var:<name>`) & Shell (`shell`)
+  const maskedNames = new Set(
+    isFromLocalToPersonal ? [] : telemetry?.maskedVariableNames,
+  );
   for (const name of [
     ...new Set([
       ...Object.keys(sourceDeclarative.variables),
+      ...maskedNames,
       ...dest.variables.keys(),
     ]),
   ].sort(compareCodeUnits)) {
+    if (
+      maskedNames.has(name) &&
+      !Object.hasOwn(sourceDeclarative.variables, name)
+    ) {
+      rows.push({
+        ...makeRow(
+          "replaced",
+          "variable",
+          `var:${name}`,
+          null,
+          name,
+          MOVE_UNSET_TEXT,
+          dest.variables.get(name) ?? notInDest,
+        ),
+        os: context.sourceHostOs,
+      });
+      continue;
+    }
     scalar({
       kind: "variable",
       key: `var:${name}`,
@@ -2865,7 +2934,12 @@ function planToCloudEnvironment(
     const sOpts = normalizeProviderOptions(
       sourceDeclarative.providerOptions[id],
     );
-    const dOpts = normalizeProviderOptions(dest.providerOptions.get(id));
+    const dOpts = normalizeProviderOptions({
+      ...(!isFromLocalToPersonal
+        ? telemetry?.retainedProviderOptions?.[id]
+        : undefined),
+      ...dest.providerOptions.get(id),
+    });
     const sEmpty = isOptsEmpty(sOpts);
     const dEmpty = isOptsEmpty(dOpts);
     if (!sEmpty || !dEmpty) {
@@ -2890,8 +2964,7 @@ function planToCloudEnvironment(
     compareProviderEnv();
 
     const dMprovs =
-      dest.modelProviders.get(id) ??
-      new Map<string, { readonly hidden: boolean }>();
+      dest.modelProviders.get(id) ?? new Map<string, ProjectedModelProvider>();
     const sLocal = new Map<string, HostEffectiveModelProvider>();
     const sCloud = new Map<string, HostEffectiveModelProvider>();
     for (const e of sourceDeclarative.modelProviders) {
@@ -2940,7 +3013,11 @@ function planToCloudEnvironment(
       const sVis = loc.hidden ? "Hidden" : "Shown";
       if (destCloud !== undefined) {
         reconciled.add(mpId);
-        const dVis = destCloud.hidden ? "Hidden" : "Shown";
+        const dVis =
+          (destCloud.hidden ??
+          (id === "opencode" && isFromLocalToPersonal && loc.hidden))
+            ? "Hidden"
+            : "Shown";
         const cat = sVis === dVis ? "same" : "replaced";
         rows.push(
           makeRow(
@@ -2951,6 +3028,18 @@ function planToCloudEnvironment(
             `${hName} · ${mpId}`,
             sVis,
             dVis,
+          ),
+        );
+      } else if (!isFromLocalToPersonal && id === "opencode" && loc.hidden) {
+        rows.push(
+          makeRow(
+            "replaced",
+            "machine_model_provider",
+            `xmprov:${id}::${mpId}`,
+            id,
+            `${hName} · ${mpId}`,
+            sVis,
+            "Shown",
           ),
         );
       } else if (!isFromTeam) {
