@@ -19,6 +19,7 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -307,7 +308,22 @@ function IndexedChildRow(
     return (
       <ChildFolderRow session={session} row={row} onToggle={props.onToggle} />
     );
-  if (row.kind !== "artifact")
+  if (row.kind === "pending")
+    return (
+      <div
+        role="status"
+        className="flex h-full items-center gap-2 px-2 text-muted-foreground"
+      >
+        <AgentSpinningDots
+          className="shrink-0"
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+        <span className="truncate">{row.name}</span>
+      </div>
+    );
+  if (row.kind === "loading")
     return <Skeleton aria-hidden="true" className="my-1.5 h-5" />;
   const artifact = row.row.artifact;
   return (
