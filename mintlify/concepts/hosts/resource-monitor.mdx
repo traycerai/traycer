@@ -9,13 +9,15 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 The resource monitor breaks down the CPU and memory Traycer uses on a host by agent, shell and process.
 
-Click it in the status bar, or press ⇧Esc / Shift+Esc. To move it to the tab strip or choose its metrics, open [Settings › Appearance](/settings/appearance#usage-and-resources) › **Layout** › **Usage and resources**.
+Click it in the status bar, or press ⇧Esc / Shift+Esc. On a phone, tap its icon at the top. To move it to the tab strip or choose its metrics, open [Settings › Appearance](/settings/appearance#usage-and-resources) › **Layout** › **Usage and resources**.
 
 ## What it shows
 
 - **Totals** for the host: **CPU**, memory and **RAM share**.
-- **Agents.** Expand one to see the shells and processes it started. Processes that belong to no agent are under **Other**.
-- **Traycer Desktop.** The app itself.
+- **Agents and terminals,** grouped by Task. Expand an agent to see the shells and processes it started.
+- **Traycer Host.** The process that runs your agents.
+- **Traycer Desktop.** The app itself, shown only for the computer you're on.
+- **Other.** The host's remaining processes.
 
 100% CPU means every core is busy. Hover a CPU reading to see the number of cores.
 
@@ -27,7 +29,8 @@ Hover a row, choose the action, then confirm.
 
 | Action | Applies to | What happens |
 |---|---|---|
-| **Stop** | Shells and terminals | It ends, stays listed and can be restarted. |
+| **Stop** | An agent's shells | The shell ends. Open it from its agent's conversation and click **Start** to run it again. |
+| **Stop** | Terminals | The terminal closes for good, with its output. |
 | **Kill** | An agent's processes and other processes | The process ends. |
 
-To act on several rows, click **Select processes to kill**, check them, and click the action button.
+To act on several rows, click the checklist icon (**Select processes to kill**), check them, and click the action button. It acts at once, without asking you to confirm.

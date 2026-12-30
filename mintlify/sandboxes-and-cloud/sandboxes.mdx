@@ -4,19 +4,21 @@ description: "Run a bot, or only its builds and tests, on a cloud computer. See 
 keywords: ['sandbox', 'cloud', 'cloud burst', 'remote tests', 'suspend', 'destroy', 'idle', 'cost']
 ---
 
-A **sandbox** is a computer Traycer runs for you. Use one to keep a bot working while your laptop is closed, to run heavy work away from your laptop, or to try a change in isolation. It has its own disk and can't see files on your laptop.
+A **sandbox** is a computer Traycer runs for you. Use one to keep a bot working while your laptop is closed, to run heavy work away from your laptop, or to try a change in isolation. It has its own disk, and your laptop's files don't sync to it. A bot in a Personal sandbox can still [reach your computers](#access-to-your-computers).
 
 ## Run a bot in a sandbox
 
 <Steps>
   <Step title="Choose the sandbox">
-    In the composer for a new Task, open the computer picker. Choose **New Personal sandbox**, or the row with your team's name to use the team's settings and credits.
+    In the composer for a new Task, open the computer picker. Choose **New Personal sandbox**. If you're in a team, the menu above it switches to the team, to use the team's settings and credits instead.
+
+    With a new sandbox selected, Traycer offers to start it while you type. If you choose **Always start when I type**, typing starts a sandbox and uses credits before you send, from then on. To undo that, choose **Turn off automatic startup** below the message box.
   </Step>
   <Step title="Check the size and price">
     Click the gear beside it to choose **System**, **Region**, **Size** and **Disk**. Check the **Awake** and **Asleep** rates and **Paid from**, then click **Use these settings**.
   </Step>
   <Step title="Send your message">
-    Traycer starts the sandbox and delivers your message when it's ready.
+    Traycer starts the sandbox if it isn't running yet, and delivers your message when it's ready.
   </Step>
 </Steps>
 
@@ -30,17 +32,17 @@ Your bot can stay on your laptop and send only the heavy work to a sandbox. Ask 
 Run the full test suite in a sandbox and tell me what fails.
 ```
 
-The bot asks before it creates a sandbox or wakes one, and uses one you already have if it fits. It copies the files it needs, runs the build or tests there and reports back. The sandbox uses credits as usual, so ask the bot to destroy it when you no longer need it.
+Bots are told to ask before they create a sandbox or wake one, and to use one you already have if it fits. The bot copies the files it needs, runs the build or tests there and reports back. Once no work is left, it may destroy a sandbox that a bot created in the Task, unless you chose **Keep this sandbox** in **Settings › Sandboxes**. Until then the sandbox uses credits as usual, so ask the bot to destroy it when you no longer need it.
 
 ## Choose a machine
 
 - **Linux** sizes start small and grow when the work needs it, for example from 2 vCPU and 4 GB up to 16 vCPU and 64 GB. **Grows to** shows the limit. The hourly rate rises and falls with the size.
-- **Windows** runs Windows tools and commands. It has no desktop.
+- **Windows** runs Windows tools and commands. It has no desktop, and its size doesn't grow.
 
 If you see **Waiting for room**, there is no space yet. Keep waiting, or choose **Cancel and keep the draft**.
 
 <Warning>
-  Everyone on a team can use its sandboxes, read files there, interrupt work or destroy a sandbox. Use **Personal** for work you want to keep to yourself.
+  Everyone on a team can use its sandboxes, read files there, interrupt work or destroy a sandbox. Use **Personal** to keep the machine to yourself.
 </Warning>
 
 ## Suspend, stop or destroy
@@ -50,8 +52,10 @@ In **Settings**, pick the [environment](/sandboxes-and-cloud/environments) and o
 | Action | What happens | To work again |
 |---|---|---|
 | **Suspend** | Keeps the disk and, when supported, pauses running programs in memory. | Click **Resume** or message the bot. |
-| **Stop** | Ends running programs and keeps the disk. | Click **Start**, then rerun your commands. |
-| **Destroy** | Permanently deletes the sandbox and its files. | Create another. |
+| **Stop** | Shuts the sandbox down and keeps the disk. | Click **Start** or message the bot, then rerun your commands. |
+| **Destroy** | Permanently deletes the sandbox and its files. Published conversations stay readable. | Create another. |
+
+**Suspend** and **Stop** are refused while agents or commands are working. Finish or stop them first. You can also choose **Suspend anyway**, but unsaved work may be lost.
 
 After 12 hours suspended, Traycer can drop what was paused in memory. Saved files stay, but running commands don't resume.
 
@@ -65,10 +69,12 @@ Open the sandbox's menu and choose **Idle settings…**.
 
 | Setting | Default | Notes |
 |---|---|---|
-| **Suspend when idle for** | 10 minutes | At least 2. An agent's turn, a running command, a forwarded port in use or a browser tab on screen can keep it awake. |
-| **Destroy when asleep for** | 7 days | Choose **never** to keep it. Storage still costs credits. |
+| **Suspend when idle for** | 10 minutes | At least 2. An agent's turn, a running command, a forwarded port in use or a browser tab on screen can keep it awake. A command that prints nothing and hardly computes for 15 minutes doesn't, nor does a dev server the bot set to start again after a restart. |
+| **Destroy when asleep for** | 7 days | Counts from when it was suspended or stopped, and starts again if you change it. Choose **never** to keep it. Storage still costs credits. |
 
-If credits run out, the sandbox freezes. After 30 days frozen it is deleted with its files, even if you chose **never**.
+If credits run out, the sandbox freezes until you add more. Storage used while it was frozen can then be charged too. After 30 days frozen it is deleted with its files, even if you chose **never**.
+
+Traycer doesn't email or notify you before a sandbox is removed. The date is shown on the sandbox in **Settings › Sandboxes**.
 
 To change what new sandboxes start with, open **Sandboxes › Defaults** and click **Save defaults**. In a team, Admins and Editors can do this.
 
@@ -76,14 +82,28 @@ To change what new sandboxes start with, open **Sandboxes › Defaults** and cli
 
 - **Awake:** the hourly rate, even if you closed the tab or never sent the draft you started it for.
 - **Suspended or stopped:** a lower rate for storage, until you destroy it.
-- **Waking it:** sending a message, or opening one of its files or terminals, starts the awake rate again.
+- **Waking it:** sending a message, or opening one of its files or terminals, starts the awake rate again. So does an agent that uses it, or a port forwarded from it.
+- **Setup images:** [building one](/sandboxes-and-cloud/setup) costs credits.
 
-**Paid from** shows whether you or your team pays. To start or wake a sandbox, that balance must cover one hour of it and of every other awake sandbox it pays for. Team sandboxes use [team credits](/account/teams#team-credits) and don't count toward a member's bundle limit.
+**Paid from** shows whether you or your team pays. To start or wake a sandbox, that balance must cover one hour of it and of every other sandbox it pays for that is awake or starting, at their starting rates. Team sandboxes use [team credits](/account/teams#team-credits) and don't count toward a member's bundle limit.
 
 [Model usage](/account/pricing#what-costs-credits) is charged separately.
 
+## Access to your computers
+
+A bot in a Personal sandbox can use your other computers while they are online, just like a bot on one of your own computers:
+
+- It can run commands there. They run as the account that runs Traycer on that computer, so they can read and change files outside the Task's folders.
+- It can copy files to and from the folders its Task uses there.
+
+The other computer doesn't ask for its own approval. The conversation's [permission mode](/settings/permissions#modes) decides whether you're asked first. In **Full access**, the default, you aren't. In **Auto**, these actions are reviewed and you may be asked.
+
+A bot in a team sandbox can't reach your own computers.
+
 ## Network access
 
-On a sandbox, `localhost` is the sandbox itself. To open its web server from your computer, use [port forwarding](/concepts/hosts/port-forwarding).
+To work in a shell on a sandbox, open a [terminal](/panels/terminals) and pick the sandbox as the computer.
 
-A sandbox can reach public services, but not your VPN or private network. If a request fails, check **Recent network events** on the sandbox and the domains set for the [secret](/sandboxes-and-cloud/environments#secrets) it uses.
+On a sandbox, `localhost` is the sandbox itself. To open a Personal sandbox's web server from your computer, use [port forwarding](/concepts/hosts/port-forwarding). It doesn't work from a team sandbox to your own computer.
+
+A sandbox can reach public services, but not your VPN or private network. If a request fails, check **Recent network events** on the sandbox's page in Settings while it is awake, and the domains set for the [secret](/sandboxes-and-cloud/environments#secrets) it uses.
