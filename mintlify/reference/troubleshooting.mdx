@@ -107,11 +107,12 @@ Terminals, files and diffs stay on the host where you opened them. See [Tabs and
 
 | Message | What to do |
 | --- | --- |
+| "… is unreachable, so this terminal is unavailable until that host is back." | Wait for the host, or close the tab and open a terminal on another one. |
 | "… is unreachable. This terminal is permanently closed." | Close the tab and open a new terminal. |
 | "Continue this agent on another computer while … is offline." | Click **Change host**, or wait for the host to come back. |
 | "… is no longer available. Continue this agent on another computer." | The host was removed. Click **Change host**. |
 | "This agent is not running on … right now, and it can only be started on that computer." | Open Traycer on that computer. |
-| "… history isn't available here." | Click **Clone**, if offered, to make your own copy. |
+| "This agent's history isn't available on …" or "… is no longer on this host" | Click **Clone**, if offered, to carry on with a copy. |
 | "This agent is no longer shared with you." | Ask the owner for access. |
 | "… currently unreachable." on a file or diff | It loads when the host is back. |
 | "Waiting for the host to start…" | Wait. The tab continues by itself. |
@@ -123,9 +124,9 @@ An agent in a new worktree shows a setup card. See [Setup and teardown scripts](
 | Card | What to do |
 | --- | --- |
 | **Setup failed** | Fix the script, then click **Retry setup**. The agent still runs. |
-| **Setup cancelled** | Setup was stopped, or printed nothing for 5 minutes. Click **Retry setup**. |
+| **Setup cancelled** | Setup was stopped, its terminal was closed, or it printed nothing for 5 minutes. Click **Retry setup**. |
 | **Worktree creation failed** | Git couldn't create the worktree. Click **Retry creation**. |
-| **Worktree setup incomplete** | An earlier setup never finished, for example because the host stopped. It can't be retried. |
+| **Worktree setup incomplete** | An earlier setup never finished. It can't be retried from this card. |
 
 ## Providers and models
 
@@ -145,14 +146,14 @@ Your antivirus or company proxy may be replacing secure certificates with its ow
 2. In [Variables & shells](/settings/shell), add `NODE_EXTRA_CA_CERTS` with the file's full path on the host's computer.
 3. Restart that host in [Settings › Hosts](/settings/host).
 
-Traycer and its agents then trust every site that certificate vouches for.
+Traycer then trusts every site that certificate vouches for.
 
 ## Other messages
 
 | Message | What to do |
 | --- | --- |
-| **System clock is incorrect** | Set your clock to update automatically. If it is ahead, Traycer can't connect. |
-| **Rebind local store** | The host's local data isn't available. Make sure no other Traycer host uses the data folder, then confirm. |
+| "Your system clock appears to be …" or **System clock is incorrect** | Set your clock to update automatically. If it is ahead, Traycer can't connect. |
+| **Rebind local store** | The host's local data isn't available. Stop any other Traycer host that uses the data folder, then confirm. |
 | **File not found** in a preview | The file was moved, renamed or deleted. Open it from its new place. |
 | A simulator platform is still missing after you install its tools | In **Settings › Hosts**, open that computer's **Simulators** tab and click **Check again**. |
 
