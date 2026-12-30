@@ -353,6 +353,7 @@ const ENTITY_REFERENCE =
  * - `_` unless it sits between two word characters, where it cannot open or
  *   close emphasis, so `foo_bar_baz` stays as written;
  * - `[` always, and `]` inside link text, where it would close the text;
+ * - `(` inside link text where it would start a nested destination;
  * - `<` only before what opens HTML or an autolink;
  * - the punctuation a GFM reader links bare text by, which plain text must
  *   not gain on the next read: the `:` of `http://`, `https://` or
@@ -371,8 +372,9 @@ function escapeArtifactText(
 ): string {
   let out = "";
   let copied = 0;
+  const escapeAt = artifactCharEscaper(text, inLink, inTableCell);
   for (let i = 0; i < text.length; i++) {
-    if (!escapesArtifactChar(text, i, inLink, inTableCell)) continue;
+    if (!escapeAt(i)) continue;
     out += text.slice(copied, i) + "\\";
     copied = i;
   }
@@ -459,16 +461,51 @@ const ARTIFACT_ESCAPES_BY_CODE = Array.from({ length: 128 }, (_, code) =>
   ARTIFACT_ESCAPES.get(String.fromCharCode(code)),
 );
 
-function escapesArtifactChar(
+// Marked removes bracket escapes before reading a link's text again.
+// Only a matched bracket pair followed by a possible destination needs
+// its opening parenthesis escaped. Whitespace can introduce a title.
+function artifactCharEscaper(
   text: string,
-  i: number,
   inLink: boolean,
   inTableCell: boolean,
-): boolean {
-  const code = text.charCodeAt(i);
-  if (!(code < ARTIFACT_ESCAPES_BY_CODE.length)) return false;
-  const rule = ARTIFACT_ESCAPES_BY_CODE[code];
-  return rule !== undefined && rule(text, i, inLink, inTableCell);
+) {
+  const lastClose = inLink ? text.lastIndexOf(")") : -1;
+  let depth = 0;
+  let afterPair = -1;
+  let suffix = 0;
+  return (i: number): boolean => {
+    if (i < lastClose) {
+      if (text[i] === "[") depth++;
+      if (text[i] === "]" && depth > 0) {
+        depth--;
+        afterPair = i + 1;
+      }
+      if (i === afterPair && text[i] === "(") {
+        let start = i + 1;
+        while (start < lastClose && /\s/.test(text[start])) start++;
+        // Reuse the end of a bare address across repeated []([]( prefixes.
+        if (start > suffix) {
+          suffix = start;
+          while (
+            suffix < lastClose &&
+            text[suffix] !== ")" &&
+            text.charCodeAt(suffix) > 32
+          )
+            suffix++;
+          while (suffix < lastClose && /\s/.test(text[suffix])) suffix++;
+        }
+        return (
+          text[suffix] === ")" ||
+          /["'(]/.test(text[suffix]) ||
+          (text[start] === "<" && !HTML_OR_AUTOLINK_START.test(text[start + 1]))
+        );
+      }
+    }
+    const code = text.charCodeAt(i);
+    if (!(code < ARTIFACT_ESCAPES_BY_CODE.length)) return false;
+    const rule = ARTIFACT_ESCAPES_BY_CODE[code];
+    return rule !== undefined && rule(text, i, inLink, inTableCell);
+  };
 }
 
 // A reference title can span lines. Inline, the next line could start a
@@ -790,12 +827,14 @@ function serializeTextRunWith(
     return end - start;
   };
 
-  let out = "";
+  const parts: string[] = [];
+  const artifact =
+    escaping === artifactTextEscaping || escaping === artifactTableCellEscaping;
   let open: RenderableMark[] = [];
 
   const closeDownTo = (depth: number): void => {
     for (let i = open.length - 1; i >= depth; i--) {
-      out += escaping.delimiter(open[i].close);
+      parts.push(escaping.delimiter(open[i].close));
     }
     open = open.slice(0, depth);
   };
@@ -829,14 +868,20 @@ function serializeTextRunWith(
     ];
     for (const ordinary of ordered) {
       const mark = delimitedFor(ordinary, segment.text, escaping);
-      out += escaping.delimiter(mark.open);
+      // A literal bang immediately before an opening link would make an image.
+      if (artifact && mark.type === "link") {
+        const previous = parts.at(-1);
+        if (previous?.endsWith("!"))
+          parts[parts.length - 1] = previous.slice(0, -1) + "\\!";
+      }
+      parts.push(escaping.delimiter(mark.open));
       open.push(mark);
     }
-    out += escaping.text(segment.text, marks);
+    parts.push(escaping.text(segment.text, marks));
   });
 
   closeDownTo(0);
-  return out;
+  return parts.join("");
 }
 
 // A code span holds exactly one segment's text (see the kept-code rule
@@ -2537,6 +2582,7 @@ function markdownSerializer(
       return;
     }
     const link = marks.some((mark) => mark.type === "link");
+    const escapeAt = artifactCharEscaper(text, link, false);
     let at = 0;
     if (!open && INDENTED_CODE_START.test(text))
       while (isSpaceOrTab(text[at])) at++;
@@ -2575,7 +2621,7 @@ function markdownSerializer(
           }
           continue;
         }
-        if (at === escape || escapesArtifactChar(text, at, link, false)) {
+        if (escapeAt(at) || at === escape) {
           append(text.slice(start, at));
           append("\\");
           start = at;
