@@ -16,7 +16,23 @@ import {
   makeService,
   setupAuthServiceLifecycleFixture,
 } from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
-import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
+import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
+import {
+  beginEnvironmentCloudOperation,
+  beginEnvironmentCloudAnswers,
+} from "@/hooks/environment/use-environment-cloud";
+import { harness } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  holdHandoffOwner,
+  ownerGoneOnUnmount,
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import {
+  followPressedWake,
+  startSandboxWake,
+} from "@/lib/sandboxes/sandbox-wake";
 import { listingDirectory } from "@/lib/sandboxes/__tests__/sandbox-listing-fixture";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
@@ -45,6 +61,7 @@ import {
 import {
   recordSandboxRowAnswer,
   sandboxListQueryOptions,
+  sandboxListReadAfter,
   sandboxListReadBoundary,
   sandboxListReadSentAt,
   sandboxListReadSequence,
@@ -640,6 +657,192 @@ it.each(["sign-out", "another account", "new sign-in"])(
     expect(send).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each(["load", "export"])(
+  "uses the replacement observation for a Details %s",
+  async (action) => {
+    const { client, options, start, rotate, send } = await reader();
+    vi.useFakeTimers();
+    await start();
+    onTestFinished(
+      new QueryObserver(client, options).subscribe(() => undefined),
+    );
+    const load = () =>
+      sandboxDetailsProvider(
+        { environmentId: "env-personal", kind: "sandbox", key: row.id },
+        {
+          auth: null,
+          environmentCloud: beginEnvironmentCloudOperation(null, () =>
+            Promise.resolve(),
+          ),
+          environmentAnswers: beginEnvironmentCloudAnswers(null),
+          queryClient: client,
+        },
+      );
+    send.mockResolvedValue(response(seed, null));
+    const entry = action === "export" ? await load() : null;
+    if (!entry) vi.setSystemTime(Date.now() + 1000);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<SandboxListExchange>();
+    const before = send.mock.calls.length;
+    send
+      .mockImplementationOnce(async () => {
+        await rotate();
+        return response(seed, null);
+      })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      });
+    const result = entry ? entry.exportDiagnostics() : load();
+    const expected = expect(result).resolves.toMatchObject({
+      title: "renamed",
+    });
+    await started.promise;
+    held.resolve(
+      response({ sandboxes: [{ ...row, displayName: "renamed" }] }, null),
+    );
+    await expected;
+    expect(send).toHaveBeenCalledTimes(before + 2);
+  },
+);
+
+it("keeps a shared chat lifecycle read pending through its own credential replacement", async () => {
+  const { client, options, start, read, rotate, send } = await reader();
+  await start();
+  onTestFinished(new QueryObserver(client, options).subscribe(() => undefined));
+  const boundary = sandboxListReadBoundary();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  send
+    .mockImplementationOnce(async () => {
+      await rotate();
+      return response(unchanged, null);
+    })
+    .mockReturnValueOnce(held.promise);
+  const original = read();
+  const shared = sandboxListReadAfter(client, options.queryKey, boundary);
+  expect(shared).not.toBeNull();
+  await original;
+  held.resolve(response({ sandboxes: [] }, null));
+  await expect(shared).resolves.toEqual({ sandboxes: [] });
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it("uses the replacement awake poll in the final second of an Open terminal wake", async () => {
+  const { client, service, options, send, rotate } = await reader();
+  vi.useFakeTimers();
+  const resuming = sandboxSummaryFixture({
+    state: "resuming",
+    capacityWaitSupported: true,
+    wakeBudgetMs: 121_000,
+    wakeOperationId: "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11",
+  });
+  const awake = {
+    ...resuming,
+    state: "awake",
+    lastTransitionAt: resuming.lastTransitionAt + 1,
+  };
+  vi.spyOn(service, "supportsCapacityWait").mockReturnValue(true);
+  vi.spyOn(service, "listSandboxes").mockResolvedValue({
+    kind: "ok",
+    response: { sandboxes: [resuming] },
+  });
+  const { directory } = listingDirectory(() =>
+    sandboxHostEntry(resuming.hostId, null),
+  );
+  send.mockResolvedValue(response({ sandboxes: [resuming] }, null));
+  const stop = new QueryObserver(client, options).subscribe(() => undefined);
+  onTestFinished(stop);
+  const wake = startSandboxWake(
+    client,
+    { auth: service, directory },
+    resuming.hostId,
+    "open-terminal",
+  );
+  await vi.advanceTimersByTimeAsync(118_000);
+  const answer = response({ sandboxes: [awake] }, null);
+  const before = send.mock.calls.length;
+  send
+    .mockImplementationOnce(async () => {
+      await rotate();
+      return answer;
+    })
+    .mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(answer), 100)),
+    );
+  await vi.advanceTimersByTimeAsync(2000);
+  // The replacement is in flight. Exclude the ordinary post-wake refresh.
+  stop();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(
+    send.mock.calls.slice(before).map(([, request]) => request.bearer),
+  ).toEqual(["initial", "rotated"]);
+  expect(client.getQueryData(options.queryKey)?.sandboxes[0].state).toBe(
+    "awake",
+  );
+  await vi.advanceTimersByTimeAsync(900);
+  expect(await wake).toMatchObject({ kind: "awake" });
+});
+
+it("marks the staged target gone when only the replacement confirms deletion after rotation", async () => {
+  const { client, service, options, send, rotate } = await reader();
+  const suspended = sandboxSummaryFixture({ state: "suspended" });
+  send.mockResolvedValueOnce(response({ sandboxes: [suspended] }, null));
+  await client.fetchQuery(options);
+  onTestFinished(new QueryObserver(client, options).subscribe(() => undefined));
+  const key = "landing:gone-after-rotation";
+  const store = useStagedSandboxStore.getState();
+  store.stage(key, {
+    kind: "existing",
+    configuration: { kind: "personal" },
+    name: "sandbox",
+    sandboxId: suspended.id,
+    hostId: suspended.hostId,
+    verb: "resume",
+  });
+  store.report(key, { sendTaken: true });
+  onTestFinished(() => store.clear(key));
+  onTestFinished(holdHandoffOwner(key, null, ownerGoneOnUnmount));
+  const { deps, directory } = harness({}, false, Date.now());
+  onTestFinished(() => directory.dispose());
+  const absent = response({ sandboxes: [] }, null);
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  send
+    .mockImplementationOnce(async () => {
+      await rotate();
+      return absent;
+    })
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+  const run = runStagedSandbox(
+    key,
+    false,
+    { taskId: null, resume: false },
+    {
+      ...deps,
+      auth: service,
+      queryClient: client,
+      userId: DEFAULT_IDENTITY.id,
+      wake: () => Promise.resolve({ kind: "not-wakeable", state: null }),
+    },
+  );
+  await Promise.race([started.promise, run]);
+  expect(send.mock.calls[1][1].read).toBe("sandbox-destroy:reconcile");
+  const accepted = client
+    .getQueryCache()
+    .find({ queryKey: options.queryKey })?.promise;
+  held.resolve(absent);
+  await Promise.all([run, accepted]);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(client.getQueryData(options.queryKey)?.sandboxes).toEqual([]);
+  expect(readStagedSandbox(key)?.failure).toMatchObject({
+    code: "wake",
+    gone: true,
+  });
+});
 
 it("keeps following a creating host when a retired poll reverts to a list from before the open", async () => {
   const { client, service, options, start, rotate, send, finish } =
