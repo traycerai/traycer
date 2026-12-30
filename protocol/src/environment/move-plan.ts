@@ -2482,24 +2482,26 @@ function planToCloudEnvironment(
     if (isFromLocalToPersonal && destOff.get(id) === true) continue;
     const sAcc = sourceAccounts.get(id) ?? [];
     const dAcc = dest.accountsByHarness.get(id) ?? [];
-    // The local Cursor slot is separate from profiles. Report its loss
-    // without turning it into an account to stage on a Personal join.
+    // Key slots are separate from profiles and never staged as accounts.
     const labels = new Set(sAcc.map((a) => a.label));
-    if (
+    const personalKey =
       context.direction === "personal_to_team" &&
-      id === "cursor" &&
-      telemetry?.cursorApiKeyPresent
+      telemetry?.personalKeyHarnessIds?.includes(id);
+    if (personalKey) labels.add("API key");
+    else if (
+      context.direction === "personal_to_team" &&
+      telemetry?.storedKeyHarnessIds?.includes(id)
     )
       labels.add("API key on this computer");
     if (labels.size === 0 && dAcc.length === 0) continue;
     const hName = harnessName(id);
     const sLabels = [...labels].sort(compareCodeUnits);
     const dLabels = [...dAcc].sort(compareCodeUnits);
-    const isSame = stringArraysEqual(sLabels, dLabels);
+    const sameLabels = stringArraysEqual(sLabels, dLabels);
     const sSum = sLabels.length > 0 ? sLabels.join(", ") : null;
     const dSum = dLabels.length > 0 ? dLabels.join(", ") : null;
     // Quote only collisions so other reviews keep their plan hash.
-    const ambiguous = !isSame && sSum === dSum;
+    const ambiguous = !sameLabels && sSum === dSum;
     scalar({
       kind: "provider_account",
       key: `acct:${id}`,
@@ -2510,7 +2512,8 @@ function planToCloudEnvironment(
       sameLabel: `${hName} · ${dSum ?? ""}`,
       source: ambiguous ? quotedAccountLabels(sLabels) : sSum,
       dest: ambiguous ? quotedAccountLabels(dLabels) : dSum,
-      isSame,
+      // A team's key replaces Personal's even when both have the same label.
+      isSame: sameLabels && !personalKey,
       canMove: isFromLocalToPersonal,
       onMove: () => {
         const seen = new Set<string>();

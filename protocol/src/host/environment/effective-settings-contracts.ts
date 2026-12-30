@@ -267,8 +267,9 @@ export const hostEffectiveTelemetrySchema = lazySchema(() =>
       .optional(),
     /** No managed build exists on this host, so PATH is the default. */
     unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
-    /** Presence only, for the loss of the computer's Cursor key when joining a team. */
-    cursorApiKeyPresent: z.boolean().optional(),
+    /** Key slots on a Personal host, split by ownership for the team move review. */
+    storedKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    personalKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     detectedVersions: z.record(
       z.string().min(1).max(64),
       z.string().max(128).nullable(),

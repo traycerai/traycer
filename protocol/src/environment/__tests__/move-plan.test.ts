@@ -5085,21 +5085,17 @@ describe("provider state changes across all Team boundaries", () => {
   });
 });
 
-it("uses Cursor key-presence telemetry only to review its computer account on a Team join", () => {
+it("reviews stored and Personal Cursor keys without persisting key telemetry", () => {
   const source = makeDeclarative({ providerEnabled: { cursor: false } });
-  const makeSource = (cursorApiKeyPresent: boolean | undefined) =>
-    makeHostSnapshot(
-      source,
-      cursorApiKeyPresent === undefined ? {} : { cursorApiKeyPresent },
-      {
-        hostId: "host-1",
-        hostOs: "linux",
-        bindingKind: "personal",
-        environmentId: "env-personal",
-        teamId: null,
-        sharingGeneration: 1,
-      },
-    );
+  const makeSource = (telemetry: Partial<HostEffectiveTelemetry>) =>
+    makeHostSnapshot(source, telemetry, {
+      hostId: "host-1",
+      hostOs: "linux",
+      bindingKind: "personal",
+      environmentId: "env-personal",
+      teamId: null,
+      sharingGeneration: 1,
+    });
   const context = makeContext({
     direction: "personal_to_team",
     sourceEnvironmentId: "env-personal",
@@ -5110,27 +5106,49 @@ it("uses Cursor key-presence telemetry only to review its computer account on a 
     environmentId: "env-team",
     teamId: "team-a",
   });
-  const absentTelemetry = parsePlan(
-    computeMovePlan(makeSource(undefined), destinationWithoutKey, context),
+  const oldHost = parsePlan(
+    computeMovePlan(makeSource({}), destinationWithoutKey, context),
   );
-  const presentWithoutTeamKey = parsePlan(
-    computeMovePlan(makeSource(true), destinationWithoutKey, context),
-  );
-  const presentWithTeamKey = parsePlan(
+  const storedComputerKey = parsePlan(
     computeMovePlan(
-      makeSource(true),
-      makeCloudSnapshot({
-        kind: "team",
-        label: "Team",
-        environmentId: "env-team",
-        teamId: "team-a",
-        providerKeys: [{ harnessId: "cursor" }],
-      }),
+      makeSource({ storedKeyHarnessIds: ["cursor"] }),
+      destinationWithoutKey,
+      context,
+    ),
+  );
+  const teamWithKey = makeCloudSnapshot({
+    kind: "team",
+    label: "Team",
+    environmentId: "env-team",
+    teamId: "team-a",
+    providerKeys: [{ harnessId: "cursor" }],
+  });
+  const personalKey = parsePlan(
+    computeMovePlan(
+      makeSource({ personalKeyHarnessIds: ["cursor"] }),
+      teamWithKey,
+      context,
+    ),
+  );
+  const storedWithTeamKey = parsePlan(
+    computeMovePlan(
+      makeSource({ storedKeyHarnessIds: ["cursor"] }),
+      teamWithKey,
       context,
     ),
   );
 
-  const telemetryAccountRows = presentWithoutTeamKey.rows.filter(
+  expect(oldHost.rows.some((row) => row.key === "acct:cursor")).toBe(false);
+  expect(
+    storedWithTeamKey.rows.filter((row) => row.key === "acct:cursor"),
+  ).toEqual([
+    expect.objectContaining({
+      category: "replaced",
+      before: "API key on this computer",
+      after: "API key",
+    }),
+  ]);
+  const telemetryAccountRows = storedComputerKey.rows.filter(
     (row) => row.key === "acct:cursor",
   );
   expect(telemetryAccountRows).toHaveLength(1);
@@ -5140,22 +5158,16 @@ it("uses Cursor key-presence telemetry only to review its computer account on a 
     before: "API key on this computer",
     after: "Not in Team",
   });
-  expect(
-    presentWithTeamKey.rows.filter((row) => row.key === "acct:cursor"),
-  ).toEqual([
+  expect(personalKey.rows.filter((row) => row.key === "acct:cursor")).toEqual([
     expect.objectContaining({
       category: "replaced",
       settingKind: "provider_account",
-      before: "API key on this computer",
+      before: "API key",
       after: "API key",
     }),
   ]);
-  expect(presentWithoutTeamKey.operations).toEqual(absentTelemetry.operations);
-  expect(presentWithTeamKey.operations).toEqual(absentTelemetry.operations);
-  expect(presentWithoutTeamKey.sourceSnapshotHash).toBe(
-    absentTelemetry.sourceSnapshotHash,
-  );
-  expect(presentWithTeamKey.sourceSnapshotHash).toBe(
-    absentTelemetry.sourceSnapshotHash,
-  );
+  for (const plan of [storedComputerKey, storedWithTeamKey, personalKey]) {
+    expect(plan.operations).toEqual(oldHost.operations);
+    expect(plan.sourceSnapshotHash).toBe(oldHost.sourceSnapshotHash);
+  }
 });
