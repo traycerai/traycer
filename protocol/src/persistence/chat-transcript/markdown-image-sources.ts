@@ -18,7 +18,11 @@ export function extractMarkdownImageSources(markdown: string): string[] {
     for (const token of tokens) {
       if (token.type === "image") {
         const source = markdownAttribute(token, "src");
-        if (source !== null) sources.push(source);
+        // The host keys saved image resolutions by this string. markdown-it
+        // 15 leaves IPv6 host brackets raw, while older readers escape them.
+        if (source !== null) {
+          sources.push(source.replaceAll("[", "%5B").replaceAll("]", "%5D"));
+        }
       }
       if (token.children !== null) visit(token.children);
     }

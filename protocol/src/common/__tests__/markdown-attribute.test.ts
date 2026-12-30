@@ -19,3 +19,9 @@ it("keeps local and escaped image sources but ignores HTML and code", () => {
     ),
   ).toEqual(["file:///tmp/a%20b", "dir/a(1).png", ""]);
 });
+
+it("preserves saved image keys for bracketed hosts and paths", () => {
+  expect(
+    extractMarkdownImageSources("![](http://[::1]:8000/img[1].png)"),
+  ).toEqual(["http://%5B::1%5D:8000/img%5B1%5D.png"]);
+});
