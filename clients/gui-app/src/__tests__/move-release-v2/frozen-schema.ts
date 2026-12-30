@@ -97,3 +97,25 @@ export const frozenOnePlanMovePlanSchema = z.object({
   sourceSnapshotHash: moveHashSchema.nullable(),
 });
 export type OnePlanMovePlan = z.infer<typeof frozenOnePlanMovePlanSchema>;
+
+/** desktop-v2.0.0 telemetry accepted by the released snapshot schema. */
+export const frozenV2TelemetrySchema = z.object({
+  detectedVersions: z.record(
+    z.string().min(1).max(64),
+    z.string().max(128).nullable(),
+  ),
+  detectedPathVersions: z
+    .record(z.string().min(1).max(4096), z.string().max(128).nullable())
+    .optional(),
+  accountLabels: z.record(
+    z.string().min(1).max(64),
+    z.string().max(320).nullable(),
+  ),
+  probedAt: z.number().int().nonnegative().nullable(),
+  probeTimestamps: z
+    .record(
+      z.string().min(1).max(64),
+      z.number().int().nonnegative().nullable(),
+    )
+    .optional(),
+});

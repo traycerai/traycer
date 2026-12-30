@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/environment/canonical-sha256";
 import {
   computeMovePlan,
+  computeMovePlanHash,
   keepMoveRowOperation,
   isLaunchSensitiveEnvName,
   MOVE_DIRECTIONS,
@@ -3690,4 +3691,228 @@ describe("released managed plans and CLI edge cases", () => {
       }),
     );
   });
+});
+
+describe("choice hashing, toggled providers, and unmanaged CLI telemetry", () => {
+  it("hashes offered choices while leaving an empty choice list hash-stable", () => {
+    const source = makeDeclarative({ variables: { SHARED: "local" } });
+    const destination = makeCloudSnapshot({
+      items: [
+        {
+          kind: "variable",
+          key: "SHARED",
+          os: "any",
+          value: { value: "personal" },
+        },
+      ],
+    });
+    const withChoice = parsePlan(
+      computeMovePlan(
+        source,
+        destination,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+    expect(withChoice.choosableRowIds).toEqual(["replaced:var:SHARED"]);
+    const { choosableRowIds: _choices, ...withoutChoiceField } = withChoice;
+    expect(computeMovePlanHash(withoutChoiceField)).not.toBe(
+      withChoice.planHash,
+    );
+
+    const noChoice = parsePlan(
+      computeMovePlan(
+        makeDeclarative({ variables: { SAME: "v" } }),
+        makeCloudSnapshot({
+          items: [
+            { kind: "variable", key: "SAME", os: "any", value: { value: "v" } },
+          ],
+        }),
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+    expect(noChoice.choosableRowIds).toEqual([]);
+    const { choosableRowIds: _empty, ...legacy } = noChoice;
+    expect(computeMovePlanHash(legacy)).toBe(noChoice.planHash);
+  });
+
+  it.each([true, false])(
+    "shows variable conflicts with destination enabled=%s, suppressing other children",
+    (enabled) => {
+      const source = makeDeclarative({
+        providerEnabled: { claude: !enabled },
+        cliSelections: {
+          claude: { selection: "bundled", path: null, pinnedVersion: null },
+        },
+        autoJudge: { claude: "provider" },
+        providerOptions: { claude: { nativeMemory: false } },
+        providerEnvOverrides: { claude: { TOKEN: "local" } },
+      });
+      const destination = (kind: "personal" | "team") =>
+        makeCloudSnapshot({
+          kind,
+          label: kind === "personal" ? "Personal" : "Team",
+          teamId: kind === "team" ? "team-a" : null,
+          items: [
+            {
+              kind: "provider_enabled",
+              key: "claude",
+              os: "any",
+              value: { enabled },
+            },
+            {
+              kind: "env_override",
+              key: "claude:TOKEN",
+              os: "any",
+              value: { value: "cloud" },
+            },
+          ],
+        });
+      const personal = parsePlan(
+        computeMovePlan(
+          source,
+          destination("personal"),
+          makeContext({ direction: "local_to_personal" }),
+        ),
+      );
+      expect(
+        personal.rows.find((row) => row.key === "penv:claude::TOKEN"),
+      ).toMatchObject({
+        category: "replaced",
+        before: "local",
+        after: "cloud",
+      });
+      expect(personal.choosableRowIds).toContain("replaced:penv:claude::TOKEN");
+      expect(
+        personal.rows
+          .filter((row) => row.category === "replaced")
+          .map((row) => row.key),
+      ).toEqual(["pon:claude", "penv:claude::TOKEN"]);
+
+      const team = parsePlan(
+        computeMovePlan(
+          source,
+          destination("team"),
+          makeContext({ direction: "local_to_team" }),
+        ),
+      );
+      expect(
+        team.rows.find((row) => row.key === "penv:claude::TOKEN"),
+      ).toMatchObject({ category: "replaced" });
+      expect(team.choosableRowIds).toEqual([]);
+    },
+  );
+
+  it("leaves Amp on its default PATH without a managed build, and retains custom paths", () => {
+    const snapshot = makeHostSnapshot(
+      {
+        cliSelections: {
+          amp: { selection: "path", path: null, pinnedVersion: null },
+        },
+      },
+      {},
+      {
+        hostId: "host-1",
+        hostOs: "windows",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        sharingGeneration: 0,
+      },
+    );
+    const dest = makeCloudSnapshot({});
+    const context = makeContext({ sourceHostOs: "windows" });
+    const source = {
+      ...snapshot,
+      telemetry: { ...snapshot.telemetry, unmanagedHarnessIds: ["amp"] },
+    };
+    const plan = parsePlan(computeMovePlan(source, dest, context));
+    expect(plan.rows.find((row) => row.key === "cli:amp")).toMatchObject({
+      category: "same",
+      before: "PATH",
+      after: "PATH",
+    });
+    expect(
+      plan.operations.some(
+        (op) => op.op === "put_host_override" && op.kind === "cli_path",
+      ),
+    ).toBe(false);
+    const legacy = computeMovePlan(snapshot, dest, context);
+    expect(legacy.operations).toContainEqual(
+      expect.objectContaining({
+        op: "put_host_override",
+        kind: "cli_path",
+        key: "amp",
+      }),
+    );
+    const customPaths = ["C:/local/amp.exe", "C:/other/amp.exe"];
+    const custom = makeHostSnapshot(
+      {
+        cliSelections: {
+          amp: {
+            selection: "custom",
+            path: "C:/local/amp.exe",
+            pinnedVersion: null,
+            customPaths,
+          },
+        },
+      },
+      source.telemetry,
+      { ...source, teamId: null },
+    );
+    expect(computeMovePlan(custom, dest, context).operations).toContainEqual(
+      expect.objectContaining({
+        op: "put_host_override",
+        kind: "cli_path",
+        key: "amp",
+        value: { selection: "custom", path: "C:/local/amp.exe", customPaths },
+      }),
+    );
+  });
+
+  it.each(["personal", "team"] as const)(
+    "shows the manual Team connector lost on a move to %s",
+    (kind) => {
+      const source = makeDeclarative({
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "manual-local",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "/usr/local/bin/manual-mcp",
+            args: [],
+            enabled: true,
+          },
+        ],
+      });
+      const plan = parsePlan(
+        computeMovePlan(
+          source,
+          makeCloudSnapshot({
+            kind,
+            label: kind === "team" ? "Design" : "Personal",
+            teamId: kind === "team" ? "team-design" : null,
+          }),
+          makeContext({
+            direction: kind === "team" ? "team_to_team" : "team_to_personal",
+            sourceEnvironmentId: "env-team-source",
+            sourceTeamId: "team-source",
+          }),
+        ),
+      );
+      expect(
+        plan.rows.find((row) => row.key === "xconn:claude::manual-local"),
+      ).toMatchObject({
+        category: "replaced",
+        label: "Claude Code · manual-local",
+        before: "On",
+        after: kind === "team" ? "Not in Design" : "Not in Personal",
+      });
+      expect(plan.choosableRowIds).toEqual([]);
+      expect(plan.operations.some((op) => op.op === "put_host_override")).toBe(
+        false,
+      );
+    },
+  );
 });

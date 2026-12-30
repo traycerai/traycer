@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { frozenOnePlanMovePlanSchema } from "./frozen-schema";
+import { hostEffectiveTelemetrySchema } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  frozenOnePlanMovePlanSchema,
+  frozenV2TelemetrySchema,
+} from "./frozen-schema";
 import { buildMoveReview } from "./frozen-model";
-import { releasePlan } from "./move-plan.fixture";
+import { releasePlan, teamReleasePlan } from "./move-plan.fixture";
 
 describe("desktop v2.0.0 move review compatibility", () => {
   it("parses new plans without a new row kind and renders the CLI and cleared-key labels", () => {
@@ -29,5 +33,55 @@ describe("desktop v2.0.0 move review compatibility", () => {
     expect(stay.groups[2]?.names).toEqual([
       { name: "Claude Code · ANTHROPIC_API_KEY · Unset", detail: null },
     ]);
+  });
+
+  it("shows the manual Team connector and variable conflict as replaced, with the cleared key in stays", () => {
+    const plan = frozenOnePlanMovePlanSchema.parse(teamReleasePlan);
+    const review = buildMoveReview({
+      plan,
+      hostName: "Workstation",
+      sourceLabel: "Team",
+      destination: { kind: "personal" },
+    });
+    const replaced = review.sections.find(
+      (section) => section.kind === "replaced",
+    );
+    if (replaced?.kind !== "replaced")
+      throw new Error("expected replaced section");
+    expect(replaced.rows).toContainEqual(
+      expect.objectContaining({
+        label: "Claude Code · manual-team-mcp",
+        before: "On",
+        after: "Not in Personal",
+      }),
+    );
+    expect(replaced.rows).toContainEqual(
+      expect.objectContaining({
+        label: "SHARED",
+        before: "team-value",
+        after: "personal-value",
+      }),
+    );
+    const stay = review.sections.find((section) => section.kind === "stay");
+    if (stay?.kind !== "stay") throw new Error("expected stay section");
+    expect(stay.groups.flatMap((group) => group.names)).toContainEqual({
+      name: "Claude Code · ANTHROPIC_API_KEY · Unset",
+      detail: null,
+    });
+  });
+
+  it("accepts unmanagedHarnessIds in the new RPC telemetry schema that the released v2 schema strips", () => {
+    const telemetry = {
+      detectedVersions: {},
+      accountLabels: {},
+      probedAt: null,
+      unmanagedHarnessIds: ["amp"],
+    };
+    expect(frozenV2TelemetrySchema.parse(telemetry)).not.toHaveProperty(
+      "unmanagedHarnessIds",
+    );
+    expect(
+      hostEffectiveTelemetrySchema.parse(telemetry).unmanagedHarnessIds,
+    ).toEqual(["amp"]);
   });
 });

@@ -51,6 +51,12 @@ import {
 
 const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/u));
 
+export const MOVE_UNSET_TEXT = "Unset";
+
+export function moveNotInDestinationText(destinationLabel: string): string {
+  return `Not in ${destinationLabel}`;
+}
+
 export const MOVE_DIRECTIONS = [
   "local_to_personal",
   "personal_to_local",
@@ -1288,6 +1294,7 @@ function resolvePackId(
 }
 
 export function computeMovePlanHash(input: {
+  readonly choosableRowIds?: readonly string[];
   readonly direction: MoveDirection;
   readonly hostId: string;
   readonly sourceHostOs: HostOs;
@@ -1299,6 +1306,10 @@ export function computeMovePlanHash(input: {
   readonly operations: readonly MoveOperation[];
 }): string {
   return canonicalJsonSha256({
+    // A server without keep support must reject a review offering choices.
+    ...(input.choosableRowIds?.length
+      ? { choosableRowIds: input.choosableRowIds }
+      : {}),
     direction: input.direction,
     hostId: input.hostId,
     sourceHostOs: input.sourceHostOs,
@@ -1377,7 +1388,7 @@ function skillRows(
         null,
         name,
         "On",
-        destLabel === null ? null : `Not in ${destLabel}`,
+        destLabel === null ? null : moveNotInDestinationText(destLabel),
       ),
     ),
     ...onlyIn(after, before).map(({ key, name }) =>
@@ -1387,6 +1398,7 @@ function skillRows(
 }
 
 function finishMovePlan(p: {
+  readonly choosableRowIds?: string[];
   readonly context: MovePlanContext;
   readonly sourceEnvId: string | null;
   readonly targetEnvId: string | null;
@@ -1407,6 +1419,9 @@ function finishMovePlan(p: {
       op.requiresExecutableWrite,
   );
   const base = {
+    ...(p.choosableRowIds === undefined
+      ? {}
+      : { choosableRowIds: p.choosableRowIds }),
     direction: p.context.direction,
     hostId: p.context.hostId,
     hostName: p.context.hostName,
@@ -1804,7 +1819,7 @@ function collectSourceSnapshotRows(
           `penv:${id}::${k}`,
           id,
           `${hName} · ${k}`,
-          val ?? "Unset",
+          val ?? MOVE_UNSET_TEXT,
         );
       }
     }
@@ -1879,7 +1894,7 @@ function diffSharedConnector<TSource, TDest>(
         basis.map((id) => spec.sourceEnabledByHarness[id] !== false),
         basis,
       );
-      const aft = `Not in ${ctx.destLabel}`;
+      const aft = moveNotInDestinationText(ctx.destLabel);
       ctx.rows.push({
         ...makeRow("replaced", "connector", rowKey, null, spec.name, bef, aft),
         keys: keysFor(basis),
@@ -2223,6 +2238,7 @@ function planToCloudEnvironment(
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   sourceSnapshotHash: string,
   telemetryPathVersions: Readonly<Record<string, string | null>>,
+  unmanagedHarnessIds: readonly string[],
   destSnapshot: MoveCloudEnvironmentSnapshot,
   context: MovePlanContext,
 ): MovePlan {
@@ -2241,7 +2257,7 @@ function planToCloudEnvironment(
   const rows: MoveRow[] = [];
   const operations: MoveOperation[] = [];
   const destEnvId = destSnapshot.environmentId;
-  const notInDest = `Not in ${destSnapshot.label}`;
+  const notInDest = moveNotInDestinationText(destSnapshot.label);
   const isFromLocalToPersonal =
     context.direction === "local_to_personal" &&
     destSnapshot.kind === "personal";
@@ -2484,7 +2500,9 @@ function planToCloudEnvironment(
     const isToggled = toggledHarnesses.has(id);
     const hName = harnessName(id);
     const sCli = sourceDeclarative.cliSelections[id];
-    const packId = resolvePackId(id, destSnapshot.kind);
+    const packId = unmanagedHarnessIds.includes(id)
+      ? null
+      : resolvePackId(id, destSnapshot.kind);
     const dPolicy = packId !== null ? dest.packPolicies.get(packId) : undefined;
     const dPin = dPolicy?.pinnedVersion ?? null;
     const cliKey = `cli:${id}`;
@@ -2547,6 +2565,43 @@ function planToCloudEnvironment(
       id,
     );
     const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
+    const compareProviderEnv = (): void => {
+      for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
+        compareCodeUnits,
+      )) {
+        const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
+        if (sVal === null) continue;
+        const dVal = dEnv.get(k) ?? null;
+        // Even an off provider can lose a value the next time it is enabled.
+        if (
+          destOff.get(id) === true &&
+          (sVal === undefined || dVal === null || sVal === dVal)
+        )
+          continue;
+        scalar({
+          kind: "provider_env",
+          key: `penv:${id}::${k}`,
+          harnessId: id,
+          moveOs: "any",
+          compareOs: context.sourceHostOs,
+          label: `${hName} · ${k}`,
+          source: sVal ?? null,
+          dest: dVal,
+          onConflict: offerChoice,
+          suppress: isToggled && (sVal === undefined || dVal === null),
+          canMove: isFromLocalToPersonal,
+          onMove: (value) => {
+            putItem(
+              "env_override",
+              `${id}:${k}`,
+              "any",
+              { value },
+              isLaunchSensitiveEnvName(k),
+            );
+          },
+        });
+      }
+    };
     for (const k of Object.keys(sEnv).sort(compareCodeUnits)) {
       if (sEnv[k] !== null) continue;
       const destValue = dEnv.get(k);
@@ -2557,14 +2612,17 @@ function planToCloudEnvironment(
           "provider_env",
           `penv:${id}::${k}`,
           id,
-          destValue === undefined ? `${label} · Unset` : label,
-          "Unset",
-          destValue ?? "Unset",
+          destValue === undefined ? `${label} · ${MOVE_UNSET_TEXT}` : label,
+          MOVE_UNSET_TEXT,
+          destValue ?? MOVE_UNSET_TEXT,
         ),
         os: context.sourceHostOs,
       });
     }
-    if (destOff.get(id) === true) continue;
+    if (destOff.get(id) === true) {
+      compareProviderEnv();
+      continue;
+    }
 
     if (packId === null) {
       if (!keepInstalled && sCli?.selection === "path") {
@@ -2671,34 +2729,7 @@ function planToCloudEnvironment(
       });
     }
 
-    for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
-      compareCodeUnits,
-    )) {
-      const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
-      if (sVal === null) continue;
-      const dVal = dEnv.get(k) ?? null;
-      scalar({
-        kind: "provider_env",
-        key: `penv:${id}::${k}`,
-        harnessId: id,
-        moveOs: "any",
-        compareOs: context.sourceHostOs,
-        label: `${hName} · ${k}`,
-        source: sVal ?? null,
-        dest: dVal,
-        onConflict: offerChoice,
-        canMove: isFromLocalToPersonal,
-        onMove: (value) => {
-          putItem(
-            "env_override",
-            `${id}:${k}`,
-            "any",
-            { value },
-            isLaunchSensitiveEnvName(k),
-          );
-        },
-      });
-    }
+    compareProviderEnv();
 
     const dMprovs =
       dest.modelProviders.get(id) ??
@@ -2817,13 +2848,13 @@ function planToCloudEnvironment(
     if (isFromTeam && !fromProvider) {
       rows.push(
         makeRow(
-          "depart",
+          "replaced",
           "machine_connector",
           `xconn:${e.harnessId}::${e.name}`,
           e.harnessId,
-          e.name,
+          `${harnessName(e.harnessId)} · ${e.name}`,
           state,
-          null,
+          notInDest,
         ),
       );
       continue;
@@ -2941,7 +2972,8 @@ function planToCloudEnvironment(
           : "existing_personal",
   });
 
-  const plan = finishMovePlan({
+  return finishMovePlan({
+    choosableRowIds,
     context,
     sourceEnvId: context.sourceEnvironmentId,
     targetEnvId: destEnvId,
@@ -2953,7 +2985,6 @@ function planToCloudEnvironment(
     rows,
     operations,
   });
-  return { ...plan, choosableRowIds };
 }
 
 export function computeMovePlan(
@@ -3009,6 +3040,9 @@ export function computeMovePlan(
     sourceDeclarative,
     sourceSnapshotHash,
     telemetryPathVersions,
+    sourceSnapshot !== null && isFullSnapshot(sourceSnapshot)
+      ? (sourceSnapshot.telemetry.unmanagedHarnessIds ?? [])
+      : [],
     destSnapshot,
     context,
   );

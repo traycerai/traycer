@@ -1,4 +1,7 @@
-import { computeMovePlan } from "@traycer/protocol/environment/move-plan";
+import {
+  computeMovePlan,
+  type MovePlan,
+} from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveDeclarativeSettings } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 const declarative: HostEffectiveDeclarativeSettings = {
@@ -45,19 +48,72 @@ const computed = computeMovePlan(
   },
 );
 
-/** New protocol plan adapted to the response shape accepted by desktop v2.0.0. */
-export const releasePlan = {
-  planId: "11111111-1111-4111-8111-111111111111",
-  planHash: computed.planHash,
-  direction: computed.direction,
-  targetEnvironmentId: computed.targetEnvironmentId,
-  targetTeamId: computed.targetTeamId,
-  firstMoveToPersonal: computed.firstMoveToPersonal,
-  rows: computed.rows,
-  summary: computed.summary,
-  destRevision: "3",
-  overrideRevision: "4",
-  sharingGeneration: 5,
-  sourceSnapshotHash: computed.sourceSnapshotHash,
-  choosableRowIds: computed.choosableRowIds,
+const teamSource: HostEffectiveDeclarativeSettings = {
+  ...declarative,
+  providerEnabled: { claude: true },
+  cliSelections: {},
+  variables: { SHARED: "team-value" },
+  mcpServers: [
+    {
+      scope: "machine_only",
+      harnessId: "claude",
+      name: "manual-team-mcp",
+      sourceLabel: "host_override",
+      transport: "stdio",
+      command: "/usr/local/bin/manual-mcp",
+      args: [],
+      enabled: true,
+    },
+  ],
 };
+const teamComputed = computeMovePlan(
+  teamSource,
+  {
+    kind: "personal",
+    environmentId: "22222222-2222-4222-8222-222222222222",
+    label: "Personal",
+    teamId: null,
+    revision: "3",
+    hostCount: 2,
+    items: [
+      {
+        kind: "variable",
+        key: "SHARED",
+        os: "any",
+        value: { value: "personal-value" },
+      },
+    ],
+  },
+  {
+    direction: "team_to_personal",
+    hostId: "host-team-fixture",
+    hostName: "Workstation",
+    sourceHostOs: "macos",
+    sourceEnvironmentId: "33333333-3333-4333-8333-333333333333",
+    sourceEnvironmentLabel: "Team",
+    sourceTeamId: "44444444-4444-4444-8444-444444444444",
+    skills: { before: [], after: [] },
+  },
+);
+
+/** New protocol plan adapted to the response shape accepted by desktop v2.0.0. */
+function asResponse(computed: MovePlan) {
+  return {
+    planId: "11111111-1111-4111-8111-111111111111",
+    planHash: computed.planHash,
+    direction: computed.direction,
+    targetEnvironmentId: computed.targetEnvironmentId,
+    targetTeamId: computed.targetTeamId,
+    firstMoveToPersonal: computed.firstMoveToPersonal,
+    rows: computed.rows,
+    summary: computed.summary,
+    destRevision: "3",
+    overrideRevision: "4",
+    sharingGeneration: 5,
+    sourceSnapshotHash: computed.sourceSnapshotHash,
+    choosableRowIds: computed.choosableRowIds,
+  };
+}
+
+export const releasePlan = asResponse(computed);
+export const teamReleasePlan = asResponse(teamComputed);
