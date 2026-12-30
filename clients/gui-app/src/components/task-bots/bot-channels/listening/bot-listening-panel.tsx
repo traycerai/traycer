@@ -498,7 +498,7 @@ function PlaceNames(props: {
   return (
     <span className="min-w-0 truncate">
       {names.length === 0
-        ? counted(props.count, "group", "groups")
+        ? counted(props.count, "chat", "chats")
         : `In ${firstNames(names, props.count)}`}
     </span>
   );

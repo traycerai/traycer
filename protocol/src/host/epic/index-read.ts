@@ -162,6 +162,8 @@ const indexReadRowSchema = lazySchema(() =>
       artifact: epicIndexArtifactSchema,
       childCount: epicIndexCountSchema,
       parent: epicLanePositionSchema.nullable(),
+      // The row can be served even when its references cannot be given.
+      // A supplied reference set can itself be empty.
       refs: epicIndexLocalContentRefsSchema.nullable(),
     })
     .refine(

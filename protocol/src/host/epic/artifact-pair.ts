@@ -23,14 +23,11 @@
  *   conversion, a source replacement or a history becoming eligible, ends the
  *   epoch first. The client then reopens the state lane and the index lane
  *   together, under the new snapshot's selection.
- * - **`state1` only where it is complete.** A server selects `state1` only
- *   where it can serve a complete v1 view of the task. A task whose records
- *   hold a file only the index carries has no complete v1 view, on the cloud
- *   or on a computer. Which servers still serve `state1` at all is each
- *   server's serving decision. A task that can still need the legacy local
- *   recovery export stays on `state1` while recovery depends on that view.
- *   The server applies this rule when selecting the pair, including for a
- *   task already paused at open.
+ * - **`state1` carries the legacy whole-list projection.** The server selects
+ *   it where it serves that projection for the task. It can lack artifact
+ *   kinds or records represented only on the newer index. A task that can
+ *   still need the legacy local recovery export stays on `state1` while
+ *   recovery depends on that view.
  * - **Eligibility is not freshness.** A task whose history is eligible for
  *   `state2Index1` keeps that selection while its index catches up. The index
  *   lane's `standing` says `indexConfirmed: false` until the index is
