@@ -14,6 +14,7 @@ import {
   raiseActiveTurn,
   completeActiveTurn,
   assistantMessage,
+  userMessage,
   createWindowedHarness,
   runningTurn,
   windowedSnapshot,
@@ -766,4 +767,140 @@ it("retires only the missing slice of a retained owner", () => {
   } finally {
     handle.dispose();
   }
+});
+
+function reconnectDuringSteer(
+  focused: boolean,
+  parts: number,
+  appends: number,
+) {
+  const { handle, callbacks, turnRequests, deliver } = store();
+  const window = () => handle.store.getState().transcriptWindow;
+  const initial = opening();
+  const view = focused
+    ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+    : {};
+  const oldId = "assistant:turn-1";
+  const rows = Array.from({ length: parts * 2 - 1 }, (_, i) =>
+    i % 2 === 0 ? oldId + ":part:" + i / 2 : "prompt-" + i,
+  );
+  const split = group("new");
+  split.placement.rows = rows.map((rowId, i) => ({
+    rowId,
+    ordinal: i + 1,
+    hidden: false,
+    context: {},
+  }));
+  const messages = rows.map((row, i) =>
+    i % 2
+      ? userMessage(row, i + 2)
+      : assistantMessage(i === 0 ? "x" : "part-" + i, i + 2),
+  );
+  split.order = messages.map(({ messageId }) => ({
+    kind: "message",
+    id: messageId,
+    tag: "new",
+  }));
+  const ids = ["question", ...rows, "reaction-a", "reaction-b"];
+  const chunk = indexPart(1, ids);
+  const entries = chunk.chunk.entries.map((e, i) => ({
+    ...e,
+    rowId: ids[i],
+    role: ids[i].startsWith("assistant:")
+      ? ("assistant" as const)
+      : ("user" as const),
+  }));
+  try {
+    deliver({ ...initial, snapshot: { ...initial.snapshot, ...view } });
+    callbacks.onSkeletonChunk(indexPart(1, ["turn-1"]));
+    const before = window().records.messages.get("x")?.record;
+    expect(before).toBeDefined();
+    callbacks.onConnectionStatus("reconnecting", null, null, null);
+    callbacks.onSubscribeAttempt?.();
+    callbacks.onConnectionStatus("open", null, null, null);
+    deliver({
+      ...initial,
+      snapshot: {
+        ...initial.snapshot,
+        ...view,
+        rowCount: ids.length,
+        turns: [],
+        liveTurnIds: [],
+        activeTurn: null,
+        runStatus: "idle",
+        tail: { ...empty, fromOrdinal: ids.length },
+      },
+    });
+    handle.store.getState().reportVisibleTranscriptRange({
+      fromOrdinal: 1,
+      toOrdinal: rows.length + 1,
+    });
+    const notice = openChatSubscribeWindowedServerFrameSchemaV183.parse(
+      manifest(split),
+    );
+    if (notice.kind !== "turn") throw new Error("Expected turn");
+    deliver(notice);
+    callbacks.onSkeletonChunk({ ...chunk, chunk: { ...chunk.chunk, entries } });
+    for (let i = 1; i <= appends; i++) {
+      callbacks.onIndexChanged({
+        ...base,
+        kind: "indexChanged",
+        epoch: 1,
+        rowCount: ids.length + i,
+        indexRevision: 1 + i,
+        changes: [
+          {
+            type: "appended",
+            entries: [{ ...entries[0], rowId: "other-" + i }],
+          },
+        ],
+      });
+      handle.store.getState().askAgainForMissingRows();
+      expect(
+        window().turns?.targets?.get(turnId)?.manifest.placement.rows,
+      ).toEqual(split.placement.rows);
+      expect(window().records.messages.get("x")?.record).toBe(before);
+      expect(window().turnLayout?.rows.map((r) => r.rowId)).toEqual([oldId]);
+    }
+    expect(
+      turnRequests
+        .filter(
+          (r) =>
+            (r.kind === "readTurn" ? r.request.turnId : r.turnId) === turnId,
+        )
+        .map((r) => r.kind),
+    ).toEqual(["readTurn"]);
+    split.placement.indexRevision = 1 + appends;
+    deliver({
+      ...manifest(split),
+      bodies: {
+        messages,
+        events: [],
+        recordTags: {
+          messages: Object.fromEntries(
+            messages.map((m) => [m.messageId, "new"]),
+          ),
+          events: {},
+        },
+      },
+    });
+    expect(window().turnLayout?.rows.map((r) => r.rowId)).toEqual(rows);
+    expect(window().turns?.frozen.has(turnId)).toBe(false);
+  } finally {
+    handle.dispose();
+  }
+}
+
+it.each([false, true])(
+  "keeps the old body and the read for a staged steer across an unrelated append, focused=%s",
+  (focused) => {
+    reconnectDuringSteer(focused, 2, 1);
+  },
+);
+
+it("publishes each split atomically across randomized reconnects, steers and intervening appends", () => {
+  let seed = 213;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  for (let i = 0; i < 16; i++)
+    reconnectDuringSteer(next() % 2 === 0, 2 + (next() % 4), 1 + (next() % 5));
 });

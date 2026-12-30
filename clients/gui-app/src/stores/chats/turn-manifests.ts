@@ -614,7 +614,10 @@ export function createTurnReducer(): TurnReducer {
     const expired: string[] = [];
     for (const [id, rows] of absent) {
       const held = published.get(id);
-      if (!held) continue;
+      if (!held) {
+        expired.push(id);
+        continue;
+      }
       const remaining = held.withoutRows(rows);
       if (
         !remaining.manifest.placement.rows.some((row) => row.ordinal !== null)

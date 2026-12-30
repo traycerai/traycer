@@ -63,6 +63,44 @@ function intersects(range: OrdinalRange, ordinal: number): boolean {
   return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
 }
 
+// Only targets come from this subscription. A held picture can have a
+// higher revision from a previous host even at the very same epoch.
+function missingRows(
+  window: TranscriptWindow,
+  { publication, targets }: TurnReduction,
+) {
+  const index = skeletonOrdinalByRowId(window.skeleton);
+  const absent = new Map<string, Set<string>>();
+  function check(id: string) {
+    const held = publication.published.get(id);
+    const target = targets.get(id);
+    const current = target?.manifest.placement;
+    if (current && !precedesIndex(current, window)) return;
+    const rows = (held ?? target)?.manifest.placement.rows;
+    if (!rows) return;
+    // A steer can rename every row in the group. The old picture stays
+    // intact until the staged replacement can take its place.
+    if (
+      target &&
+      target !== held &&
+      (target.manifest.placement.rows.some((row) => index.has(row.rowId)) ||
+        rows.some((row) => index.has(row.rowId)))
+    )
+      return;
+    for (const { rowId, ordinal } of rows) {
+      if (ordinal === null || index.has(rowId)) continue;
+      const removed = absent.get(id) ?? new Set<string>();
+      removed.add(rowId);
+      absent.set(id, removed);
+    }
+  }
+  for (const id of publication.published.keys()) check(id);
+  // A pending read can also lose its last row before the first paint.
+  for (const id of publication.frozen)
+    if (!publication.published.has(id)) check(id);
+  return absent;
+}
+
 /** One reducer per subscription. Each install advances the window's incremental ledger.
  * Only the final window of a group of offers goes out to subscribers. */
 export function createTurnSession(
@@ -224,23 +262,15 @@ export function createTurnSession(
       recordParts?.length
     )
       return window;
-    const index = skeletonOrdinalByRowId(window.skeleton);
-    const absent = new Map<string, Set<string>>();
-    for (const { turnId, rowId } of turnLayout.rows) {
-      if (index.has(rowId)) continue;
-      // Only targets are from this subscription. A frozen previous host
-      // can have a much higher revision at the very same epoch.
-      const target = state.targets.get(turnId)?.manifest.placement;
-      if (target && !precedesIndex(target, window)) continue;
-      const rows = absent.get(turnId) ?? new Set<string>();
-      rows.add(rowId);
-      absent.set(turnId, rows);
-    }
+    const absent = missingRows(window, state);
     if (!absent.size) return window;
     const next = apply(window, { kind: "prune", epoch, indexRevision, absent });
     sendReads(
       reads.release(
-        [...absent.keys()].filter((id) => !next.turns?.published.has(id)),
+        [...absent.keys()].filter(
+          (id) =>
+            !next.turns?.published.has(id) && !next.turns?.targets?.has(id),
+        ),
       ),
     );
     return next;

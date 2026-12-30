@@ -284,3 +284,17 @@ it("marks only missing rows of a partial range and clears the pair on publicatio
   expect(next?.unavailableRowIds).toEqual([]);
   expect(next?.unavailableRowOrdinals).toEqual([]);
 });
+
+it("releases a read whose unpainted target has lost every indexed row", () => {
+  const h = open();
+  h.plan();
+  const next = h.adapter.indexed({
+    ...h.window,
+    rowCount: 0,
+    indexRevision: 5,
+    skeletonComplete: true,
+  });
+  expect(next.turns?.targets?.size).toBe(0);
+  expect(next.turns?.frozen.size).toBe(0);
+  expect(h.releases.map((r) => r.turnId)).toContain("t/x");
+});
