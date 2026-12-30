@@ -541,6 +541,7 @@ import {
   useBackgroundTranscript,
   type BackgroundTranscript,
 } from "@/hooks/chats/use-background-transcript";
+import { useTileTranscriptRange } from "@/hooks/chats/use-tile-transcript-range";
 import { useChatTranscriptIndex } from "@/hooks/chats/use-chat-transcript-index";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
@@ -4384,11 +4385,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       props.transcriptLayoutHandleRef,
     ),
   });
-  const onVisibleOrdinalRangeChange = useCallback(
-    (range: OrdinalRange | null): void => {
-      transcriptSession.getState().reportVisibleTranscriptRange(range);
-    },
-    [transcriptSession],
+  const onVisibleOrdinalRangeChange = useTileTranscriptRange(
+    transcriptSession,
+    useTileBodyVisible(),
   );
   const holdTranscriptOrdinal = useCallback(
     (ordinal: number) =>
