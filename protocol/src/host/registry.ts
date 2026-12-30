@@ -852,7 +852,9 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
+  chatContinueHereUpgradeV12ToV13,
   chatContinueHereV12,
+  chatContinueHereV13,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -9443,9 +9445,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
+        3: {
+          contract: chatContinueHereV13,
+          upgradeFromPreviousVersion: chatContinueHereUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },

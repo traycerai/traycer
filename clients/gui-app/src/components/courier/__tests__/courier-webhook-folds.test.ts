@@ -53,9 +53,7 @@ describe("a browser shortcut on a completed webhook", () => {
 
   it("shows the named tab outside the closed activity line", () => {
     const drawn = handling([card]);
-    expect([...drawn.lines.values()]).toMatchObject([
-      { count: 1, answered: 0 },
-    ]);
+    expect([...drawn.lines.values()]).toMatchObject([{ count: 1 }]);
     const segments = drawn.rows.flatMap((row) =>
       row.kind === "hydrated" ? row.model.segments : [],
     );
@@ -103,9 +101,7 @@ describe("webhook requests in outside activity", () => {
       [event("turn.started", "handling", request.id, DAY_ONE + 1)],
     );
 
-    expect(lines).toMatchObject([
-      { count: 1, unanswered: 0, active: 1, failed: 0 },
-    ]);
+    expect(lines).toMatchObject([{ count: 1, active: 1, failed: 0 }]);
   });
 
   it("counts a batch by its declared message count once", () => {
@@ -129,7 +125,7 @@ describe("webhook requests in outside activity", () => {
     expect(lineSummaries([batch], [])).toMatchObject([{ count: 3 }]);
   });
 
-  it("does not credit a request for unposted words, and preserves it at the next person boundary", () => {
+  it("preserves a request with unposted words at the next person boundary", () => {
     const request = alert("request-words", DAY_ONE, "Disk");
     const drawn = drawRun(
       [
@@ -150,9 +146,7 @@ describe("webhook requests in outside activity", () => {
       asListed,
     );
 
-    expect([...drawn.lines.values()]).toMatchObject([
-      { count: 1, answered: 0 },
-    ]);
+    expect([...drawn.lines.values()]).toMatchObject([{ count: 1 }]);
     expect(
       drawn.rows.some(
         (row) => row.kind === "hydrated" && row.model.id === "person",

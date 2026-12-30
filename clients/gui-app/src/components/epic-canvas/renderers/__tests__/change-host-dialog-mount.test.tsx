@@ -11,7 +11,10 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  resetNegotiatedManifests,
+  recordNegotiatedHostManifest,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
@@ -247,7 +250,19 @@ function button(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
+function openDestinations(): void {
+  fireEvent.click(button("Move to"));
+}
+
+function pickHost(name: RegExp): void {
+  openDestinations();
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
 beforeEach(() => {
+  recordNegotiatedHostManifest("host-mini", {
+    "chat.continueHere": { major: 1, minor: 2 },
+  });
   harness.runnerHost = chatMoveRunnerHost();
   harness.directory = [
     offline(computer(SOURCE_HOST_ID, "Old Mac")),
@@ -296,7 +311,9 @@ function moveFromBanner(): {
   openChatTab(TAB_ID);
   const tab = renderTaskTab();
   fireEvent.click(button("Change host"));
-  fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+  pickHost(/Box/);
+  expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+  expect(button("Move to")).toBeTruthy();
   fireEvent.click(button("Move"));
   return { reached, removeBanner: tab.removeBanner };
 }
@@ -315,7 +332,7 @@ describe("the Change host dialog of a task tab", () => {
     removeBanner();
 
     expect(screen.queryByTestId("banner")).toBeNull();
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
     expect(button("Move").getAttribute("aria-busy")).toBe("true");
     expect(button("Cancel").disabled).toBe(false);
     expect(request).not.toHaveBeenCalled();
@@ -370,13 +387,14 @@ describe("the Change host dialog of a task tab", () => {
       </QueryClientProvider>,
     );
     act(() => requestDialog(CHAT));
-    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    pickHost(/Box/);
     fireEvent.click(button("Move"));
 
     act(() => requestDialog({ ...CHAT, tabId: "tab-2", chatId: "chat-2" }));
 
     expect(harness.reach.mock.calls[0][1].aborted).toBe(false);
     // The second tab's dialog is on its own list, with nothing picked.
+    openDestinations();
     expect(screen.getByRole("option", { name: /Box/ })).toBeTruthy();
 
     await answer(reached);
@@ -414,13 +432,14 @@ describe("the Change host dialog of a task tab", () => {
       </QueryClientProvider>,
     );
     act(() => requestDialog(CHAT));
-    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    pickHost(/Box/);
     fireEvent.click(button("Move"));
 
     // The second tab can name another source, as after a failed move.
     act(() =>
       requestDialog({ ...CHAT, tabId: "tab-2", sourceHostId: "host-gone" }),
     );
+    openDestinations();
     fireEvent.click(button("Browse all hosts"));
     fireEvent.click(screen.getByRole("option", { name: /Mini/ }));
     fireEvent.click(button("Move"));
@@ -456,8 +475,8 @@ describe("the Change host dialog of a task tab", () => {
       act(() => requestDialog(next));
 
       expect(harness.reach.mock.calls[0][1].aborted).toBe(true);
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+      expect(button("Move").disabled).toBe(true);
 
       await answer(reached);
 
@@ -478,7 +497,7 @@ describe("the Change host dialog of a task tab", () => {
     );
     const view = render(tab(true));
     act(() => requestDialog(CHAT));
-    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    pickHost(/Box/);
     fireEvent.click(button("Move"));
 
     view.rerender(tab(false));
@@ -487,7 +506,7 @@ describe("the Change host dialog of a task tab", () => {
     expect(harness.reach.mock.calls[0][1].aborted).toBe(false);
 
     view.rerender(tab(true));
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
     await answer(reached);
 
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));

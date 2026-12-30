@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatRecordOwnerEpochSchema } from "@traycer/protocol/host/epic/chat-records";
+import { worktreeIntentSchema } from "@traycer/protocol/host/worktree-schemas";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -107,12 +108,19 @@ export type ChatServingSubscribeClientFrame = z.infer<
  * credential; while the move is still the chat's latest, that repeat is
  * answered as the same move.
  */
-export const chatContinueHereRequestSchema = lazySchema(() =>
+export const chatContinueHereRequestSchemaV12 = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
     chatId: z.string().min(1),
     operationId: z.string().uuid(),
     force: z.boolean(),
+  }),
+);
+export const chatContinueHereRequestSchema = lazySchema(() =>
+  chatContinueHereRequestSchemaV12.extend({
+    // Target paths only. Omission lets the host resolve the workspace. An
+    // empty list runs without a folder for this stay, even on a return visit.
+    worktreeIntent: worktreeIntentSchema.optional(),
   }),
 );
 export type ChatContinueHereRequest = z.infer<
