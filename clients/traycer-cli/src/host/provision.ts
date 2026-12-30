@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -7,7 +9,10 @@ import {
   type InstallSourceArg,
   type StagedHostInstallSource,
 } from "../installer";
-import { readHostInstallRecord } from "../manifest/host-install";
+import {
+  readHostInstallRecord,
+  type HostInstallRecord,
+} from "../manifest/host-install";
 import { readInstalledFloorOperands } from "./installed-store-formats";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
@@ -57,9 +62,17 @@ import {
   createRegistryYankLookup,
   type RegistryYankLookup,
 } from "../registry/client";
-import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
+import {
+  compareHostVersions,
+  isStrictlyNewerHostVersion,
+} from "@traycer-clients/shared/host-version/compare-host-versions";
 import { holdVersionOnSwapCommitted } from "./held-host-version";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  isErrnoException,
+} from "../runner/errors";
 import {
   defaultSupervisorRelaunchWaitDeps,
   findLiveServiceSupervisor,
@@ -306,6 +319,7 @@ export interface ProvisionHostOptions {
 }
 
 interface ProvisionState {
+  readonly installId: string | null;
   readonly installed: boolean;
   readonly registered: boolean;
   readonly running: boolean;
@@ -876,16 +890,30 @@ async function provisionInSegment(
   beforeMutate: () => Promise<void>,
 ): Promise<ProvisionUnderLockOutcome> {
   return withCliUpdateExecutionSegment(contenderOptions, async (capability) => {
-    // Past the no-op return: this call is going to install, register or
-    // start something. Keep the outer capability from that decision through
-    // source resolution and staging, while preserving the short CLI-lock
-    // scope around only the final lifecycle mutation.
+    // A swap moves the old folder aside before publishing the new one.
+    // Recheck an apparent gap under the execution lock before staging.
+    const current = fast.installed
+      ? fast
+      : await readProvisionState(controller, label, opts.runtime);
+    if (
+      !fast.installed &&
+      !opts.force &&
+      (await isSatisfied(
+        current,
+        opts.satisfaction,
+        opts.registerService,
+        yankLookup,
+        opts.recordVersionOverride,
+      ))
+    ) {
+      return { kind: "result", result: noopResult(current) };
+    }
     await beforeMutate();
     const predictedInstall =
       opts.force ||
-      !fast.installed ||
+      !current.installed ||
       !(await versionSatisfied(
-        fast,
+        current,
         opts.satisfaction,
         yankLookup,
         opts.recordVersionOverride,
@@ -914,7 +942,13 @@ async function provisionInSegment(
           opts.acceptStoreFormatLoss,
         );
     const preStaged = predictedInstall
-      ? await prepareInstallStage(opts, progress, capability, contenderOptions)
+      ? await prepareInstallStage(
+          opts,
+          current,
+          progress,
+          capability,
+          contenderOptions,
+        )
       : null;
 
     return provisionUnderLock(
@@ -1015,7 +1049,7 @@ async function gateProvisionStoreFormatFloor(
 // that relaunch belongs outside the execution segment too (`provisionHost`).
 type ProvisionAttemptOutcome =
   | { readonly kind: "result"; readonly result: HostProvisionResult }
-  | { readonly kind: "need-stage" }
+  | { readonly kind: "need-stage"; readonly state: ProvisionState }
   | {
       readonly kind: "supervisor-relaunching";
       readonly supervisorPid: number;
@@ -1182,8 +1216,9 @@ async function provisionUnderLock(
               "Host provisioning lost the fast-path prediction; releasing the lock to stage outside it",
               { environment: opts.runtime.environment },
             );
-            return { kind: "need-stage" };
+            return { kind: "need-stage", state };
           }
+          await checkRepairVersion(opts, state, preStaged.version);
           opts.beforeLifecycleMutation?.();
           opts.runtime.logger.debug(
             "Host provisioning selected install branch",
@@ -1291,6 +1326,7 @@ async function provisionUnderLock(
     // retry, so the callback above cannot select `"need-stage"` again.
     const staged = await prepareInstallStage(
       opts,
+      outcome.state,
       progress,
       capability,
       contenderOptions,
@@ -1322,8 +1358,39 @@ async function provisionUnderLock(
   }
 }
 
+// Missing bytes authorize repair, not a change to a protected version.
+// Check again at swap because staging can race a different installation.
+async function checkRepairVersion(
+  opts: ProvisionHostOptions,
+  state: ProvisionState,
+  target: string,
+): Promise<void> {
+  if (
+    state.installed ||
+    state.version === null ||
+    opts.holdExplicitDowngrade ||
+    state.version === target
+  )
+    return;
+  if (
+    opts.satisfaction.kind === "viability" ||
+    isStrictlyNewerHostVersion(state.version, target) ||
+    (state.installId !== null &&
+      (await readHostHeldVersion(opts.runtime.environment))?.installId ===
+        state.installId)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `host ensure: cannot repair host ${state.version} with ${target}. Choose a release explicitly.`,
+      details: { version: state.version, target },
+      exitCode: 1,
+    });
+  }
+}
+
 async function prepareInstallStage(
   opts: ProvisionHostOptions,
+  state: ProvisionState,
   progress: (info: ProgressInfo) => void,
   capability: UpdateMutationCapability,
   contenderOptions: {
@@ -1335,6 +1402,14 @@ async function prepareInstallStage(
   },
 ): Promise<StagedHostInstallSource> {
   const source = await opts.resolveInstallSource();
+  const target =
+    source.kind === "registry"
+      ? source.versionRequest
+      : source.kind === "bundled"
+        ? source.descriptor.version
+        : opts.recordVersionOverride;
+  if (target !== null && target !== "latest")
+    await checkRepairVersion(opts, state, target);
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1486,7 +1561,7 @@ async function commitInstall(
     hasPostSwapError: handle !== null && handle.state.postSwapError !== null,
   });
   return {
-    installed: true,
+    installed: post.installed,
     registered: post.registered,
     running: post.running,
     version: result.record.version,
@@ -1582,7 +1657,7 @@ async function runServiceRegister(
     },
   );
   return {
-    installed: true,
+    installed: post.installed,
     registered: post.registered,
     running: post.running,
     version: post.version,
@@ -1867,7 +1942,7 @@ async function startedResult(
     running: post.running,
   });
   return {
-    installed: true,
+    installed: post.installed,
     registered: post.registered,
     running: post.running,
     version: state.version,
@@ -1906,23 +1981,28 @@ async function readProvisionState(
   // self-heals rather than wedging. A status probe that fails reads as not
   // registered and not running too, but is marked unreadable: the register
   // branch is closed to it (see `ProvisionState.statusReadable`).
-  let recordVersion: string | null = null;
-  let recordRuntimeVersion: string | null = null;
-  let installed = false;
+  let record: HostInstallRecord | null = null;
   try {
-    const record = await readHostInstallRecord(runtime.environment);
-    if (record !== null) {
-      installed = true;
-      recordVersion = record.version;
-      recordRuntimeVersion = record.runtimeVersion;
-    }
+    record = await readHostInstallRecord(runtime.environment);
   } catch (err) {
+    if (
+      !(err instanceof CliError) ||
+      err.code !== CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID
+    )
+      throw err;
     runtime.logger.warn("Host provisioning install record probe failed", {
       environment: runtime.environment,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
+      errorMessage: err.message,
     });
-    installed = false;
+  }
+  let installed = false;
+  if (record !== null) {
+    try {
+      await access(record.executablePath);
+      installed = true;
+    } catch (err) {
+      if (!isErrnoException(err) || err.code !== "ENOENT") throw err;
+    }
   }
   let registered = false;
   let running = false;
@@ -1946,8 +2026,9 @@ async function readProvisionState(
     registered,
     running,
     statusReadable,
-    version: recordVersion,
-    runtimeVersion: recordRuntimeVersion,
+    installId: record?.installId ?? null,
+    version: record?.version ?? null,
+    runtimeVersion: record?.runtimeVersion ?? null,
   };
 }
 
