@@ -243,6 +243,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/move/one-plan/move-review-model.ts",
     texts: ["Local"],
   },
+  // The approved claim dialog offers Local alongside Personal as a destination.
+  {
+    file: "components/settings/team/team-computer-claim-dialog.tsx",
+    texts: ["Local"],
+  },
 ];
 
 const ALL_MATCHES = [
