@@ -148,6 +148,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   cancelledQueueItemIds: true,
   setupFacts: true,
   approvalTimes: true,
+  resolvedApprovalIds: true,
   turnObservedAt: "timestamp included in the fixed store charge",
   queueTurnContinuity: "boolean included in the fixed store charge",
   messageDelivery: true,

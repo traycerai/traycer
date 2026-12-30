@@ -1,5 +1,9 @@
 import { expect, it, onTestFinished } from "vitest";
-import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  chatApprovalStateSchema,
+  chatFileEditApprovalStateSchema,
+  openChatSubscribeWindowedServerFrameSchemaV183,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenChatEvent } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { transcriptQueue } from "@/components/chat/transcript-queue";
 import { selectRestorableSetupInterruption } from "../chat-session-selectors";
@@ -44,6 +48,28 @@ const edited = prompt("first", "changed");
 const waiting = [first, second];
 const indexes = ["detailed", "focused"] as const;
 
+const tool = chatApprovalStateSchema.parse({
+  approvalId: "ask",
+  toolName: "bash",
+  description: "Run",
+  requestedAt: 2,
+  kind: "tool",
+  input: {},
+  actions: [],
+  planId: null,
+  reason: null,
+  reviewing: null,
+});
+const file = chatFileEditApprovalStateSchema.parse({
+  approvalId: "ask",
+  toolName: "apply_patch",
+  description: "Edit",
+  requestedAt: 2,
+  input: null,
+  paths: ["a.ts"],
+  operation: "edit",
+});
+
 function openDevice() {
   const h = createHarness("detailed", true);
   onTestFinished(() => h.handle.dispose());
@@ -54,6 +80,7 @@ function openDevice() {
     index: (typeof indexes)[number],
     items: typeof waiting,
     id: string,
+    pending: "tool" | "file" | null,
   ) {
     const original = inIndex(index, oneRow("initial", 1));
     const ids = id === "initial" ? [id] : ["initial", id];
@@ -62,6 +89,8 @@ function openDevice() {
       snapshot: {
         ...original.snapshot,
         queue: { status: "running", items },
+        pendingApprovals: pending === "tool" ? [tool] : [],
+        pendingFileEditApprovals: pending === "file" ? [file] : [],
         recordIndexRevision: 1,
         chatRole: { kind: "bot" },
         accessVerdict: { kind: "allowed" },
@@ -99,7 +128,7 @@ function openDevice() {
   for (const index of indexes) {
     if (index === "focused") views.open(index);
     connect(stream(index));
-    snapshot(index, waiting, "initial");
+    snapshot(index, waiting, "initial", null);
   }
   expect(views.storeOf("focused")).not.toBe(views.storeOf("detailed"));
   const state = (index: (typeof indexes)[number]) =>
@@ -124,13 +153,17 @@ function openDevice() {
       queue: { status: "running", items },
     });
   }
-  function reconnect(items: typeof waiting, id: string) {
+  function reconnect(
+    items: typeof waiting,
+    id: string,
+    pending: "tool" | "file" | null,
+  ) {
     for (const index of indexes) {
       const current = stream(index);
       current.callbacks.onConnectionStatus("reconnecting", null, null, null);
       current.callbacks.onSubscribeAttempt?.();
       connect(current);
-      snapshot(index, items, id);
+      snapshot(index, items, id, pending);
     }
   }
   function check(items: typeof waiting) {
@@ -145,7 +178,7 @@ function openDevice() {
     }
   }
   check(waiting);
-  return { state, callbacks, event, queue, reconnect, snapshot, check };
+  return { state, callbacks, event, queue, reconnect, snapshot, check, stream };
 }
 
 for (const source of ["another device", "the other view"] as const) {
@@ -156,7 +189,7 @@ for (const source of ["another device", "the other view"] as const) {
         const device = openDevice();
         const actor = source === "another device" ? openDevice() : device;
         if (phase === "after reconnect") {
-          device.reconnect(waiting, "initial");
+          device.reconnect(waiting, "initial", null);
           device.check(waiting);
         }
         const actions = actor.state("focused");
@@ -207,14 +240,14 @@ for (const source of ["another device", "the other view"] as const) {
             expect(s.drainingQueueItems?.map((i) => i.messageId)).toEqual([
               saved,
             ]);
-            device.snapshot(index, items, saved);
+            device.snapshot(index, items, saved, null);
             expect(
               device.state(index).messages.map((m) => m.messageId),
             ).toEqual(["initial", saved]);
           }
         }
         device.check(items);
-        device.reconnect(items, saved);
+        device.reconnect(items, saved, null);
         device.check(items);
       },
     );
@@ -223,7 +256,7 @@ for (const source of ["another device", "the other view"] as const) {
 
 it("retires a cancellation missed while disconnected on the fresh queue baseline", () => {
   const device = openDevice();
-  device.reconnect([second], "initial");
+  device.reconnect([second], "initial", null);
   device.check([second]);
 });
 
@@ -247,7 +280,7 @@ it("advances composer recovery on failure, retry and stop without a row", () => 
   device.event("setup.cancelled", { messageId: "stopped" });
   expect(interruption()?.messageId).toBe("stopped");
   device.check(waiting);
-  device.reconnect(waiting, "initial");
+  device.reconnect(waiting, "initial", null);
   expect(interruption()).toBeNull();
 });
 
@@ -268,6 +301,125 @@ it("captures a failed provisioning prompt for cancel before its manifest arrives
     device.state("detailed").pendingCancelRestorations[id]?.restore.content,
   ).toEqual(content("first"));
   expect(device.state("detailed").events).toEqual([]);
+});
+
+it.each(["tool", "file"] as const)(
+  "keeps the %s asker across an intervening snapshot and a pending reconnect",
+  (kind) => {
+    const device = openDevice();
+    device.event("approval.requested", { approvalId: "ask" });
+    device.snapshot("detailed", waiting, "initial", null);
+    if (kind === "tool") {
+      device.callbacks.onApprovalRequested({
+        ...base,
+        kind: "approvalRequested",
+        approval: tool,
+      });
+    } else {
+      device.callbacks.onFileEditApprovalRequested({
+        ...base,
+        kind: "fileEditApprovalRequested",
+        approval: file,
+      });
+    }
+    function checkCard() {
+      for (const index of indexes) {
+        const s = device.state(index);
+        expect(
+          [...s.pendingApprovals, ...s.pendingFileEditApprovals].map(
+            (x) => x.approvalId,
+          ),
+        ).toEqual(["ask"]);
+        expect(s.approvalTimes?.get("ask")).toEqual({
+          turnId: "turn-1",
+          timestamp: 3,
+        });
+      }
+      device.check(waiting);
+    }
+    checkCard();
+    device.reconnect(waiting, "initial", kind);
+    checkCard();
+    const resolved = {
+      ...base,
+      approvalId: "ask",
+      decision: { approved: false },
+      resolvedAt: 5,
+    } as const;
+    if (kind === "tool")
+      device.callbacks.onApprovalResolved({
+        ...resolved,
+        kind: "approvalResolved",
+      });
+    else
+      device.callbacks.onFileEditApprovalResolved({
+        ...resolved,
+        kind: "fileEditApprovalResolved",
+      });
+    device.event("approval.requested", { approvalId: "ask" });
+    for (const index of indexes)
+      expect(device.state(index).approvalTimes?.size).toBe(0);
+  },
+);
+
+it("ignores notices after a sweep and retires approval facts with the active turn", () => {
+  const device = openDevice();
+  for (let i = 0; i < 100; i++) {
+    const approvalId = "swept-" + i;
+    device.callbacks.onApprovalResolved({
+      ...base,
+      kind: "approvalResolved",
+      approvalId,
+      decision: { approved: false },
+      resolvedAt: 5,
+    });
+    device.event("approval.requested", { approvalId, eventId: "e-" + i });
+  }
+  expect(device.state("detailed").approvalTimes?.size).toBe(0);
+  device.event("approval.requested", { approvalId: "open" });
+  expect(device.state("detailed").approvalTimes?.size).toBe(1);
+  device.callbacks.onTurnStateChanged({
+    ...base,
+    kind: "turnStateChanged",
+    runStatus: "running",
+    activeTurn: runningTurn("turn-2"),
+  });
+  device.event("approval.requested", { approvalId: "old" });
+  for (const index of indexes) {
+    expect(device.state(index).approvalTimes?.size).toBe(0);
+    expect(device.state(index).resolvedApprovalIds?.size).toBe(0);
+  }
+  device.event("approval.requested", { approvalId: "new", turnId: "turn-2" });
+  device.callbacks.onTurnStateChanged({
+    ...base,
+    kind: "turnStateChanged",
+    runStatus: "idle",
+    activeTurn: null,
+  });
+  expect(device.state("detailed").approvalTimes?.size).toBe(0);
+});
+
+it("drops tagged facts when 1.82 lists the same pending approval", () => {
+  const device = openDevice();
+  device.event("approval.requested", { approvalId: "ask" });
+  const cb = device.callbacks;
+  cb.onConnectionStatus("reconnecting", null, null, null);
+  cb.onSubscribeAttempt?.();
+  connect(device.stream("detailed"));
+  const frame = inIndex("detailed", oneRow("initial", 1));
+  cb.onWindowedSnapshot({
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      queue: { status: "running", items: waiting },
+      activeTurn: runningTurn("turn-1"),
+      runStatus: "running",
+      pendingApprovals: [tool],
+    },
+  });
+  const s = device.state("detailed");
+  expect(s.transcriptWindow.turns).toBeUndefined();
+  expect(s.approvalTimes?.size).toBe(0);
 });
 
 it("shares an approval's time before the turn body arrives and retires it on resolution", () => {

@@ -11,6 +11,7 @@ import { MAX_LIVE_EVENTS } from "./transcript-window";
 export interface ChatEventFacts {
   readonly cancelledQueueItemIds?: ReadonlySet<string>;
   readonly setupFacts?: readonly OpenChatEvent[];
+  readonly resolvedApprovalIds?: ReadonlySet<string>;
   readonly approvalTimes?: ReadonlyMap<
     string,
     { turnId: string; timestamp: number }
@@ -65,7 +66,9 @@ export function appendedFacts(
   if (
     event.type === "approval.requested" &&
     event.approvalId !== null &&
-    event.turnId !== null
+    event.turnId !== null &&
+    event.turnId === liveTurnId(state.activeTurn) &&
+    !state.resolvedApprovalIds?.has(event.approvalId)
   ) {
     const times = new Map(state.approvalTimes);
     times.set(event.approvalId, {
@@ -88,15 +91,55 @@ export function setupEventsForActions(
   return [...events.filter((event) => !ids.has(event.eventId)), ...facts];
 }
 
-/** A snapshot can close a request whose resolution frame was missed. */
-export function retainedApprovals(
-  state: ChatSessionState,
-  retain: (id: string) => boolean,
-): ChatEventFacts {
-  if (!state.approvalTimes?.size) return {};
+function liveTurnId(turn: ChatSessionState["activeTurn"]): string | null {
+  switch (turn?.status) {
+    case "starting":
+    case "running":
+    case "stopping":
+      return turn.turnId;
+    default:
+      return null;
+  }
+}
+
+function emptyApprovals() {
   return {
-    approvalTimes: new Map(
-      [...state.approvalTimes].filter(([id]) => retain(id)),
-    ),
+    approvalTimes: new Map<string, { turnId: string; timestamp: number }>(),
+    resolvedApprovalIds: new Set<string>(),
+  };
+}
+
+export function emptyEventFacts() {
+  return {
+    cancelledQueueItemIds: new Set<string>(),
+    setupFacts: [],
+    ...emptyApprovals(),
+  };
+}
+
+/** The host can publish a snapshot between journaling an approval and
+ * publishing its card. Only resolution or the end of its turn retires it. */
+export function approvalsForTurn(
+  state: ChatSessionState,
+  next: ChatSessionState["activeTurn"],
+): ChatEventFacts {
+  if (!state.approvalTimes?.size && !state.resolvedApprovalIds?.size) return {};
+  const id = liveTurnId(next);
+  return id && id === state.activeTurn?.turnId ? {} : emptyApprovals();
+}
+
+/** A sweep can resolve a request while its notice is still appending.
+ * Remember that ID until the turn ends so the late notice cannot revive it. */
+export function resolvedApproval(
+  state: ChatSessionState,
+  id: string,
+): ChatEventFacts {
+  if (!state.transcriptWindow.turns || liveTurnId(state.activeTurn) === null)
+    return {};
+  const approvalTimes = new Map(state.approvalTimes);
+  approvalTimes.delete(id);
+  return {
+    approvalTimes,
+    resolvedApprovalIds: new Set(state.resolvedApprovalIds).add(id),
   };
 }

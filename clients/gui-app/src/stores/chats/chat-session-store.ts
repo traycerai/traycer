@@ -1,6 +1,8 @@
 import {
   appendedFacts,
-  retainedApprovals,
+  approvalsForTurn,
+  emptyEventFacts,
+  resolvedApproval,
   setupEventsForActions,
   type ChatEventFacts,
 } from "./chat-event-facts";
@@ -15991,8 +15993,7 @@ function buildChatSessionStore(
           codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
-          setupFacts: [],
-          approvalTimes: new Map(),
+          ...emptyEventFacts(),
           liveProviderUsage: undefined,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
@@ -17408,15 +17409,9 @@ function buildChatSessionStore(
     ): Partial<ChatSessionState> {
       if (!accepted) return {};
       return {
-        setupFacts: [],
-        ...retainedApprovals(
-          get(),
-          (id) =>
-            snapshot.pendingApprovals.some((item) => item.approvalId === id) ||
-            snapshot.pendingFileEditApprovals.some(
-              (item) => item.approvalId === id,
-            ),
-        ),
+        ...(session
+          ? { setupFacts: [], ...approvalsForTurn(get(), snapshot.activeTurn) }
+          : emptyEventFacts()),
         codexGoal: snapshot.codexGoal ?? null,
         ...(poolSessionId !== null
           ? {
@@ -17581,9 +17576,7 @@ function buildChatSessionStore(
         drainingUserMessages: [],
         queue: EMPTY_QUEUE,
         drainingQueueItems: [],
-        cancelledQueueItemIds: new Set<string>(),
-        setupFacts: [],
-        approvalTimes: new Map(),
+        ...emptyEventFacts(),
         transcriptDerived: null,
         messages: [],
         events: [],
@@ -19459,6 +19452,7 @@ function buildChatSessionStore(
             sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
             runStatus: frame.runStatus,
             retirementHold,
+            ...approvalsForTurn(state, frame.activeTurn),
             activeTurn: frame.activeTurn,
             turnInProgress: frame.turnInProgress ?? state.turnInProgress,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
@@ -19675,7 +19669,7 @@ function buildChatSessionStore(
           return;
         }
         set((state) => ({
-          ...retainedApprovals(state, (id) => id !== frame.approvalId),
+          ...resolvedApproval(state, frame.approvalId),
           pendingApprovals: state.pendingApprovals.filter(
             (approval) => approval.approvalId !== frame.approvalId,
           ),
@@ -19738,7 +19732,7 @@ function buildChatSessionStore(
           return;
         }
         set((state) => ({
-          ...retainedApprovals(state, (id) => id !== frame.approvalId),
+          ...resolvedApproval(state, frame.approvalId),
           pendingFileEditApprovals: state.pendingFileEditApprovals.filter(
             (approval) => approval.approvalId !== frame.approvalId,
           ),
@@ -20932,6 +20926,7 @@ function buildChatSessionStore(
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
       lastSendSnapshotRevision: 0,
+      queueBaselineEpoch: NO_TRANSCRIPT_BASELINE,
       pendingTurn: null,
       turnObservedAt: undefined,
       queueTurnContinuity: false,
@@ -20939,6 +20934,8 @@ function buildChatSessionStore(
       heldStop: null,
       unplacedSendIds: new Set<string>(),
       drainingQueueItems: [],
+      drainingUserMessages: [],
+      ...emptyEventFacts(),
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
