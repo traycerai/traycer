@@ -1,5 +1,10 @@
 import { rmSync } from "node:fs";
 import {
+  readHostHeldVersion,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
+import type { HostInstallCommitObserver } from "../../installer/install";
+import {
   afterAll,
   afterEach,
   beforeAll,
@@ -398,14 +403,16 @@ beforeEach(() => {
     // version" line reads it (Q7).
     source: { kind: "registry", value: "1.6.0" },
   });
-  commitHostInstallSourceMock.mockResolvedValue({
-    record: {
+  commitHostInstallSourceMock.mockImplementation(async () => {
+    const record = {
       installId: "install-1.6.0",
       version: "1.6.0",
       runtimeVersion: null,
-    },
-    previous: null,
-    installGeneration: "id:install-1.6.0",
+      executablePath: process.execPath,
+      source: { kind: "registry", value: "1.6.0" },
+    };
+    readHostInstallRecordMock.mockResolvedValue(record);
+    return { record, previous: null, installGeneration: "id:install-1.6.0" };
   });
   assertHostNotBusyMock.mockResolvedValue(undefined);
   mocks.currentInstallPlatformMock.mockReturnValue("darwin");
@@ -530,14 +537,154 @@ describe("ensureHost", () => {
     createServiceControllerMock.mockReturnValue(makeController("running"));
     await setHeldHostVersion("production", version, installId);
     try {
-      await expect(ensureHost(makeOpts({}))).rejects.toMatchObject({
+      const signIn = vi.fn(async () => {});
+      await expect(
+        ensureHost(makeOpts({ beforeMutate: signIn })),
+      ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
       });
+      expect(signIn).not.toHaveBeenCalled();
       expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     } finally {
       await resetHeldHostVersion("production");
     }
   });
+
+  it.each(["matching", "stale"])(
+    "repairs the same release with a %s hold",
+    async (kind) => {
+      const version = "1.6.0";
+      config.supportedHostVersion = version;
+      const previous: HostInstallRecord = {
+        installId: "previous",
+        version,
+        runtimeVersion: null,
+        platform: "darwin",
+        arch: "arm64",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        source: { kind: "registry", value: version },
+        archiveSha256: null,
+        signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+        signatureKeyId: "test-key",
+        sizeBytes: 1,
+        executablePath: osHome.current + "/missing",
+        executableSha256: null,
+      };
+      const record = {
+        ...previous,
+        installId: "repaired",
+        executablePath: process.execPath,
+      };
+      readHostInstallRecordMock.mockResolvedValue(previous);
+      createServiceControllerMock.mockReturnValue(makeController("running"));
+      commitHostInstallSourceMock.mockImplementationOnce(
+        async ({
+          onSwapCommitted,
+        }: {
+          onSwapCommitted: HostInstallCommitObserver | null;
+        }) => {
+          readHostInstallRecordMock.mockResolvedValue(record);
+          await onSwapCommitted?.({ record, previous });
+          return { record, previous, installGeneration: "id:repaired" };
+        },
+      );
+      await setHeldHostVersion(
+        "production",
+        version,
+        kind === "matching" ? "previous" : "stale",
+      );
+      try {
+        const result = await ensureHost(makeOpts({ keepInstalled: true }));
+        expect(result.installGeneration).toBe("id:repaired");
+        expect(await readHostHeldVersion("production")).toEqual({
+          version,
+          installId: kind === "matching" ? "repaired" : "stale",
+        });
+      } finally {
+        await resetHeldHostVersion("production");
+      }
+    },
+  );
+
+  it("repairs a missing newer, held host when the person chooses --release", async () => {
+    readHostInstallRecordMock.mockResolvedValue({
+      installId: "held",
+      version: "2.0.0",
+      source: { kind: "registry", value: "2.0.0" },
+      executablePath: osHome.current + "/missing",
+    });
+    createServiceControllerMock.mockReturnValue(makeController("running"));
+    await setHeldHostVersion("production", "2.0.0", "held");
+    try {
+      expect(
+        await ensureHost(makeOpts({ versionRequest: "1.6.0" })),
+      ).toMatchObject({
+        action: "installed",
+        version: "1.6.0",
+      });
+      expect(stageHostInstallSourceMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: "registry", versionRequest: "1.6.0" },
+        }),
+      );
+    } finally {
+      await resetHeldHostVersion("production");
+    }
+  });
+
+  it("stops when the installation record cannot be read", async () => {
+    const error = Object.assign(new Error("read failed"), { code: "EACCES" });
+    readHostInstallRecordMock.mockRejectedValue(error);
+    createServiceControllerMock.mockReturnValue(makeController("running"));
+    await expect(ensureHost(makeOpts({}))).rejects.toBe(error);
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "fails if the executable disappears immediately after the swap (noServiceRegister=%s)",
+    async (noServiceRegister) => {
+      const record = {
+        version: "1.6.0",
+        executablePath: osHome.current + "/removed",
+      };
+      readHostInstallRecordMock.mockResolvedValue(null);
+      createServiceControllerMock.mockReturnValue(
+        makeController("not-installed"),
+      );
+      commitHostInstallSourceMock.mockImplementationOnce(async () => {
+        readHostInstallRecordMock.mockResolvedValue(record);
+        return { record, previous: null, installGeneration: "id:removed" };
+      });
+      await expect(
+        ensureHost(makeOpts({ noServiceRegister })),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      });
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["stopped", "not-installed"] as const)(
+    "reports a lost executable after starting a %s service",
+    async (state) => {
+      const record = { version: "1.6.0", executablePath: process.execPath };
+      readHostInstallRecordMock.mockResolvedValue(record);
+      const controller = makeController(state);
+      const remove = async () => {
+        readHostInstallRecordMock.mockResolvedValue({
+          ...record,
+          executablePath: osHome.current + "/removed",
+        });
+      };
+      if (state === "stopped") controller.start = remove;
+      else controller.install = remove;
+      createServiceControllerMock.mockReturnValue(controller);
+      expect(await ensureHost(makeOpts({}))).toMatchObject({
+        action: state === "stopped" ? "started" : "service-registered",
+        installed: false,
+      });
+    },
+  );
 
   it("does not swap missing bytes under a busy host", async () => {
     readHostInstallRecordMock.mockResolvedValue({

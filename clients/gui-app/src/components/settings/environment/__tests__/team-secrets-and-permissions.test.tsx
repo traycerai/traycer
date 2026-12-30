@@ -836,11 +836,83 @@ describe("EnvironmentPolicy", () => {
     });
   }
 
+  it("quotes the text actually visible when a reread follows a quickly undone edit", async () => {
+    let current = policy(3, "First");
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.configuration.items": () => ({ items: [current] }),
+      "environment.members": () => members,
+    });
+    const writes: unknown[] = [];
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/policy",
+      ({ body }) => {
+        writes.push(body);
+        return authnAnswer(200, { policyVersion: "5" });
+      },
+    );
+    const page = render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    await editPolicy("First!");
+    await editPolicy("First");
+    current = policy(4, "Second");
+    await act(async () => {
+      await harness.queryClient.invalidateQueries();
+    });
+    // Render the new query result while CodeMirror is still coalescing keys.
+    page.rerender(<EnvironmentPolicy />);
+    const view = EditorView.findFromDOM(editor());
+    if (!view) throw new Error("no approval policy editor");
+    const visible = view.state.doc.toString();
+    act(() =>
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "?" } }),
+    );
+    await savePolicy(harness);
+    expect({ visible, writes }).toEqual({
+      visible: "Second",
+      writes: [{ body: "Second?", policyVersion: "4" }],
+    });
+  });
+
+  it("keeps a confirmed policy after a failed reread and a refused reset", async () => {
+    let saved = false;
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.configuration.items": () => {
+        if (saved) throw new Error("unavailable");
+        return { items: [policy(3, "First")] };
+      },
+      "environment.members": () => members,
+    });
+    harness.cloudResponses.set("PUT /api/v3/environments/env-a/policy", () => {
+      if (saved)
+        return authnAnswer(409, {
+          code: "policy_stale",
+          current: { policyVersion: "5" },
+        });
+      saved = true;
+      return authnAnswer(200, { policyVersion: "4" });
+    });
+    render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    await editPolicy("Saved");
+    await savePolicy(harness);
+    const reset = { name: "Reset to default" };
+    await userEvent.click(await screen.findByRole("button", reset));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", reset));
+    await screen.findByText(changed);
+    await userEvent.click(screen.getByRole("tab", { name: "Preview" }));
+    expect(
+      screen.getByTestId("team-approval-policy-preview").textContent,
+    ).toContain("Saved");
+  });
+
   it("keeps the edit and retries against each refused revision even when the first read is ahead", async () => {
     const { harness, writes } = conflictingPolicy();
     await editPolicy("Mine");
+    const view = EditorView.findFromDOM(editor());
+    if (!view) throw new Error("no approval policy editor");
+    act(() => view.dispatch({ selection: { anchor: 2 } }));
     await savePolicy(harness);
     await screen.findByText(changed);
+    expect(EditorView.findFromDOM(editor())?.state.selection.main.head).toBe(2);
     expect(editor().textContent).toContain("Mine");
     await savePolicy(harness);
     expect(writes).toEqual([
@@ -869,16 +941,18 @@ describe("EnvironmentPolicy", () => {
     expect(screen.getByText(changed)).toBeTruthy();
   });
 
-  it("adopts the latest read only when Use their version is pressed", async () => {
+  it("immediately adopts the latest read when Use their version is pressed while typing", async () => {
     const { harness, writes } = conflictingPolicy();
     await editPolicy("Mine");
     await savePolicy(harness);
+    await savePolicy(harness);
+    await editPolicy("Mine!");
     await userEvent.click(
       await screen.findByRole("button", { name: "Use their version" }),
     );
-    await waitFor(() => expect(editor().textContent).toContain("Third"));
+    expect(editor().textContent).toContain("Third");
     expect(screen.queryByText(changed)).toBeNull();
-    expect(writes).toHaveLength(1);
+    expect(writes).toHaveLength(2);
   });
 
   it("dismisses just the warning and leaves the edit behind when changing teams", async () => {

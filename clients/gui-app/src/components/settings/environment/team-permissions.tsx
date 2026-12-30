@@ -62,21 +62,17 @@ interface Policy {
   readonly revision: number | null;
 }
 
-// A successful write can arrive before the query catches up. Keep its
-// body and revision together until the read reaches that save or a later one.
-function currentPolicy(
-  read: Policy,
-  result: PolicyPutAnswer | undefined,
-  submittedBody: string | undefined,
-): Policy {
-  if (
-    result?.outcome !== "saved" ||
-    result.policyRevision === null ||
-    submittedBody === undefined ||
-    (read.revision !== null && read.revision >= result.policyRevision)
-  )
-    return read;
-  return { body: submittedBody, revision: result.policyRevision };
+interface PolicyEdit extends Policy {
+  // A refusal advances the retry revision without replacing the editor or its selection.
+  readonly editorRevision: number | null;
+}
+
+// A failed reread can leave the query behind even after another save starts.
+function currentPolicy(read: Policy, saved: Policy | null): Policy {
+  if (saved === null || saved.revision === null) return read;
+  return read.revision !== null && read.revision >= saved.revision
+    ? read
+    : saved;
 }
 
 function PolicySaveError({
@@ -110,7 +106,8 @@ function TeamPolicyEditor(
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const namesThatCanChange = useConfigurationCanChangeNames();
-  const [edit, setEdit] = useState<Policy | null>(null);
+  const [edit, setEdit] = useState<PolicyEdit | null>(null);
+  const [saved, setSaved] = useState<Policy | null>(null);
   const [confirm, setConfirm] = useState<{ revision: number | null } | null>(
     null,
   );
@@ -126,8 +123,9 @@ function TeamPolicyEditor(
   );
   const mutation = useConfigurationPolicyMutation(mutationKey);
   const saving = locked || mutation.isPending;
-  const current = currentPolicy(props, mutation.data, mutation.variables?.body);
+  const current = currentPolicy(props, saved);
   const { body, revision } = edit ?? current;
+  const editorRevision = edit === null ? revision : edit.editorRevision;
   const save = (text: string, base: number | null): void => {
     if (source.kind !== "pool" || !canEdit) return;
     mutation.mutate(
@@ -139,6 +137,7 @@ function TeamPolicyEditor(
       {
         onSuccess: (result) => {
           if (result.outcome === "saved") {
+            setSaved({ body: text, revision: result.policyRevision });
             setEdit(null);
             setConflict(false);
             setConfirm(null);
@@ -151,7 +150,7 @@ function TeamPolicyEditor(
             // A third member can save before our reread. Only a refusal
             // naming that revision lets the next Save replace it.
             if (result.conflictRevision !== null && edit !== null) {
-              setEdit({ body: edit.body, revision: result.conflictRevision });
+              setEdit({ ...edit, revision: result.conflictRevision });
             }
           }
         },
@@ -189,10 +188,17 @@ function TeamPolicyEditor(
           </Button>
         </div>
       ) : null}
+      {/* CodeMirror delays outside changes while typing. Replace the document
+          immediately when a different revision becomes the basis for edits. */}
       <MarkdownEditPreview
+        key={editorRevision}
         value={body}
         onChange={(text) =>
-          setEdit(text === current.body ? null : { body: text, revision })
+          setEdit(
+            text === current.body
+              ? null
+              : { body: text, revision, editorRevision },
+          )
         }
         language="markdown"
         readOnly={!canEdit || saving}

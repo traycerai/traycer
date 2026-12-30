@@ -172,21 +172,24 @@ describe("<ProviderPluginsTab /> overlapping switches", () => {
         await switchAlpha();
       await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
       const stale = Promise.withResolvers<ProvidersListResponse>();
+      const reply = plugins.map((row) => ({
+        ...row,
+        enabled: row.name !== "alpha",
+      }));
+      host.plugins = reply;
       let read: Promise<void> | undefined;
       if (last === "reading") {
         list.mockReturnValueOnce(stale.promise);
         read = queryClient.refetchQueries({ queryKey: key, exact: true });
         await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
       } else if (last === "refreshed") {
+        // Another client disabled beta before the poll, after alpha's snapshot.
+        host.plugins = reply.map((row) => ({ ...row, enabled: false }));
         await queryClient.refetchQueries({ queryKey: key, exact: true });
       }
-      host.plugins = plugins.map((row) => ({
-        ...row,
-        enabled: row.name !== "alpha",
-      }));
       await act(async () => {
         first.resolve({
-          result: { ok: true, kind: "plugins", plugins: host.plugins },
+          result: { ok: true, kind: "plugins", plugins: reply },
         });
         await first.promise;
       });
@@ -229,7 +232,11 @@ describe("<ProviderPluginsTab /> overlapping switches", () => {
         await fast.promise;
       });
       await waitFor(() => expect(queryClient.isMutating()).toBe(1));
-      expect(queryClient.getQueryData(key)).toEqual({ plugins });
+      const completed = last === "beta" ? "alpha" : "beta";
+      const toggle = await screen.findByRole("switch", {
+        name: `Enable ${completed}`,
+      });
+      expect(toggle.hasAttribute("disabled")).toBe(false);
       await act(async () => {
         slow.resolve({
           result:

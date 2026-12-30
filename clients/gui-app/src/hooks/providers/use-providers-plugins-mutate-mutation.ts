@@ -151,19 +151,22 @@ export function useProvidersPluginsMutate(): UseMutationResult<
       const group = lists?.get(ctx.hash);
       if (!lists || !group) return;
       group.pending -= 1;
-      if (group.pending > 0) return;
-      lists.delete(ctx.hash);
+      if (group.pending === 0) lists.delete(ctx.hash);
       if (ctx.hostId === null) return;
       const { queryKey } = ctx;
-      if (!group.overlapped && data === undefined) return;
-      const current = queryClient.getQueryState(queryKey);
-      if (
-        data !== undefined &&
-        !group.overlapped &&
-        current === group.initial &&
-        current?.status === "success" &&
-        current.fetchStatus === "idle" &&
-        !current.isInvalidated
+      if (group.overlapped) {
+        // A finished row is clickable again. Its switch must offer the inverse
+        // action even while other writes are still pending.
+        if (data) queryClient.setQueryData<PluginsListData>(queryKey, data);
+        if (group.pending > 0) return;
+      } else if (!data) {
+        return;
+      } else if (
+        group.initial?.status === "success" &&
+        group.initial.fetchStatus === "idle" &&
+        !group.initial.isInvalidated &&
+        // A poll may have picked up a newer change from outside the app.
+        queryClient.getQueryState(queryKey) === group.initial
       ) {
         queryClient.setQueryData<PluginsListData>(queryKey, data);
         return;

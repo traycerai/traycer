@@ -66,7 +66,11 @@ import {
   compareHostVersions,
   isStrictlyNewerHostVersion,
 } from "@traycer-clients/shared/host-version/compare-host-versions";
-import { holdVersionOnSwapCommitted } from "./held-host-version";
+import {
+  holdVersionOnSwapCommitted,
+  setHeldHostVersion,
+} from "./held-host-version";
+import type { HostInstallCommitObserver } from "../installer/install";
 import {
   CLI_ERROR_CODES,
   CliError,
@@ -908,7 +912,6 @@ async function provisionInSegment(
     ) {
       return { kind: "result", result: noopResult(current) };
     }
-    await beforeMutate();
     const predictedInstall =
       opts.force ||
       !current.installed ||
@@ -918,6 +921,7 @@ async function provisionInSegment(
         yankLookup,
         opts.recordVersionOverride,
       ));
+    if (!predictedInstall) await beforeMutate();
     // A desktop ensure never replaces a host a person started in a terminal:
     // refused before the floor gate and the staging download below. This
     // segment holds the update-attempt lock every host spawn takes, so no
@@ -945,6 +949,7 @@ async function provisionInSegment(
       ? await prepareInstallStage(
           opts,
           current,
+          beforeMutate,
           progress,
           capability,
           contenderOptions,
@@ -1256,6 +1261,7 @@ async function provisionUnderLock(
             kind: "result",
             result: await commitInstall(
               opts,
+              state,
               controller,
               label,
               progress,
@@ -1327,6 +1333,7 @@ async function provisionUnderLock(
     const staged = await prepareInstallStage(
       opts,
       outcome.state,
+      null,
       progress,
       capability,
       contenderOptions,
@@ -1391,6 +1398,7 @@ async function checkRepairVersion(
 async function prepareInstallStage(
   opts: ProvisionHostOptions,
   state: ProvisionState,
+  beforeMutate: (() => Promise<void>) | null,
   progress: (info: ProgressInfo) => void,
   capability: UpdateMutationCapability,
   contenderOptions: {
@@ -1410,6 +1418,9 @@ async function prepareInstallStage(
         : opts.recordVersionOverride;
   if (target !== null && target !== "latest")
     await checkRepairVersion(opts, state, target);
+  // A known version refusal needs no sign-in. On a lost prediction the
+  // caller already ran this check before entering the CLI lock.
+  await beforeMutate?.();
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1440,8 +1451,37 @@ async function prepareInstallStage(
   });
 }
 
+function installHoldObserver(
+  opts: ProvisionHostOptions,
+  state: ProvisionState,
+): HostInstallCommitObserver | null {
+  const environment = opts.runtime.environment;
+  const downgrade = opts.holdExplicitDowngrade
+    ? holdVersionOnSwapCommitted(environment)
+    : null;
+  if (state.installed || state.installId === null) return downgrade;
+
+  // Repair gives the held version a new ID. Only carry the hold across
+  // the same-version swap of the instance we found missing under the lock.
+  return async ({ record, previous }) => {
+    if (
+      previous?.installId !== state.installId ||
+      previous.version !== record.version
+    )
+      return downgrade?.({ record, previous });
+    const held = await readHostHeldVersion(environment);
+    if (
+      record.installId !== null &&
+      held?.installId === previous.installId &&
+      held.version === record.version
+    )
+      await setHeldHostVersion(environment, record.version, record.installId);
+  };
+}
+
 async function commitInstall(
   opts: ProvisionHostOptions,
+  state: ProvisionState,
   controller: ServiceController,
   label: ServiceLabel,
   progress: (info: ProgressInfo) => void,
@@ -1498,17 +1538,6 @@ async function commitInstall(
     lifecycleEnabled: handle !== null,
     preSwapCleanupEnabled: handle === null && process.platform === "win32",
   });
-  // Already inside the per-environment CLI lock - commit the pre-staged
-  // source directly (it expects the caller to hold the lock). Reconcile
-  // wiring (Tech Plan: "Install/ensure re-run reconcile after a successful
-  // commit") comes from `commitHostInstallSource` itself.
-  // Version hold recorded via the committer's post-swap observer (at the true
-  // successful-swap boundary under this CLI lock, keyed on the ACTUAL committed
-  // vs previous records): only an explicit `host ensure --release X` below the
-  // prior install (`holdExplicitDowngrade`) holds; every implicit convergence
-  // (background/viability, first-install, the default pin) passes `null` and
-  // never writes a hold. Only the install branch reaches here, so no-op / start
-  // / register never touch it.
   const result = await commitHostInstallSourceWithAttempt(
     capability,
     contenderOptions,
@@ -1521,9 +1550,7 @@ async function commitInstall(
       lifecycle,
       onWillSwap: null,
       storeFormatFloor,
-      onSwapCommitted: opts.holdExplicitDowngrade
-        ? holdVersionOnSwapCommitted(opts.runtime.environment)
-        : null,
+      onSwapCommitted: installHoldObserver(opts, state),
     },
   );
   // The bytes are in, but ensure promises a RUNNING host, and a registration
@@ -1551,6 +1578,18 @@ async function commitInstall(
     });
   }
   const post = await readProvisionState(controller, label, opts.runtime);
+  if (!post.installed) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message:
+        "host ensure: the host executable is missing after installation.",
+      details: {
+        environment: opts.runtime.environment,
+        version: result.record.version,
+      },
+      exitCode: 1,
+    });
+  }
   opts.runtime.logger.info("Host provisioning install branch completed", {
     environment: opts.runtime.environment,
     version: result.record.version,
@@ -1561,7 +1600,7 @@ async function commitInstall(
     hasPostSwapError: handle !== null && handle.state.postSwapError !== null,
   });
   return {
-    installed: post.installed,
+    installed: true,
     registered: post.registered,
     running: post.running,
     version: result.record.version,
