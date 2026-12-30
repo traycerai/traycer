@@ -25,8 +25,9 @@ export const SIDE_STRIP_MAX_WIDTH_PX = 400;
 export const SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX = 314;
 /** The phone shell's sidebar, whose controls are finger-sized, stops wider. */
 export const PHONE_STRIP_MIN_WIDTH_PX = 192;
-/** The expanded strip never takes more than 40% of the window. */
+/** The expanded strip never takes more than 40% of the window: the class, and its number. */
 export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
+export const SIDE_STRIP_MAX_WINDOW_SHARE = 0.4;
 /**
  * The title row (macOS, strip at the left) where it has no room beside the
  * traffic lights for its five 1.75rem buttons, their gaps and 24px to drag the

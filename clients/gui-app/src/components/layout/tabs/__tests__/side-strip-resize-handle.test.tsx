@@ -9,7 +9,13 @@
  */
 import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { GROUND_RESIZE_HANDLE_LINE_CLASS } from "@/components/epic-canvas/canvas/use-pointer-drag-commit";
 import { SideStripResizeHandle } from "@/components/layout/tabs/side-strip/side-strip-resize-handle";
@@ -120,6 +126,7 @@ describe("SideStripResizeHandle", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     useSideTabStripStore.setState({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
@@ -260,6 +267,26 @@ describe("SideStripResizeHandle", () => {
 
     expect(useSideTabStripStore.getState().widthPx).toBe(300);
     expect(handle.getAttribute("aria-valuenow")).toBe("300");
+  });
+
+  it("reads and steps the width a small window caps the strip at", () => {
+    useSideTabStripStore.getState().resetWidth();
+    render(<Harness edge="left" ownsTitleBar />);
+    const handle = screen.getByTestId("side-tab-strip-resize-handle");
+
+    vi.stubGlobal("innerWidth", 700);
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(handle.getAttribute("aria-valuenow")).toBe("280");
+
+    // Wider would draw nothing new, so the strip keeps following its default.
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(useSideTabStripStore.getState().resized).toBe(false);
+
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(useSideTabStripStore.getState().widthPx).toBe(256);
+    expect(handle.getAttribute("aria-valuenow")).toBe("256");
   });
 
   it("puts a strip nobody resized back at the title row's default when the drag is cancelled", () => {

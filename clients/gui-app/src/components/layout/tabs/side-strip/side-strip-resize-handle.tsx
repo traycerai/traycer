@@ -1,4 +1,9 @@
-import { useRef, type ReactNode, type RefObject } from "react";
+import {
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { flushSync } from "react-dom";
 import {
   GROUND_RESIZE_HANDLE_LINE_CLASS,
@@ -13,6 +18,7 @@ import {
 } from "@/stores/layout/side-tab-strip-store";
 import {
   SIDE_STRIP_MAX_WIDTH_PX,
+  SIDE_STRIP_MAX_WINDOW_SHARE,
   SIDE_STRIP_MIN_WIDTH_PX,
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
@@ -56,7 +62,7 @@ interface StripDragState {
  */
 export function SideStripResizeHandle(props: {
   readonly edge: EdgeSide;
-  /** The width the expanded strip draws at rest. */
+  /** The expanded strip's width at rest, before the window caps it. */
   readonly widthPx: number;
   readonly stripRef: RefObject<HTMLElement | null>;
   /** Eases the width change of the render it is called in. */
@@ -66,6 +72,7 @@ export function SideStripResizeHandle(props: {
 }): ReactNode {
   const { edge, widthPx, stripRef, easeWidth, stopWidthEasing } = props;
   const collapsed = useSideStripCollapsed();
+  const drawnWidthPx = useDrawnWidthPx(widthPx);
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
 
@@ -129,14 +136,14 @@ export function SideStripResizeHandle(props: {
       state.setCollapsed(false);
     },
     onKeyNudge: (direction) => {
-      nudgeWidth(widthPx, direction === sign ? 1 : -1);
+      nudgeWidth(widthPx, drawnWidthPx, direction === sign ? 1 : -1);
     },
   });
 
   return (
     <div
       {...sliderProps}
-      aria-valuenow={collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx}
+      aria-valuenow={collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : drawnWidthPx}
       aria-valuemin={SIDE_STRIP_RAIL_WIDTH_PX}
       aria-valuemax={SIDE_STRIP_MAX_WIDTH_PX}
       aria-valuetext={collapsed ? "Collapsed" : undefined}
@@ -204,17 +211,36 @@ function settleStripWidth(strip: HTMLElement, unresizedWidthPx: number): void {
   strip.style.width = `${collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : expandedWidthPx}px`;
 }
 
+function subscribeToWindowResize(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => {
+    window.removeEventListener("resize", onChange);
+  };
+}
+
+/** What the expanded strip draws of `widthPx` under its share of the window. */
+function useDrawnWidthPx(widthPx: number): number {
+  return useSyncExternalStore(subscribeToWindowResize, () =>
+    Math.min(
+      widthPx,
+      Math.round(window.innerWidth * SIDE_STRIP_MAX_WINDOW_SHARE),
+    ),
+  );
+}
+
 /**
  * One arrow press, `grow` already signed for the edge: from the rail a grow
- * expands; expanded, the width steps, and a step below the minimum collapses.
+ * expands; expanded, the width steps from the one drawn, and a step below the
+ * minimum collapses. A grow the window's cap would hide keeps the width.
  */
-function nudgeWidth(widthPx: number, grow: 1 | -1): void {
+function nudgeWidth(widthPx: number, drawnWidthPx: number, grow: 1 | -1): void {
   const state = useSideTabStripStore.getState();
   if (state.collapsed) {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
-  const next = widthPx + grow * KEYBOARD_RESIZE_STEP_PX;
+  if (grow === 1 && drawnWidthPx < widthPx) return;
+  const next = drawnWidthPx + grow * KEYBOARD_RESIZE_STEP_PX;
   if (next < SIDE_STRIP_MIN_WIDTH_PX) {
     state.setCollapsed(true);
     return;

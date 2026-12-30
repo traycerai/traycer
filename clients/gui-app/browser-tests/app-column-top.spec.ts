@@ -1022,6 +1022,22 @@ test("without a title band the strip keeps its 240px default and its minimum", a
   await expect.poll(async () => (await boxOf(strip)).width).toBe(MIN_STRIP_PX);
 });
 
+test("the resize handle reads and steps the width a small window caps the strip at", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  const strip = page.getByTestId("side-tab-strip");
+  const handle = page.getByTestId("side-tab-strip-resize-handle");
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(320);
+  await expect(handle).toHaveAttribute("aria-valuenow", "320");
+  await handle.focus();
+  await handle.press("ArrowLeft");
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(296);
+  await expect(handle).toHaveAttribute("aria-valuenow", "296");
+});
+
 test("the bell's mark stays clear of History beside it, a dot or a count", async ({
   page,
 }, testInfo) => {
