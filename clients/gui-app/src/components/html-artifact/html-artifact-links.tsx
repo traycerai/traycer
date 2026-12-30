@@ -459,7 +459,7 @@ function IndexedTreeLinks({
                 hostId: result.hostId,
               },
               { tabId: viewTabId },
-              "single",
+              "explicit",
               "direct_ui",
             ),
             "user",

@@ -76,7 +76,6 @@ export function useHostProviderExistingAuth(args: {
   readonly liveReadable: boolean;
   readonly liveProviders: ProvidersListResponse["providers"] | undefined;
 }): {
-  readonly identityGeneration: number;
   readonly hasExistingAuth: (providerId: ProviderId) => boolean;
   readonly fetchingFor: (providerId: ProviderId | null) => boolean;
 } {
@@ -129,7 +128,6 @@ export function useHostProviderExistingAuth(args: {
     ],
   );
   return {
-    identityGeneration: keyScope.identityGeneration,
     hasExistingAuth,
     fetchingFor: (providerId) => {
       if (plansQuery.isFetching) return true;

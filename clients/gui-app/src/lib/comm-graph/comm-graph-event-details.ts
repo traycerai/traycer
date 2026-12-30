@@ -54,7 +54,7 @@ export function readEnvironmentCommGraphEventDetails(
 ): Promise<ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>> {
   const method = "environment.communicationGraph.readDetails";
   return readAllDetails(method, eventIds, signal, (request, options) =>
-    askEnvironmentGraph(feed, () =>
+    askEnvironmentGraph(feed, signal, () =>
       client.requestWithOptions(method, { ...feed, ...request }, options),
     ),
   );

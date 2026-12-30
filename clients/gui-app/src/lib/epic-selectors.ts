@@ -60,7 +60,7 @@ import { isRefusedPagedMove } from "@/stores/epics/open-epic/runtime/epic-write-
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
-import { displayTitle } from "@/lib/display-title";
+import { displayTitle, isUntitledChatName } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
@@ -1139,6 +1139,17 @@ export function useEpicTitle(): string {
 }
 
 export function useRegisteredEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "registered");
+}
+
+export function useLiveEpicTitle(epicId: string | null): string | null {
+  return useRegistryTitle(epicId, "live");
+}
+
+function useRegistryTitle(
+  epicId: string | null,
+  source: "registered" | "live",
+): string | null {
   const registry = getOpenEpicRegistry();
   const handle = useSyncExternalStore(
     (listener) => registry.subscribe(listener),
@@ -1147,7 +1158,18 @@ export function useRegisteredEpicTitle(epicId: string | null): string | null {
   );
   return useSyncExternalStore(
     (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => liveEpicTitleFromHandle(handle),
+    () => {
+      if (source === "live" && handle !== null) {
+        const state = handle.store.getState();
+        if (
+          state.snapshotLoaded &&
+          state.hostTransportStatus !== "open" &&
+          !state.occupiedWriteFields["epic-title"]
+        )
+          return null;
+      }
+      return liveEpicTitleFromHandle(handle);
+    },
     () => null,
   );
 }
@@ -2571,20 +2593,6 @@ function untitledChatTabName(
   if (state.chats.byId[node.id].title.length > 0) return null;
   const kind = chatTitleKindIn(state, node.id);
   return kind === "chat" ? null : displayTitle("", kind);
-}
-
-/** Whether a chat tab's saved name is an untitled fallback rather than a title. */
-function isUntitledChatName(name: string): boolean {
-  return (
-    name === displayTitle("", "agent") ||
-    name === displayTitle("", "chat") ||
-    name === displayTitle("", "bot") ||
-    name === displayTitle("", "thread") ||
-    // The fallback older clients saved.
-    name === "Untitled chat" ||
-    // The name the drafts list opens an untitled chat under.
-    name === "Agent"
-  );
 }
 
 /**

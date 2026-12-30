@@ -1,3 +1,4 @@
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -78,6 +79,7 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxListTransport,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -386,7 +388,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * shells may call the shared `fetchRegisteredHostsViaHttp` helper directly.
    * Never throws: transport failures collapse into the discriminated result.
    */
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<HostListFetchResult>;
   /** Desktop verifies against its own session and confirms in a native prompt. */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
@@ -583,6 +588,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
 
+  /** Desktop's account query can adopt verified observations across IPC. */
+  readonly sandboxListTransport?: SandboxListTransport;
+
   /**
    * The sandbox control plane (traycer-server `/api/sandboxes`) with the user
    * bearer: the user's sandboxes, their cost and the user's awake burn, the
@@ -596,7 +604,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * helpers in `host-client/sandbox-control.ts` directly. Never throw:
    * failures collapse into the discriminated results.
    */
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   /** Read from traycer-server so the list needs no computer awake. Never throws. */
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   /** Never throws. */
@@ -953,6 +964,21 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * unaffected and must not consult this.
    */
   readonly canCopyImages: boolean;
+
+  /**
+   * Whether this shell lets the page read the system clipboard's text without
+   * asking the person.
+   *
+   * `true` on desktop, whose main process grants the read. `false` in a
+   * browser tab, which answers the first read with a permission prompt, and in
+   * the phone shells: iOS shows its Paste bubble on every read, and Android's
+   * WebView refuses a page read outright.
+   *
+   * A capability rather than a platform identity: a surface that wants to see
+   * what is on the clipboard before it writes there again asks this, and does
+   * without the look where the answer is `false`.
+   */
+  readonly readsClipboardQuietly: boolean;
 
   /**
    * Subscribes to local-host snapshot changes. The handler fires
@@ -1539,8 +1565,12 @@ export interface ISystemBackHost {
  * The status-bar tap, where the OS has one. See `IRunnerHost.statusBarTap`.
  */
 export interface IStatusBarTapHost {
-  /** Fires once per tap on the status bar; carries nothing. */
-  onTap(handler: () => void): Disposable;
+  /**
+   * Fires once per tap on the status bar, with how far across the page it was
+   * in CSS pixels, or `null` where the OS does not say. The page never gets the
+   * touch itself.
+   */
+  onTap(handler: (x: number | null) => void): Disposable;
 }
 
 export interface IHapticsHost {
@@ -2214,7 +2244,7 @@ export interface IDeviceFlowHost {
  * statement about tokens, so it holds exactly like an expiry. It exists so the
  * copy can say the true thing, and so an operator reading a log can tell a
  * routine global sign-out from a fork-suspicious reject. `null` covers absent,
- * malformed AND unrecognised scopes — see {@link readRefreshRejectionScope} for
+ * malformed AND unrecognised scopes — see {@link readRefreshRejection} for
  * why that direction is not a default but a decision.
  */
 export type AuthRefreshRejection =
@@ -2239,7 +2269,12 @@ export type AuthTokenRefreshResult =
       readonly token: string;
       readonly refreshToken: string;
     }
-  | { readonly kind: "rejected"; readonly rejection: AuthRefreshRejection }
+  | {
+      readonly kind: "rejected";
+      readonly rejection: AuthRefreshRejection;
+      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
+      readonly needsReauth?: true;
+    }
   | { readonly kind: "network-error" };
 
 /**
@@ -3208,6 +3243,29 @@ export function runnerHostRecoveryGuidance(error: unknown): string | null {
   }
 }
 
+/** A fresh, read-only observation on a packaged Mac. Only `stopped` permits Start. */
+export interface HostStartStatus {
+  readonly state: "stopped" | "running" | "indeterminate";
+  readonly installedVersion: string | null;
+  /** Echo this installation's identity on Start, even for a same-version reinstall. */
+  readonly installGeneration: string | null;
+  readonly reason:
+    | "requires-approval"
+    | "enabled-without-job"
+    | "registration-failed"
+    | null;
+  /** A failed primary registration followed by a confirmed disabled fallback. */
+  readonly fallbackDisabled: boolean;
+  readonly details: string | null;
+}
+
+export interface StartStoppedHostInput {
+  readonly expectedHostId: string | null;
+  readonly expectedInstallGeneration: string;
+  /** True only after the person explicitly agrees to enable background startup. */
+  readonly enableFallback: boolean;
+}
+
 // Result of an explicit restart request (`requestHostRespawn` /
 // `IHostManagement.restartHost`). `declined` is a resolved value, not an
 // error: the host was deliberately NOT restarted - it denied the shutdown
@@ -3649,6 +3707,12 @@ export interface IHostManagement {
   readonly restartHostServiceIfHostIdle: (input: {
     readonly expectedHostId: string;
   }) => Promise<HostServiceRestartResult>;
+  /** macOS only. A null observation means Desktop does not manage this login item. */
+  readonly getHostStartStatus?: () => Promise<HostStartStatus | null>;
+  readonly startStoppedHost?: (
+    input: StartStoppedHostInput,
+  ) => Promise<HostRestartRequestResult>;
+  readonly openHostLoginItems?: () => Promise<void>;
   /**
    * The down-host recovery console's four lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties

@@ -64,6 +64,8 @@ function pairAnswer(ids: ReadonlyArray<number>, head: number): PairAnswer {
     result: "page",
     events: ids.map(message),
     next: ids.length === 0 ? null : pairPosition(ids[0]),
+    newer: null,
+    anchor: null,
     resumeCursor: head === 0 ? null : pairCursor(head),
   };
 }

@@ -1,3 +1,4 @@
+import { drainLandingSiblingSaves } from "@/stores/home/landing-draft-store";
 import { flushTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -27,6 +28,7 @@ import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persiste
 import { appLogger } from "@/lib/logger";
 import { flushLiveReadingPositions } from "@/lib/reading-position";
 import { saveBeforeQuit } from "@/lib/windows/window-going";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 
 /**
@@ -107,6 +109,7 @@ interface AppLifecycleWindowBridge {
     handler: (request: {
       readonly requestId: string;
       readonly reviewOnly?: boolean;
+      readonly saveFileEdits?: boolean;
     }) => void,
   ) => { dispose: () => void };
   respondFreshUnsyncedSnapshot?: (
@@ -221,9 +224,14 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS,
         ),
         flushActiveDesktopPerWindowProjection(),
+        drainLandingSiblingSaves(),
         drainDesktopTabsPersistence(),
         flushTabRecoveryHistory(),
-        fileEditRuntimeRegistry.flushRecovery(),
+        request.saveFileEdits === true
+          ? fileEditRuntimeRegistry.flushForWindowClose(
+              signedInUserId(useAuthStore.getState()),
+            )
+          : fileEditRuntimeRegistry.flushRecovery(),
       ])
         .then(reply)
         .catch((error: unknown) => {

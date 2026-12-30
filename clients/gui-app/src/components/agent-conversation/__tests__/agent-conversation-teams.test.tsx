@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   addThreads,
   CHAT_A,
+  CHAT_B,
   chatMessagesFixture,
   configureFeed,
   EMPTY_PAGE,
@@ -792,5 +793,75 @@ describe("a conversation in a task of a team", () => {
     expect(new Set(pairReadFixture.askedHosts)).toEqual(
       new Set(["host-a", "pool"]),
     );
+  });
+});
+
+it("keeps seeking the reader's updated offset while another feed joins", async () => {
+  const older = deferred<PairReadPageFixture>();
+  const anchor = pairPosition(32);
+  const stretch = {
+    ...ownRows(30, 50, pairPosition(30)),
+    anchor,
+    newer: pairPosition(50),
+    resumeCursor: pairCursor(100),
+  };
+  pairReadFixture.pages = [
+    ownRows(60, 99, pairPosition(60)),
+    stretch,
+    older.promise,
+  ];
+  teamGives(pageAt([], 100), {
+    result: "unavailable",
+    reason: "server-unsupported",
+  });
+  listTeams([TEAM]);
+  setup(true, true);
+  await reads(1);
+  await teamReads(1);
+  act(() =>
+    useAgentConversationFocus.getState().focus(NODE.id, {
+      kind: "receipt",
+      senderAgentId: CHAT_A,
+      receiverAgentId: CHAT_B,
+      messageId: "receipt-32",
+    }),
+  );
+  await reads(2);
+  await teamReads(2);
+  expect(screen.getByText("Row 32")).toBeTruthy();
+  const rowId = chatMessagesFixture.firstMessageId;
+  const record = (offset: number) => {
+    const onSnapshot = chatMessagesFixture.viewport?.onSnapshot;
+    if (onSnapshot === undefined)
+      throw new Error("The displayed rows cannot record the viewport");
+    onSnapshot({
+      anchorRowKey: rowId,
+      anchorMessageId: rowId,
+      anchorIndex: 0,
+      offset,
+      mode: "free-scrolling",
+    });
+  };
+  act(() => record(34));
+  await teamStreamBrings(
+    0,
+    [{ ...teamSent(45, "Competing row"), ingestVersion: 101 }],
+    101,
+  );
+  await reads(3);
+  expect(screen.getByText("Row 32")).toBeTruthy();
+  act(() => {
+    chatMessagesFixture.readerMoved?.();
+    record(71);
+  });
+  expect(screen.getByText("Row 32")).toBeTruthy();
+  await act(async () => {
+    older.resolve(ownRows(10, 59, null));
+    await older.promise;
+  });
+  expect(chatMessagesFixture.scrollRequest).toMatchObject({
+    kind: "boundary",
+    rowId,
+    viewOffset: 71,
   });
 });

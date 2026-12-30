@@ -158,7 +158,7 @@ describe("SnapshotErrorBanner", () => {
       "This sandbox was destroyed.",
     );
     expect(screen.queryByText("Failed to load task")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("shows the ended sandbox line for a revoked session whose host is confirmed ended", () => {
@@ -174,7 +174,7 @@ describe("SnapshotErrorBanner", () => {
       "task-sandbox was destroyed by Priya",
     );
     expect(screen.queryByText("Failed to load task")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("keeps the failure banner when revoked access has no confirmed ended-host record", () => {

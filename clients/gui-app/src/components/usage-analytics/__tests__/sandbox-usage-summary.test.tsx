@@ -68,8 +68,12 @@ function AccountReport(props: {
       owner={{ kind: "mine" }}
       windowDays={30}
       timezone="UTC"
+      todayDate="1970-01-01"
       selectedSandboxId={selectedSandboxId}
       onSelectSandboxId={setSelectedSandboxId}
+      summaryRefreshing={false}
+      onRefreshSummary={null}
+      unavailableRetry={null}
     />
   );
 }
@@ -89,10 +93,14 @@ function renderAccount(report: HostSandboxUsageSummaryResponse | null) {
   });
 }
 
-/** The amount drawn under "Sandbox charges". */
-function chargesTotal(): string | null {
-  const heading = screen.getByRole("heading", { name: "Sandbox charges" });
-  return heading.nextElementSibling?.textContent ?? null;
+/** The "Charged" figure. */
+function chargesTotal(): string {
+  return screen.getByTestId("usage-sandboxes-charged").textContent;
+}
+
+/** The "Sandboxes charged" figure. */
+function sandboxesCharged(): string {
+  return screen.getByTestId("usage-sandboxes-count").textContent;
 }
 
 const ONE_PAGE = {
@@ -107,6 +115,7 @@ const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
   settledAmountMc: 1250,
   awakeMinutes: 35,
   suspendedMinutes: 8,
+  label: null,
   lifetimeAwakeMinutes: 900,
   days: [],
 };
@@ -118,6 +127,54 @@ describe("SandboxUsageSummary", () => {
 
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
+
+  it("counts the sandboxes charged in the period", () => {
+    renderAccount(
+      firstPage({
+        coverage: "complete",
+        sandboxes: [row, { ...row, sandboxId: "sandbox-b" }],
+      }),
+    );
+    expect(sandboxesCharged()).toBe("2");
+  });
+
+  it("draws a confirmed empty period as zeros, with no daily cost or highest charges", () => {
+    renderAccount(firstPage({ coverage: "complete", sandboxes: [] }));
+    expect(chargesTotal()).toBe("$0.00");
+    expect(sandboxesCharged()).toBe("0");
+    expect(screen.getByText("No sandbox usage in this period.")).toBeDefined();
+    expect(screen.queryByTestId("usage-sandboxes-daily-cost")).toBeNull();
+    expect(screen.queryByTestId("usage-sandboxes-highest-charges")).toBeNull();
+  });
+
+  it("charts a period whose charges and refunds net to zero", () => {
+    renderAccount(
+      summary({
+        totals: {
+          settledAmountMc: 0,
+          sandboxCount: 0,
+          days: [
+            { date: "1969-12-31", settledAmountMc: 500 },
+            { date: "1970-01-01", settledAmountMc: -500 },
+          ],
+        },
+      }),
+    );
+    expect(chargesTotal()).toBe("$0.00");
+    expect(sandboxesCharged()).toBe("0");
+    expect(screen.getByTestId("usage-sandboxes-cost-chart")).toBeDefined();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
+
+  it("draws no daily cost while nothing is known of a partial period", () => {
+    renderAccount(firstPage({ coverage: "partial", sandboxes: [] }));
+    expect(chargesTotal()).toBe("Unavailable");
+    expect(sandboxesCharged()).toBe("Unavailable");
+    expect(
+      screen.getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
+    expect(screen.queryByTestId("usage-sandboxes-daily-cost")).toBeNull();
   });
 
   it("preserves fractional cents and amounts above ten dollars in row and totals", () => {
@@ -194,6 +251,8 @@ describe("SandboxUsageSummary", () => {
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
     renderAccount(firstPage({ coverage: "unavailable", sandboxes: [row] }));
+    expect(chargesTotal()).toBe("—");
+    expect(sandboxesCharged()).toBe("—");
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     expect(screen.queryByText("$0.00")).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
@@ -248,11 +307,37 @@ describe("SandboxUsageSummary", () => {
     expect(durations(/^Delta /)).toEqual(["35m", "3h 5m"]);
   });
 
-  it("keeps unknown metadata unavailable and does not offer selection by a guessed name", () => {
+  it("names a row by the sandbox as it is now, else by the answer's label", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    renderAccount(
+      firstPage({
+        coverage: "complete",
+        sandboxes: [
+          { ...row, label: "Earlier name" },
+          {
+            ...row,
+            sandboxId: "sandbox-b",
+            settledAmountMc: 500,
+            label: "Old box",
+          },
+        ],
+      }),
+    );
+    expect(
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((line) => within(line).getAllByRole("cell")[0].textContent),
+    ).toEqual(["Alpha", "Old box"]);
+  });
+
+  it("calls a row with no name Sandbox and does not offer selection by a guessed one", () => {
     renderAccount(firstPage({ coverage: "complete", sandboxes: [row] }));
     const cells = within(screen.getAllByRole("row")[1]).getAllByRole("cell");
     expect(cells.map((cell) => cell.textContent)).toEqual([
-      "Unavailable",
+      "Sandbox",
       "35m",
       "8m",
       "$1.25",

@@ -1,6 +1,5 @@
 import { createRoot } from "react-dom/client";
 import { FileTree, useFileTree } from "@pierre/trees/react";
-import { PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS } from "@/components/epic-canvas/pierre-tree-theme";
 
 const ROOMY_PATHS = [
   "agent-skills/",
@@ -22,7 +21,6 @@ export function TreeCase(props: {
     paths: props.paths,
     density: "compact",
     initialExpansion: "closed",
-    unsafeCSS: PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS,
   });
 
   return (

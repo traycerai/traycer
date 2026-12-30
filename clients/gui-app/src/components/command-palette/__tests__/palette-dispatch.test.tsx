@@ -118,6 +118,10 @@ describe("CommandPalette dispatch", () => {
     });
     expect(useSettingsStore.getState().theme).toBe("dark");
     expect(useCommandPaletteStore.getState().open).toBe(false);
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    expect(await screen.findByText("New task")).not.toBeNull();
   });
 
   it("selecting the Open Tasks nav item calls navigateToEpicList", async () => {

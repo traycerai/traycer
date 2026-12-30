@@ -30,6 +30,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   act,
   cleanup,
@@ -1147,6 +1148,8 @@ interface RenderChatMessagesOptions {
   readonly tileFindContext?: TileFindContextValue;
   /** What a hosted record provides: whether a concealed box keeps its area. */
   readonly concealmentKeepsBox?: () => boolean;
+  /** Whether the tile's task tab is the one in front. */
+  readonly paneFocused?: boolean;
   readonly transcriptWindow?: TranscriptWindow | null;
   readonly holdTranscriptOrdinal?: (ordinal: number) => () => void;
   readonly onVisibleOrdinalRangeChange?: (range: OrdinalRange | null) => void;
@@ -1347,14 +1350,24 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
       </ConcealmentKeepsBoxContext>
     );
   };
+  const contentWithPaneFocus = (): ReactNode => {
+    const rendered = contentWithKeptBox();
+    const paneFocused = options.paneFocused;
+    if (paneFocused === undefined) return rendered;
+    return (
+      <PaneFocusProbeContext value={() => paneFocused}>
+        {rendered}
+      </PaneFocusProbeContext>
+    );
+  };
   const queryClient = hostId === null ? null : new QueryClient();
   if (queryClient !== null) onTestFinished(() => queryClient.clear());
   const contentWithHostQueries = (): ReactNode =>
     queryClient === null ? (
-      contentWithKeptBox()
+      contentWithPaneFocus()
     ) : (
       <QueryClientProvider client={queryClient}>
-        {contentWithKeptBox()}
+        {contentWithPaneFocus()}
       </QueryClientProvider>
     );
   const jsx = (): ReactNode =>
@@ -4310,6 +4323,45 @@ describe("ChatMessages scroll policy", () => {
       expect(replaced.deref() === undefined).toBe(true);
     });
 
+    it("keeps a taken-back block jump from centring its card", async () => {
+      const messages = blockJumpRows();
+      const instanceId = "take-back-before-centring";
+      const takeBack = useChatTranscriptJumpStore.getState().requestJump({
+        tileInstanceId: instanceId,
+        chatId: "chat",
+        publicId: null,
+        target: { kind: "block", blockId: "jump-block" },
+      });
+      const jump =
+        useChatTranscriptJumpStore.getState().requestsByTileId[instanceId];
+      const settled = vi.fn(() => takeBack());
+      const view = renderChatMessages({
+        messages,
+        instanceId,
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+      const block = document.querySelector<HTMLElement>(
+        '[data-block-id="jump-block"]',
+      );
+      if (block === null) throw new Error("Expected a mounted block");
+      const scrollIntoView = vi.spyOn(block, "scrollIntoView");
+
+      view.rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: messages[3].id,
+          blockId: "jump-block",
+          requestId: 702,
+          jump,
+        },
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalledWith(702, "landed"));
+      await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
+
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
     it("rejects a clamped block whose mounted row has left the slice", async () => {
       const messages = blockJumpRows();
       const target = messages[3];
@@ -5205,6 +5257,32 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().scrollTop).toBe(before);
       outside.remove();
     });
+
+    it.each([
+      { pane: "in front", paneFocused: true },
+      { pane: "behind another task's tab", paneFocused: false },
+    ])(
+      "claims a key pressed on the page only for a chat $pane: $paneFocused",
+      async ({ paneFocused }) => {
+        renderChatMessages({
+          messages: makeTranscript(12),
+          scrollStateKey: `kbd-page-${String(paneFocused)}`,
+          tileActive: true,
+          paneFocused,
+        });
+        await settleLegendList();
+
+        const event = new KeyboardEvent("keydown", {
+          key: "PageUp",
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          document.body.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(paneFocused);
+      },
+    );
 
     it("ticket 21 slice 4: claims keys from a pane sibling even when the tile itself is hosted (no physical data-group-id ancestor)", async () => {
       const messages = makeTranscript(16);
@@ -16359,7 +16437,7 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
-    it.each(["hydrate", "edge wheel"] as const)(
+    it.each(["hydrate", "edge wheel", "withdraw"] as const)(
       "keeps a newer unhydrated scroll request pending after stale Find recovery: %s",
       async (outcome) => {
         installChatFindHighlights();
@@ -16456,10 +16534,20 @@ describe("ChatMessages scroll policy", () => {
           expect(remaining.some((message) => message.id === requested.id)).toBe(
             false,
           );
+          const takeBack =
+            outcome === "withdraw"
+              ? useChatTranscriptJumpStore.getState().requestJump({
+                  tileInstanceId: key,
+                  chatId: "task-1",
+                  publicId: null,
+                  target: { kind: "message", messageId: requested.id },
+                })
+              : null;
           view.rerenderWith({
             scrollRequest: {
               kind: "message",
               messageId: requested.id,
+              jump: useChatTranscriptJumpStore.getState().requestsByTileId[key],
               blockId: null,
               requestId: 901,
             },
@@ -16475,6 +16563,20 @@ describe("ChatMessages scroll policy", () => {
           });
           await advanceLegendListFrames(10);
           expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          if (takeBack) {
+            setLegendListScrollContainerScrollHeightOverride(
+              contentHeightFor(remaining.length),
+            );
+            act(takeBack);
+            expect(onScrollRequestSettled).toHaveBeenCalledWith(
+              901,
+              "cancelled",
+            );
+            const wait = askWhenLaidOut(view.layoutHandleRef);
+            await framesToAnswer(wait);
+            expect(wait.answer()).toBe("laid-out");
+            return;
+          }
           if (outcome === "edge wheel") {
             const node = getScrollNode();
             await fireScrollTopAndFlush(0);
@@ -16971,6 +17073,165 @@ describe("ChatMessages scroll policy", () => {
         expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       });
     });
+
+    it("finishes a parked restore when a request for another missing row is cancelled", async () => {
+      const { partialMessages, partKey } = splitTurnFixture(60, 20);
+      const instanceId = "parked-restore-request";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: partKey,
+        anchorRowKey: partialMessages[20].id,
+        anchorIndex: 21,
+        offset: -12,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(partialMessages.length),
+      );
+      const onScrollRequestSettled = vi.fn();
+      const view = renderChatMessages({
+        messages: partialMessages,
+        instanceId,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+      view.rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "not-here",
+          blockId: null,
+          requestId: 902,
+        },
+      });
+      await fireScrollTopAndFlush(0);
+      fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+      expect(onScrollRequestSettled).toHaveBeenCalledWith(902, "cancelled");
+      const wait = askWhenLaidOut(view.layoutHandleRef);
+      await framesToAnswer(wait);
+      expect(wait.answer()).toBe("laid-out");
+    });
+
+    it.each(["removed", "jump withdrawn", "neighbor survives"] as const)(
+      "finishes an interrupted restore after a collapsed hide (%s)",
+      async (change) => {
+        const messages = makeCompletedTranscript(50);
+        const anchorIndex = 10;
+        const offset = 28.625;
+        const instanceId = "interrupted-saved-position";
+        const identity = makeDefaultTestIdentity(instanceId);
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: messages[anchorIndex].id,
+          anchorRowKey: messages[anchorIndex].id,
+          readerAnchorFallbacks: [{ key: messages[9].id, offset: 12 }],
+          anchorIndex,
+          offset,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          contentHeightFor(messages.length),
+        );
+        const onScrollRequestSettled = vi.fn();
+        const view = renderChatMessages({
+          messages,
+          instanceId,
+          onScrollRequestSettled,
+        });
+        await hideWithCollapsedScrollBox(view.rerenderWith);
+        if (change === "jump withdrawn") {
+          const jumps = useChatTranscriptJumpStore;
+          const messageId = messages[30].id;
+          const takeBack = jumps.getState().requestJump({
+            tileInstanceId: instanceId,
+            chatId: "task-1",
+            publicId: null,
+            target: { kind: "message", messageId },
+          });
+          const jump = jumps.getState().requestsByTileId[instanceId];
+          if (!jump) throw new Error("missing jump");
+          view.rerenderWith({
+            transcriptJumpPending: true,
+            scrollRequest: {
+              kind: "message",
+              messageId,
+              blockId: null,
+              requestId: 901,
+              jump,
+            },
+          });
+          view.rerenderMessages(messages.slice(0, 30));
+          view.rerenderWith({ visible: true });
+          act(takeBack);
+          expect(onScrollRequestSettled).toHaveBeenCalledWith(901, "cancelled");
+          view.rerenderWith({
+            transcriptJumpPending: false,
+            scrollRequest: null,
+          });
+        } else {
+          const remaining = messages.filter(
+            (_, index) =>
+              index !== anchorIndex &&
+              (change === "neighbor survives" || index !== 9),
+          );
+          view.rerenderWith({
+            messages: remaining,
+            transcriptWindow: completeWindow(remaining),
+          });
+          view.rerenderWith({ visible: true });
+        }
+        const wait = askWhenLaidOut(view.layoutHandleRef);
+        await framesToAnswer(wait);
+        expect(wait.answer()).toBe("laid-out");
+        if (change === "neighbor survives")
+          expect(getScrollNode().scrollTop).toBe(
+            9 * TICKET_13_ROW_HEIGHT_PX + LEGEND_LIST_HEADER_PX - 12,
+          );
+        if (change === "jump withdrawn")
+          expect(getScrollNode().scrollTop).toBeCloseTo(
+            anchorIndex * TICKET_13_ROW_HEIGHT_PX +
+              LEGEND_LIST_HEADER_PX -
+              offset,
+            0,
+          );
+      },
+    );
+
+    it.each([false, true])(
+      "lands a saved split row before first paint (StrictMode %s)",
+      async (strictMode) => {
+        const anchorIndex = 43;
+        const offset = -136.75;
+        const { fullMessages, partKey } = splitTurnFixture(64, anchorIndex - 1);
+        const instanceId = "when-laid-out-split-row";
+        saveChatTabState({
+          identity: makeDefaultTestIdentity(instanceId),
+          mode: "free-scrolling",
+          anchorMessageId: partKey,
+          anchorRowKey: fullMessages[anchorIndex - 1].id,
+          anchorIndex,
+          offset,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          contentHeightFor(fullMessages.length + 1),
+        );
+        const { layoutHandleRef } = renderChatMessages({
+          messages: fullMessages,
+          instanceId,
+          strictMode,
+        });
+        const wait = askWhenLaidOut(layoutHandleRef);
+        await framesToAnswer(wait);
+        expect(wait.answer()).toBe("laid-out");
+        expect(getScrollNode().scrollTop).toBeCloseTo(
+          anchorIndex * TICKET_13_ROW_HEIGHT_PX +
+            LEGEND_LIST_HEADER_PX -
+            offset,
+          0,
+        );
+      },
+    );
 
     it("answers a free reader's saved-anchor replay only once it has landed, and the view then stays", async () => {
       const messages = makeCompletedTranscript(200);

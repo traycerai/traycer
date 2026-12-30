@@ -72,6 +72,8 @@ export interface QuitDecisionResponse {
 export interface FreshUnsyncedSnapshotRequest {
   readonly requestId: string;
   readonly reviewOnly?: boolean;
+  /** Only when closing a single window whose recovery partition will be retired. */
+  readonly saveFileEdits?: boolean;
 }
 
 export interface FreshUnsyncedSnapshotResponse {

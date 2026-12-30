@@ -69,6 +69,7 @@ export interface PagedArmSnapshot {
   readonly lifetime: object | null;
   readonly state: "loading" | "ready" | "failed" | "withdrawn";
   readonly caughtUp: boolean;
+  readonly replayDisconnected: boolean;
   readonly arrival: CommGraphArrival | null;
 }
 
@@ -77,6 +78,7 @@ const LOADING: PagedArmSnapshot = {
   lifetime: null,
   state: "loading",
   caughtUp: false,
+  replayDisconnected: false,
   arrival: null,
 };
 
@@ -92,6 +94,7 @@ export class PagedEnvironmentGraphArm {
   private lifetime: object | null = null;
   private replay: GraphFeedReplay = "opening";
   private tailFailed = false;
+  private tailDisconnected = false;
   private applyingFrame = false;
   private withdrawn = false;
   private disposed = false;
@@ -231,8 +234,13 @@ export class PagedEnvironmentGraphArm {
       onFrame: (frame) => this.takeFrame(frame),
       onReplaced: () => this.restartFeed(),
       onInterrupted: (held) => {
-        if (held) return;
-        this.loseTail();
+        this.tailDisconnected = true;
+        if (!held) this.loseTail();
+        this.publish();
+      },
+      onConnected: () => {
+        if (!this.tailDisconnected) return;
+        this.tailDisconnected = false;
         this.publish();
       },
       onFailed: () => {
@@ -245,6 +253,7 @@ export class PagedEnvironmentGraphArm {
 
   private takeFrame(frame: EnvironmentGraphFrame): void {
     this.tailFailed = false;
+    this.tailDisconnected = false;
     const { reader } = this;
     const previous = reader.liveCursor;
     const rows = frame.events
@@ -310,6 +319,7 @@ export class PagedEnvironmentGraphArm {
     this.readScope = {};
     this.arrival = null;
     this.replay = "opening";
+    this.tailDisconnected = false;
     this.reader = this.newReader();
   }
 
@@ -322,6 +332,8 @@ export class PagedEnvironmentGraphArm {
     const previous = this.snapshot;
     const failed = this.tailFailed || this.reader.pageFailed;
     const caughtUp = this.replay === "caught-up";
+    const replayDisconnected =
+      this.tailDisconnected && this.replay === "replaying";
     const ready =
       !failed && this.replay !== "replaying" && this.reader.isReady();
     const window = this.windowFor(ready);
@@ -330,6 +342,7 @@ export class PagedEnvironmentGraphArm {
       previous.window === window &&
       previous.state === state &&
       previous.caughtUp === caughtUp &&
+      previous.replayDisconnected === replayDisconnected &&
       previous.lifetime === this.lifetime &&
       previous.arrival === this.arrival
     ) {
@@ -339,6 +352,7 @@ export class PagedEnvironmentGraphArm {
       window,
       state,
       caughtUp,
+      replayDisconnected,
       lifetime: this.lifetime,
       arrival: this.arrival,
     };

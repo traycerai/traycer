@@ -88,6 +88,7 @@ const hostOverrideRowSchema = lazySchema(() =>
     hostId: z.string().min(1),
     kind: z.enum(HOST_OVERRIDE_KINDS),
     key: z.string().min(1),
+    origin: z.literal("provider_config").optional(),
     value: z.json(),
     revision: revisionSchema,
     updatedAt: z.string().min(1),
@@ -95,12 +96,20 @@ const hostOverrideRowSchema = lazySchema(() =>
 );
 export type HostOverrideRow = z.infer<typeof hostOverrideRowSchema>;
 
+/** A provider's own connectors travel with it. A separate host toggle still counts. */
+export function isOwnHostSetting(
+  row: Pick<HostOverrideRow, "kind" | "origin">,
+): boolean {
+  return row.kind !== "host_mcp_server" || row.origin !== "provider_config";
+}
+
 const hostOverridesListSchema = lazySchema(() =>
   z.object({ overrides: z.array(z.unknown()) }),
 );
 
 const hostOverrideSummaryEntrySchema = lazySchema(() =>
   z.object({
+    origin: z.literal("provider_config").optional(),
     kind: z.string().min(1),
     key: z.string().min(1),
     /**
@@ -124,6 +133,7 @@ const hostOverrideSummarySchema = lazySchema(() =>
 );
 
 export interface HostOverrideSummaryEntryRead {
+  readonly origin?: "provider_config";
   readonly kind: HostOverrideKind;
   readonly key: string;
   readonly effectiveEnvOs: (typeof ITEM_OS_VALUES)[number] | null;
@@ -203,6 +213,7 @@ export async function readHostOverridesSummary(
         isHostOverrideKind(entry.kind)
           ? [
               {
+                ...(entry.origin === undefined ? {} : { origin: entry.origin }),
                 kind: entry.kind,
                 key: entry.key,
                 effectiveEnvOs: entry.effectiveEnvOs,

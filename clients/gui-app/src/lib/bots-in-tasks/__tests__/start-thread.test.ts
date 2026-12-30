@@ -498,6 +498,24 @@ describe("a thread asked for under a bot that cannot take it", () => {
     expect(await errorToasts()).toEqual([]);
   });
 
+  it("opens the draft for a team's bot another member started", async () => {
+    const app = await boot();
+    app.putRows([
+      (hostId) =>
+        chatRow(
+          BOT_ID,
+          { ownerUserId: "env_team", starterUserId: "teammate" },
+          hostId,
+        ),
+    ]);
+
+    app.startFreshThread();
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.hostId).toBe(app.taskHostId);
+    expect(await errorToasts()).toEqual([]);
+  });
+
   it("refuses to start a thread from someone else's thread of your bot", async () => {
     const app = await boot();
     app.putRows([

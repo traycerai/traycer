@@ -12,7 +12,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -27,7 +26,6 @@ import {
   seededSpec,
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
@@ -116,7 +114,10 @@ const EPIC_ID = "epic-switcher-lane";
 const TAB_ID = "tab-switcher-lane";
 const ROW = "s-row";
 
-const NONE: ArtifactDescendantCounts = {
+const NONE: Extract<
+  EpicIndexSummarizeSubtreesResponse,
+  { kind: "answer" }
+>["descendantsByKind"] = {
   spec: 0,
   ticket: 0,
   story: 0,
@@ -132,7 +133,10 @@ const TREE: readonly SeededArtifact[] = [
 ];
 
 function answerOf(
-  counts: ArtifactDescendantCounts,
+  counts: Extract<
+    EpicIndexSummarizeSubtreesResponse,
+    { kind: "answer" }
+  >["descendantsByKind"],
 ): EpicIndexSummarizeSubtreesResponse {
   return {
     kind: "answer",
@@ -318,8 +322,8 @@ describe("a switcher artifact row on the index lane", () => {
 
     expect(screen.getByTestId(EXPORT_IDS[2])).toBe(nested);
     expect(isDisabled(nested)).toBe(false);
-    for (const item of [rename, deleteItem])
-      expect(isDisabled(item)).toBe(true);
+    expect(isDisabled(rename)).toBe(true);
+    expect(isDisabled(deleteItem)).toBe(true);
     expect(exportStream?.plans).toEqual([]);
 
     act(() => lane.setIndexConfirmed(true));
@@ -476,79 +480,24 @@ describe("a switcher artifact row on the index lane", () => {
     expect(screen.getByTestId(`switcher-delete-${ROW}`)).toBeTruthy();
   });
 
-  it("counts the Delete dialog from the summary, enables Delete, and sends the checked delete with its token, never the unchecked one", async () => {
-    rig?.questions.answer(
-      "summarizeSubtrees",
-      answerOf({ ...NONE, ticket: 2 }),
-    );
-    rig?.questions.answer("deleteSubtree", {
-      outcome: "deleted",
-      descendantsByKind: NONE,
-    });
+  it("sends Delete on a paged mobile row while the export menu waits for its descendant count", async () => {
+    const task = rig;
+    if (task === null) throw new Error("no rig");
+    task.lane.upsert([entryOf("child", { parentId: ROW })]);
+    task.questions.answer("deleteArtifact", { deleted: true });
+    const menuOffer = task.questions.holdNext("summarizeSubtrees");
     await renderOnLane();
     openMenu();
+    await menuOffer.requested;
     fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
-    const dialog = await screen.findByRole("dialog");
-
-    await within(dialog).findByText(/2 tickets/);
-    expect(within(dialog).queryByText(/1 spec/)).toBeNull();
-    const confirm = within(dialog).getByTestId("confirm-action");
     await waitFor(() =>
-      expect(
-        isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
-      ).toBe(false),
+      expect(task.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: ROW },
+      ]),
     );
-    fireEvent.click(confirm);
-
-    await waitFor(() =>
-      expect(rig?.questions.requests("deleteSubtree")).toHaveLength(1),
-    );
-    expect(rig?.questions.requests("deleteSubtree")[0]).toMatchObject({
-      epicId: EPIC_ID,
-      artifactId: ROW,
-      subtreeToken: "token",
-    });
-    expect(mutations.deletes).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(summaryRequests()).toBe(1);
   });
-
-  it.each([
-    {
-      case: "an answer with a page still to come",
-      reply: { ...answerOf({ ...NONE, ticket: 2 }), nextCursor: "cursor-1" },
-    },
-    {
-      case: "an entry too large",
-      reply: { kind: "unavailable" as const, reason: "entryTooLarge" as const },
-    },
-  ])(
-    "shows no count for $case, keeps Delete disabled and asks no further page",
-    async ({ reply }) => {
-      rig?.questions.answer("summarizeSubtrees", reply);
-      await renderOnLane();
-      openMenu();
-      fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
-      const dialog = await screen.findByRole("dialog");
-      await waitFor(() => expect(summaryRequests()).toBeGreaterThan(0));
-      await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
-
-      expect(within(dialog).queryByText(/\d+ tickets?/)).toBeNull();
-      const confirm = within(dialog).getByTestId("confirm-action");
-      expect(
-        isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
-      ).toBe(true);
-      // The menu and the dialog each read the row; neither asks a next page.
-      for (const request of rig?.questions.requests("summarizeSubtrees") ??
-        []) {
-        expect(request).toEqual({
-          epicId: EPIC_ID,
-          selection: { positions: [], include: [ROW], exclude: [] },
-          cursor: null,
-        });
-      }
-      expect(rig?.questions.requests("deleteSubtree")).toHaveLength(0);
-      expect(mutations.deletes).toEqual([]);
-    },
-  );
 });
 
 describe("a switcher artifact row's menu on the index lane as the answers move", () => {
@@ -892,7 +841,7 @@ describe("a switcher artifact row's menu whose content outlives it while it anim
 });
 
 describe("a switcher artifact row without an index session", () => {
-  it("counts the Delete dialog from its own tree and deletes when confirmed", async () => {
+  it("sends Delete from a whole-list mobile row without a dialog", async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <Row />
@@ -900,11 +849,7 @@ describe("a switcher artifact row without an index session", () => {
     );
     openMenu();
     fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
-    const dialog = await screen.findByRole("dialog");
-
-    await within(dialog).findByText(/1 spec/);
-    fireEvent.click(within(dialog).getByTestId("confirm-action"));
-
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(mutations.deletes).toHaveLength(1);
   });
 
@@ -921,7 +866,7 @@ describe("a switcher artifact row without an index session", () => {
     }
   });
 
-  it("creates no summarizeSubtrees query for its menu or its dialog", async () => {
+  it("opens the Delete menu without a summary query", async () => {
     const queryClient = new QueryClient();
     render(
       <QueryClientProvider client={queryClient}>
@@ -931,8 +876,7 @@ describe("a switcher artifact row without an index session", () => {
     openMenu();
     await screen.findByTestId(EXPORT_IDS[0]);
     fireEvent.click(screen.getByTestId(`switcher-delete-${ROW}`));
-    await screen.findByRole("dialog");
-
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(summaryQueries(queryClient)).toBe(0);
   });
 

@@ -43,10 +43,12 @@ export function useMobileEdgeSwipes(): void {
   const drawerDrag = useRef<NavDrawerOpenDrag | null>(null);
   // Docked, the sidebar is already on screen and only its button moves it.
   const sidebarDocked = useMobileStripForm() === "expanded";
-  // The open Duo's swipe does what its button does: slid over the content, the
-  // sidebar would blur the rail's buttons beside it.
+  // The open Duo's swipe does what its button does, whichever way it is held:
+  // slid over the content, the sidebar would blur the chat and the buttons
+  // beside the clock.
   const docks = useMobileSidebarButton() === "dock";
-  const swipeDocks = useStatusColumn() === "open" && docks;
+  const column = useStatusColumn();
+  const swipeDocks = docks && (column === "open" || column === "open-upright");
   const setSidebarDocked = useSetMobileSidebarDocked();
   useEdgeNavSwipe({
     canStart: (direction) => {

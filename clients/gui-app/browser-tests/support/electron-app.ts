@@ -9,6 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Browser, BrowserType, Page } from "@playwright/test";
+import type { Box } from "./fixtures.ts";
 
 // A fixture page in the engine the desktop app ships: the desktop package's own
 // Electron binary, running the one-window app in
@@ -36,6 +37,8 @@ const ELECTRON_APP_DIR = path.join(
 /** How long Electron may take to download, start and show the page. */
 export const ELECTRON_STARTUP_TIMEOUT_MS = 60_000;
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 20_000;
+/** The line Chromium prints once its DevTools listen, whole with its end. */
+const DEVTOOLS_URL = /^DevTools listening on (ws:\/\/\S+)[\r\n]/m;
 
 type PrepareElectronBinary = (
   defaultBinary: string,
@@ -185,24 +188,6 @@ async function electronBinary(): Promise<ElectronBinary> {
   });
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        server.close();
-        reject(new Error("Could not allocate a debugging port"));
-        return;
-      }
-      server.close(() => {
-        resolve(address.port);
-      });
-    });
-  });
-}
-
 type ElectronProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
 function hasExited(child: ElectronProcess): boolean {
@@ -253,6 +238,8 @@ export interface ElectronPageApp {
   readonly page: Page;
   /** Applies a zoom factor in the app and resolves once it has been painted. */
   setZoom(zoom: number): Promise<void>;
+  /** Pixel hashes of CSS boxes cropped from one native Electron frame. */
+  captureRegions(regions: readonly Box[]): Promise<readonly string[]>;
   close(): Promise<void>;
 }
 
@@ -283,7 +270,6 @@ export async function launchElectronPageApp(options: {
 }): Promise<ElectronPageApp> {
   const { chromium, pageUrl, isReady } = options;
   const { executable, args } = await electronBinary();
-  const debuggingPort = await freePort();
   const profilePath = await mkdtemp(
     path.join(tmpdir(), "traycer-electron-page-"),
   );
@@ -292,7 +278,9 @@ export async function launchElectronPageApp(options: {
   const electronArgs = [
     "--headless",
     ...args,
-    `--remote-debugging-port=${String(debuggingPort)}`,
+    // Electron takes a free port itself and prints it. One picked here could
+    // go to another worker's Electron before this one listens on it.
+    "--remote-debugging-port=0",
     "--remote-allow-origins=*",
     `--user-data-dir=${profilePath}`,
     ELECTRON_APP_DIR,
@@ -316,6 +304,12 @@ export async function launchElectronPageApp(options: {
     stderr += chunk;
   });
 
+  const failIfExited = (): void => {
+    if (hasExited(child)) {
+      throw new Error(`Electron exited before it was ready:\n${stderr}`);
+    }
+  };
+
   let browser: Browser | null = null;
   const close = async (): Promise<void> => {
     await browser?.close();
@@ -324,32 +318,27 @@ export async function launchElectronPageApp(options: {
   };
 
   try {
-    const devtoolsUrl = `http://127.0.0.1:${String(debuggingPort)}`;
-    await waitForValue({
-      read: async () => {
-        if (hasExited(child)) {
-          throw new Error(`Electron exited before it was ready:\n${stderr}`);
-        }
-        try {
-          return (await fetch(`${devtoolsUrl}/json/version`)).ok;
-        } catch {
-          // The DevTools port has not bound yet.
-          return false;
-        }
+    const devtoolsUrl = await waitForValue({
+      read: () => {
+        failIfExited();
+        return DEVTOOLS_URL.exec(stderr)?.[1];
       },
-      isReady: (ready) => ready,
+      isReady: (url) => url !== undefined,
       label: "Electron DevTools",
       describe: () => stderr,
       timeoutMs: ELECTRON_STARTUP_TIMEOUT_MS,
     });
+    if (devtoolsUrl === undefined) throw new Error("Electron has no DevTools");
     browser = await chromium.connectOverCDP(devtoolsUrl);
     const connected = browser;
     const page = await waitForValue({
-      read: () =>
-        connected
+      read: () => {
+        failIfExited();
+        return connected
           .contexts()
           .flatMap((context) => context.pages())
-          .find((candidate) => candidate.url() === pageUrl),
+          .find((candidate) => candidate.url() === pageUrl);
+      },
       isReady: (candidate) => candidate !== undefined,
       label: "the Electron fixture page",
       describe: () => stderr,
@@ -364,6 +353,36 @@ export async function launchElectronPageApp(options: {
     return {
       page,
       close,
+      captureRegions: async (regions) => {
+        requests += 1;
+        const id = `capture-${String(requests)}`;
+        child.stdin.write(`${JSON.stringify({ id, regions })}\n`);
+        const line = await waitForValue({
+          read: () => {
+            failIfExited();
+            return stdout
+              .split("\n")
+              .slice(0, -1)
+              .find((row) => row.includes(`"id":"${id}"`));
+          },
+          isReady: (row) => row !== undefined,
+          label: `Electron frame ${id} for ${String(regions.length)} regions`,
+          describe: () => stderr,
+          timeoutMs: 5_000,
+        });
+        const result: unknown = JSON.parse(line ?? "null");
+        if (
+          typeof result !== "object" ||
+          result === null ||
+          !("hashes" in result) ||
+          !Array.isArray(result.hashes) ||
+          result.hashes.length !== regions.length ||
+          !result.hashes.every((value: unknown) => typeof value === "string")
+        ) {
+          throw new Error(`Invalid Electron frame: ${String(line)}`);
+        }
+        return result.hashes;
+      },
       setZoom: async (zoom) => {
         requests += 1;
         const id = `zoom-${String(requests)}`;

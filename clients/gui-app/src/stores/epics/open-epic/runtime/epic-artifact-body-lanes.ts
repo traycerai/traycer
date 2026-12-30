@@ -37,7 +37,7 @@ import type {
   RuntimeEnvironment,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
-import { authorityEpochTransition } from "@traycer-clients/shared/replica-runtime";
+import { authorityRefusedTransition } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactLaneAdapter,
   ArtifactStreamClientFactory,
@@ -367,6 +367,8 @@ export function createEpicArtifactBodyLanes(
    * initial attach happening twice.
    */
   let lastTransportStatus: StreamConnectionStatus | null = null;
+  /** How often the status stream lost its connection. */
+  let lostConnections = 0;
 
   const permissionBlocked = new Set<string>();
 
@@ -450,6 +452,25 @@ export function createEpicArtifactBodyLanes(
     }
   }
 
+  /**
+   * Not a per-body state: this client's whole epic view is void. The runtime
+   * rebuilds and the records lane reports the epoch to attach under next, at
+   * which point `syncToAuthorityEpoch` reopens every body still in demand.
+   */
+  function replaceForRefusedAuthority(
+    artifactId: string,
+    lane: OpenBodyLane,
+  ): void {
+    onReplacementRequested(
+      "authority-epoch-changed",
+      authorityRefusedTransition(lane.authorityEpoch, lostConnections),
+    );
+    // Still open when a refusal on this connection was already answered. The
+    // host keeps refusing this one body, so it alone ends.
+    if (open.get(artifactId) === lane && !isDisposed())
+      finishUnavailable(artifactId, false, false);
+  }
+
   function openLane(
     artifactId: string,
     authorityEpoch: string,
@@ -507,20 +528,7 @@ export function createEpicArtifactBodyLanes(
         }
         const translated = laneBodyTranslationOf(event);
         if (translated.kind === "replace-replica") {
-          // Not a per-body state: this client's whole epic view is void. The
-          // runtime rebuilds and the records lane reports the epoch to attach
-          // under next, at which point `syncToAuthorityEpoch` reopens every
-          // body still in demand.
-          // The epoch this body was OPENED under - the stale one. The lane it
-          // came from names the epoch the host is serving; this translated
-          // twin only has the lane's own, so the two do not collapse. That is
-          // the pre-existing behaviour and it is safe in the only direction
-          // that matters: an extra rebuild request for one real transition,
-          // never a missed one.
-          onReplacementRequested(
-            "authority-epoch-changed",
-            authorityEpochTransition(lane.authorityEpoch),
-          );
+          replaceForRefusedAuthority(artifactId, lane);
           return;
         }
         const bodyMoved =
@@ -759,6 +767,8 @@ export function createEpicArtifactBodyLanes(
     noteTransportStatus(status): void {
       const previous = lastTransportStatus;
       lastTransportStatus = status;
+      if (status === "reconnecting" || status === "closed")
+        lostConnections += 1;
       if (status !== "open") return;
       // A RECONNECT, not a first connect: only a transition from a known
       // not-open counts. The first `"open"` of a session has no refusals

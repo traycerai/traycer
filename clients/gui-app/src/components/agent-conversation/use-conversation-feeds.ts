@@ -213,6 +213,7 @@ export interface TeamsPool {
 
 /** What the task's team environments add to a conversation. */
 export interface TeamFeeds extends TeamsAsked {
+  readonly environmentIds: ReadonlyArray<string>;
   readonly teams: ConversationTeams;
   readonly pool: TeamsPool | null;
   /** Which teams there are is not known. */
@@ -250,6 +251,7 @@ export function useTeamFeeds(args: {
   return useMemo(
     () => ({
       teams,
+      environmentIds,
       pool,
       pending: pool === null ? pending : false,
       askOlder:
@@ -269,7 +271,7 @@ export function useTeamFeeds(args: {
           }
         : null,
     }),
-    [dispatch, hasFailed, pending, pool, teams, visible],
+    [dispatch, environmentIds, hasFailed, pending, pool, teams, visible],
   );
 }
 
@@ -297,7 +299,22 @@ export function useConversationList(
 export function savedReadingAnchor(
   node: AgentConversationTileRef,
 ): string | null {
-  const saved = peekSavedChatTabState(
+  const saved = savedConversationViewport(node);
+  if (saved === null || saved.mode !== "free-scrolling") return null;
+  return saved.anchorRowKey ?? saved.anchorMessageId;
+}
+
+export function savedConversationPosition(
+  node: AgentConversationTileRef,
+): PairPosition | null {
+  const saved = savedConversationViewport(node);
+  return saved?.mode === "free-scrolling"
+    ? (saved.conversationPosition ?? null)
+    : null;
+}
+
+function savedConversationViewport(node: AgentConversationTileRef) {
+  return peekSavedChatTabState(
     chatViewPersistenceIdentity(
       {
         tileInstanceId: node.instanceId,
@@ -308,8 +325,6 @@ export function savedReadingAnchor(
       true,
     ),
   );
-  if (saved === null || saved.mode !== "free-scrolling") return null;
-  return saved.anchorRowKey ?? saved.anchorMessageId;
 }
 
 /** Whether the list saved `anchor` for the row `rowId`, or for a part of it. */

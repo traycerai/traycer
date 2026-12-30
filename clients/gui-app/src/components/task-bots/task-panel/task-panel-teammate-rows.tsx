@@ -1,3 +1,5 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { BotStateMarks } from "./bot-state-marks";
 import { use, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -45,7 +47,9 @@ export function TeammateBotRow(props: {
   const title = displayTitle(chat.title ?? "", "bot");
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const words = useNotUpdatedWords(props.epicId, chat, unlabelled);
+  const move = useChatRowMove(props.epicId, chat.identity.chatId);
+  const notUpdated = useNotUpdatedWords(props.epicId, chat, unlabelled);
+  const words = move ? null : notUpdated;
   const drag = useTeammateBotOrderDrag({
     epicId: props.epicId,
     viewTabId: props.tabId,
@@ -57,6 +61,21 @@ export function TeammateBotRow(props: {
     reorders: use(BotOrderListContext).reorders,
   });
   useBotOrderCancelClaim(drag?.isDragging === true, true);
+  let subtitle: ReactNode;
+  if (move) {
+    subtitle = (
+      <BotStateMarks
+        state={move.state}
+        activity={move.activity}
+        pausedService={null}
+        className={undefined}
+      />
+    );
+  } else if (words) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={chat} />;
+  }
   return (
     <PanelRow
       notice={words === null || inDrawer ? null : words.notice}
@@ -74,13 +93,7 @@ export function TeammateBotRow(props: {
       }
       title={title}
       bold={false}
-      subtitle={
-        words === null ? (
-          <TeammateChatLine epicId={props.epicId} chat={chat} />
-        ) : (
-          <NotUpdatedLine words={words} inDrawer={inDrawer} />
-        )
-      }
+      subtitle={subtitle}
       right={null}
       active={inFront}
       onClick={() => {

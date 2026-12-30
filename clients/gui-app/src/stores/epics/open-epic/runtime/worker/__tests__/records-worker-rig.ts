@@ -86,10 +86,10 @@ function messageChannelWorker(): RuntimeWorkerLike {
 /** The pair a status lead declares to select the `major` records line. */
 function defaultPair(
   major: 1 | 2,
-  statusMinor: 3 | 4,
+  statusMinor: 3 | 4 | 7,
 ): EpicArtifactPair | null {
   if (major === 2) return "state2Index1";
-  return statusMinor === 4 ? "state1" : null;
+  return statusMinor === 3 ? null : "state1";
 }
 
 function recordsWorkerTarget(bootProbe: true | undefined): RuntimeWorkerLike {
@@ -222,7 +222,7 @@ export interface RecordsWorkerMain {
 
 export async function openRecordsWorker(options: {
   readonly major: 1 | 2;
-  readonly statusMinor: 3 | 4;
+  readonly statusMinor: 3 | 4 | 7;
   readonly hostId?: string;
   readonly waitForRecordsLead?: boolean;
   readonly bootProbe?: true | undefined;
@@ -260,7 +260,7 @@ export async function openRecordsWorker(options: {
 export async function openRecordsWorkerWith(
   options: {
     readonly major: 1 | 2;
-    readonly statusMinor: 3 | 4;
+    readonly statusMinor: 3 | 4 | 7;
     readonly waitForRecordsLead: boolean;
     readonly bootProbe?: true | undefined;
     /** Receives the control for main's method support; every method is supported until set. */

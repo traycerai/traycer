@@ -1,4 +1,10 @@
 import { type ReactNode } from "react";
+import { isValidHostVersion } from "@traycer/protocol/host/version-order";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import {
+  useHostStartFailure,
+  reopenHostStart,
+} from "@/stores/host/host-start-failure";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
@@ -26,7 +32,10 @@ import {
 } from "@/lib/host/window-narration";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
+import {
+  hostIsNotBehindClient,
+  REMOTE_HOST_UPDATE_DESCRIPTION,
+} from "@/lib/host/version-skew-copy";
 
 /**
  * THE window narrator (M5): one global surface for the two facts that
@@ -94,8 +103,7 @@ export interface WindowHostModalProps {
 }
 
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
-  const localHostId = useReactiveLocalHostId();
-  const copy = modalCopy(props.variant, props.cause, localHostId);
+  const copy = useWindowHostCopy(props);
   const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
   // Re-derivation opens and closes this, never a trigger. A blip of the
   // verdict at launch lies over a composer that already holds focus, and a
@@ -119,7 +127,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           {copy.description}
         </p>
       )}
-      <WindowHostModalBody {...props} />
+      <WindowHostModalBody {...props} stopped={copy.stopped} />
       <NarrationActions {...props} copy={copy} align="end" />
     </>
   );
@@ -177,8 +185,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
  * keeps the app underneath live; the card re-enables itself.
  */
 export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
-  const localHostId = useReactiveLocalHostId();
-  const copy = modalCopy(props.variant, props.cause, localHostId);
+  const copy = useWindowHostCopy(props);
   return (
     <div
       className={cn(
@@ -213,7 +220,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
                 </p>
               )}
             </div>
-            <WindowHostModalBody {...props} />
+            <WindowHostModalBody {...props} stopped={copy.stopped} />
             <NarrationActions {...props} copy={copy} align="center" />
           </>
         )}
@@ -279,10 +286,9 @@ function NarrationActions(
         <ClientUpdateAction />
       ) : null}
       {props.variant.kind === "update-host" ? (
-        <HostUpdateRequiredAction
-          hostId={props.variant.hostId}
-          detail={props.variant.detail}
-          testId="window-host-modal-update-host"
+        <WindowHostUpdateAction
+          variant={props.variant}
+          stopped={props.copy.stopped}
         />
       ) : null}
       {props.variant.kind === "team-membership-required" &&
@@ -355,10 +361,65 @@ function NarrationActions(
   );
 }
 
+function WindowHostUpdateAction({
+  variant,
+  stopped,
+}: {
+  readonly variant: Extract<
+    WindowNarrationVariant,
+    { readonly kind: "update-host" }
+  >;
+  readonly stopped: StoppedHost | undefined;
+}) {
+  if (!stopped?.canStart)
+    return (
+      <HostUpdateRequiredAction
+        hostId={variant.hostId}
+        detail={variant.detail}
+        testId="window-host-modal-update-host"
+      />
+    );
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={stopped.checking}
+      onClick={() => reopenHostStart(variant.hostId)}
+    >
+      {stopped.checking ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Start host
+    </Button>
+  );
+}
+
 function WindowHostModalBody(props: {
+  readonly stopped: StoppedHost | undefined;
   readonly variant: WindowNarrationVariant;
   readonly failureBody: ReactNode | null;
 }): ReactNode {
+  if (props.stopped) {
+    const { installedVersion, lastVersion } = props.stopped;
+    return (
+      <div className="flex flex-col gap-1 text-ui-sm">
+        <span>
+          {installedVersion && isValidHostVersion(installedVersion)
+            ? `Version ${installedVersion} is installed.`
+            : "Installed version unknown."}
+        </span>
+        {lastVersion ? (
+          <span className="text-muted-foreground">
+            Last reported version: {lastVersion}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
   if (props.variant.kind === "update-host") {
     return <IncompatibleDetail variant={props.variant} />;
   }
@@ -457,7 +518,54 @@ function ClientCompatibilityDetail(props: {
   );
 }
 
+interface StoppedHost {
+  readonly installedVersion: string | null;
+  readonly lastVersion: string | null;
+  readonly canStart: boolean;
+  readonly checking: boolean;
+}
+
+// A stale incompatible handshake can outlive installation. Prefer the local
+// observation until Desktop publishes a live host again.
+function useWindowHostCopy({
+  variant,
+  cause,
+}: WindowHostModalProps): WindowHostModalCopy {
+  const localHostId = useReactiveLocalHostId();
+  const failure = useHostStartFailure();
+  if (
+    variant.kind === "update-host" &&
+    variant.hostId === localHostId &&
+    failure?.hostId === localHostId &&
+    failure.mode !== "offer" &&
+    failure.status.state === "stopped"
+  ) {
+    // A failed launch can predate the update. Only replace Update when the
+    // installation itself meets this app's minimum host release line.
+    const { installedVersion } = failure.status;
+    const canStart = hostIsNotBehindClient({
+      hostAppVersion: installedVersion,
+      clientAppVersion: MINIMUM_HOST_VERSION,
+    });
+    return {
+      title: "Traycer Host is stopped",
+      description: canStart
+        ? "Start the host on this Mac to reconnect to your tasks."
+        : "Update the host on this Mac to reconnect to your tasks.",
+      report: null,
+      stopped: {
+        installedVersion,
+        canStart,
+        lastVersion: failure.lastVersion ?? variant.detail.hostVersion,
+        checking: failure.mode === "recheck",
+      },
+    };
+  }
+  return modalCopy(variant, cause, localHostId);
+}
+
 interface WindowHostModalCopy {
+  readonly stopped?: StoppedHost;
   readonly title: string;
   /** `null` where the title and the action already say everything. */
   readonly description: string | null;

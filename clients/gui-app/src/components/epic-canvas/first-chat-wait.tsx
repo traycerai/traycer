@@ -5,7 +5,7 @@ import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { DelayedPending } from "@/components/loading/route-pending-screen";
 import { cn } from "@/lib/utils";
-import { useEngagedFirstChat } from "./first-artifacts";
+import { useEngagedFirstChat, useSectionPending } from "./first-artifacts";
 import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -123,16 +123,26 @@ export function FirstChatPane(props: {
   readonly engaged: boolean;
 }) {
   const scope = use(ScopeContext);
-  const original = useFirstSelection(props.tile, props.paneId, props.slot);
   const [done, setDone] = useState(false);
+  const original = useFirstSelection(
+    props.tile,
+    props.paneId,
+    props.slot,
+    done,
+  );
   const id =
-    !done && original !== null ? (props.tile?.instanceId ?? null) : null;
-  const answered = useFirstChatAnswered(id);
+    !done && original !== null && props.tile ? props.tile.instanceId : null;
+  const { epicId, tabId } = scope ?? { epicId: "", tabId: "" };
+  const sectionPending = useSectionPending(
+    epicId,
+    tabId,
+    props.engaged && id !== null,
+  );
+  const answered = useFirstChatAnswered(id, sectionPending);
   if (!done && answered) setDone(true);
   const waiting = id !== null && !answered;
-  const tabId = scope?.tabId ?? "";
   const engaged = waiting && props.engaged;
-  usePanelWait(scope?.epicId ?? "", tabId, engaged);
+  usePanelWait(epicId, tabId, engaged);
   useEngagedFirstChat(tabId, engaged ? id : null);
   useFirstChatCover(waiting ? id : null);
   if (!waiting) return null;

@@ -1,4 +1,5 @@
 import {
+  measureOnLayout,
   selectionMatches,
   selectedCanvasBox,
   sameCanvasBox,
@@ -33,7 +34,10 @@ import {
   CanvasSelectionAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
@@ -177,12 +181,16 @@ export function CanvasSelectionOverlay(props: {
   const frame = entry.frame;
   const bridge = entry.bridge;
   const { onRetire, onPick, boardPath, pointerInPage } = props;
-  useEffect(
-    () => () => {
-      onRetire(boardPath);
-    },
-    [onRetire, boardPath],
+  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
+    isBoardOnShow(props.registry, boardPath),
   );
+  // As the board is taken down, or stays loaded behind another page.
+  useEffect(() => {
+    if (!isOnShow) return;
+    return () => {
+      onRetire(boardPath);
+    };
+  }, [onRetire, boardPath, isOnShow]);
   useEffect(() => {
     if (!pointerInPage || bridge === null) return;
     return bridge.onPageActivity((activity) => {
@@ -254,16 +262,7 @@ export function CanvasSelectionOverlay(props: {
   }, [frame]);
   useEffect(() => {
     if (bridge === null || marker === undefined || tid === undefined) return;
-    let active = true;
-    let pending = false;
-    // A move while a measurement is out is measured once that one lands, so
-    // the outline comes to rest where the page did.
-    let movedSince = false;
-    const refresh = async (): Promise<void> => {
-      if (pending) {
-        movedSince = true;
-        return;
-      }
+    return measureOnLayout(bridge, async (isWanted) => {
       const current = useCanvasSelectionStore.getState().selection;
       if (
         !selectionMatches(current, {
@@ -274,56 +273,23 @@ export function CanvasSelectionOverlay(props: {
         })
       )
         return;
-      pending = true;
-      try {
-        const box = await selectedCanvasBox(bridge, current.element);
-        if (!active || props.registry.get(props.boardPath).bridge !== bridge)
-          return;
-        if (box === null) {
-          if (tid === null) useCanvasSelectionStore.getState().clear();
-          return;
-        }
-        if (!sameCanvasBox(box, current.element.box)) {
-          useCanvasSelectionStore
-            .getState()
-            .updateElement(
-              current.artifactId,
-              current.boardPath,
-              current.element.marker,
-              { ...current.element, box },
-            );
-        }
-      } catch {
-        /* A replaced or disposed frame will be registered again. */
-      } finally {
-        pending = false;
+      const box = await selectedCanvasBox(bridge, current.element);
+      if (!isWanted() || props.registry.get(props.boardPath).bridge !== bridge)
+        return;
+      if (box === null) {
+        if (tid === null) useCanvasSelectionStore.getState().clear();
+        return;
       }
-      if (movedSince && active) {
-        movedSince = false;
-        await refresh();
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 250);
-    const layoutChanged = (): void => {
-      void refresh();
-    };
-    window.addEventListener("resize", layoutChanged);
-    window.addEventListener("scroll", layoutChanged, true);
-    // A page scrolled or zoomed inside its own document, which no listener
-    // here can hear.
-    const stopPageLayout = bridge.onPageActivity((activity) => {
-      if (activity.kind === "layout") layoutChanged();
+      if (!sameCanvasBox(box, current.element.box))
+        useCanvasSelectionStore
+          .getState()
+          .updateElement(
+            current.artifactId,
+            current.boardPath,
+            current.element.marker,
+            { ...current.element, box },
+          );
     });
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener("resize", layoutChanged);
-      window.removeEventListener("scroll", layoutChanged, true);
-      stopPageLayout();
-    };
     // Geometry updates must not restart the polling clock.
   }, [
     bridge,

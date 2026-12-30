@@ -188,6 +188,7 @@ function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
             size="icon-touch"
             aria-label="Hide sidebar"
             data-testid="side-tab-strip-collapse"
+            data-status-bar-press=""
             onClick={props.onToggleCollapsed}
           >
             <PanelLeft className="size-4" />

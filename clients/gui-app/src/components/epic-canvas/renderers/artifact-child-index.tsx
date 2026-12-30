@@ -1,3 +1,4 @@
+import { artifactIndexPinConfirmsAbsence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
@@ -18,6 +19,7 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -204,7 +206,12 @@ function IndexedChildIndex(
     start,
   );
   const list = useRef<HTMLDivElement>(null);
-  const window = useScrollAreaWindow(list, tree.count, BODY_SCROLL_SELECTOR);
+  const window = useScrollAreaWindow(
+    list,
+    tree.count,
+    BODY_SCROLL_SELECTOR,
+    null,
+  );
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   const toggle = useCallback((row: ChildFolderTreeRow): void => {
     setExpanded((previous) => {
@@ -301,7 +308,22 @@ function IndexedChildRow(
     return (
       <ChildFolderRow session={session} row={row} onToggle={props.onToggle} />
     );
-  if (row.kind !== "artifact")
+  if (row.kind === "pending")
+    return (
+      <div
+        role="status"
+        className="flex h-full items-center gap-2 px-2 text-muted-foreground"
+      >
+        <AgentSpinningDots
+          className="shrink-0"
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+        <span className="truncate">{row.name}</span>
+      </div>
+    );
+  if (row.kind === "loading")
     return <Skeleton aria-hidden="true" className="my-1.5 h-5" />;
   const artifact = row.row.artifact;
   return (
@@ -332,7 +354,7 @@ function answeredGone(
 ): boolean {
   const { state } = readArtifactPin(session, artifactId, "row");
   return (
-    (state === "deleted" || state === "unknownId") &&
+    artifactIndexPinConfirmsAbsence(session, state) &&
     session.pinAnswerConfirmed(artifactId)
   );
 }

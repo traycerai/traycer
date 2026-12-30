@@ -94,6 +94,8 @@ export interface ConversationRead {
 
 /** One paged read: what it is of, and what it has brought. */
 export interface PairState extends ConversationRead {
+  /** Distinguishes a newly listed feed even when its read number starts over. */
+  readonly identity: object;
   /**
    * What was on screen as it started, `null` with nothing there. It stays until
    * this read has joined the list, and is then replaced as a whole.
@@ -341,6 +343,11 @@ export function conversationOf(
 export type PairStep =
   /** The newest page of every read, in their order. */
   | { readonly type: "newest"; readonly pages: ReadonlyArray<PairPageOf> }
+  | {
+      readonly type: "stretch";
+      readonly before: ReadonlyArray<PairPosition | null>;
+      readonly events: PairPageOf["events"];
+    }
   | { readonly type: "askOlder"; readonly of: object }
   | {
       readonly type: "older";
@@ -373,6 +380,25 @@ export function withStep(
   switch (step.type) {
     case "newest":
       return withJoin(withNewest(read, step.pages), keptFrom);
+    case "stretch":
+      return withJoin(
+        withEvents(
+          {
+            ...read,
+            reads: read.reads.map((share, index) => ({
+              ...share,
+              before:
+                share.before !== null &&
+                (step.before[index] === null ||
+                  isReadBackTo(step.before[index], share.before))
+                  ? step.before[index]
+                  : share.before,
+            })),
+          },
+          step.events,
+        ),
+        keptFrom,
+      );
     case "askOlder":
       return { ...read, olderAsked: step.of };
     case "older": {
@@ -499,6 +525,7 @@ export function openedPages(
     kind: pairs === null ? "feed" : "pair",
     read: {
       ...read,
+      identity: {},
       previous: onScreen?.events.length === 0 ? null : onScreen,
       hasJoined: false,
       reads: pairs ?? [{ sides: null, before: null }],

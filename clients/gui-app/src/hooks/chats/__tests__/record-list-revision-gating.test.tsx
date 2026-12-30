@@ -2741,6 +2741,43 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(view.result.current).toBeNull();
   });
 
+  it("says who started a team's chat the pool lists as another's", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    const starters = { mine: VIEWER_ID, theirs: "teammate", nobody: "system" };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: Object.entries(starters).map(([chatId, starterUserId]) => ({
+        ...chatRow({ chatId, ownerUserId: "env_team" }),
+        origin: "foreign" as const,
+        visibility: "task" as const,
+        starterUserId,
+      })),
+    });
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    await vi.waitFor(() => {
+      expect(view.result.current).toHaveLength(3);
+    });
+
+    expect(
+      view.result.current?.map((row) => [
+        row.identity.chatId,
+        row.creatorUserId,
+      ]),
+    ).toEqual([
+      ["mine", VIEWER_ID],
+      ["theirs", "teammate"],
+      ["nobody", undefined],
+    ]);
+  });
+
   it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {
     const store = fixture.handle.store;
     const view = await mountWithQuietPollCached();

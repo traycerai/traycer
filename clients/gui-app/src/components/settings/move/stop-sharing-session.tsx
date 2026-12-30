@@ -1,3 +1,5 @@
+import { isGithubConnector } from "./connector-labels";
+import { usePersonalMoveGithubLogins } from "./use-move-github-logins";
 import {
   providerProfileSchema,
   type ProvidersListResponse,
@@ -242,9 +244,17 @@ function OpenStopSharingSession(
     answeredBeforeChange !== null,
     refusalRefreshPending,
   );
+  const logins = usePersonalMoveGithubLogins(
+    preview.data !== undefined &&
+      (preview.data.managed.some(isGithubConnector) ||
+        preview.data.needsChoice.some(
+          ({ row, usedBy }) =>
+            isGithubConnector(row) || usedBy.some(isGithubConnector),
+        )),
+  );
   const { managed, needsChoice } = useMemo(
-    () => stopRowsForMode(preview.data, personalProfiles !== null),
-    [preview.data, personalProfiles],
+    () => stopRowsForMode(preview.data, personalProfiles !== null, logins),
+    [preview.data, personalProfiles, logins],
   );
   const changedRows =
     answeredBeforeChange === null
@@ -479,10 +489,11 @@ function unkeptSignInLines(
 function stopRowsForMode(
   data: EnvironmentMoveStopPreviewResponseV13 | undefined,
   keepPersonal: boolean,
+  logins: ReadonlyMap<string, string>,
 ) {
   if (data === undefined) return { managed: [], needsChoice: [] };
-  const managed = stopManagedFromPreview(data);
-  const needsChoice = stopNeedsChoiceFromPreview(data);
+  const managed = stopManagedFromPreview(data, logins);
+  const needsChoice = stopNeedsChoiceFromPreview(data, logins);
   if (!keepPersonal) return { managed, needsChoice };
   return {
     managed: managed.filter((row) => row.kind !== "managed_profile"),

@@ -1,4 +1,6 @@
-import { renderHook } from "@testing-library/react";
+import { placeChatReaderAnchor } from "../chat-reader-anchor";
+import { model as anchorModel } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { act, renderHook } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -5631,6 +5633,137 @@ describe("useChatTimelineFollowLatch", () => {
           expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
         }
         expect(node.scrollTop).toBe(1200);
+      },
+    );
+
+    // The card settles a pixel taller. Then rows above the field load with a
+    // reply, which puts the field at `grown`, and the list moves the view by
+    // about as much. `seen` is where the field stood in the view until then.
+    it.each([
+      {
+        name: "after its card settled a pixel taller",
+        seen: [399],
+        grown: 1599.375,
+      },
+      {
+        name: "both before and after its card settled a pixel taller",
+        seen: [400, 399],
+        grown: 1599.75,
+      },
+      {
+        name: "with the list's write ahead of the row it was for",
+        seen: [400],
+        grown: 1601.75,
+      },
+    ])(
+      "keeps a focused answer within a pixel of where it was seen $name",
+      ({ seen, grown }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+        fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
+
+        place(field, { offset: grown, height: 40 });
+        fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
+        result.current.followEndIfPermitted();
+
+        // The browser puts the view on whole pixels.
+        const scrollTop = Math.round(node.scrollTop);
+        shim.setGeometry(node, { scrollTop });
+        for (const top of seen) {
+          expect(Math.abs(grown - scrollTop - top)).toBeLessThanOrEqual(1);
+        }
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(scrollTop);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+      },
+    );
+
+    it("leaves a focused answer a fraction of a pixel off when the page is zoomed out", () => {
+      // At 80 % the browser moves the view in steps of 1.25 px.
+      vi.stubGlobal("devicePixelRatio", 0.8);
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      field.focus();
+      // The list moves the view before the row it is for has all its height.
+      place(field, { offset: 1400.28125, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1001.25,
+        scrollHeight: 1501.25,
+      });
+
+      place(field, { offset: 1601.421875, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1201.25,
+        scrollHeight: 2447,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1201.25);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
+    // The card settled a pixel lower while the field had the caret, and a reply
+    // comes in below. The field is close enough to be left alone.
+    it.each([
+      {
+        zoom: "at full size",
+        ratio: 1,
+        rowTop: 1350,
+        settledPx: 1,
+        fromPlacePx: 0.5,
+      },
+      {
+        zoom: "zoomed out",
+        ratio: 0.8,
+        rowTop: 1350.28125,
+        settledPx: 1.25,
+        fromPlacePx: 0,
+      },
+    ])(
+      "takes the anchor from where a focused answer is kept $zoom",
+      ({ ratio, rowTop, settledPx, fromPlacePx }) => {
+        vi.stubGlobal("devicePixelRatio", ratio);
+        const { node, listRef, result } = mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const row = content.appendChild(document.createElement("div"));
+        const field = row.appendChild(document.createElement("textarea"));
+        place(row, { offset: 1350, height: 150 });
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        const base = listRef.current.getState();
+        vi.spyOn(listRef.current, "getState").mockImplementation(() => ({
+          ...base,
+          contentLength: node.scrollHeight,
+          data: [{ kind: "hydrated", key: "a", model: { id: "a" } }],
+          startBuffered: 0,
+          endBuffered: 0,
+          elementAtIndex: () => row,
+        }));
+        field.focus();
+        const settled = 1000 + settledPx;
+        place(row, { offset: rowTop, height: 150 });
+        place(field, { offset: rowTop + 50, height: 40 });
+        fireAnnouncedListAdjust(node, {
+          scrollTop: settled,
+          scrollHeight: 1500 + settledPx,
+        });
+
+        shim.setGeometry(node, { scrollHeight: 2247 });
+        result.current.followEndIfPermitted();
+
+        expect(node.scrollTop).toBe(settled);
+        expect(
+          result.current.readerAnchor.getSnapshot().capture?.rows[0].screenTop,
+        ).toBe(rowTop - settled + fromPlacePx);
       },
     );
 
@@ -11937,6 +12070,165 @@ describe("useChatTimelineFollowLatch", () => {
     }): ChatTimelineReaderAnchorCapture | null {
       return result.current.readerAnchor.getSnapshot().capture;
     }
+
+    it.each([true, false])(
+      "follows the same record and paragraph across turns when old row survives=%s",
+      (survives) => {
+        const from = "assistant:a";
+        const to = "assistant:b";
+        const neighbour = "assistant:neighbor";
+        const { node, result, listRef } = mountDetached(
+          [
+            { ...ROW_A, item: hydratedItem(from, from), height: 780 },
+            {
+              ...ROW_B,
+              item: hydratedItem(neighbour, neighbour),
+              screenTop: 780,
+              blocks: [],
+            },
+          ],
+          {},
+        );
+        const parent = listRef.blockElements[0].parentElement;
+        if (!parent) throw new Error("missing paragraph");
+        parent.dataset.blockId = "p";
+        settleView(node);
+        act(() =>
+          result.current.captureBeforeTurnPublication(
+            (id) => id !== from || survives,
+            () => "original",
+          ),
+        );
+        const capture = captureOf(result);
+        if (!capture) throw new Error("lost reading position");
+        const paragraph = (id: string, record: string) => ({
+          ...anchorModel(id),
+          persistentMessageId: record,
+          segments: [
+            {
+              kind: "text" as const,
+              id: "p",
+              markdown: "Alpha heading",
+              isStreaming: false,
+            },
+          ],
+        });
+        const messages = [
+          ...(survives ? [paragraph(from, "different")] : []),
+          paragraph("assistant:unrelated", "also different"),
+          paragraph(to, "original"),
+          anchorModel(neighbour),
+        ];
+        const rows = messages.map((model, ordinal) => ({
+          kind: "hydrated" as const,
+          model,
+          ordinal,
+          key: model.id,
+          part: null,
+        }));
+        const listIndex = new Map(rows.map((row, index) => [row.key, index]));
+        for (const focused of [true, false]) {
+          const placements = placeChatReaderAnchor(
+            capture,
+            { rows, listIndex, focused },
+            messages,
+            true,
+          );
+          expect(placements[0]).toMatchObject({ key: to, screenOffset: 5 });
+        }
+      },
+    );
+
+    it.each(["Wrong text", "Right text"])(
+      "matches the record on the segment when a steer splits two copies of p (%s)",
+      (otherText) => {
+        const paragraph = (
+          sourceMessageId: string,
+          markdown: string,
+          part: number,
+        ) => ({
+          ...anchorModel("assistant:new:part:" + String(part)),
+          turnMessageIds: ["other", "orig"],
+          segments: [
+            {
+              kind: "text" as const,
+              id: "p",
+              sourceMessageId,
+              markdown,
+              isStreaming: false,
+            },
+          ],
+        });
+        const messages = [
+          paragraph("other", otherText, 0),
+          paragraph("orig", "Right text", 1),
+        ];
+        const rows = messages.map((model, ordinal) => ({
+          kind: "hydrated" as const,
+          model,
+          ordinal,
+          key: model.id,
+          part: null,
+        }));
+        const listIndex = new Map(rows.map((row, i) => [row.key, i]));
+        const capture = {
+          generation: 1,
+          reading: {
+            row: { rowId: "assistant:old", segmentId: null, screenTop: -180 },
+            blockId: "p",
+            recordId: "orig",
+            element: null,
+            head: "Right text",
+            offsetInRow: 190,
+            screenOffset: 10,
+            rowWidth: 300,
+          },
+          rows: [],
+        };
+        for (const focused of [true, false]) {
+          const placements = placeChatReaderAnchor(
+            capture,
+            { rows, listIndex, focused },
+            messages,
+            true,
+          );
+          expect(placements[0]).toMatchObject({
+            key: messages[1].id,
+            screenOffset: 10,
+          });
+        }
+      },
+    );
+
+    it("takes a measured neighbour when the sole visible published message is deleted", () => {
+      const { result, node } = mountDetached(
+        [
+          { ...ROW_A, screenTop: -100, height: 900 },
+          { ...ROW_B, screenTop: 800 },
+        ],
+        {},
+      );
+      settleView(node);
+      expect(captureOf(result)?.rows.map((row) => row.rowId)).toEqual(["a"]);
+      act(() =>
+        result.current.captureBeforeTurnPublication((id) => id === "b", null),
+      );
+      expect(captureOf(result)?.rows.at(-1)).toMatchObject({
+        rowId: "b",
+        screenTop: 800,
+      });
+    });
+
+    it("does not capture a reader while following through a turn publication", () => {
+      const { result, node } = mountDetached([ROW_A, ROW_B], {
+        following: true,
+      });
+      settleView(node);
+      act(() =>
+        result.current.captureBeforeTurnPublication((id) => id === "b", null),
+      );
+      expect(captureOf(result)).toBeNull();
+    });
 
     it.each([
       {

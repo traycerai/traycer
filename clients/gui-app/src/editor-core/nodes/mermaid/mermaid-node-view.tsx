@@ -61,6 +61,36 @@ const RENDER_DEBOUNCE_MS = 500;
 const ATTR_DEBOUNCE_MS = 300;
 const EMPTY_PLACEHOLDER = "graph TD\n  A --> B";
 
+// Starting many saved previews together can stall input during opening.
+// Share one start per frame, including across split panes.
+const firstDraws = new Set<() => void>();
+let firstDrawFrame: number | null = null;
+
+function startNextDiagram(): void {
+  const draw = firstDraws.values().next().value;
+  if (!draw) return;
+  firstDraws.delete(draw);
+  firstDrawFrame =
+    firstDraws.size > 0 ? window.requestAnimationFrame(startNextDiagram) : null;
+  draw();
+}
+
+function scheduleDiagram(draw: () => void, saved: boolean): () => void {
+  if (!saved) {
+    const timer = window.setTimeout(draw, RENDER_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }
+  firstDraws.add(draw);
+  firstDrawFrame ??= window.requestAnimationFrame(startNextDiagram);
+  return () => {
+    firstDraws.delete(draw);
+    if (firstDraws.size === 0 && firstDrawFrame !== null) {
+      window.cancelAnimationFrame(firstDrawFrame);
+      firstDrawFrame = null;
+    }
+  };
+}
+
 interface RenderState {
   readonly status: "idle" | "pending" | "ready" | "error";
   readonly svg: string;
@@ -335,6 +365,18 @@ export function MermaidPreview({
     svg: "",
     error: "",
   });
+  // A peer edit and a completed draw can land in the same React render,
+  // before effect cleanup invalidates the draw. Only commit a matching result.
+  const [completed, setCompleted] = useState<{
+    code: string;
+    result: RenderState;
+  } | null>(null);
+  if (completed !== null) {
+    setCompleted(null);
+    if (completed.code === activeCode) {
+      setRender(completed.result);
+    }
+  }
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   useEffect(
     () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
@@ -344,11 +386,13 @@ export function MermaidPreview({
     readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
 
   // Debounced render - avoids reparsing on every keystroke.
-  const renderTimerRef = useRef<number | null>(null);
+  const initialCode = useRef(editing ? null : activeCode);
   const renderTokenRef = useRef(0);
 
   const triggerRender = useCallback((code: string) => {
     const token = (renderTokenRef.current += 1);
+    // A theme change can supersede a staged draw with the same source.
+    setCompleted(null);
     if (code.trim().length === 0) {
       setRender({ status: "idle", svg: "", error: "" });
       return;
@@ -360,30 +404,33 @@ export function MermaidPreview({
         if (token === renderTokenRef.current) {
           const { svg } = await renderMermaidSvg(code);
           if (token === renderTokenRef.current) {
-            setRender({ status: "ready", svg, error: "" });
+            setCompleted({ code, result: { status: "ready", svg, error: "" } });
           }
         }
       } catch (err) {
         if (token !== renderTokenRef.current) return;
         const message = deriveMermaidErrorMessage(err);
-        setRender({ status: "error", svg: "", error: message });
+        setCompleted({
+          code,
+          result: { status: "error", svg: "", error: message },
+        });
       }
     })();
   }, []);
 
   useEffect(() => {
-    if (renderTimerRef.current !== null) {
-      window.clearTimeout(renderTimerRef.current);
-    }
-    renderTimerRef.current = window.setTimeout(() => {
-      renderTimerRef.current = null;
+    // A saved diagram already has its source. Keep the debounce for a
+    // new block's placeholder and every edit, even before the first draw.
+    const saved =
+      initialCode.current === activeCode && activeCode.trim() !== "";
+    if (!saved) initialCode.current = null;
+    const cancel = scheduleDiagram(() => {
+      initialCode.current = null;
       triggerRender(activeCode);
-    }, RENDER_DEBOUNCE_MS);
+    }, saved);
     return () => {
-      if (renderTimerRef.current !== null) {
-        window.clearTimeout(renderTimerRef.current);
-        renderTimerRef.current = null;
-      }
+      cancel();
+      renderTokenRef.current += 1;
     };
   }, [activeCode, triggerRender]);
 
@@ -396,7 +443,7 @@ export function MermaidPreview({
   }, [activeCode, triggerRender]);
 
   // Prime mermaid load so the first render is snappier. Don't block on it.
-  // Nothing holds this promise until the debounced render, so a chunk that
+  // Nothing else may hold this promise yet, so a chunk that
   // fails to load is logged here, and the render shows the failure in the block.
   useEffect(() => {
     void ensureMermaidReady().catch((error: unknown) => {

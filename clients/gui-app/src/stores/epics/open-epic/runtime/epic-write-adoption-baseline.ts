@@ -174,11 +174,16 @@ export function applyStructuralAdoptionOverlay(
   raw: EpicWriteAdoptionRawState,
   overlay: StructuralOverlay,
 ): EpicWriteAdoptionRawState {
+  // An adoption proof models the predecessor after it commits.
+  const effect: StructuralOverlay =
+    overlay.kind === "delete"
+      ? { ...overlay, deleteAcknowledged: true }
+      : overlay;
   return {
     ...raw,
     artifacts: applyPendingOverlayToArtifacts(
       raw.artifacts,
-      new Map([[overlay.requestId, overlay]]),
+      new Map([[effect.requestId, effect]]),
     ),
   };
 }
@@ -369,25 +374,6 @@ export function captureAdoptionBaseline(
   return artifact === null
     ? null
     : artifactBaseline(raw, intent, row, artifact);
-}
-
-export function captureDeleteConfirmation({
-  taskId,
-  artifactId,
-  artifacts,
-}: {
-  readonly taskId: string;
-  readonly artifactId: string;
-  readonly artifacts: ArtifactsSlice | null;
-}): { readonly confirmedWitness?: DeleteAdoptionWitness | null } {
-  if (artifacts === null) return {};
-  const witness = captureAdoptionBaseline(
-    { taskId, title: "", artifacts },
-    { kind: "delete-artifact", artifactId },
-  );
-  return {
-    confirmedWitness: witness?.kind === "delete-artifact" ? witness : null,
-  };
 }
 
 export function matchesDeleteConfirmation(

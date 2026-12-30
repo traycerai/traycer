@@ -111,8 +111,8 @@ export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
  * Does `pid` name a running process, answered WITHOUT spawning anything?
  *
  * `process.kill(pid, 0)` everywhere: on Windows libuv opens the process and
- * reads its exit code, so it answers without the `tasklist` spawn
- * `probeProcessLiveness` pays there. Measured on the Windows VM
+ * checks its exit code and whether the handle is signalled, without the
+ * `tasklist` spawn. Measured on the Windows VM
  * (LIVENESS-WIN, ×20 per case at the desktop's own Medium integrity): a live
  * pid succeeds and an exited or reaped one throws ESRCH in about 0.005 ms,
  * flat under a load that timed `tasklist` out on every call.
@@ -128,9 +128,8 @@ export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
  *   life; a caller that needs one takes the full probe.
  *
  * Existence, not identity: a pid the OS has handed to another process reads
- * `exists`. So `exists` may only KEEP an identity answer a full probe already
- * gave (the desktop's cached verdict), never stand in for one; `gone` and
- * `unknown` both send the caller back to the full probe.
+ * `exists`. A fresh identity verdict still needs the creation stamp.
+ * Both `gone` and `unknown` send the caller back to the full probe.
  */
 export type SpawnFreeProcessExistence = "exists" | "gone" | "unknown";
 
@@ -582,9 +581,25 @@ export async function verifyProcessIdentityAsync(
 // Production code never calls `__setProcessStartTimeReaderForTest`.
 let processStartTimeReader: (pid: number) => number | null =
   readProcessStartTimeMsImpl;
+
+// Only Node's positive signal-zero result replaces tasklist. Even an exited
+// process with code 259 (STILL_ACTIVE) has a signalled handle, which libuv
+// checks too. A failed open or a racing exit still gets the full probe.
+function readProcessLivenessAsync(
+  pid: number,
+): Promise<ProcessLivenessVerdict> {
+  if (
+    process.platform === "win32" &&
+    process.versions.bun === undefined &&
+    probeProcessExistenceWithoutSpawn(pid) === "exists"
+  )
+    return Promise.resolve("alive");
+  return probeProcessLivenessAsync(pid);
+}
+
 let asyncProcessLivenessReader: (
   pid: number,
-) => Promise<ProcessLivenessVerdict> = probeProcessLivenessAsync;
+) => Promise<ProcessLivenessVerdict> = readProcessLivenessAsync;
 
 // Test-only seam - pass `null` to restore the default reader. Returns the
 // previous reader so tests can save/restore symmetrically.
@@ -600,7 +615,7 @@ export function __setAsyncProcessLivenessReaderForTest(
   next: ((pid: number) => Promise<ProcessLivenessVerdict>) | null,
 ): (pid: number) => Promise<ProcessLivenessVerdict> {
   const previous = asyncProcessLivenessReader;
-  asyncProcessLivenessReader = next === null ? probeProcessLivenessAsync : next;
+  asyncProcessLivenessReader = next === null ? readProcessLivenessAsync : next;
   return previous;
 }
 

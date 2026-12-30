@@ -5,6 +5,7 @@ import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueProvider,
+  connectorOffered,
 } from "../connector-catalogue";
 
 describe("connector catalogue provider mapping", () => {
@@ -32,6 +33,23 @@ describe("connector catalogue provider mapping", () => {
     for (const catalogueId of Object.keys(CONNECTOR_CATALOGUE_PROVIDERS)) {
       expect(allIds).toContain(catalogueId);
     }
+  });
+
+  it("does not offer Canva while its sign-in rejects the return address", () => {
+    const ids = [
+      ...CONNECTOR_CATALOGUE,
+      ...CONNECTOR_SERVICE_ONLY_CATALOGUE,
+    ].map((entry) => entry.id);
+    expect(ids).not.toContain("canva");
+  });
+
+  it("keeps closed services in the catalogue for existing connections", () => {
+    expect(
+      CONNECTOR_CATALOGUE.filter(({ id }) => !connectorOffered(id))
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(["circleci", "dropbox", "figma", "intercom", "pagerduty"]);
+    expect(connectorCatalogueProvider("pagerduty")).toBe("pagerduty");
   });
 
   it("keeps Telegram, webhook and Traycer scoped to bots", () => {

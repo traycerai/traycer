@@ -19,7 +19,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -37,6 +37,7 @@ interface CreateArgs {
 }
 interface Created {
   readonly artifactId: string;
+  readonly committedSeq: null;
 }
 const rpc = {
   calls: [] as CreateArgs[],
@@ -191,7 +192,7 @@ describe.each(["root", "child"] as const)(
           screen.getByRole("button", { name: "Cancel selection" }),
         );
         await act(async () => {
-          rpc.response.resolve({ artifactId: "created" });
+          rpc.response.resolve({ artifactId: "created", committedSeq: null });
           await rpc.response.promise;
         });
         await waitFor(() =>
@@ -221,7 +222,7 @@ describe.each(["root", "child"] as const)(
         await screen.findByTestId("epic-sidebar-item-peer");
         progress();
         await act(async () => {
-          rpc.response.resolve({ artifactId: "created" });
+          rpc.response.resolve({ artifactId: "created", committedSeq: null });
           await rpc.response.promise;
         });
         await screen.findByTestId("epic-sidebar-pending-create");

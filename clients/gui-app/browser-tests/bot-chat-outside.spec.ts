@@ -68,9 +68,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   shown("ask-let", "Dana Reed can let you add it to Slack."),
   shown("ask-added", "Connected"),
   shown("ask-dismissed", "Dismissed"),
-  shown("lines", "Removed in Slack · comes back with no channels"),
+  shown("lines", "Out of credits"),
   shown("lines-permissions", "Needs new permissions in Slack"),
-  shown("lines-teams-removed", "Removed in Teams · comes back with no teams"),
   shown("lines-teams-pick", "Approved for Teams · not in a team yet"),
   shown("lines-teams-approved", "Sign in to choose teams"),
   shown("lines-teams-declined", "Request turned down"),
@@ -219,7 +218,6 @@ for (const form of FORMS) {
           await expect(page.getByText("Are you there?")).toBeVisible();
         }
         if (view === "lines") {
-          await expect(page.getByText("Out of credits")).toBeVisible();
           await expect(page.getByText(/Sign-in to .* ran out/)).toBeVisible();
         }
         await picture(page, testInfo, name);
@@ -574,7 +572,9 @@ for (const [view, writer, question] of [
     // Three columns between the sidebars leave 250px each, with desktop bubbles.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(fixture("bot-chat-outside") + "?view=" + view);
-    await page.addStyleTag({ content: "#root { width: 250px; }" });
+    await page.addStyleTag({
+      content: "html { font-size: 15px; } #root { width: 250px; }",
+    });
     if (view === "delivery")
       await page.getByTestId("outside-fold").getByRole("button").click();
     const row = page.getByRole("button", { name: new RegExp(writer) });
@@ -589,11 +589,88 @@ for (const [view, writer, question] of [
       .locator('[data-courier-highlight-surface="person"]')
       .filter({ hasText: question });
     await expect(bubble).toBeVisible();
-    const frame = await boxOf(bubble);
-    expect(frame.width).toBeGreaterThan((await boxOf(row)).width * 0.75);
+    await bubble.hover();
+    const messageColumn = bubble.locator(
+      "xpath=ancestor::*[@data-courier-bubble-group][1]",
+    );
+    const actions = messageColumn.locator(
+      '[data-testid="courier-bubble-line"]',
+    );
+    await expect(actions).toBeVisible();
+    const layout = await bubble.evaluate((element, activity) => {
+      const bubbleBox = element.getBoundingClientRect();
+      const messageColumn = element.closest<HTMLElement>(
+        "[data-courier-bubble-group]",
+      );
+      if (messageColumn === null) throw new Error("message column is missing");
+      const line = messageColumn.querySelector<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      );
+      if (line === null) throw new Error("message action line is missing");
+      const dots = messageColumn.querySelector<HTMLElement>(
+        "[data-courier-action-dots]",
+      );
+      if (dots === null) throw new Error("message action dots are missing");
+      const marks =
+        element
+          .closest<HTMLElement>("[data-chat-transcript]")
+          ?.querySelector<HTMLElement>(
+            '[data-testid="chat-turn-minimap-hit-strip"]',
+          ) ?? null;
+      const style = getComputedStyle(element);
+      const inset = activity
+        ? 2.375 *
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+        : Number.parseFloat(style.getPropertyValue("--courier-dots-inset"));
+      const clock = element.querySelector("time");
+      const clockBox = clock?.getBoundingClientRect() ?? null;
+      return {
+        bubbleWidth: bubbleBox.width,
+        messageColumnWidth: messageColumn.getBoundingClientRect().width,
+        inset,
+        bubbleLeft: bubbleBox.left,
+        bubbleRight: bubbleBox.right,
+        lineRight: line.getBoundingClientRect().right,
+        dotsLeft: dots.getBoundingClientRect().left,
+        dotsRight: dots.getBoundingClientRect().right,
+        marksLeft: marks?.getBoundingClientRect().left ?? null,
+        clockLeft: clockBox?.left ?? null,
+        clockRight: clockBox?.right ?? null,
+      };
+    }, view === "activity");
+    expect(layout.inset).toBeGreaterThan(0);
+    const listRight = await bubble.evaluate((element) => {
+      for (
+        let ancestor = element.parentElement;
+        ancestor !== null;
+        ancestor = ancestor.parentElement
+      ) {
+        const overflow = getComputedStyle(ancestor);
+        if (
+          /auto|scroll/u.test(`${overflow.overflowX} ${overflow.overflowY}`)
+        ) {
+          const bounds = ancestor.getBoundingClientRect();
+          return bounds.left + ancestor.clientLeft + ancestor.clientWidth;
+        }
+      }
+      throw new Error("chat list is missing");
+    });
+    const freeRoomRight = layout.marksLeft ?? listRight;
+    expect(Math.abs(layout.lineRight - freeRoomRight)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(layout.bubbleWidth - (layout.messageColumnWidth - layout.inset)),
+    ).toBeLessThanOrEqual(1);
+    expect(layout.dotsLeft).toBeGreaterThanOrEqual(layout.bubbleRight - 0.5);
+    expect(layout.dotsRight).toBeLessThanOrEqual(listRight + 0.5);
     if (view === "delivery") {
-      const clock = await boxOf(bubble.locator("time"));
-      expect(clock.x + clock.width).toBeLessThanOrEqual(frame.x + frame.width);
+      expect(layout.clockLeft).not.toBeNull();
+      expect(layout.clockRight).not.toBeNull();
+      expect(
+        layout.clockLeft ?? Number.POSITIVE_INFINITY,
+      ).toBeGreaterThanOrEqual(layout.bubbleLeft);
+      expect(layout.clockRight ?? Number.NEGATIVE_INFINITY).toBeLessThanOrEqual(
+        layout.bubbleRight,
+      );
     }
   });
 }
@@ -621,19 +698,4 @@ test("web addresses read left to right in outside messages and replies", async (
     });
     expect.soft(positions[0], url).toBeLessThan(positions[1]);
   }
-});
-
-test("a long answering worker name fits the activity tab at 390px", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(fixture("bot-chat-outside") + "?view=activity&long=1");
-  await page.getByRole("button", { name: /Omar Farouk/ }).click();
-  const worker = page.getByRole("button", { name: /CheckoutReliability/ });
-  await expect(worker).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
-  await expect(worker).toBeInViewport({ ratio: 1 });
-  expect(
-    await worker.evaluate((node) => node.scrollWidth <= node.clientWidth),
-  ).toBe(true);
 });

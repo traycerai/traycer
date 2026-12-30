@@ -123,9 +123,10 @@ async function topParagraph(page: Page): Promise<string> {
 
 /** The saved position belongs to the row crossing the 49px reading line.
  * The next row starting in view can move by an entire intervening reply
- * when Detailed reveals it. Check the fixture's reading row independently. */
+ * when Detailed reveals it. Not the probe's `readingRow`, the first row that
+ * shows: that is the row above while one ends between the top and the line. */
 async function readingMessageId(page: Page): Promise<string> {
-  const { id, probe } = await page.evaluate((scroll) => {
+  const id = await page.evaluate((scroll) => {
     const node = document.querySelector(scroll);
     if (!node) throw new Error("missing transcript");
     const line = node.getBoundingClientRect().top + 49;
@@ -135,13 +136,9 @@ async function readingMessageId(page: Page): Promise<string> {
       const box = element.getBoundingClientRect();
       return box.top <= line && box.bottom > line;
     });
-    return {
-      id: row?.dataset.messageId,
-      probe: window.__chatScrollProbe.readingRow()?.messageId,
-    };
+    return row?.dataset.messageId;
   }, SCROLL);
   if (!id) throw new Error("no message crosses the reading line");
-  expect(probe).toBe(id);
   return id;
 }
 

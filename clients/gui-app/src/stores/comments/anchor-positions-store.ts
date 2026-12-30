@@ -6,15 +6,18 @@
  * This split exists because the epic left panel mounts the comment surface but
  * does NOT own the editor - that lives in the tile canvas. A small Zustand
  * pipe is the cheapest way to bridge the two without prop-drilling through
- * the canvas tree, while keeping the `AnchorPositionMap` out of TanStack
+ * the canvas tree, while keeping the `ReportedAnchors` out of TanStack
  * Query (it's purely-derived UI state, not server state).
  *
  * Not persisted - pure ephemeral.
  */
 import { create } from "zustand";
-import type { AnchorPositionMap } from "@/lib/comments/comment-filter-utils";
+import type {
+  AnchorPositionMap,
+  ReportedAnchors,
+} from "@/lib/comments/comment-filter-utils";
 
-export const EMPTY_ANCHOR_POSITION_MAP: AnchorPositionMap = {
+export const EMPTY_ANCHOR_POSITION_MAP: ReportedAnchors = {
   positions: new Map(),
 };
 
@@ -23,11 +26,11 @@ function compositeKey(epicId: string, artifactId: string): string {
 }
 
 interface AnchorPositionsStore {
-  readonly mapByKey: Readonly<Record<string, AnchorPositionMap>>;
+  readonly mapByKey: Readonly<Record<string, ReportedAnchors>>;
   readonly setForArtifact: (
     epicId: string,
     artifactId: string,
-    positions: AnchorPositionMap,
+    positions: ReportedAnchors,
   ) => void;
   readonly clearForArtifact: (epicId: string, artifactId: string) => void;
 }
@@ -102,14 +105,20 @@ export function openArtifactAnchorReporter(epicId: string, artifactId: string) {
 export function useArtifactAnchorPositions(
   epicId: string,
   artifactId: string,
-): AnchorPositionMap {
+): ReportedAnchors {
   return useAnchorPositionsStore(
     (s) =>
       s.mapByKey[compositeKey(epicId, artifactId)] ?? EMPTY_ANCHOR_POSITION_MAP,
   );
 }
 
-function positionsEqual(a: AnchorPositionMap, b: AnchorPositionMap): boolean {
+const NONE_UNREAD: ReadonlySet<string> = new Set();
+
+function positionsEqual(a: ReportedAnchors, b: ReportedAnchors): boolean {
+  const { unread: before = NONE_UNREAD } = a;
+  const { unread: after = NONE_UNREAD } = b;
+  if (before.size !== after.size) return false;
+  if ([...before].some((threadId) => !after.has(threadId))) return false;
   if (a.positions === b.positions) return true;
   if (a.positions.size !== b.positions.size) return false;
   for (const [threadId, pos] of a.positions) {

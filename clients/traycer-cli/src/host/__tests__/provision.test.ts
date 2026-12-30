@@ -97,7 +97,9 @@ vi.mock("../../installer/install", () => ({
     ...callArgs: Parameters<typeof mocks.commitHostInstallSourceMock>
   ) => {
     mocks.callOrder.push("commit");
-    return mocks.commitHostInstallSourceMock(...callArgs);
+    const result = await mocks.commitHostInstallSourceMock(...callArgs);
+    mocks.readHostInstallRecordMock.mockResolvedValueOnce(result.record);
+    return result;
   },
 }));
 
@@ -293,7 +295,7 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: "/tmp/traycer-host",
+    executablePath: process.execPath,
     executableSha256: null,
   };
 }
@@ -1677,9 +1679,9 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
 // hold itself after the call returns; a committed downgrade's write could be
 // lost. Instead it hands the committer an `onSwapCommitted` OBSERVER (built by
 // `holdVersionOnSwapCommitted`, which the committer fires right after the
-// atomic swap, still inside its own try/catch), only when
-// `opts.holdExplicitDowngrade` is set - the flag `host ensure --release
-// <concrete>` passes. This suite pins the PROPAGATION - which observer
+// atomic swap, still inside its own try/catch), for an explicit release.
+// A missing executable can also need a hold transferred during repair.
+// This suite pins the PROPAGATION - which observer
 // (a function, or `null`) reaches the (mocked) committer, and when - not the
 // observer's own write/no-write matrix (covered in `held-host-version.test.ts`,
 // alongside `holdVersionOnSwapCommitted` itself).

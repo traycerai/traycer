@@ -3,7 +3,6 @@ import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { ProviderUpdateAction } from "@/components/chat/segments/provider-update-action";
 import { Button } from "@/components/ui/button";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /** What the person can fix on their side of a failed turn, by its code. */
@@ -44,17 +43,13 @@ function EnvCredentialSettingsAction({
 }) {
   const { openSettings } = useSystemTabModalActions();
   const onClick = useCallback(() => {
-    if (harnessId !== null) {
-      const focus = useProvidersFocusStore.getState();
-      focus.setFocusHarnessId(harnessId);
-      focus.setFocusTab("env");
-    }
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
       hostId: null,
+      provider: harnessId === null ? undefined : { harnessId, tab: "env" },
     });
   }, [harnessId, openSettings]);
   return (

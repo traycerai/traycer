@@ -43,6 +43,7 @@
  * they are statements about the SUBSCRIPTION rather than about the data: the
  * snapshot `basis`, and the transport's status.
  */
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
 import type {
   AdapterDescriptor,
   AdapterDetachReason,
@@ -71,7 +72,7 @@ import type {
 import {
   epicArtifactRecordSchema,
   type EpicArtifactRecord,
-  type EpicStateSubscribeServerFrameV20,
+  type EpicStateSubscribeServerFrameV21,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
@@ -90,10 +91,10 @@ import {
 
 type StateSnapshot =
   | EpicStateSnapshotFrame
-  | Extract<EpicStateSubscribeServerFrameV20, { kind: "snapshot" }>;
+  | Extract<EpicStateSubscribeServerFrameV21, { kind: "snapshot" }>;
 type StateDelta =
   | EpicStateDeltaFrame
-  | Extract<EpicStateSubscribeServerFrameV20, { kind: "delta" }>;
+  | Extract<EpicStateSubscribeServerFrameV21, { kind: "delta" }>;
 type StateFrameKind = "snapshot" | "resumed" | "delta" | "trustChanged";
 
 /** Normalize frozen host rows through the live schema's defaults. */
@@ -151,6 +152,7 @@ export interface EpicStateLaneAdapterSources {
     | undefined;
   readonly acceptsFrame?: (cursor: LaneCursor, kind: StateFrameKind) => boolean;
   readonly onResumeApplied?: (cursor: LaneCursor) => void;
+  readonly onArtifactIndexNotice?: (frame: EpicArtifactsChanged) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly isDisposed: () => boolean;
@@ -469,6 +471,9 @@ export function createEpicStateLaneAdapter(
             return;
           case "trustChanged":
             trustChanged(frame, EPIC_STATE_V2_LANE_ID);
+            return;
+          case "artifactsChanged":
+            if (accepts(generation)) sources.onArtifactIndexNotice?.(frame);
             return;
           case "pong":
             return;

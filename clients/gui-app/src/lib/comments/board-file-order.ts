@@ -287,18 +287,24 @@ function markerAfter(
         .reduce((moved, { length }) => moved + length, marker);
 }
 
+/** Where an element starts on one revision of its file, if the file has it. */
+interface PlaceInFile {
+  readonly servedSha256: string;
+  readonly marker: number | null;
+}
+
 /**
- * The selection as it reads on the revision `sha256`, or on the newest one
- * known when that is `null`: each id and text this app wrote since moves what
- * comes after it. `null` when anything else changed the file.
+ * The place as it is on the revision `sha256`, or on the newest one known when
+ * that is `null`: each id and text this app wrote since moves what comes after
+ * it. `null` when anything else changed the file.
  */
-export function followInsertedIds(
-  selection: CanvasSelection,
+export function followPlace(
+  file: BoardFile,
+  place: PlaceInFile,
   sha256: string | null,
-): CanvasSelection | null {
-  const known = insertedIds.get(fileKey(selection));
-  let { servedSha256 } = selection;
-  let { marker } = selection.element;
+): PlaceInFile | null {
+  const known = insertedIds.get(fileKey(file));
+  let { servedSha256, marker } = place;
   while (servedSha256 !== sha256) {
     const inserted = known?.get(servedSha256);
     if (inserted === undefined) {
@@ -308,12 +314,27 @@ export function followInsertedIds(
     marker = markerAfter(marker, inserted);
     servedSha256 = inserted.sha256After;
   }
-  return servedSha256 === selection.servedSha256
+  return { servedSha256, marker };
+}
+
+/** The selection with its place followed there ({@link followPlace}). */
+export function followInsertedIds(
+  selection: CanvasSelection,
+  sha256: string | null,
+): CanvasSelection | null {
+  const { servedSha256, element } = selection;
+  const place = followPlace(
+    selection,
+    { servedSha256, marker: element.marker },
+    sha256,
+  );
+  if (place === null) return null;
+  return place.servedSha256 === servedSha256
     ? selection
     : {
         ...selection,
-        servedSha256,
-        element: { ...selection.element, marker },
+        servedSha256: place.servedSha256,
+        element: { ...element, marker: place.marker },
       };
 }
 

@@ -1,3 +1,4 @@
+import { hostSegmentOfTab } from "@/stores/settings/settings-scope-store";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   useCallback,
@@ -24,6 +25,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { packIdForProviderInEnvironment } from "@traycer/protocol/host/provider-pack-map";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { useContext } from "react";
+import { HostsDifferMenu } from "./hosts-differ-menu";
+import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
+import { parseCliOverride } from "@/components/settings/hosts/tabs/providers/cli-path-model";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
@@ -43,7 +48,7 @@ import {
   PROVIDERS_COPY,
   PROVIDER_TAB_ORDER,
   type ProviderTabKey,
-  providerSupportsManagedProfiles,
+  providerSupportsPersonalProfileSignIn,
 } from "@/components/settings/panels/provider-settings-tabs";
 import {
   useTeamViewingHostWithInventoryRetention,
@@ -60,11 +65,11 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   ORDERED_PROVIDERS,
-  guiHarnessIdToProviderId,
   providerIdToGuiHarnessId,
   providerCliIdForHarness,
 } from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { ProviderEntry } from "./provider-entry";
+import type { ProviderRequest } from "@/stores/settings/settings-host-scope-store";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
@@ -80,7 +85,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import { ChevronDown } from "lucide-react";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
-import type { HostProviderSegment } from "@/stores/settings/hosts-page-store";
+
 import { ConfigurationOsPicker } from "./configuration-os-picker";
 import { TeamProviderWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -191,56 +196,52 @@ const MODEL_PROVIDERS_CLOUD_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "opencode",
 ]);
 
-function useTeamSignInIntent(
-  scope: TeamViewingHost,
-  personal: boolean,
-  onIntent: (request: TeamSignInRequest) => void,
-): void {
-  const harnessId = useProvidersFocusStore((state) => state.focusHarnessId);
-  const hostId = useProvidersFocusStore((state) => state.focusTargetHostId);
-  const profileId = useProvidersFocusStore((state) => state.focusProfileId);
-  const startSignIn = useProvidersFocusStore((state) => state.startSignIn);
-  const providerId =
-    harnessId === null ? null : providerCliIdForHarness(harnessId);
-  const viewedHostId = scope.viewingHost?.hostId ?? null;
-  useEffect(() => {
-    if (
-      !startSignIn ||
-      profileId === null ||
-      hostId === null ||
-      providerId === null
-    )
-      return;
-    if (
-      !personal &&
-      profileId !== AMBIENT_PROFILE_ID_SENTINEL &&
-      viewedHostId !== hostId
-    ) {
-      if (scope.canSelectHost(hostId)) scope.selectHost(hostId);
-      return;
-    }
-    onIntent({ providerId, profileId, hostId });
-    useProvidersFocusStore.getState().clearFocusHarnessId();
-    useProvidersFocusStore.getState().clearFocusTab();
-  }, [
-    startSignIn,
-    profileId,
-    hostId,
-    providerId,
-    personal,
-    viewedHostId,
-    scope,
-    onIntent,
-  ]);
-}
-
 export function EnvironmentProviderSource(): ReactNode {
   const environmentId = useConfigurationEnvironmentId();
   if (environmentId === null) return null;
   return (
-    <ConfigurationScopePanel section="providers" environmentId={environmentId}>
-      {(scope) => (
-        <EnvironmentProviders {...scope} environmentId={environmentId} />
+    <ProviderEntry>
+      {(request) => (
+        <PoolEntry request={request} environmentId={environmentId} />
+      )}
+    </ProviderEntry>
+  );
+}
+
+function loginOf(request: ProviderRequest | null): TeamSignInRequest | null {
+  const providerId = request && providerCliIdForHarness(request.harnessId);
+  return request?.startSignIn &&
+    request.profileId &&
+    request.hostId &&
+    providerId
+    ? { providerId, hostId: request.hostId, profileId: request.profileId }
+    : null;
+}
+
+function PoolEntry({
+  request,
+  environmentId,
+}: {
+  readonly request: ProviderRequest | null;
+  readonly environmentId: string;
+}): ReactNode {
+  const scope = useTeamViewingHostWithInventoryRetention(
+    OFFLINE_REPORT_CACHE_MS,
+  );
+  const signIns = useSignInRequests(scope, loginOf(request));
+  return (
+    <ConfigurationScopePanel
+      section="providers"
+      environmentId={environmentId}
+      request={request}
+    >
+      {(shared) => (
+        <EnvironmentProviders
+          {...shared}
+          scope={scope}
+          signIns={signIns}
+          environmentId={environmentId}
+        />
       )}
     </ConfigurationScopePanel>
   );
@@ -250,6 +251,10 @@ function restoredProviderTab(
   provider: SharedScope["provider"],
 ): ProviderTabKey | null {
   switch (provider?.segment) {
+    case "connectors":
+      return "mcp";
+    case "plugins":
+      return "plugins";
     case "sign-in":
       return "usage";
     case "cli":
@@ -265,32 +270,12 @@ function restoredProviderTab(
   }
 }
 
-/**
- * Each navigation to a provider (a link, a sign-in, an arrival from a host
- * view) shows its detail on a phone; the rail settling on a default does not.
- */
-function usePhoneProviderReveal(arrived: boolean): {
-  readonly phoneReveal: number | null;
-  readonly revealDetail: () => void;
-} {
-  const linkHarness = useProvidersFocusStore((state) => state.focusHarnessId);
-  const [phoneReveal, setPhoneReveal] = useState<number | null>(() =>
-    arrived || linkHarness !== null ? 0 : null,
-  );
-  const revealDetail = useCallback(
-    () => setPhoneReveal((count) => (count ?? 0) + 1),
-    [],
-  );
-  const [seenLink, setSeenLink] = useState(linkHarness);
-  if (linkHarness !== seenLink) {
-    setSeenLink(linkHarness);
-    if (linkHarness !== null) revealDetail();
-  }
-  return { phoneReveal, revealDetail };
-}
-
 function EnvironmentProviders(
-  props: SharedScope & { readonly environmentId: string },
+  props: SharedScope & {
+    readonly environmentId: string;
+    readonly signIns: SignInRequests;
+    readonly scope: TeamViewingHost;
+  },
 ): ReactNode {
   const source = useConfigurationSource();
   const { environmentId } = props;
@@ -300,14 +285,12 @@ function EnvironmentProviders(
     usedOnHostName: null,
   });
   const personal = useConfigurationIsPersonal();
-  const canSignIn = canManageTeamProviderAccounts(source);
+
   const keyScope = useCloudProviderKeyScope();
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
   const query = useConfigurationProviderItemsQuery();
   const read = useBoundedRead(query);
-  const scope = useTeamViewingHostWithInventoryRetention(
-    OFFLINE_REPORT_CACHE_MS,
-  );
+  const { scope } = props;
   const records = useTeamProviderRecordsRead();
   const computers = useEnvironmentProviderComputers(
     scope.hosts,
@@ -335,7 +318,7 @@ function EnvironmentProviders(
     setSignInRequest,
     personalLogin,
     setPersonalLogin,
-  } = useSignInRequests(source);
+  } = props.signIns;
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [feedback, setFeedback] = useState<ProviderWriteIssue | null>(null);
@@ -346,35 +329,7 @@ function EnvironmentProviders(
     onIssue(configurationWriteIssue(result));
   const writes = useConfigurationItemWrites(query, onOutcome);
   const [userPicked, setUserPicked] = useState(props.provider !== null);
-  const { phoneReveal, revealDetail } = usePhoneProviderReveal(
-    props.provider !== null,
-  );
-  const onSignInIntent = useCallback(
-    (request: TeamSignInRequest): void => {
-      revealDetail();
-      setUserPicked(true);
-      setProviderId(request.providerId);
-      setPreferredTab("usage");
-      if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
-        if (canEditSignIns) setPersonalLogin(request);
-        return;
-      }
-      const allowed =
-        request.profileId === AMBIENT_PROFILE_ID_SENTINEL
-          ? canEditSignIns
-          : canSignIn;
-      setSignInRequest(allowed ? request : null);
-    },
-    [
-      canSignIn,
-      canEditSignIns,
-      personal,
-      revealDetail,
-      setSignInRequest,
-      setPersonalLogin,
-    ],
-  );
-  useTeamSignInIntent(scope, personal, onSignInIntent);
+  const phoneReveal = props.provider === null ? null : 0;
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
   const answeredRecords = answeredProfileRecords(keyQuery);
   const listing = accountProfileListing({
@@ -404,25 +359,17 @@ function EnvironmentProviders(
       setPreferredTab(null);
     }
   }
-  const selectProvider = (next: ProviderId): void => {
+  const leaveDestination = (): void => {
     setUserPicked(true);
-    setProviderId(next);
-    const focus = useProvidersFocusStore.getState();
-    const tab = PROVIDER_TAB_ORDER.find((tab) => tab === focus.focusTab);
-    setPreferredTab(focus.startSignIn ? "usage" : (tab ?? null));
     setSignInRequest(null);
     setPersonalLogin(null);
     setPersonalFocus(null);
   };
-  const { nextProvider, nextTab } = useProvidersDeepLinkSelection({
-    providerId,
-    preferredTab,
-    userPicked,
-    scope,
-    personal,
-  });
-  if (nextProvider !== null) selectProvider(nextProvider);
-  if (nextTab !== null) setPreferredTab(nextTab);
+  const selectProvider = (next: ProviderId): void => {
+    leaveDestination();
+    setProviderId(next);
+    setPreferredTab(null);
+  };
   const harness = providerIdToGuiHarnessId(providerId);
   const canonicalHarnessId = harnessIdOfProvider(providerId);
   const providerName = PROVIDER_DISPLAY_NAMES[providerId];
@@ -615,14 +562,10 @@ function EnvironmentProviders(
                   statusFilter
                   phone={{
                     revealKey: phoneReveal,
-                    onReopen: () => setUserPicked(true),
+                    onReopen: leaveDestination,
+                    onBack: leaveDestination,
                   }}
-                  onSelect={(next) => {
-                    const focus = useProvidersFocusStore.getState();
-                    focus.clearFocusHarnessId();
-                    focus.clearFocusTab();
-                    selectProvider(next);
-                  }}
+                  onSelect={selectProvider}
                 >
                   <ProviderSections
                     key={providerId}
@@ -643,7 +586,7 @@ function EnvironmentProviders(
                     tabs={tabs}
                     activeTab={activeTab}
                     onActiveTabChange={(tab) => {
-                      setUserPicked(true);
+                      leaveDestination();
                       setPreferredTab(tab);
                     }}
                     inertTabs={inertTabs}
@@ -781,17 +724,15 @@ function buildCliHostsAction(input: {
   readonly chooseHost: SharedScope["chooseHost"];
   readonly providerId: ProviderId;
   readonly activeTab: ProviderTabKey;
-}): {
-  readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
-  readonly choose: (id: string) => void;
-} | null {
+}): CliHostChoice | null {
   if (!input.selectedEnabled) return null;
   return {
     hosts: input.overrideHosts,
-    choose: (id) =>
+    choose: (id, focusKey) =>
       input.chooseHost(id, {
         providerId: input.providerId,
         segment: "cli",
+        focusKey,
         environmentTab: input.activeTab,
       }),
   };
@@ -957,7 +898,7 @@ function resolveEnvironmentProviderTabState(args: {
     providerId: args.providerId,
     keyAvailable: args.keyData?.profileSyncEnabled !== false,
   });
-  const defaultTab = providerSupportsManagedProfiles(args.providerId)
+  const defaultTab = providerSupportsPersonalProfileSignIn(args.providerId)
     ? "usage"
     : (tabs[0] ?? "general");
   const activeTab =
@@ -982,7 +923,7 @@ function resolvePersonalProfileSignIn(args: {
   if (
     !args.personal ||
     !args.canEditSignIns ||
-    !providerSupportsManagedProfiles(args.providerId)
+    !providerSupportsPersonalProfileSignIn(args.providerId)
   ) {
     return undefined;
   }
@@ -1001,24 +942,6 @@ interface ProviderScopeProps {
   readonly selectedEnabled: boolean;
   readonly os: EnvironmentOs;
   readonly chooseHost: SharedScope["chooseHost"];
-}
-
-/** The host view's tab for an Environment view tab; null where the host has none. */
-function hostSegmentOfTab(tab: ProviderTabKey): HostProviderSegment | null {
-  switch (tab) {
-    case "usage":
-      return "sign-in";
-    case "general":
-      return "cli";
-    case "env":
-      return "env";
-    case "permissions":
-      return "permissions";
-    case "modelProviders":
-      return "model-providers";
-    default:
-      return null;
-  }
 }
 
 function ProviderScopeControl(props: ProviderScopeProps): ReactNode {
@@ -1058,25 +981,63 @@ function ProviderScopeControl(props: ProviderScopeProps): ReactNode {
 
 interface CliHostChoice {
   readonly hosts: readonly EnvironmentOverrideHost[];
-  readonly choose: (hostId: string) => void;
+  readonly choose: (hostId: string, focusKey: string) => void;
 }
 
 /** A host-only setting has no environment value: the row opens one host's. */
 function CliPathHostRow(props: {
   readonly cliHosts: CliHostChoice;
+  readonly environmentId: string | null;
+  readonly providerId: ProviderId;
 }): ReactNode {
+  const complete = useContext(EnvironmentHostsCompleteContext);
+  const paths = useEnvironmentHostOverridesOfKindQuery({
+    environmentId: props.environmentId,
+    kind: "cli_path",
+    enabled: complete,
+  });
+  const harness = harnessIdOfProvider(props.providerId);
+  const byHost = new Map(
+    paths.data
+      ?.filter((row) => row.key === harness)
+      .map((row) => [row.hostId, parseCliOverride(row)]),
+  );
+  const differing = props.cliHosts.hosts.flatMap((host) => {
+    const path = byHost.get(host.hostId);
+    return path === null || path === undefined
+      ? []
+      : [
+          {
+            host,
+            value:
+              path.selection === "inherit"
+                ? path.customPaths.join(", ")
+                : path.path,
+          },
+        ];
+  });
   return (
     <SettingsRow
       row={PROVIDERS.definitions.installationCliPath}
       dataTestId="environment-cli-path-row"
       control={
-        <HostScopeDropdown
-          label="Choose host"
-          selectedHostId={null}
-          hosts={props.cliHosts.hosts}
-          os={null}
-          onChoose={props.cliHosts.choose}
-        />
+        complete && differing.length > 0 ? (
+          <HostsDifferMenu
+            mono
+            settingName="CLI path"
+            heading="CLI path"
+            differing={differing}
+            onOpenHost={(id) => props.cliHosts.choose(id, "cli_path")}
+          />
+        ) : (
+          <HostScopeDropdown
+            label="Choose host"
+            selectedHostId={null}
+            hosts={props.cliHosts.hosts}
+            os={null}
+            onChoose={(id) => props.cliHosts.choose(id, "cli_path")}
+          />
+        )
       }
     />
   );
@@ -1120,7 +1081,13 @@ function EnvironmentProviderGeneralSection(props: {
               onOutcome={props.onOutcome}
             />
           ) : null}
-          {pathHosts !== null ? <CliPathHostRow cliHosts={pathHosts} /> : null}
+          {pathHosts !== null ? (
+            <CliPathHostRow
+              environmentId={props.environmentId}
+              providerId={props.providerId}
+              cliHosts={pathHosts}
+            />
+          ) : null}
         </SettingsGroup>
       ) : null}
       {props.environmentId !== null ? (
@@ -1444,14 +1411,57 @@ interface SignInRequests {
   ) => void;
 }
 
-function useSignInRequests(source: ConfigurationSource): SignInRequests {
+function initialSignIn(
+  source: ConfigurationSource,
+  login: TeamSignInRequest | null,
+): Pick<SignInRequests, "signInRequest" | "personalLogin" | "canEditSignIns"> {
   const canEditSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
-  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
-    null,
-  );
-  const [personalLogin, setPersonalLogin] =
-    useState<PersonalProfileLoginRequest | null>(null);
+  const local = login?.profileId === AMBIENT_PROFILE_ID_SENTINEL;
+  return {
+    canEditSignIns,
+    signInRequest: (
+      local ? canEditSignIns : canManageTeamProviderAccounts(source)
+    )
+      ? login
+      : null,
+    personalLogin:
+      source.kind === "pool" &&
+      source.configuration === "personal" &&
+      canEditSignIns &&
+      !local &&
+      login &&
+      providerSupportsPersonalProfileSignIn(login.providerId)
+        ? login
+        : null,
+  };
+}
+
+function useSignInRequests(
+  scope: TeamViewingHost,
+  login: TeamSignInRequest | null,
+): SignInRequests {
+  const initial = initialSignIn(useConfigurationSource(), login);
+  const { canEditSignIns } = initial;
+  const [signInRequest, setSignInRequest] = useState(initial.signInRequest);
+  const [personalLogin, setPersonalLogin] = useState(initial.personalLogin);
+  // A team profile login uses the viewing computer. Hold the dialog until
+  // that computer is selectable, and drop a refused request on the fresh list.
+  const target =
+    signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL
+      ? null
+      : signInRequest?.hostId;
+  if (
+    target &&
+    scope.hosts.isFetchedAfterMount &&
+    !scope.hosts.isFetching &&
+    !scope.canSelectHost(target)
+  )
+    setSignInRequest(null);
+  useLayoutEffect(() => {
+    if (target && scope.viewingHost?.hostId !== target)
+      scope.selectHost(target);
+  }, [target, scope]);
   if (!canEditSignIns && (personalLogin !== null || signInRequest !== null)) {
     setPersonalLogin(null);
     setSignInRequest(null);
@@ -1536,56 +1546,6 @@ function environmentTabs(input: {
     supported.add("modelProviders");
   }
   return PROVIDER_TAB_ORDER.filter((tab) => supported.has(tab));
-}
-
-function useProvidersDeepLinkSelection(input: {
-  readonly providerId: ProviderId;
-  readonly preferredTab: ProviderTabKey | null;
-  readonly userPicked: boolean;
-  readonly scope: TeamViewingHost;
-  readonly personal: boolean;
-}): {
-  readonly nextProvider: ProviderId | null;
-  readonly nextTab: ProviderTabKey | null;
-} {
-  const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
-  const focusTab = useProvidersFocusStore((s) => s.focusTab);
-  const startSignIn = useProvidersFocusStore((s) => s.startSignIn);
-  useLayoutEffect(() => {
-    if (focusHarnessId === null) return;
-    const focus = useProvidersFocusStore.getState();
-    const target = focus.focusTargetHostId;
-    if (
-      focus.startSignIn &&
-      focus.focusProfileId !== null &&
-      target !== null &&
-      providerCliIdForHarness(focusHarnessId) !== null &&
-      (input.personal ||
-        focus.focusProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
-        !input.scope.hosts.isFetchedAfterMount ||
-        input.scope.hosts.isFetching ||
-        input.scope.viewingHost?.hostId === target ||
-        input.scope.canSelectHost(target))
-    )
-      return;
-    focus.clearFocusHarnessId();
-    focus.clearFocusTab();
-  }, [focusHarnessId, focusTab, input.scope, input.personal]);
-  const focused =
-    focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
-  if (focused !== null && (focused !== input.providerId || !input.userPicked)) {
-    return { nextProvider: focused, nextTab: null };
-  } else if (
-    focused === input.providerId &&
-    focusTab !== null &&
-    !startSignIn
-  ) {
-    const tab = PROVIDER_TAB_ORDER.find((candidate) => candidate === focusTab);
-    if (tab !== undefined && tab !== input.preferredTab) {
-      return { nextProvider: null, nextTab: tab };
-    }
-  }
-  return { nextProvider: null, nextTab: null };
 }
 
 function providerRailAdjustment(input: {

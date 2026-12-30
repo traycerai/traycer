@@ -171,3 +171,17 @@ export function chatDisplayTitle(chat: {
   }
   return untitledLabel("chat");
 }
+
+/** Whether a chat tab's saved name is an untitled fallback rather than a title. */
+export function isUntitledChatName(name: string): boolean {
+  return (
+    name === displayTitle("", "agent") ||
+    name === displayTitle("", "chat") ||
+    name === displayTitle("", "bot") ||
+    name === displayTitle("", "thread") ||
+    // The fallback older clients saved.
+    name === "Untitled chat" ||
+    // The name the drafts list opens an untitled chat under.
+    name === "Agent"
+  );
+}

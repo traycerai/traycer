@@ -1557,6 +1557,35 @@ describe("applyHost", () => {
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 
+  it("refuses a stale stage when install recovery cannot read its only backup", async () => {
+    await writeInstall("2.0.0", {});
+    rmSync(join(installDirFor(ENV), "traycer-host"));
+    await writeStaged("1.5.0", {});
+    const stageBytes = readFileSync(join(stagedDirFor(ENV), "traycer-host"));
+    const aside = `${installDirFor(ENV)}.old-1000`;
+    mkdirSync(aside, { recursive: true });
+    writeFileSync(join(aside, "install.json"), "{}\n");
+    const onWillCommitStaged = vi.fn(async () => undefined);
+
+    await expect(
+      applyHost({
+        environment: ENV,
+        command: "host apply",
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        onProgress: () => {},
+        onWillCommitStaged,
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+
+    expect(onWillCommitStaged).not.toHaveBeenCalled();
+    expect(readFileSync(join(stagedDirFor(ENV), "traycer-host"))).toEqual(
+      stageBytes,
+    );
+    expect(readFileSync(join(aside, "install.json"), "utf8")).toBe("{}\n");
+  });
+
   describe("expectedStagedVersion", () => {
     it("refuses a stage naming another version before the busy gate and the hook, consuming nothing", async () => {
       // Falsification: move the version check below the busy gate and

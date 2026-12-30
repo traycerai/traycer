@@ -3,9 +3,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // What a phone's keyboard does around chips and lists, in the message box, an
-// artifact and a comment. All of it depends on `prosemirror-view`: each of these
-// tests is green with our 1.42.3 and red with 1.42.9. An update must not take
-// any of it away.
+// artifact and a comment. A leading buffer image interferes with Backspace
+// and wrapping. Chrome can also insert an extra break on Enter before a chip.
 // This is Chrome with an Android phone's identity and key events, not a phone.
 
 declare global {

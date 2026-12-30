@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { lstat, readdir, rmdir } from "node:fs/promises";
+import { removeEmptyCreatedRoot } from "@traycer/protocol/config/data-root-target";
+import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   MigrationAdmissionError,
@@ -8,6 +9,7 @@ import {
 } from "@traycer/protocol/config/data-migration-admission";
 import {
   BootstrapRecordError,
+  writeFileAtomic,
   listMigrationJournalIdsSync,
   migrationLocationOf,
   readLocationRecordSync,
@@ -89,11 +91,7 @@ import {
   removeMoveReason,
 } from "./move-reason";
 import { managedProviderRoots } from "./provider-roots";
-import {
-  assertRootIdentity,
-  captureRoot,
-  checkRootIdentity,
-} from "./root-identity";
+import { assertRootIdentity, captureRoot } from "./root-identity";
 import { excludeCoordinator } from "./root-user-census";
 import { removeAbandonedSupervisorLocks } from "./service-port";
 
@@ -640,7 +638,7 @@ export async function startMigration(
         id: newMigrationId(),
         previousLocation: location,
         source: await captureRoot(sourceRoot),
-        destination: await captureRoot(prepared.root),
+        destination: prepared.createdRoot ?? (await captureRoot(prepared.root)),
         nextGeneration: nextGenerationFor(bootstrapDir, location),
         coordinatorBuild: deps.coordinatorBuild,
         coordinatorExecutableSha256,
@@ -649,6 +647,15 @@ export async function startMigration(
       }),
       impactReviewRequested: input.reviewImpact,
     };
+    if (prepared.createdRoot !== undefined) {
+      await assertRootIdentity(journal.destination, "destination");
+      // The journal is a strict cross-version contract. Older plans carry
+      // no creation evidence and leave their destination in place.
+      await writeFileAtomic(
+        creationRecordPath(bootstrapDir, journal.id),
+        canonicalJson(journal.destination),
+      );
+    }
     const session = await beginSession(deps, lock, bootstrapDir, journal);
     return runForwardAndLand(
       deps,
@@ -844,7 +851,9 @@ export async function resumeHandedOffMigration(
       first === undefined
         ? []
         : await recordMoveReason(bootstrapDir, request.id, first);
-    const discard = await guarded(session, () => discardPlan(session));
+    const discard = await guarded(session, () =>
+      discardPlan(session, bootstrapDir),
+    );
     return {
       ...result,
       journal: session.journal,
@@ -2053,7 +2062,7 @@ async function runRollback(
         "the destination is authoritative from activation onward; the migration cannot be rolled back",
       );
     }
-    if (phase === "planned") return discardPlan(session);
+    if (phase === "planned") return discardPlan(session, bootstrapDir);
     await session.advance({
       phase: "rollback-requested",
       rollbackFromPhase: phase,
@@ -2107,25 +2116,26 @@ async function runRollback(
   return { kind: "done", journal: session.journal };
 }
 
-/**
- * `planned` -> `rolled-back`: nothing was mutated but the empty destination
- * this start allocated, which is removed only while it is still that folder
- * and still empty. The plan is already discarded when that removal runs, so
- * a folder that cannot be read is kept rather than failing the rollback.
- */
-async function discardPlan(session: JournalSession): Promise<EngineResult> {
+function creationRecordPath(bootstrapDir: string, id: MigrationId): string {
+  return join(bootstrapDir, `move-created-${id}.json`);
+}
+
+/** A folder's identity alone does not tell us who created it. */
+async function discardPlan(
+  session: JournalSession,
+  bootstrapDir: string,
+): Promise<EngineResult> {
   const journal = await session.advance({ phase: "rolled-back" });
-  if (journal.destination.directoryId !== null) {
-    try {
-      if (
-        (await checkRootIdentity(journal.destination)).kind === "same" &&
-        (await readdir(journal.destination.path)).length === 0
-      ) {
-        await rmdir(journal.destination.path);
-      }
-    } catch (error) {
-      if (!isErrnoException(error)) throw error;
+  try {
+    const saved = readFileSync(
+      creationRecordPath(bootstrapDir, journal.id),
+      "utf8",
+    );
+    if (saved === canonicalJson(journal.destination)) {
+      await removeEmptyCreatedRoot(journal.destination);
     }
+  } catch (error) {
+    if (!isErrnoException(error)) throw error;
   }
   return { kind: "done", journal };
 }

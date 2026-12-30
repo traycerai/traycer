@@ -1,4 +1,14 @@
 import {
+  PHONE_BASE_COUNT,
+  PHONE_BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import {
+  ListCheckReader,
+  type ListCheckCandidate,
+} from "@traycer/protocol/common/list-check-reader";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import { type ListRead } from "@traycer/protocol/common/list-read";
+import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
@@ -83,11 +93,12 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import {
   createHostTokenSource,
   type HostTokenSource,
+  type IdentifyingHostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { createSecureStorageHostTokenPersistence } from "@traycer-clients/shared/auth/host-token-secure-storage";
-import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
+  type AuthTokenRefreshResult,
   credentialsIdentityFromAuthenticatedUser,
   refreshOnceAbortable,
   validateAuthTokenIdentityAccessOnceAbortable,
@@ -126,6 +137,7 @@ import {
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
+  type HostRegistryResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -220,6 +232,8 @@ import {
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
   listSandboxesViaHttp,
+  exchangeSandboxList,
+  type SandboxListTransport,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   cancelSandboxWakeViaHttp,
@@ -314,6 +328,7 @@ export interface FleetHostRow {
 }
 
 type MobileFleetRead = {
+  readonly candidate?: ListCheckCandidate<HostListResponse>;
   readonly rows: readonly FleetHostRow[];
   readonly registryHostIds: readonly string[] | null;
 };
@@ -568,6 +583,7 @@ export class MobileRunnerHost implements IRunnerHost {
   };
   readonly fileSave: IFileSaveHost | null;
   readonly canCopyImages: boolean;
+  readonly readsClipboardQuietly = false;
   readonly zoom = null;
   readonly service = null;
   readonly traycerCli = null;
@@ -625,6 +641,10 @@ export class MobileRunnerHost implements IRunnerHost {
   private fleetReadsStarted = 0;
   /** The ordinal of the newest read that published, or 0. */
   private newestPublishedFleetRead = 0;
+  private readonly listChecks = new ListCheckReader({
+    bytes: PHONE_BASE_TOTAL_BYTES,
+    count: PHONE_BASE_COUNT,
+  });
   private fleetReadFailedGeneration: number | null = null;
   /**
    * Each listing `adoptListing` put in front of the authority, keyed by the
@@ -708,6 +728,7 @@ export class MobileRunnerHost implements IRunnerHost {
       const version = this.mobileTokenStore.credentialVersion();
       if (version === observedCredentialVersion) return;
       observedCredentialVersion = version;
+      this.listChecks.clear();
       const snapshot = this.selectionFleet.snapshot();
       if (snapshot.registryComplete === true) {
         this.selectionFleet.publishRegistry(
@@ -718,29 +739,7 @@ export class MobileRunnerHost implements IRunnerHost {
         );
       }
     });
-    this.hostTokens = createHostTokenSource({
-      persistence: createSecureStorageHostTokenPersistence(
-        this.secureStorage,
-        MOBILE_HOST_TOKENS_KEY,
-      ),
-      mint: (hostId, signInToken, signal) =>
-        mintHostTokenViaHttp(options.authnBaseUrl, hostId, signInToken, signal),
-      signIn: null,
-      now: Date.now,
-    });
-    const tokenStore = this.tokenStore;
-    forgetHostTokensOnSignOut(
-      {
-        current: async () => (await tokenStore.get())?.user.id ?? null,
-        onChange: (listener) => {
-          const subscription = tokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          });
-          return () => subscription.dispose();
-        },
-      },
-      this.hostTokens,
-    );
+    this.hostTokens = this.mobileTokenStore.hostTokens;
     this.pushPermission = buildPushPermission(
       options.pushRegistration,
       options.openPushSettings,
@@ -829,6 +828,7 @@ export class MobileRunnerHost implements IRunnerHost {
     if (this.selectionIdentity.current().identityKey === userId) {
       return;
     }
+    this.listChecks.clear();
     this.selectionIdentity.set(userId);
     void this.refreshHostFleet();
   }
@@ -846,17 +846,17 @@ export class MobileRunnerHost implements IRunnerHost {
    * reports `unavailable` without replacing the authority's fleet.
    *
    * Reads overlap (this, the identity edge, and every directory listing -
-   * see `listRegisteredHosts`), and they finish in any order. A read that
-   * finishes after a LATER-started read has already published is dropped as
+   * see `listRegisteredHosts`), and they finish in any order. A successful
+   * read superseded by a LATER-started publication is dropped as
    * `published`: the authority holds the newer fleet (see `publishFleetRead`).
    */
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
     const read = this.startFleetRead();
-    let fleetRead: MobileFleetRead | null;
+    let fleetRead: MobileFleetRead | "discarded" | null;
     try {
-      fleetRead = await this.resolveFleetHostIds(credentialVersion);
+      fleetRead = await this.resolveFleetHostIds(credentialVersion, read);
     } catch {
       fleetRead = null;
     }
@@ -864,8 +864,10 @@ export class MobileRunnerHost implements IRunnerHost {
       this.selectionIdentity.current().generation !== identity.generation ||
       this.mobileTokenStore.credentialVersion() !== credentialVersion
     ) {
+      if (fleetRead !== "discarded") fleetRead?.candidate?.discard();
       return { kind: "superseded" };
     }
+    if (fleetRead === "discarded") return { kind: "published" };
     if (fleetRead === null) {
       if (read > this.newestPublishedFleetRead) {
         this.fleetReadFailedGeneration = identity.generation;
@@ -873,6 +875,7 @@ export class MobileRunnerHost implements IRunnerHost {
       }
       return { kind: "unavailable" };
     }
+    this.settleListing(read, fleetRead.candidate);
     this.publishFleetRead(
       read,
       identity.generation,
@@ -969,7 +972,8 @@ export class MobileRunnerHost implements IRunnerHost {
 
   private async resolveFleetHostIds(
     credentialVersion: number,
-  ): Promise<MobileFleetRead | null> {
+    read: number,
+  ): Promise<MobileFleetRead | "discarded" | null> {
     if (this.fleetHostIds !== null) {
       // The dev entry's discovery: its loopback host plus the registry's.
       const rows = await this.fleetHostIds(await this.tokenStore.get());
@@ -986,11 +990,17 @@ export class MobileRunnerHost implements IRunnerHost {
       stored.token,
       identity,
       credentialVersion,
+      read,
+      "fleet",
+      "phone-fleet:reconcile",
     );
     if (result.kind !== "ok") {
+      if (result.discarded && read < this.newestPublishedFleetRead)
+        return "discarded";
       return null;
     }
     return {
+      candidate: result.candidate,
       rows: fleetRowsOfListing(result.response),
       registryHostIds: this.listingRegistryHostIds.get(result.response) ?? null,
     };
@@ -1021,7 +1031,10 @@ export class MobileRunnerHost implements IRunnerHost {
    * fleet adds a loopback host the registry does not list, so it keeps its
    * own discovery.
    */
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    trigger: ListRead | void,
+  ): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
     const read = this.startFleetRead();
@@ -1031,15 +1044,27 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       identity,
       credentialVersion,
+      read,
+      "directory",
+      trigger ?? "phone-directory:user-action",
     );
-    if (result.kind === "ok" && this.fleetHostIds === null) {
-      await this.adoptListing(
-        read,
-        identity,
-        bearerToken,
-        result.response,
-        credentialVersion,
-      );
+    if (result.kind === "ok") {
+      try {
+        if (this.fleetHostIds === null) {
+          await this.adoptListing(
+            read,
+            identity,
+            bearerToken,
+            result.response,
+            credentialVersion,
+            result.candidate,
+          );
+        } else {
+          this.settleListing(read, result.candidate);
+        }
+      } finally {
+        result.candidate?.discard();
+      }
     }
     if (
       this.selectionIdentity.current().generation !== identity.generation ||
@@ -1061,36 +1086,27 @@ export class MobileRunnerHost implements IRunnerHost {
         this.listingRegistryHostIds.set(response, registryIds);
       return { kind: "ok", response };
     }
-    return result;
+    return { kind: "ok", response: result.response };
+  }
+
+  // An older observation can still supply routes and its caller's result.
+  // Only the latest start can establish a complete registry snapshot.
+  private settleListing(
+    read: number,
+    candidate: ListCheckCandidate<HostListResponse> | undefined,
+  ): void {
+    if (read === this.fleetReadsStarted) candidate?.commit();
+    else candidate?.discard();
   }
 
   private async readAcceptedListing(
     bearerToken: string,
     identity: { identityKey: string | null; generation: number },
     credentialVersion: number,
-  ): Promise<HostListFetchResult> {
-    const result = await fetchRegisteredHostsUnpinned(
-      this.authnBaseUrl,
-      bearerToken,
-    );
-    if (result.kind !== "ok") return result;
-    let stored: StoredCredentials | null;
-    try {
-      stored = await this.tokenStore.get();
-    } catch {
-      return { kind: "network-error" };
-    }
-    const current = this.selectionIdentity.current();
-    if (
-      stored === null ||
-      stored.token !== bearerToken ||
-      stored.user.id !== identity.identityKey ||
-      current.generation !== identity.generation ||
-      current.identityKey !== identity.identityKey ||
-      this.mobileTokenStore.credentialVersion() !== credentialVersion
-    ) {
-      return { kind: "network-error" };
-    }
+    order: number,
+    consumer: "fleet" | "directory",
+    read: ListRead,
+  ): Promise<HostRegistryResult> {
     const isCurrent = (): boolean => {
       const live = this.selectionIdentity.current();
       return (
@@ -1099,19 +1115,68 @@ export class MobileRunnerHost implements IRunnerHost {
         this.mobileTokenStore.credentialVersion() === credentialVersion
       );
     };
-    const admitted = await applyHostKeyPinsGuarded(
-      result.response.hosts,
-      isCurrent,
-    );
     if (!isCurrent()) return { kind: "network-error" };
-    admitted.notify();
-    if (!isCurrent()) return { kind: "network-error" };
-    const response = { ...result.response, hosts: admitted.hosts };
-    this.listingRegistryHostIds.set(
-      response,
-      result.response.hosts.map((host) => host.hostId),
+    const matches = () =>
+      this.mobileTokenStore.matches(identity.identityKey, bearerToken);
+    const result = await fetchRegisteredHostsUnpinned(
+      this.authnBaseUrl,
+      bearerToken,
+      read,
+      matches()
+        ? {
+            reader: this.listChecks,
+            order,
+            authority: [
+              "user",
+              identity.identityKey,
+              identity.generation,
+              credentialVersion,
+            ],
+            // A valid late answer can still teach us a host key. Ordering
+            // fences new requests and publication, credentials fence pinning.
+            current: () => isCurrent() && matches(),
+            fleetSuperseded: () =>
+              consumer === "fleet" && order < this.newestPublishedFleetRead,
+            deliverSuperseded: consumer === "directory",
+            fallback: () => listVolume.note("hosts", "fallbacks"),
+          }
+        : undefined,
     );
-    return { kind: "ok", response };
+    if (result.kind !== "ok") return result;
+    let delivered = false;
+    try {
+      let stored: StoredCredentials | null;
+      try {
+        stored = await this.tokenStore.get();
+      } catch {
+        return { kind: "network-error" };
+      }
+      if (
+        stored === null ||
+        stored.token !== bearerToken ||
+        stored.user.id !== identity.identityKey ||
+        !isCurrent()
+      ) {
+        return { kind: "network-error" };
+      }
+      const admitted = await applyHostKeyPinsGuarded(
+        result.response.hosts,
+        isCurrent,
+      );
+      if (!isCurrent()) return { kind: "network-error" };
+      admitted.notify();
+      if (!isCurrent()) return { kind: "network-error" };
+      listVolume.note("hosts", "accepted");
+      const response = { ...result.response, hosts: admitted.hosts };
+      this.listingRegistryHostIds.set(
+        response,
+        result.response.hosts.map((host) => host.hostId),
+      );
+      delivered = true;
+      return { kind: "ok", response, candidate: result.candidate };
+    } finally {
+      if (!delivered) result.candidate?.discard();
+    }
   }
 
   /**
@@ -1126,6 +1191,7 @@ export class MobileRunnerHost implements IRunnerHost {
     bearerToken: string,
     response: HostListResponse,
     credentialVersion: number,
+    candidate: ListCheckCandidate<HostListResponse> | undefined,
   ): Promise<void> {
     let storedUserId: string | null;
     try {
@@ -1143,6 +1209,7 @@ export class MobileRunnerHost implements IRunnerHost {
     ) {
       return;
     }
+    this.settleListing(read, candidate);
     this.publishFleetRead(
       read,
       identity.generation,
@@ -1439,11 +1506,46 @@ export class MobileRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  async listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+  private sandboxSendId = 0;
+  private readonly preparedProxies = new Map<number, string | null>();
+  readonly sandboxListTransport: SandboxListTransport = {
+    inProcess: {
+      reader: this.listChecks,
+      capture: (userId, bearer) => {
+        const version = this.mobileTokenStore.credentialVersion();
+        return () =>
+          this.mobileTokenStore.credentialVersion() === version &&
+          this.mobileTokenStore.matches(userId, bearer);
+      },
+    },
+    prepare: async () => {
+      const proxy = await this.iapProxyToken();
+      const id = ++this.sandboxSendId;
+      this.preparedProxies.set(id, proxy);
+      return { id, serverBaseUrl: this.serverBaseUrl };
+    },
+    send: async (id, request) => {
+      const proxy = this.preparedProxies.get(id);
+      if (proxy === undefined) throw new Error("Sandbox list request expired");
+      this.preparedProxies.delete(id);
+      return exchangeSandboxList(this.serverBaseUrl, proxy, request);
+    },
+    finish: async (id, outcome) => {
+      this.preparedProxies.delete(id);
+      if (outcome === "accept-whole") listVolume.note("sandboxes", "fallbacks");
+      if (outcome !== "discard") listVolume.note("sandboxes", "accepted");
+    },
+  };
+
+  async listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
     return listSandboxesViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
+      read ?? "phone-directory:user-action",
     );
   }
 
@@ -2274,6 +2376,7 @@ function isMissingStorageItem(error: unknown): boolean {
  * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
+  readonly hostTokens: IdentifyingHostTokenSource;
   readonly connectorReturnStore: MobileConnectorReturnStore;
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
   private readonly commitListeners = new Set<
@@ -2292,6 +2395,9 @@ class MobileTokenStore implements ITokenStore {
    * that threw, when what storage holds is unknown.
    */
   private cachedCredential: Promise<StoredCredentials | null> | null = null;
+  // The resolved value of that same promise. A conditional send must
+  // establish ownership synchronously, before attaching the list proof.
+  private resolvedCredential: StoredCredentials | null = null;
   /**
    * Every write, delete and announced read runs on this chain in call order,
    * so each commit's sequence number and value are those of the write that
@@ -2307,6 +2413,17 @@ class MobileTokenStore implements ITokenStore {
     private readonly authnBaseUrl: string,
     private readonly onSignInEnded: (() => void) | null,
   ) {
+    this.hostTokens = createHostTokenSource({
+      persistence: createSecureStorageHostTokenPersistence(
+        secureStorage,
+        MOBILE_HOST_TOKENS_KEY,
+        (run) => this.serialize(async () => run(await this.get())),
+      ),
+      mint: (hostId, signInToken, signal) =>
+        mintHostTokenViaHttp(authnBaseUrl, hostId, signInToken, signal),
+      signIn: null,
+      now: Date.now,
+    });
     this.connectorReturnStore = new MobileConnectorReturnStore(
       authnBaseUrl,
       (run) => this.serialize(async () => run(await this.get())),
@@ -2325,11 +2442,22 @@ class MobileTokenStore implements ITokenStore {
     return this.committedCredentialVersion;
   }
 
+  matches(userId: string | null, bearer: string): boolean {
+    return (
+      this.resolvedCredential?.user.id === userId &&
+      this.resolvedCredential.token === bearer
+    );
+  }
+
   async get(): Promise<StoredCredentials | null> {
     if (this.cachedCredential === null) {
       const read = this.secureStorage
         .get(MOBILE_TOKEN_STORE_KEY)
-        .then(parseStoredCredentials)
+        .then((value) => {
+          const stored = parseStoredCredentials(value);
+          this.resolvedCredential = stored;
+          return stored;
+        })
         .catch((error: unknown) => {
           if (this.cachedCredential === read) this.cachedCredential = null;
           throw error;
@@ -2388,19 +2516,8 @@ class MobileTokenStore implements ITokenStore {
       current !== null &&
       current.user.id === stored.user.id &&
       current.token === stored.token;
-    const rotationCode = await this.prepareSpend(
-      stored.refreshToken,
-      stillStored,
-    );
-    if (rotationCode === null) return this.overtakenRotation(expected.userId);
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: stored.token,
-      refreshToken: stored.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(stored, stillStored);
+    if (refreshed === null) return this.overtakenRotation(expected.userId);
     if (refreshed.kind === "network-error") {
       return {
         outcome: "refresh-network",
@@ -2468,20 +2585,43 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
-  /**
-   * The rotation code for a spend of `refreshToken`, saved before the request
-   * leaves; `null` when `guard` rejects the stored value. On the chain, so that
-   * two refreshes of one token send one code, and so that a login already
-   * replaced is not spent and its successor's code is not overwritten.
-   */
-  private prepareSpend(
-    refreshToken: string,
+  // Keep network I/O outside the storage chain. An explicit refusal belongs
+  // only to the attempted credential, even if sign-in won during the request.
+  private async refreshUnlessRefused(
+    pair: StoredAuthTokens,
     guard: (current: StoredCredentials | null) => boolean,
-  ): Promise<string | null> {
-    return this.serialize(async () => {
+  ): Promise<AuthTokenRefreshResult | null> {
+    const intent = await this.serialize(async () => {
       if (!guard(await this.get())) return null;
-      return this.rotationCodes.loadOrCreate(refreshToken);
+      return this.rotationCodes.loadOrCreate(pair.refreshToken);
     });
+    if (intent === null) return null;
+    if (intent.refused !== undefined) {
+      return {
+        kind: "rejected",
+        rejection: { kind: "credential", revocation: intent.refused },
+      };
+    }
+    const result = await refreshOnceAbortable({
+      authnBaseUrl: this.authnBaseUrl,
+      token: pair.token,
+      refreshToken: pair.refreshToken,
+      rotationCode: intent.rotationCode,
+      clientKind: null,
+      signal: null,
+    });
+    if (
+      result.kind === "rejected" &&
+      result.needsReauth &&
+      result.rejection.kind === "credential"
+    ) {
+      const { revocation } = result.rejection;
+      await this.serialize(async () => {
+        if (guard(await this.get()))
+          await this.rotationCodes.refuse(intent.rotationCode, revocation);
+      });
+    }
+    return result;
   }
 
   delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
@@ -2542,11 +2682,14 @@ class MobileTokenStore implements ITokenStore {
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
     } catch (error) {
       this.cachedCredential = null;
+      this.resolvedCredential = null;
       throw error;
     }
     this.cachedCredential = Promise.resolve(null);
+    this.resolvedCredential = null;
     this.onSignInEnded?.();
     this.commit(null, true);
+    if (current !== null) await this.retireHostTokens(current);
     await this.rotationCodes.forget();
     await this.connectorReturnStore.endSession();
   }
@@ -2622,19 +2765,8 @@ class MobileTokenStore implements ITokenStore {
     // store empty.
     const stillEmpty = (current: StoredCredentials | null): boolean =>
       current === null && this.commitSeq === start.seq;
-    const rotationCode = await this.prepareSpend(
-      legacy.refreshToken,
-      stillEmpty,
-    );
-    if (rotationCode === null) return "file-wins";
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: legacy.token,
-      refreshToken: legacy.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(legacy, stillEmpty);
+    if (refreshed === null) return "file-wins";
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
     const written = await this.write(
@@ -2673,19 +2805,32 @@ class MobileTokenStore implements ITokenStore {
         );
       } catch (error) {
         this.cachedCredential = null;
+        this.resolvedCredential = null;
         throw error;
       }
       this.cachedCredential = Promise.resolve(credentials);
+      this.resolvedCredential = credentials;
       if (current !== null && current.user.id !== credentials.user.id) {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      if (replaced) await this.retireHostTokens(current);
       // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
       // write stored nothing (Android), the old token still needs it.
       if (guard === null) await this.rotationCodes.forget();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });
+  }
+
+  private async retireHostTokens(departing: StoredCredentials): Promise<void> {
+    // A failed cache cleanup cannot undo a committed credential change.
+    await this.hostTokens
+      .forgetSession(
+        departing.user.id,
+        readAccessTokenFamilyId(departing.token),
+      )
+      .catch(() => undefined);
   }
 
   private async prepareDestructiveChange(

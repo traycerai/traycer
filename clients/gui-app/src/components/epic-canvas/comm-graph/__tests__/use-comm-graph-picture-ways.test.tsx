@@ -656,6 +656,7 @@ function useTileBar(held: CommGraphHeldFeed): CommGraphTransport {
 /** The transport over the feed, and both canvases drawn from its picture. */
 function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
   const syncs = vi.spyOn(OfficeScene.prototype, "sync");
+  syncs.mockClear();
   const latest: {
     transport: CommGraphTransport | null;
     projection: CommGraphPicture | null;
@@ -686,7 +687,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       placedEvents: projection.placedEvents,
       asOfEvents: projection.asOfEvents,
       foreignEndOf: FOREIGN_END_OF,
-      held: heldFeedOf({}),
+      held,
       hosts: [],
       initialHistoryCaughtUp: true,
       playing: projection.playing,

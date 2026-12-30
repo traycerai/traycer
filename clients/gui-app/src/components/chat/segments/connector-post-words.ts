@@ -13,6 +13,14 @@ import {
   conversationNumber,
   placeName,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
+
+/** What a post says, on one line. */
+export function postPreview(post: ConnectorPostStamp): string {
+  const text = post.text ?? "";
+  // Text with no words of its own, such as an image alone, shows as written.
+  return markdownToPlainText(text).trim() || post.files.join(", ") || text;
+}
 
 /**
  * Where a post went, as its line names it: the thread's short name ("KAN-9"),

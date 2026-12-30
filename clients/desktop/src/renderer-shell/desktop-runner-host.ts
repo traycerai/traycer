@@ -1,3 +1,5 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -295,7 +297,10 @@ export interface DesktopPreloadBridge {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -329,7 +334,11 @@ export interface DesktopPreloadBridge {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport?: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -615,7 +624,10 @@ export interface DesktopFileDropsBridge {
  * every method. The desktop preload composes this via
  * `buildHostManagementBridge()`.
  */
-export interface DesktopHostManagementBridge {
+export interface DesktopHostManagementBridge extends Pick<
+  IHostManagement,
+  "getHostStartStatus" | "startStoppedHost" | "openHostLoginItems"
+> {
   getHostControllerStatus(): Promise<HostControllerStatus>;
   reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
@@ -1037,6 +1049,7 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly sandboxListTransport?: SandboxListTransport;
   readonly remoteMcpLogin?: (
     request: RemoteMcpLoginRequest,
   ) => Promise<RemoteMcpLoginResult>;
@@ -1051,6 +1064,9 @@ export class DesktopRunnerHost implements IRunnerHost {
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
+  // The main process grants the app's own frame `clipboard-read`
+  // (`ALLOWED_PERMISSIONS` in `electron-main/app/security.ts`).
+  readonly readsClipboardQuietly: boolean = true;
 
   readonly secureStorage: ISecureStorage;
   readonly tokenStore: ITokenStore;
@@ -1117,6 +1133,8 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (this.bridge.sandboxListTransport)
+      this.sandboxListTransport = this.bridge.sandboxListTransport;
     if (options.bridge.remoteMcpLogin)
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
@@ -1386,9 +1404,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken);
+    const result = await this.bridge.listRegisteredHosts(bearerToken, read);
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
@@ -1584,8 +1605,11 @@ export class DesktopRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
-    return this.bridge.listSandboxes(bearerToken);
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
+    return this.bridge.listSandboxes(bearerToken, read);
   }
 
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {
@@ -2000,6 +2024,18 @@ function buildDesktopHostManagement(
   managementBridge: DesktopHostManagementBridge,
 ): IHostManagement {
   return {
+    ...(managementBridge.getHostStartStatus !== undefined &&
+    managementBridge.startStoppedHost !== undefined &&
+    managementBridge.openHostLoginItems !== undefined
+      ? {
+          getHostStartStatus:
+            managementBridge.getHostStartStatus.bind(managementBridge),
+          startStoppedHost:
+            managementBridge.startStoppedHost.bind(managementBridge),
+          openHostLoginItems:
+            managementBridge.openHostLoginItems.bind(managementBridge),
+        }
+      : {}),
     getHostControllerStatus: () => managementBridge.getHostControllerStatus(),
     reopenForHostUpdate: () => managementBridge.reopenForHostUpdate(),
     convergeReady: (force) => managementBridge.convergeReady(force),
