@@ -1,4 +1,6 @@
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ProductionChatStream } from "./chat-session-store";
+
+type ChatStreamCallbacks = ProductionChatStream["callbacks"];
 
 const ignored = (): void => undefined;
 
@@ -36,7 +38,7 @@ export function transcriptWindowCallbacks(
     onRecordFrame: (frame) => {
       if (frame.kind === "snapshot") onWindowedSnapshot(frame);
       else if (frame.kind !== "openingTranscript")
-        callbacks.onRecordFrame?.(frame);
+        callbacks.onRecordFrame(frame);
     },
     onActionAck: ignored,
     onMessageDeliveryChanged: ignored,

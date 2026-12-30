@@ -1,3 +1,12 @@
+import { turnEvent } from "@/stores/chats/__tests__/range-record-fixtures";
+import { steer } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
+import {
+  userMessage as steerUser,
+  assistantWithBlocks,
+} from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { readTurnSchema } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import {
   IDS,
   eventAppendedEnvelope,
@@ -5,7 +14,10 @@ import {
   snapshotEnvelope,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
-import { CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   chatLoadRangeRequestSchema,
@@ -1662,6 +1674,292 @@ describe("the production chat stream client factory forwards every probe", () =>
         held: [{ kind: "message", id: "assistant-1", tag: "v1" }],
       },
     });
+  });
+
+  it.each([1, 9])(
+    "loads %i steer-only owners through the registry before the Focused screen is ready",
+    async (count) => {
+      const fake = new FakeStreamClient(false);
+      const switching = count === 1;
+      setCourierDetailedView(IDS.chatId, switching);
+      const session = await openChat(IDS.chatId, fake);
+      const view = session.transcripts;
+      if (!view) throw new Error("Expected transcript windows");
+      const ids = Array.from({ length: count }, (_, i) => "id" + i);
+      const base = { ...IDS, hasBinaryPayload: false };
+      const empty = {
+        messages: [],
+        events: [],
+        recordTags: { messages: {}, events: {} },
+      };
+      const snap = snapshotEnvelope([], []);
+      const common = {
+        ...openChatWindowedSnapshotSchema.parse(snap.snapshot),
+        transcriptEpoch: 1,
+        recordIndexRevision: 2,
+        chatRole: { kind: "bot" },
+        publication: { kind: "published" },
+        accessVerdict: { kind: "allowed" },
+        liveTurnIds: [],
+      };
+      const version = { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR };
+      const main = fake.sessions[0];
+      if (switching)
+        act(() => {
+          main.negotiatedSchemaVersion = version;
+          main.emitStatus("open");
+          main.emit(
+            {
+              ...snap,
+              snapshot: {
+                ...common,
+                rowCount: 0,
+                tail: { ...empty, fromOrdinal: 0 },
+                turns: [],
+              },
+            },
+            null,
+          );
+          view.open("focused");
+        });
+      const client = switching ? fake.sessions[1] : main;
+      const groups = ids.map((id, ordinal) => ({
+        turnId: "t/" + id,
+        terminal: true,
+        state: "present",
+        order: [
+          { kind: "message", id: "u" + id, tag: "m" },
+          { kind: "message", id, tag: "m" },
+          { kind: "event", id: "e" + id, tag: "e" },
+        ],
+        placement: {
+          epoch: 1,
+          indexRevision: 2,
+          rows: [{ rowId: "u" + id, ordinal, hidden: false, context: {} }],
+        },
+      }));
+      const messages = ids.flatMap((id, i) => [
+        steerUser("u" + id, i + 1),
+        assistantWithBlocks(id, i + 1, id, [steer("u" + id, i + 1)]),
+      ]);
+      const entries = ids.map((id, i) => ({
+        rowId: "u" + id,
+        role: "user",
+        createdAt: i + 1,
+        byteLength: 64,
+        bodyDigest: id,
+        focusedClass: "drawn",
+      }));
+      entries.push({
+        rowId: "assistant:trail",
+        role: "assistant",
+        createdAt: 20,
+        byteLength: 0,
+        bodyDigest: "trail",
+        focusedClass: "none",
+      });
+      const store = () => view.storeOf("focused");
+      const reads = () =>
+        client
+          .framesOfKind("readTurn")
+          .map((frame) => readTurnSchema.parse(frame).request);
+      act(() => {
+        client.negotiatedSchemaVersion = version;
+        client.emitStatus("open");
+        client.emit(
+          {
+            ...snap,
+            snapshot: {
+              ...common,
+              rowCount: entries.length,
+              tail: {
+                fromOrdinal: 0,
+                messages,
+                events: [],
+                recordTags: {
+                  messages: Object.fromEntries(
+                    messages.map((m) => [m.messageId, "m"]),
+                  ),
+                  events: {},
+                },
+              },
+              turns: groups,
+              focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+            },
+          },
+          null,
+        );
+        client.emit(
+          {
+            ...base,
+            kind: "skeletonChunk",
+            chunk: {
+              epoch: 1,
+              recordIndexRevision: 2,
+              fromOrdinal: 0,
+              entries,
+              isFinal: true,
+            },
+          },
+          null,
+        );
+        if (count > 1)
+          store()
+            .getState()
+            .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: count });
+      });
+      expect(reads()).toHaveLength(Math.min(count, 8));
+      const before = client.framesOfKind("loadRange").length;
+      for (let n = 0; n < count; n++) {
+        const req = reads()[n];
+        const id = req.turnId.slice(2);
+        expect(req.want).toEqual([{ kind: "event", id: "e" + id }]);
+        const event = { ...turnEvent("e" + id, id), type: "turn.completed" };
+        act(() =>
+          client.emit(
+            {
+              ...base,
+              kind: "turn",
+              turns: groups.filter((g) => g.turnId === req.turnId),
+              answer: {
+                turnId: req.turnId,
+                requestId: req.requestId,
+                status: "ok",
+                unchanged: [],
+                unavailable: [],
+              },
+              bodies: {
+                messages: [],
+                events: [event],
+                recordTags: { events: { ["e" + id]: "e" }, messages: {} },
+              },
+            },
+            null,
+          ),
+        );
+        expect(reads()).toHaveLength(Math.min(count, 9 + n));
+      }
+      expect(new Set(reads().map((r) => r.turnId))).toEqual(
+        new Set(groups.map((g) => g.turnId)),
+      );
+      expect(view.ready("focused")).toBe(true);
+      const opening = { savedPlace: null, oldHistory: null };
+      expect(
+        renderHook(() =>
+          useFirstScreenLoaded(store(), {
+            index: "focused",
+            opening,
+            standing: "current",
+            replaces: false,
+            firstPresentation: true,
+          }),
+        ).result.current,
+      ).toBe(true);
+      expect(store().getState().transcriptWindow.turns?.frozen.size).toBe(0);
+      expect(client.framesOfKind("loadRange")).toHaveLength(before);
+    },
+  );
+
+  it("forwards a missing turn and rejects a backwards index through the production registry", async () => {
+    const fake = new FakeStreamClient(false);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const reconnect = vi.spyOn(session, "requestReconnect");
+    const frame = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
+    const placement = {
+      epoch: 0,
+      indexRevision: 2,
+      rows: [{ rowId: "assistant:t", ordinal: 0, hidden: false, context: {} }],
+    };
+    const turn = {
+      turnId: "t/t",
+      terminal: true,
+      state: "present",
+      order: [{ kind: "message", id: "a", tag: "a1" }],
+      placement,
+    };
+    const opening = {
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        rowCount: 1,
+        recordIndexRevision: 2,
+        liveTurnIds: [],
+        turns: [turn],
+        tail: {
+          ...snapshot.tail,
+          fromOrdinal: 1,
+          recordTags: { messages: {}, events: {} },
+        },
+      },
+    };
+    act(() => {
+      session.negotiatedSchemaVersion = {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_RECORDS_MINOR,
+      };
+      session.emitStatus("open");
+      session.emit(opening, null);
+      handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+    });
+    expect(session.framesOfKind("readTurn")).toMatchObject([
+      { request: { turnId: "t/t", want: [{ kind: "message", id: "a" }] } },
+    ]);
+    act(() => {
+      const conflict = {
+        ...IDS,
+        kind: "turn",
+        hasBinaryPayload: false,
+        turns: [
+          turn,
+          {
+            ...turn,
+            turnId: "t/other",
+            order: [{ kind: "message", id: "b", tag: "b1" }],
+          },
+        ],
+        answer: null,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+      };
+      session.emit(conflict, null);
+      session.emit(conflict, null);
+    });
+    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    const stale = {
+      ...IDS,
+      kind: "skeletonChunk",
+      hasBinaryPayload: false,
+      chunk: {
+        epoch: 0,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        entries: [
+          {
+            rowId: "assistant:t",
+            role: "assistant",
+            createdAt: 1,
+            byteLength: 64,
+            bodyDigest: "a",
+          },
+        ],
+        isFinal: true,
+      },
+    };
+    act(() => {
+      session.emit(stale, null);
+      session.emit(stale, null);
+    });
+    expect(reconnect).toHaveBeenCalledTimes(1);
   });
 
   it.each(FORWARDED_PROBES)(

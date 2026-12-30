@@ -709,10 +709,23 @@ export type ChatStreamClientHandle = Pick<
     >
   >;
 
+/** The real transport must implement both directions. Older test doubles
+ * may implement a subset of the outgoing capability probes and reads. */
+export interface ProductionChatStream {
+  readonly client: Required<ChatStreamClientHandle>;
+  readonly callbacks: ChatStreamCallbacks &
+    Required<
+      Pick<
+        ChatStreamCallbacks,
+        "onRecordFrame" | "onRecordTransferBytes" | "onSubscribeAttempt"
+      >
+    >;
+}
+
 export type ChatStreamClientFactory = (
   epicId: string,
   chatId: string,
-  callbacks: ChatStreamCallbacks,
+  callbacks: ProductionChatStream["callbacks"],
 ) => ChatStreamClientHandle;
 
 type ChatOwnerActionFrame = Exclude<
@@ -17942,7 +17955,10 @@ function buildChatSessionStore(
       }
     }
 
-    const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
+    const callbacks: Omit<
+      ProductionChatStream["callbacks"],
+      "onConnectionStatus" | "onRecordTransferBytes" | "onSubscribeAttempt"
+    > & {
       readonly applyStatus: (
         event: ChatStreamStatus,
         poolCopyRefusal: PoolChatCopyRefusal | null,
@@ -20459,7 +20475,7 @@ function buildChatSessionStore(
       requiredHandshake: PoolChatStreamHandshake | undefined,
       refusedHandshake: PoolChatStreamHandshake | undefined,
       attempt: StreamNotificationAttempt,
-    ): ChatStreamCallbacks => {
+    ): ProductionChatStream["callbacks"] => {
       let poolHandshake: PoolChatStreamHandshake | null = null;
       const guarded = <TArgs extends unknown[]>(
         handler: (...args: TArgs) => void,
@@ -20659,7 +20675,7 @@ function buildChatSessionStore(
         // Guarded like every frame above rather than passed through: whatever
         // binds these must not apply a hydration response from a stream
         // generation this store has already replaced.
-        onRecordFrame: guarded((frame) => callbacks.onRecordFrame?.(frame)),
+        onRecordFrame: guarded(callbacks.onRecordFrame),
         onRecordTransferBytes: guarded((bytes) => {
           if (
             !disposed &&

@@ -254,11 +254,6 @@ export function conflictingTurnOwners(turns: readonly TurnManifest[]): boolean {
   return false;
 }
 
-function* blockKeys({ record }: TaggedLedgerEntry): Iterable<string> {
-  if ("role" in record && record.role === "assistant")
-    for (const block of record.blocks) yield block.type + ":" + block.blockId;
-}
-
 type IndexPosition = Pick<TurnManifest["placement"], "epoch" | "indexRevision">;
 
 export function precedesIndex(a: IndexPosition, b: IndexPosition): boolean {
@@ -281,7 +276,6 @@ export function createTurnReducer(): TurnReducer {
   const linked = new Map<string, ReadonlySet<string>>();
   const targetOwners = new Map<string, string>();
   const drawnOwners = new Map<string, string>();
-  const retainedBlocks = new Map<string, Set<string>>();
   const offers = new Map<string, TaggedLedgerEntry>();
   let offerSnapshot: ReadonlyMap<string, TaggedLedgerEntry> | undefined;
   let bytes = 0;
@@ -325,24 +319,10 @@ export function createTurnReducer(): TurnReducer {
     if (set.size > 1) for (const id of set) linked.set(id, set);
   }
 
-  function linkBlocks(id: string, entry: TaggedLedgerEntry) {
-    if (!retainedBlocks.size) return;
-    for (const key of blockKeys(entry))
-      for (const owner of retainedBlocks.get(key) ?? [])
-        if (owner !== id && frozen.has(owner) && !linked.get(id)?.has(owner))
-          link([id, owner]);
-  }
-
   function retire(id: string) {
     const previous = published.get(id);
     if (!previous) return;
     for (const key of owners(previous.manifest)) drawnOwners.delete(key);
-    if (retainedBlocks.size)
-      for (const entry of previous.entries())
-        for (const key of blockKeys(entry)) {
-          const set = retainedBlocks.get(key);
-          if (set?.delete(id) && !set.size) retainedBlocks.delete(key);
-        }
     published.delete(id);
   }
 
@@ -448,6 +428,8 @@ export function createTurnReducer(): TurnReducer {
     );
   }
 
+  // Only record and row identities can establish a move between manifests.
+  // Providers reuse block IDs in independent turns, even within a session.
   function claim(
     turn: TurnManifest,
     ids: ReadonlySet<string>,
@@ -528,10 +510,7 @@ export function createTurnReducer(): TurnReducer {
       const id = t.turnId;
       if (t.dependsOn) link([id, ...t.dependsOn]);
       claim(t, ids, moved);
-      const target = Target.from(t, lookup);
-      next.set(id, target);
-      if (retainedBlocks.size)
-        for (const entry of target.entries()) linkBlocks(id, entry);
+      next.set(id, Target.from(t, lookup));
     }
     stageMoves(next, moved, input.kind === "snapshot");
     updateLive(turns, roster);
@@ -548,7 +527,6 @@ export function createTurnReducer(): TurnReducer {
       if (target && slot?.ref.tag === ref.tag) {
         if (!slot.entry) {
           targets.set(id, target.withSlot({ ref, entry }));
-          linkBlocks(id, entry);
           touched.add(id);
         }
         return;
@@ -608,11 +586,8 @@ export function createTurnReducer(): TurnReducer {
     const entry = updated ?? take(ref);
     const next = target.withSlot({ ref, entry });
     targets.set(id, next);
-    const group = linked.get(id);
-    if (entry) linkBlocks(id, entry);
-    // Taking an offer changes two pins. A new ownership edge changes which
-    // groups can publish together. Neither is a single-slot publication.
-    if (!updated || group !== linked.get(id) || offers.has(recordKey(ref))) {
+    // Taking an offer changes two pins, so publish the full selection.
+    if (!updated || offers.has(recordKey(ref))) {
       touched.add(id);
       return {};
     }
@@ -646,7 +621,6 @@ export function createTurnReducer(): TurnReducer {
     offers.clear();
     offerSnapshot = undefined;
     bytes = 0;
-    retainedBlocks.clear();
     // Dependencies without a picture belong to the retired subscription.
     // A fresh opening can omit those groups forever. Rebuild links to new
     // targets from the retained owners and the incoming manifests.
@@ -654,15 +628,9 @@ export function createTurnReducer(): TurnReducer {
     linked.clear();
     for (const group of groups)
       link([...group].filter((id) => published.has(id)));
-    for (const [id, t] of published) {
+    for (const id of published.keys()) {
       frozen.add(id);
       check.add(id);
-      for (const entry of t.entries())
-        for (const key of blockKeys(entry)) {
-          const set = retainedBlocks.get(key) ?? new Set<string>();
-          set.add(id);
-          retainedBlocks.set(key, set);
-        }
     }
   }
 

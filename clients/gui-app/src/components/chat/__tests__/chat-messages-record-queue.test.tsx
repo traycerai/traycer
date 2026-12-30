@@ -1,3 +1,8 @@
+import {
+  turn as assistant,
+  reply,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { hostChat } from "@/stores/chats/__tests__/focused-exchange-chat-fixtures";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { it, expect } from "vitest";
 import { screen } from "@testing-library/react";
@@ -18,6 +23,8 @@ import {
   CHAT_ID,
   OWNER_ID,
   userMessage,
+  snapshot,
+  hostSkeleton,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { ChatRecordTransfer } from "@traycer-clients/shared/host-transport/chat-record-transfer";
 import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -304,6 +311,123 @@ it.each(["focused", "detailed"] as const)(
         null,
       );
       expect(seen).toBe(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
+
+it.each(
+  (["focused", "detailed"] as const).flatMap((view) =>
+    (["amp", "codex"] as const).map((provider) => ({ view, provider })),
+  ),
+)(
+  "draws both $provider replies in $view when the tail reuses a frozen block ID",
+  async ({ view, provider }) => {
+    const { harness, main, views } = openBoth(view);
+    const store = views.storeOf(view);
+    const blockId =
+      provider === "amp" ? "amp-message-1:text:0:unnamed" : "todo:thread-1";
+    const messages = ["Alpha", "Bravo"].map((name, i) => {
+      const status = "completed" as const;
+      const timestamp = i + 10;
+      const text = name + " work";
+      const row = assistant("turn-" + name, timestamp, [
+        provider === "amp"
+          ? {
+              type: "text",
+              blockId,
+              status,
+              timestamp,
+              text,
+              providerNotice: null,
+            }
+          : {
+              type: "todo",
+              blockId,
+              status,
+              timestamp,
+              items: [
+                { id: null, text, status, priority: null, activeForm: null },
+              ],
+            },
+        reply(name + " reply", timestamp, null),
+      ]);
+      return { ...row, sender: { ...row.sender, harnessId: provider } };
+    });
+    function attach(at: number) {
+      main.onConnectionStatus("reconnecting", null, null, null);
+      main.onSubscribeAttempt?.();
+      main.onConnectionStatus("open", null, null, null);
+      const chat = hostChat(messages.slice(0, at + 1), () => false);
+      const body = messages[at];
+      const id = body.messageId;
+      const frame = inIndex(
+        view,
+        snapshot({
+          rowCount: at + 1,
+          tailFromOrdinal: at,
+          tailMessages: [body],
+        }),
+      );
+      const manifest = group(id, at);
+      manifest.turnId = "t/" + body.turnId;
+      manifest.placement.rows[0].rowId = chat.entries[at].rowId;
+      const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          recordIndexRevision: at + 1,
+          turns: [manifest],
+          liveTurnIds: [],
+          tail: {
+            ...frame.snapshot.tail,
+            recordTags: { messages: { [id]: "v" }, events: {} },
+          },
+        },
+      });
+      if (parsed.kind !== "snapshot") throw new Error("Expected snapshot");
+      main.onRecordFrame?.(parsed);
+      const part = hostSkeleton(chat, 1, { fromOrdinal: 0, toOrdinal: at + 1 });
+      const chunk = { ...part.chunk, recordIndexRevision: at + 1 };
+      main.onSkeletonChunk({ ...part, chunk });
+    }
+    try {
+      attach(0);
+      const refresh = mountOverStore(
+        { handle: { store }, pending: [] },
+        view === "focused",
+      );
+      await refresh();
+      expect(screen.queryAllByText("Alpha reply")).toHaveLength(1);
+      // The second row was announced but its range never came back.
+      const full = hostChat(messages, () => false);
+      main.onIndexChanged({
+        ...base,
+        kind: "indexChanged",
+        epoch: 1,
+        indexRevision: 2,
+        rowCount: 2,
+        changes: [{ type: "appended", entries: [full.entries[1]] }],
+      });
+      store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 2 });
+      store.getState().askAgainForMissingRows();
+      expect(
+        streamAt(harness.session, 0).ranges.some((r) => r.fromOrdinal === 1),
+      ).toBe(true);
+      attach(1);
+      await refresh();
+      expect(screen.queryAllByText("Bravo reply")).toHaveLength(1);
+      expect(screen.queryAllByText("Alpha reply")).toHaveLength(1);
+      expect(store.getState().transcriptWindow.turns?.frozen).toEqual(
+        new Set(["t/turn-Alpha"]),
+      );
+      expect(store.getState().messages).toMatchObject(messages);
     } finally {
       harness.handle.dispose();
     }

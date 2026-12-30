@@ -11,6 +11,7 @@ import { createTurnReducer, precedesIndex } from "./turn-manifests";
 import { createTurnReadPlanner } from "./turn-record-reads";
 import {
   installTurnPublication,
+  transcriptTailEnd,
   skeletonOrdinalByRowId,
   withUnavailableTurnRows,
   type TranscriptWindow,
@@ -325,9 +326,10 @@ export function createTurnSession(
     required: readonly number[],
   ): number | null {
     if (!state || reconnect) return null;
+    const end = visible?.toOrdinal ?? transcriptTailEnd(window);
     const screen = visible ?? {
-      fromOrdinal: Math.max(0, window.rowCount - 1),
-      toOrdinal: window.rowCount,
+      fromOrdinal: Math.max(0, end - 1),
+      toOrdinal: end,
     };
     const interest = readInterest(window, screen, required, state.targets);
     if (activeTurnId !== null && state.targets.has("t/" + activeTurnId))

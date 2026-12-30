@@ -6,7 +6,11 @@ import {
   type PublishedRow,
 } from "./opening-positions";
 import { RecordColumn } from "./turn-slots";
-import type { TaggedLedgerEntry, TurnPublication } from "./turn-records";
+import type {
+  TaggedLedgerEntry,
+  TurnPublication,
+  TurnTarget,
+} from "./turn-records";
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { CheckingPosts } from "./checking-post-reads";
 import { displayedIds } from "./drawn-screen";
@@ -12657,7 +12661,66 @@ export function transcriptHydrationGaps(
   return gapsAround(gaps, (at) => indexedActivity(window.skeleton[at]));
 }
 
+// A staged owner is not yet drawn. That does not make another range
+// useful: a linked peer can hold up a complete target, and a steer carries
+// every message but no decorating events (rowRecordIds). readTurn owns
+// the outstanding work in both cases. Recompute from the current tags so a
+// new missing message, a reconnect or eviction immediately allows a read.
 function availableHydrationGaps(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+  skips: RowSkip,
+): readonly OrdinalRange[] {
+  const gaps = missingBodyGaps(window, range, skips);
+  const turns = window.turns;
+  if (!gaps.length || !turns?.frozen.size) return gaps;
+  const staged = new Set<number>();
+  for (const id of turns.frozen) {
+    const target = turns.targets?.get(id);
+    if (!target || target.manifest.state !== "present") continue;
+    const missing = target.missing;
+    if (missing.some((ref) => ref.kind === "message")) continue;
+    markStagedRows(window, target, staged);
+  }
+  return staged.size ? gapsAround(gaps, (at) => staged.has(at)) : gaps;
+}
+
+function markStagedRows(
+  window: TranscriptWindow,
+  target: TurnTarget,
+  staged: Set<number>,
+) {
+  const placement = target.manifest.placement;
+  for (const row of placement.rows) {
+    if (row.hidden || row.ordinal === null) continue;
+    const ordinal = indexedOrdinal(window, row.rowId) ?? row.ordinal;
+    const entry = window.skeleton[ordinal];
+    if (entry && entry.rowId !== row.rowId) continue;
+    if (
+      !entry &&
+      (placement.epoch !== window.epoch ||
+        placement.indexRevision < placementRevision(window))
+    )
+      continue;
+    if (!target.missing.length || entry?.role === "user") staged.add(ordinal);
+  }
+}
+
+/** Opening still needs the actual body even when only readTurn can bring it. */
+export function missingOpeningBody(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return (
+    missingBodyGaps(
+      window,
+      { fromOrdinal: ordinal, toOrdinal: ordinal + 1 },
+      takesNoPlace,
+    ).length > 0
+  );
+}
+
+function missingBodyGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
   skips: RowSkip,

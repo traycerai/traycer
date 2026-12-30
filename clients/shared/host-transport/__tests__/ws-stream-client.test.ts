@@ -1,3 +1,10 @@
+import { ChatStreamClient } from "../chat-stream-client";
+import {
+  IDS,
+  noopCallbacks,
+  snapshotEnvelope,
+} from "./chat-stream-client-test-support";
+import { openChatWindowedSnapshotSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -2562,6 +2569,69 @@ describe("WsStreamClient", () => {
 
     session.close();
     vi.useRealTimers();
+  });
+
+  it("opens one new direct chat subscription and accepts its baseline after record rejection", async () => {
+    vi.useFakeTimers();
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "token-abc",
+      pingIntervalMs: 25000,
+      pongTimeoutMs: 50000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1000,
+    });
+    const onRecordFrame = vi.fn();
+    const chat = new ChatStreamClient({
+      wsStreamClient: client,
+      ...IDS,
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks: noopCallbacks({ onRecordFrame }),
+    });
+    const frame = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
+    function baseline(i: number) {
+      const socket = sockets[i].socket;
+      completeHandshake(socket);
+      expect(
+        socket.textSent.map(parseText).filter((m) => m.kind === "subscribe"),
+      ).toMatchObject([{ method: "chat.subscribe" }]);
+      socket.fireText({
+        ...frame,
+        snapshot: {
+          ...snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          recordIndexRevision: i + 1,
+          liveTurnIds: [],
+          turns: [],
+          tail: { ...snapshot.tail, recordTags: { messages: {}, events: {} } },
+        },
+      });
+      expect(onRecordFrame).toHaveBeenNthCalledWith(
+        i + 1,
+        expect.objectContaining({
+          kind: "snapshot",
+          snapshot: expect.objectContaining({ recordIndexRevision: i + 1 }),
+        }),
+      );
+    }
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      baseline(0);
+      chat.rejectRecordStream();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(sockets).toHaveLength(2);
+      baseline(1);
+      expect(onRecordFrame).toHaveBeenCalledTimes(2);
+    } finally {
+      chat.close();
+      client.close("record recovery complete");
+    }
   });
 
   it("re-reads dynamic subscribe params after a physical reconnect", async () => {

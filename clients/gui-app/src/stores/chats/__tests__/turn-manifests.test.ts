@@ -192,7 +192,7 @@ describe("ordered turn publication", () => {
     expect(reopened.publication.linked.size).toBe(0);
   });
 
-  it.each(["record", "row", "block"])(
+  it.each(["record", "row"])(
     "binds a reconnected owner to the off-tail predecessor by %s",
     (kind) => {
       const reducer = createTurnReducer();
@@ -207,11 +207,6 @@ describe("ordered turn publication", () => {
             hidden: false,
             context: {},
           });
-      if (kind === "block") {
-        const record = data.messages[0];
-        if (record.role !== "assistant") throw new Error("Expected assistant");
-        record.blocks[0].blockId = "x-text";
-      }
       reducer.apply(turn([a], x));
       reducer.apply({ kind: "reconnect" });
       const pending = reducer.apply({
@@ -295,14 +290,14 @@ describe("ordered turn publication", () => {
 
 describe("retained owners and charges", () => {
   it.each(["whole", "staged delta"])(
-    "links a block introduced by a %s before exposing its new owner",
+    "publishes a %s even if another frozen turn uses the same block ID",
     (mode) => {
       const reducer = createTurnReducer();
       const z = message("z", "z10");
       const waiting = mode === "staged delta";
       reducer.apply(turn([manifest("a", x)], x));
       reducer.apply({ kind: "reconnect" });
-      const opening = reducer.apply({
+      reducer.apply({
         kind: "snapshot",
         turns: [manifest("b", y, ...(waiting ? [z] : []))],
         liveTurnIds: ["b"],
@@ -328,13 +323,19 @@ describe("retained owners and charges", () => {
         frame.change = { op: "whole", body: { kind: "message", value } };
       }
       const edited = reducer.apply(frame);
-      expect(edited.publication.linked.get("b")).toEqual(new Set(["a", "b"]));
-      expect(edited.publication.changed).toBeUndefined();
-      expect(edited.publication.stagedChange).toBeUndefined();
+      expect(edited.publication.linked.size).toBe(0);
+      if (waiting)
+        expect(edited.publication.stagedChange?.after?.tag).toBe(y11.tag);
+      else expect(edited.publication.changed?.turnId).toBe("b");
       const ready = waiting
         ? reducer.apply({ kind: "offer", bodies: bodies(z) })
         : edited;
-      expect(drawn(ready)).toEqual(drawn(opening));
+      expect(drawn(ready)).toEqual([
+        ["a", "x10"],
+        ["b", "y11"],
+        ...(waiting ? [["b", "z10"]] : []),
+      ]);
+      expect(ready.publication.frozen).toEqual(new Set(["a"]));
       const complete = reducer.apply(turn([manifest("a")]));
       expect(complete.publication.frozen.size).toBe(0);
       expect(complete.publication.published.get("b")?.get(y)?.tag).toBe(

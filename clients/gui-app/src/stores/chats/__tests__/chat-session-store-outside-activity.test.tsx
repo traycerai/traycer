@@ -1939,3 +1939,32 @@ it.each(
     release();
   },
 );
+
+it("keeps both checking posts when a lost read resumes with reused post and send IDs", () => {
+  const { chat, answer, reopen } = postSearch(83);
+  const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+  const asks = () => chat.asked().filter(([from]) => from < 4);
+  let stop = watch();
+  vi.advanceTimersByTime(100);
+  answer(true, false);
+  vi.advanceTimersByTime(100);
+  expect(asks()).toEqual([
+    [2, 3],
+    [3, 3],
+  ]);
+  stop();
+  chat.disconnect("reconnecting");
+  connect(chat.stream);
+  chat.stream.callbacks.onSubscribeAttempt?.();
+  reopen();
+  stop = watch();
+  vi.advanceTimersByTime(1000);
+  expect(asks()).toEqual([
+    [2, 3],
+    [3, 3],
+    [3, 3],
+  ]);
+  answer(false, false);
+  expect(activePosts(chat.state().transcriptWindow)).toBe(2);
+  stop();
+});

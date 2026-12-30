@@ -1225,3 +1225,151 @@ it.each(["snapshot", "turn"])(
     }
   },
 );
+
+it.each(["detailed", "focused"])(
+  "does not reread an answered steer while its previous owner is missing in %s",
+  (view) => {
+    const h = createWindowedHarness();
+    const state = () => h.handle.store.getState();
+    const { onRecordFrame: deliver, ...callbacks } = h.callbacks();
+    if (!deliver) throw new Error("Missing record handler");
+    const prompt = userMessage("prompt", 2);
+    const first = opening();
+    const viewInfo =
+      view === "focused"
+        ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+        : {};
+    const previous: TurnManifest = {
+      ...group("old"),
+      turnId: "m/prompt",
+      terminal: true,
+      order: [{ kind: "message", id: "prompt", tag: "old" }],
+      placement: {
+        epoch: 1,
+        indexRevision: 1,
+        rows: [{ rowId: "prompt", ordinal: 0, hidden: false, context: {} }],
+      },
+    };
+    const rows = [
+      "assistant:turn-1:part:0",
+      "prompt",
+      "assistant:turn-1:part:1",
+    ];
+    const split = group("new");
+    split.placement.rows = rows.map((rowId, ordinal) => ({
+      rowId,
+      ordinal,
+      hidden: false,
+      context: {},
+    }));
+    const messages = [
+      assistantMessage("x", 1),
+      prompt,
+      assistantMessage("y", 3),
+    ];
+    split.order = messages.map((m) => ({
+      kind: "message",
+      id: m.messageId,
+      tag: "new",
+    }));
+    try {
+      deliver({
+        ...first,
+        snapshot: {
+          ...first.snapshot,
+          ...viewInfo,
+          runStatus: "idle",
+          activeTurn: null,
+          turns: [previous],
+          liveTurnIds: [],
+          tail: {
+            ...empty,
+            fromOrdinal: 0,
+            messages: [prompt],
+            recordTags: { messages: { prompt: "old" }, events: {} },
+          },
+        },
+      });
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      callbacks.onSubscribeAttempt?.();
+      callbacks.onConnectionStatus("open", null, null, null);
+      deliver({
+        ...first,
+        snapshot: {
+          ...first.snapshot,
+          ...viewInfo,
+          rowCount: 3,
+          turns: [split],
+          tail: { ...empty, fromOrdinal: 3 },
+        },
+      });
+      const part = indexPart(1, rows);
+      const entries = part.chunk.entries.map((entry, i) => ({
+        ...entry,
+        rowId: rows[i],
+        role: i === 1 ? ("user" as const) : ("assistant" as const),
+      }));
+      callbacks.onSkeletonChunk({ ...part, chunk: { ...part.chunk, entries } });
+      state().reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 3 });
+      const check = h.turnRequests.find(
+        (frame) =>
+          frame.kind === "readTurn" && frame.request.turnId === previous.turnId,
+      );
+      if (check?.kind !== "readTurn")
+        throw new Error("Expected a read of the previous owner");
+      const count = h.rangeRequests.length;
+      expect(h.rangeRequests.at(-1)?.fromOrdinal).toBe(0);
+      const bodies = {
+        messages,
+        events: [],
+        recordTags: {
+          messages: { x: "new", prompt: "new", y: "new" },
+          events: {},
+        },
+      };
+      deliver({
+        ...base,
+        kind: "range",
+        range: {
+          ...bodies,
+          requestId: h.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: rows,
+          rowContext: {},
+          reachedStart: true,
+          reachedEnd: true,
+        },
+      });
+      for (let i = 0; i < 5; i++) state().askAgainForMissingRows();
+      const turns = state().transcriptWindow.turns;
+      expect(turns?.targets?.get(turnId)?.missing).toEqual([]);
+      expect(turns?.linked.get(turnId)?.has(previous.turnId)).toBe(true);
+      expect(state().messages.map((m) => m.messageId)).toEqual(["prompt"]);
+      expect(h.rangeRequests).toHaveLength(count);
+      const removed: TurnManifest = {
+        ...previous,
+        state: "removed",
+        order: [],
+        placement: { ...previous.placement, rows: [] },
+      };
+      deliver({
+        ...manifest(removed),
+        answer: {
+          requestId: check.request.requestId,
+          turnId: previous.turnId,
+          status: "ok",
+          unchanged: [],
+          unavailable: [],
+        },
+      });
+      expect(state().messages.map((m) => m.messageId)).toEqual([
+        "x",
+        "prompt",
+        "y",
+      ]);
+    } finally {
+      h.handle.dispose();
+    }
+  },
+);
