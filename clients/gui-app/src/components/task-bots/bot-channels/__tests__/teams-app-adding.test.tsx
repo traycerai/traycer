@@ -201,17 +201,20 @@ describe("adding a bot with full access", () => {
     await user.click(screen.getByRole("button", { name: "Add" }));
 
     await screen.findByText("Adding @Reviewer");
-    expect(opsOf(server, "teams-app.teams")).toEqual([
-      {
-        op: "teams-app.teams",
-        write: {
-          ...BOT,
-          installKey: null,
-          add: [ENGINEERING.teamId],
-          remove: [],
+    // The row says so at once; the teams go out once the picture has.
+    await waitForTeams(() =>
+      expect(opsOf(server, "teams-app.teams")).toEqual([
+        {
+          op: "teams-app.teams",
+          write: {
+            ...BOT,
+            installKey: null,
+            add: [ENGINEERING.teamId],
+            remove: [],
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const order = server.requests.map((request) => request.op);
     expect(order.indexOf("picture.update")).toBeGreaterThan(-1);
     expect(order.indexOf("picture.update")).toBeLessThan(
