@@ -545,12 +545,13 @@ it.each(transcriptRepairCases)(
           charts.map((s) => s.id),
           step,
         ).toEqual(expected);
-        for (const segment of charts) {
+        for (const [index, segment] of charts.entries()) {
           const messageId =
-            step === "repair" && segment.id === "chart-b" ? "b" : "c";
+            step === "repair" && expected[index] === "chart-b" ? "b" : "c";
           expect(segment.assistantImageContext, step).toEqual({
             epicId: EPIC_ID,
             chatId: CHAT_ID,
+            sourceBlockId: expected[index],
             resolutions: [{ messageId, entry: chart("b") }],
             deduplicatedTargetsBySource: new Map(),
           });
