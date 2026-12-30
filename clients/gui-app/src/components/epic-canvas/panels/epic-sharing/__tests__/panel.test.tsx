@@ -163,10 +163,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
       readonly client: { getActiveHostId: () => string | null } | null;
     },
   ) => ({
-    ...(collaboratorsQueryClientIds.push(
-      options.client?.getActiveHostId() ?? null,
+    ...(
+      collaboratorsQueryClientIds.push(
+        options.client?.getActiveHostId() ?? null,
+      ),
+      {}
     ),
-    {}),
     data: testState.collaborators,
     error: null,
     isError: testState.collaboratorsQuery.isError,

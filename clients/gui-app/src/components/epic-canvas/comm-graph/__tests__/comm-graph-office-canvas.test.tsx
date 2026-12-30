@@ -7540,13 +7540,13 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     beforeEach(() => {
       mainCanvasContextCalls = 0;
       totalCanvasContextCalls = 0;
-      restoreMainCanvasGetContext = stubGetContext(
-        function (this: HTMLCanvasElement) {
-          if (this.isConnected) mainCanvasContextCalls += 1;
-          totalCanvasContextCalls += 1;
-          return createRecordingContext(calls);
-        },
-      );
+      restoreMainCanvasGetContext = stubGetContext(function (
+        this: HTMLCanvasElement,
+      ) {
+        if (this.isConnected) mainCanvasContextCalls += 1;
+        totalCanvasContextCalls += 1;
+        return createRecordingContext(calls);
+      });
       releaseSpy = vi.spyOn(OfficeStaticLayer.prototype, "release");
     });
 

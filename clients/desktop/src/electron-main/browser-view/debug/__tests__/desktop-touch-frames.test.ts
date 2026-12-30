@@ -7493,17 +7493,15 @@ describe("a drag in a page embedded from another site, under the phone's density
 
     await send("touchStart", [moved, second]);
 
-    return (
-      tab.harness
-        .touchCommands()
-        .slice(before)
-        .map(({ params }) => ({
-          type: params["type"],
-          touchPoints: params["touchPoints"],
-        }))
-        // Without the lift that only sets Chromium's finger count right.
-        .filter(({ type }) => type !== "touchEnd")
-    );
+    return tab.harness
+      .touchCommands()
+      .slice(before)
+      .map(({ params }) => ({
+        type: params["type"],
+        touchPoints: params["touchPoints"],
+      }))
+      // Without the lift that only sets Chromium's finger count right.
+      .filter(({ type }) => type !== "touchEnd");
   }
 
   // In the embedded page, which starts at (30, 210).
