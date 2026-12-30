@@ -46,6 +46,8 @@ class FakeClipboard {
   refusesRichWrites = false;
   /** While set, a look at the clipboard is answered only once it resolves. */
   lookAnswered = Promise.resolve();
+  /** While set, a rich write is reported done only once it resolves. */
+  writeAnswered = Promise.resolve();
 
   write(items: ReadonlyArray<FakeClipboardItem>): Promise<void> {
     if (this.refusesRichWrites) {
@@ -54,7 +56,7 @@ class FakeClipboard {
     this.writes += 1;
     this.html = items[0].blobs["text/html"];
     this.plain = items[0].blobs["text/plain"].text();
-    return Promise.resolve();
+    return this.writeAnswered;
   }
 
   writeText(text: string): Promise<void> {
@@ -340,6 +342,35 @@ describe("copySentMessage", () => {
     });
 
     look.resolve();
+
+    expect(await older).toEqual({ kind: "replaced" });
+    expect(await clipboard.content()).toEqual(newerContent);
+  });
+
+  it("counts as replaced when the images arrive and a later copy is pressed during the first write", async () => {
+    const newerContent = message(image("newer", BYTES_A));
+    const firstWrite = Promise.withResolvers<void>();
+    clipboard.writeAnswered = firstWrite.promise;
+    const reads = heldReads();
+    const older = copySentMessage({
+      content: HASH_ONLY,
+      plainText: PLAIN_TEXT,
+      resolveImageBytes: reads.resolveImageBytes,
+      textFirst: true,
+    });
+    reads.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    clipboard.writeAnswered = Promise.resolve();
+    await copySentMessage({
+      content: newerContent,
+      plainText: PLAIN_TEXT,
+      resolveImageBytes: () => Promise.resolve(null),
+      textFirst: true,
+    });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+
+    firstWrite.resolve();
 
     expect(await older).toEqual({ kind: "replaced" });
     expect(await clipboard.content()).toEqual(newerContent);

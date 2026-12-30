@@ -53,6 +53,24 @@ interface SentMessageCopyArgs {
  */
 let endOlderCopy: () => void = () => undefined;
 
+interface LaterCopyWatch {
+  readonly pressed: () => boolean;
+  /** Settles when a later copy is pressed, so a fetch need not be waited out. */
+  readonly whenPressed: Promise<"replaced">;
+}
+
+function watchForLaterCopy(): LaterCopyWatch {
+  endOlderCopy();
+  let pressed = false;
+  const whenPressed = new Promise<"replaced">((resolve) => {
+    endOlderCopy = () => {
+      pressed = true;
+      resolve("replaced");
+    };
+  });
+  return { pressed: () => pressed, whenPressed };
+}
+
 /**
  * Copies a sent message. A sent image is held by hash, which the prompt box
  * it is pasted into cannot always resolve (the start page, another task's
@@ -78,14 +96,7 @@ export async function copySentMessage(
   args: SentMessageCopyArgs,
 ): Promise<SentMessageCopy> {
   const { content, plainText } = args;
-  endOlderCopy();
-  let laterCopyPressed = false;
-  const replaced = new Promise<"replaced">((resolve) => {
-    endOlderCopy = () => {
-      laterCopyPressed = true;
-      resolve("replaced");
-    };
-  });
+  const laterCopy = watchForLaterCopy();
   if (content === null) {
     await navigator.clipboard.writeText(plainText);
     return { kind: "copied", missingImages: 0 };
@@ -98,7 +109,7 @@ export async function copySentMessage(
     args.resolveImageBytes,
   );
   if (!args.textFirst) {
-    const images = await Promise.race([fetching, replaced]);
+    const images = await Promise.race([fetching, laterCopy.whenPressed]);
     if (images === "replaced") return { kind: "replaced" };
     return writeMessage(images.content, plainText, images.missing);
   }
@@ -109,11 +120,15 @@ export async function copySentMessage(
       plainText,
     });
     if (!text.richContentWritten) return { kind: "images-refused" };
-    const images = await Promise.race([fetching, replaced]);
-    if (images === "replaced") return { kind: "replaced" };
+    const images = await Promise.race([fetching, laterCopy.whenPressed]);
+    // The images can have arrived before the later copy was pressed, while
+    // the first write was still on its way: the race then answers with them.
+    if (images === "replaced" || laterCopy.pressed()) {
+      return { kind: "replaced" };
+    }
     if (front.left()) return { kind: "images-skipped" };
     return await followWithImages(images, plainText, {
-      laterCopyPressed: () => laterCopyPressed,
+      laterCopyPressed: laterCopy.pressed,
       leftFront: front.left,
     });
   } finally {
