@@ -115,8 +115,6 @@ function bodies(): HostOverviewTabBodies {
     overview: <div />,
     running: <div />,
     updates: <UpdatesBody />,
-    providers: <div />,
-    variables: <div />,
     ports: <div />,
     simulators: <div />,
     data: <div />,
@@ -173,6 +171,7 @@ export function Fixture(): ReactNode {
                 onSelectTab={() => undefined}
                 isMobile={isMobile}
                 badges={NO_HOST_OVERVIEW_TAB_BADGES}
+                notices={null}
                 bodies={bodies()}
               />
             </HostIdentityCard>

@@ -477,14 +477,19 @@ describe("FileEditRuntimeRegistry", () => {
     await registryOne.teardown();
 
     const registryTwo = makeRegistry(journal);
+    const writer = vi.fn<FileEditWriter>(() =>
+      Promise.resolve(savedResponse("unexpected")),
+    );
     const reopened = registryTwo.attach({
       identity: IDENTITY,
       initialDisk,
       surfaceId: "surface-b",
-      writer: null,
+      writer,
     });
     await reopened.runtime.whenRecovered();
 
+    await registryTwo.flushForWindowClose(IDENTITY.userId);
+    expect(writer).not.toHaveBeenCalled();
     expect(reopened.runtime.store.getState()).toMatchObject({
       baselineContent: "base",
       draftContent: "recovered draft",
@@ -602,6 +607,72 @@ describe("FileEditRuntimeRegistry", () => {
       conflict: null,
     });
     expect(journal.entries).toHaveLength(0);
+  });
+
+  it("keeps the editor's saved revision when a formatter changes the file before the reread", async () => {
+    const registry = makeRegistry(new MemoryRecoveryJournal());
+    let disk = await snapshot("base");
+    const { runtime } = registry.attach({
+      identity: IDENTITY,
+      initialDisk: disk,
+      surfaceId: "editor",
+      writer: async (request) => {
+        if (request.expectedRevision !== disk.revision) {
+          return {
+            status: "conflict",
+            workspacePath: IDENTITY.workspacePath,
+            filePath: IDENTITY.filePath,
+            currentRevision: disk.revision,
+            error: "file changed",
+          };
+        }
+        disk = await snapshot(request.content);
+        return savedResponse(disk.revision);
+      },
+    });
+    await runtime.whenRecovered();
+    runtime.claimOwnership("editor");
+    runtime.setDraft("editor", "xbase");
+    await runtime.flush();
+    expect(disk.content).toBe("xbase");
+
+    disk = await snapshot("formatted xbase");
+    runtime.refreshCleanDisk(disk, () => false);
+    runtime.setDraft("editor", "xabase");
+    await runtime.flush();
+
+    expect(disk.content).toBe("formatted xbase");
+    expect(runtime.store.getState()).toMatchObject({
+      status: "conflict",
+      draftContent: "xabase",
+      baselineContent: "xbase",
+      conflict: { currentRevision: disk.revision },
+    });
+  });
+
+  it("does not let a second tile replace the owner's baseline until editing ends", async () => {
+    const registry = makeRegistry(new MemoryRecoveryJournal());
+    const { runtime } = registry.attach({
+      identity: IDENTITY,
+      initialDisk: await snapshot("base"),
+      surfaceId: "editor",
+      writer: async (request) =>
+        savedResponse(await fileContentRevision(request.content)),
+    });
+    await runtime.whenRecovered();
+    runtime.claimOwnership("editor");
+    const outside = await snapshot("outside");
+    const reader = registry.attach({
+      identity: IDENTITY,
+      initialDisk: outside,
+      surfaceId: "reader",
+      writer: null,
+    });
+    expect(reader.runtime.store.getState().draftContent).toBe("base");
+    runtime.releaseOwnership("editor");
+    await runtime.flush();
+    reader.runtime.refreshCleanDisk(outside, null);
+    expect(reader.runtime.store.getState().draftContent).toBe("outside");
   });
 
   it("shares one runtime while enforcing one explicit owner", async () => {

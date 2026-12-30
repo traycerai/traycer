@@ -350,6 +350,17 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
         tone: HOST_HEALTH_TONE.restarting,
       };
     case "dead":
+      if (
+        lease.dead.reason === "incompatible" &&
+        lease.dead.detail.clientCompatibility !== null
+      ) {
+        return {
+          state: "update-required",
+          label: "App update required",
+          detail: "Update the Traycer app to connect to this computer.",
+          tone: HOST_HEALTH_TONE["update-required"],
+        };
+      }
       return DEAD_HEALTH[lease.dead.reason]({
         item: options.item,
         nowMs: options.nowMs,

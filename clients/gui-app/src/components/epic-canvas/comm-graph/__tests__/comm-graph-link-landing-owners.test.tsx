@@ -87,7 +87,7 @@ describe("which tab a graph link moves beside another owner's", () => {
     });
   });
 
-  it("moves neither the chat's tab showing its copy nor another owner's copy", async () => {
+  it("moves only the chat's tab while it shows its own copy", async () => {
     canvas.createCanvasAuthority("ready");
     const fork = graph.otherOwnersCopy("u-2", OWNER_NODE.hostId);
     graph.openSideBySide(OWNER_NODE, fork);
@@ -96,13 +96,13 @@ describe("which tab a graph link moves beside another owner's", () => {
     await graph.refuseLiveStream(OWNER_NODE);
     await shownIn(fork.instanceId, COPY_ROW.text);
     await settleLegendList();
-    const highlights = watchHighlights();
 
     await follow(START_LINK);
     await settleLegendList();
 
     expect(graph.frontTab()).toBe(OWNER_NODE.instanceId);
     expect(canvas.canvasChatNode(OWNER_NODE.id)?.type).toBe("chat");
-    expect(highlights).toEqual([]);
+    expect(highlightedIn(OWNER_NODE.instanceId)).not.toBeNull();
+    expect(highlightedIn(fork.instanceId)).toBeNull();
   });
 });

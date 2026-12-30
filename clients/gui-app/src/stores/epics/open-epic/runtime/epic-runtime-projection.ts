@@ -19,6 +19,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -99,6 +100,7 @@ export interface SnapshotFetchError {
    * `describeVersionSkew` (`@/lib/host/version-skew-copy`).
    */
   readonly upgradeGuidance: FatalErrorDetails["upgradeGuidance"];
+  readonly clientCompatibilityRequirement?: FatalErrorDetails["clientCompatibilityRequirement"];
   /** The local-store repair copy is carried separately from the error text. */
   readonly localStoreRemedy?: string;
   /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
@@ -609,6 +611,13 @@ export interface ArtifactRecordMode {
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   readonly artifactRecordMode: ArtifactRecordMode | null;
+  /** An ordered state-lane notice, consumed before committing the projection. */
+  readonly artifactIndexNotice?: {
+    readonly cycle: number;
+    readonly frame: EpicArtifactsChanged;
+  };
+  /** A resume acknowledges the old cursor before replay sends its last delta. */
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */

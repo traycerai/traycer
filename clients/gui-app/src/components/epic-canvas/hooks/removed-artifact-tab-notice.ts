@@ -163,6 +163,7 @@ export interface SweepRemovedCanvasTabsInput {
   readonly liveArtifactsById: Readonly<Record<string, ArtifactProjection>>;
   readonly deletedById: Readonly<Record<string, DeletedArtifactProjection>>;
   readonly selfDeletedIds: ReadonlySet<string>;
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   readonly removalNoticesSupported: boolean;
   readonly viewerUserId: string;
   readonly resolvePerson: (userId: string) => PersonIdentity | null;
@@ -189,17 +190,19 @@ function lookupOwn<T>(
 }
 
 function isRemovedByViewer(
-  artifactId: string,
+  tab: EpicCanvasTileRef,
   tombstone: DeletedArtifactProjection | undefined,
-  selfDeletedIds: ReadonlySet<string>,
-  viewerUserId: string,
+  input: SweepRemovedCanvasTabsInput,
 ): boolean {
   const remover = tombstone?.removedBy;
-  // The mark of an own deletion outlives a restore, so it says nothing about a
-  // removal that names who made it.
-  if (remover === undefined || viewerUserId === "")
-    return selfDeletedIds.has(artifactId);
-  return remover.kind === "person" && remover.userId === viewerUserId;
+  if (remover === undefined)
+    return (
+      input.ownArtifactDeletionTabs.has(tab.instanceId) ||
+      input.selfDeletedIds.has(tab.id)
+    );
+  // A pending or earlier own deletion cannot override a named remover.
+  if (input.viewerUserId === "") return input.selfDeletedIds.has(tab.id);
+  return remover.kind === "person" && remover.userId === input.viewerUserId;
 }
 
 function reconcileRemovedArtifactTab(
@@ -231,12 +234,7 @@ function reconcileRemovedArtifactTab(
   if (
     tombstone === undefined ||
     !input.removalNoticesSupported ||
-    isRemovedByViewer(
-      tab.id,
-      tombstone,
-      input.selfDeletedIds,
-      input.viewerUserId,
-    ) ||
+    isRemovedByViewer(tab, tombstone, input) ||
     hasNotifiedRemovedArtifact(input.epicId, tab.id) ||
     removedForNotice.has(tab.id)
   ) {

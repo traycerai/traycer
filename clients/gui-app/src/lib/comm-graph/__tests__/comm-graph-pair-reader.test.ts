@@ -64,6 +64,8 @@ function pairAnswer(ids: ReadonlyArray<number>, head: number): PairAnswer {
     result: "page",
     events: ids.map(message),
     next: ids.length === 0 ? null : pairPosition(ids[0]),
+    newer: null,
+    anchor: null,
     resumeCursor: head === 0 ? null : pairCursor(head),
   };
 }
@@ -173,6 +175,7 @@ function readTeamWith(
     {
       environmentId: TEAM.environmentId,
       lifetime: {},
+      readScope: {},
       appliedThrough: pairCursor(10),
     },
   ];
@@ -486,4 +489,42 @@ describe("a pair panel's reader of a team's feed", () => {
     expect(onRefused).toHaveBeenCalledTimes(3);
     stop();
   });
+});
+
+it("does not read a pair while the drawn arm has no applied cursor", async () => {
+  const page = vi.fn(() => pairAnswer([3], 10));
+  const feeds = new Feeds();
+  const read = readTeamWith({ [TEAM_PAIR_PAGE]: page }, feeds);
+  feeds.drawnArms = feeds.drawnArms.map((arm) => ({
+    ...arm,
+    appliedThrough: null,
+  }));
+
+  await expect(read(SAME_TASK)).rejects.toThrow("The team's feed changed");
+  expect(page).not.toHaveBeenCalled();
+});
+
+it("drops an outstanding pair page after the arm recovers from a cursor reset", async () => {
+  const started = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<PairAnswer>();
+  const feeds = new Feeds();
+  const read = readTeamWith(
+    {
+      [TEAM_PAIR_PAGE]: () => {
+        started.resolve();
+        return answer.promise;
+      },
+    },
+    feeds,
+  );
+  const pending = read(SAME_TASK);
+  await started.promise;
+  // The graph still draws the same arm, but a new opening page put its cursor back.
+  feeds.drawnArms = feeds.drawnArms.map((arm) => ({
+    ...arm,
+    readScope: {},
+    appliedThrough: pairCursor(12),
+  }));
+  answer.resolve(pairAnswer([3], 12));
+  await expect(pending).rejects.toThrow("The team's feed changed");
 });

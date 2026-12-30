@@ -433,6 +433,9 @@ function planRowCharge(
   }
   let recordsComplete = true;
   for (const messageId of needed.messageIds) {
+    if (seenMessageIds.has(messageId) || freshMessageIds.includes(messageId)) {
+      continue;
+    }
     const bytes = sizes.messageBytes(messageId);
     // A row naming a record the authority no longer holds is served without
     // it rather than dropped: the row still exists at this ordinal, and a
@@ -441,19 +444,16 @@ function planRowCharge(
       recordsComplete = false;
       continue;
     }
-    if (seenMessageIds.has(messageId) || freshMessageIds.includes(messageId)) {
-      continue;
-    }
     freshMessageIds.push(messageId);
     cost += bytes + ELEMENT_SEPARATOR_BYTES;
   }
   for (const eventId of needed.eventIds) {
+    if (seenEventIds.has(eventId) || freshEventIds.includes(eventId)) {
+      continue;
+    }
     const bytes = sizes.eventBytes(eventId);
     if (bytes === undefined) {
       recordsComplete = false;
-      continue;
-    }
-    if (seenEventIds.has(eventId) || freshEventIds.includes(eventId)) {
       continue;
     }
     freshEventIds.push(eventId);

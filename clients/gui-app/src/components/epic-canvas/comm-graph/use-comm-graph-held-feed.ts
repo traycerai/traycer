@@ -6,8 +6,14 @@ import {
 import type {
   CommGraphHeldEnd,
   CommGraphHeldFeed,
+  StretchChat,
 } from "@/lib/comm-graph/held-feed";
-import { stretchChat, stretchEnd } from "@/lib/comm-graph/held-stretch";
+import {
+  stretchChat,
+  stretchEnd,
+  stretchIndexAt,
+  type HeldStretch,
+} from "@/lib/comm-graph/held-stretch";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
 const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
@@ -34,22 +40,38 @@ export function useCommGraphHeldFeed(
     picture,
     state,
     isMissingArms,
+    hasReadFailure,
+    replayDisconnected,
     arrival,
     hosts,
     pendingEdges,
     selectionScope,
   } = graph;
-  const stretch = picture?.person ?? null;
   const attachments = useMemo(() => {
-    const rows = new Map(stretch?.rows.map((row) => [row.eventId, row]));
+    const stretches = new Map<string | null, HeldStretch>();
+    if (picture?.person) stretches.set(null, picture.person);
+    for (const { environmentId, stretch } of picture?.arms ?? []) {
+      stretches.set(environmentId, stretch);
+    }
     return {
       endOf(
         event: CommGraphEvent,
         end: "sender" | "receiver",
       ): CommGraphHeldEnd {
+        const feed = event.environmentId ?? null;
+        const stretch = stretches.get(feed);
         const row =
-          event.eventId === undefined ? undefined : rows.get(event.eventId);
-        return stretch === null || row === undefined
+          stretch === undefined || event.eventId === undefined
+            ? undefined
+            : stretch.rows[
+                stretchIndexAt(stretch, {
+                  capturedAt: event.timestamp,
+                  eventId: event.eventId,
+                })
+              ];
+        return stretch === undefined ||
+          row === undefined ||
+          row.eventId !== event.eventId
           ? {
               isInOtherTask: event.peerEpicId === null ? false : null,
               chat: null,
@@ -57,20 +79,28 @@ export function useCommGraphHeldFeed(
           : stretchEnd(stretch, row, end);
       },
       chatOf(taskId: string, chatId: string) {
-        return stretch === null ? null : stretchChat(stretch, taskId, chatId);
+        let unknown: StretchChat | null = null;
+        for (const stretch of stretches.values()) {
+          const chat = stretchChat(stretch, taskId, chatId);
+          if (chat?.result === "card") return chat;
+          if (unknown === null) unknown = chat;
+        }
+        return unknown;
       },
     };
-  }, [stretch]);
+  }, [picture]);
 
   const range = picture?.range;
   return useMemo(
     () => ({
       position: picture?.position ?? null,
       events: range?.rows ?? NO_EVENTS,
-      older: range?.older.kind ?? pendingEdges?.older ?? "end",
-      newer: range?.newer.kind ?? pendingEdges?.newer ?? "end",
+      older: pendingEdges?.older ?? range?.older.kind ?? "end",
+      newer: pendingEdges?.newer ?? range?.newer.kind ?? "end",
       state,
       isMissingArms,
+      hasReadFailure,
+      replayDisconnected,
       opened: picture !== null,
       lastArrival: arrival?.event ?? null,
       hosts,
@@ -84,6 +114,8 @@ export function useCommGraphHeldFeed(
       attachments,
       hosts,
       isMissingArms,
+      hasReadFailure,
+      replayDisconnected,
       arrival,
       picture,
       pendingEdges,

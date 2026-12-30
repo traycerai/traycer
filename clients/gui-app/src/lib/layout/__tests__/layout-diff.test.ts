@@ -185,6 +185,34 @@ describe("panels shown or hidden", () => {
       ).changedCount,
     ).toBe(1);
   });
+
+  it("keeps an independently hidden Terminals panel when reverting only the preset", () => {
+    const entry: LayoutSnapshot = {
+      basePreset: "default",
+      overrides: {},
+      arrangement: DEFAULT_ARRANGEMENT,
+    };
+    const hiddenTerminals: LayoutSnapshot = {
+      ...entry,
+      overrides: { railTerminals: { shown: "hidden" } },
+    };
+    const compact: LayoutSnapshot = {
+      ...hiddenTerminals,
+      basePreset: "compact",
+    };
+    expect(sessionLayoutChanges(entry, compact).preset).toEqual({
+      current: "compact",
+      baseline: "default",
+    });
+    expect(
+      revertSessionLine(compact, entry, { kind: "preset" }).overrides,
+    ).toEqual(hiddenTerminals.overrides);
+    expect(
+      revertSessionLine({ ...compact, overrides: {} }, hiddenTerminals, {
+        kind: "preset",
+      }).overrides,
+    ).toEqual({});
+  });
 });
 
 describe("the pinned breakdown's field order (C2)", () => {

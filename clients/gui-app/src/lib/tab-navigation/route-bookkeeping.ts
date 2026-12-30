@@ -20,7 +20,7 @@ import type { NavigateOptions } from "@tanstack/react-router";
  * history steps before it looks at the mark, so a marked entry reached
  * through the user's own history still resolves as user intent.
  */
-const ROUTE_BOOKKEEPING_KEY = "__traycerRouteBookkeeping";
+export const ROUTE_BOOKKEEPING_KEY = "__traycerRouteBookkeeping";
 
 /**
  * Composes any `state` the caller already set rather than replacing it, so

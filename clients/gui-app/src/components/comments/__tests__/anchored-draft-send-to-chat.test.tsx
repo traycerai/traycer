@@ -85,6 +85,7 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 // The popover, its Send to button and its list run for real, over a real open
 // task. What is mocked lies outside them: revealing a chat, the host's copy of
@@ -204,6 +205,7 @@ function popoverTree(
           onCreated={() => undefined}
           onClosed={onClosed}
           sendToChat={sendToChat}
+          surface={STILL_COMMENT_SURFACE}
         />
       </QueryClientProvider>
     </EpicSessionContext.Provider>
@@ -541,7 +543,7 @@ describe("the comment draft box's Send to", () => {
     rejectUnknown();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "The authoritative write did not start.",
+      "The comment could not be saved. Try again.",
     );
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
       submitting: false,
@@ -599,7 +601,7 @@ describe("the comment draft box's Send to", () => {
     });
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      preparationError.message,
+      "The comment could not be saved. Try again.",
     );
     await waitFor(() => {
       expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
@@ -675,6 +677,39 @@ describe("the comment draft box's Send to", () => {
     expect(
       readComposerDraftSnapshot(epic1Chat("chat-1")).content.content,
     ).toEqual([{ type: "paragraph" }]);
+  });
+
+  // The words are used, not discarded, so there is nothing to ask.
+  it("closes with no question once its words are sent to a bot, though a save of them was never answered", async () => {
+    useAuthStore.setState({ status: "signed-in" });
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+    });
+    const { client, messenger, rejectUnknown } =
+      hostClientForPendingPoolUnknown("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    storeDraft({});
+    renderPopover(SURFACE, client);
+    typeIntoEditor(composerEditorAt(0), "make this bolder");
+    fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+    await waitFor(() =>
+      expect(messenger.calls.map((call) => call.method)).toContain(
+        "epic.createCommentThread",
+      ),
+    );
+    rejectUnknown();
+    await waitFor(() =>
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
+        submitting: false,
+        submissions: [{ quotedText: "" }],
+      }),
+    );
+
+    await chooseChatOneFromList();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("keeps the draft and shows the failure when the attach fails", async () => {
@@ -770,7 +805,6 @@ describe("the comment draft box while a send or a save is under way", () => {
         artifactType: "canvas",
         selection: { ...selection, textRange: null },
         bridge,
-        frame: document.createElement("iframe"),
         board: { adoptedText: null, source: null },
         registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),

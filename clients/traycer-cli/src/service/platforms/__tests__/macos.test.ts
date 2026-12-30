@@ -4360,6 +4360,88 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     });
   });
 
+  // The takeover fixtures below exercise job ownership and shutdown with
+  // the CLI label enabled. Leave their recordings specific to those calls.
+  function enabledTakeoverController(runner: ProcessRunner): ServiceController {
+    return createMacosController(async (command, args, options) =>
+      args[0] === "print-disabled"
+        ? { stdout: "disabled services = {\n}", stderr: "", exitCode: 0 }
+        : runner(command, args, options),
+    );
+  }
+
+  it.each([
+    ['"ai.traycer.host" => true', "E_HOST_FALLBACK_DISABLED"],
+    [
+      '"ai.traycer.host.agent" => disabled\n"ai.traycer.host" => enabled',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+    [
+      '"ai.traycer.host.agent" => disabled\n"ai.traycer.host" => disabled',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+    ['"ai.traycer.host" => maybe', "E_SERVICE_INSTALL_FAILED"],
+    [
+      '"ai.traycer.host" => false\n"ai.traycer.host" => true',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+  ])(
+    "refuses takeover before the cooperative claim for %s",
+    async (entry, code) => {
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (args[0] === "print-disabled")
+          return {
+            stdout: `disabled services = {\n${entry}\n}`,
+            stderr: "",
+            exitCode: 0,
+          };
+        if (args[0] === "print" && args[1]?.endsWith(".agent")) {
+          return {
+            stdout:
+              "path = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\npid = 777",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "print")
+          return {
+            stdout: "",
+            stderr: "Could not find service",
+            exitCode: 113,
+          };
+        throw new Error("unexpected mutation");
+      };
+      await expect(
+        createMacosController(runner).takeoverDesktopRegistration(label),
+      ).rejects.toMatchObject({ code });
+      expect(calls.map(({ args }) => args[0])).toEqual(["print-disabled"]);
+      expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the exact CLI label in the user's domain even with disabled neighbors", async () => {
+    const calls: RecordedCall[] = [];
+    const controller = createMacosController(async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "print-disabled")
+        return {
+          stdout: `disabled services = {\n"${label.id}.agent.dev" => disabled\n"${label.id}.dev" => true\n"${label.id}" => false\n}`,
+          stderr: "",
+          exitCode: 0,
+        };
+      return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+    });
+    await expect(
+      controller.takeoverDesktopRegistration(label),
+    ).resolves.toEqual({ kind: "not-applicable" });
+    expect(calls).toContainEqual({
+      command: "launchctl",
+      args: ["print-disabled", `gui/${process.getuid?.() ?? 0}`],
+    });
+  });
+
   describe("takeoverDesktopRegistration", () => {
     // `service install --takeover`: the explicit-consent path out of the
     // agent refusal. Contract under test: cooperative stop first (busy
@@ -4455,7 +4537,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -4587,7 +4669,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -4647,7 +4729,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -4682,7 +4764,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
           exitCode: 113,
         };
       };
-      const cleanController = createMacosController(notLoadedRunner);
+      const cleanController = enabledTakeoverController(notLoadedRunner);
 
       await expect(
         cleanController.takeoverDesktopRegistration(label),
@@ -4720,7 +4802,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4753,7 +4835,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("mismatch");
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).resolves.toEqual({ kind: "not-applicable" });
@@ -4791,7 +4873,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).resolves.toEqual({ kind: "not-applicable" });
@@ -4832,7 +4914,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4873,7 +4955,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       );
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4911,7 +4993,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -5247,7 +5329,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).resolves.toEqual({
@@ -5296,7 +5378,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5341,7 +5423,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5408,7 +5490,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.isProcessAlive.mockImplementation((pid: number) => pid === 777);
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5431,7 +5513,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       MOCKS.isProcessAlive.mockImplementation((pid: number) => pid === 777);
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).resolves.toMatchObject({ kind: "took-over" });
@@ -5477,7 +5559,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5544,7 +5626,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -5777,7 +5859,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -6267,7 +6349,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6308,7 +6390,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6345,7 +6427,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6396,7 +6478,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       };
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
-      const takeover = createMacosController(
+      const takeover = enabledTakeoverController(
         drainingBootouts(runner),
       ).takeoverDesktopRegistration(label);
       await expect(takeover).rejects.toMatchObject({

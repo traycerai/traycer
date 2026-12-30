@@ -309,7 +309,7 @@ it.each(["accepted send", "unavailable prompt"])(
           message,
         });
       } else {
-        harness.handle.store.getState().requestTranscriptOrdinal(0);
+        harness.handle.store.getState().holdJumpTranscriptOrdinal(0);
         const reply = hostAnswer(host, askAt(stream, -1), 1);
         expect(reply.range.fromOrdinal).toBe(0);
         stream.callbacks.onRange({

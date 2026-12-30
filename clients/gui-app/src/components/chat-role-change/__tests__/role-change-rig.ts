@@ -7,7 +7,8 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
+  waitFor as waitForPage,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, expect, vi } from "vitest";
@@ -162,10 +163,16 @@ export interface RoleChangeRig {
   readonly epicId: string;
   readonly chatRecord: (chatId: string) => ChatProjection | undefined;
   readonly sayNextLesson: () => Promise<void>;
+  readonly startTaskMigration: () => Promise<void>;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
+  readonly renderWithoutSupported: () => Promise<RenderResult>;
+  /** Has the task read its chats, for a window that opens without the lesson. */
+  readonly listChats: () => Promise<void>;
+  /** Waits until the open window knows what the computer can change. */
+  readonly hearSupported: () => Promise<void>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
@@ -177,6 +184,7 @@ export interface RoleChangeRig {
   ) => void;
   readonly turnComputerOff: () => void;
   readonly turnComputerOn: () => void;
+  readonly setPermissionRole: (role: "owner" | "editor" | null) => void;
   /** What stands around the window, to render something else in the task. */
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
@@ -264,6 +272,22 @@ interface QueuedAnswer {
 const openRigs = new Set<RoleChangeRig>();
 let migrations = 0;
 
+/**
+ * Waits for what the computers were asked or the stores hold, too. The one of
+ * Testing Library hears the page at once, and looks at the rest every 50 ms.
+ */
+export function waitFor<T>(check: () => T): Promise<T> {
+  return waitForPage(check, { interval: 2 });
+}
+
+/**
+ * A clock the test moves on, which also runs by itself. It ticks each
+ * millisecond: a wait ends on a tick, and they are 20 ms apart by default.
+ */
+export function startClock(): void {
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
+}
+
 /** The window, open over a task with `chats`. */
 export async function openRoleChangeWindow(
   chats: readonly ChatRecordSummaryV116[],
@@ -277,9 +301,10 @@ export async function openRoleChangeWindow(
 export async function openTaskChatsWindow(
   chats: readonly ChatRecordSummaryV116[],
 ): Promise<RoleChangeRig> {
-  const rig = await openRoleChangeWindow(chats);
-  await closeLessonWindow();
+  const rig = await makeRoleChangeRig(chats);
+  await rig.listChats();
   await renderTaskWindow(rig, taskTab(rig));
+  await rig.hearSupported();
   return rig;
 }
 
@@ -713,22 +738,10 @@ export async function makeRoleChangeRig(
         ),
       ),
     );
-  async function renderWindow(): Promise<RenderResult> {
-    // The window does not open while the tour can still come first.
-    useWhatsNewStore.getState().close();
+  function syncChats(): void {
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
-    const view = render(
-      createElement(
-        "div",
-        { "data-testid": "epic-pane" },
-        createElement("div", { "data-epic-shell-root": "true" }),
-        createElement(EpicMigrationModal, {
-          tabId: "role-change-tab",
-          cloudChats: PENDING_CLOUD_CHATS,
-        }),
-      ),
-      { wrapper },
-    );
+  }
+  async function listedChats(): Promise<void> {
     await act(async () => {
       transport.send(lessonSnapshot(lesson, "role-change-window-epoch", null));
       await opened.handle.flush();
@@ -744,29 +757,53 @@ export async function makeRoleChangeRig(
       expect(state.chatRecordListFailed).toBe(false);
       expect(state.chatRecordListCycle).toBe(state.statusCycle);
     });
+  }
+  async function hearSupported(): Promise<void> {
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .some(({ state }) => {
+            const answer = previewChatRoleChangeResponseSchema.safeParse(
+              state.data,
+            );
+            return answer.success && answer.data.kind === "supported";
+          }),
+      ).toBe(true),
+    );
+  }
+  function becomeOwner(): void {
+    act(() =>
+      opened.handle.store.setState({ confirmedPermissionRole: "owner" }),
+    );
+  }
+  async function renderWindow(
+    waitForSupported: boolean,
+  ): Promise<RenderResult> {
+    // The window does not open while the tour can still come first.
+    useWhatsNewStore.getState().close();
+    syncChats();
+    const view = render(
+      createElement(
+        "div",
+        { "data-testid": "epic-pane" },
+        createElement("div", { "data-epic-shell-root": "true" }),
+        createElement(EpicMigrationModal, {
+          tabId: "role-change-tab",
+          cloudChats: PENDING_CLOUD_CHATS,
+        }),
+      ),
+      { wrapper },
+    );
+    await listedChats();
     const servesBoth = [ASK_METHOD, CHANGE_METHOD].every(
       (method) =>
         getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
     );
-    if (servesBoth) {
-      await waitFor(() =>
-        expect(
-          queryClient
-            .getQueryCache()
-            .getAll()
-            .some(({ state }) => {
-              const answer = previewChatRoleChangeResponseSchema.safeParse(
-                state.data,
-              );
-              return answer.success && answer.data.kind === "supported";
-            }),
-        ).toBe(true),
-      );
-    }
+    if (servesBoth && waitForSupported) await hearSupported();
     await screen.findByRole("heading", { name: "What changed in this task" });
-    act(() =>
-      opened.handle.store.setState({ confirmedPermissionRole: "owner" }),
-    );
+    becomeOwner();
     return view;
   }
   const opened = rig;
@@ -789,10 +826,29 @@ export async function makeRoleChangeRig(
         await opened.handle.flush();
       });
     },
+    startTaskMigration: async () => {
+      await act(async () => {
+        transport.send({
+          ...lessonSnapshot(lesson, "role-change-window-epoch", null),
+          migration: {
+            state: "running",
+            progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },
+          },
+        });
+        await opened.handle.flush();
+      });
+    },
     queryClient,
     host: studio.double,
     office: office.double,
-    render: renderWindow,
+    render: () => renderWindow(true),
+    renderWithoutSupported: () => renderWindow(false),
+    listChats: async () => {
+      syncChats();
+      await listedChats();
+      becomeOwner();
+    },
+    hearSupported,
     reconnect: (hostId) => {
       if (
         hostId !== ROLE_CHANGE_HOST_ID &&
@@ -821,6 +877,9 @@ export async function makeRoleChangeRig(
     },
     turnComputerOn: () => {
       studio.double.turnOn();
+    },
+    setPermissionRole: (role) => {
+      opened.handle.store.setState({ confirmedPermissionRole: role });
     },
     wrapper,
     dispose: () => {
@@ -975,13 +1034,17 @@ function movedOn(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
   };
 }
 
-/** Opens the list of a chat's row, and chooses in it. */
+/** Opens the list of a chat's row, chooses in it, and says yes. */
 export async function chooseFor(chat: string, place: string): Promise<void> {
+  const name = `Change to… ${chat}`;
+  fireEvent.click(await screen.findByRole("button", { name }));
+  // Looks only in what has just opened: a look at the whole page is slow.
+  const list = await screen.findByRole("dialog", { name });
+  fireEvent.click(await within(list).findByRole("option", { name: place }));
+  const question = await screen.findByRole("dialog", { name: /^Make “/ });
   fireEvent.click(
-    await screen.findByRole("button", { name: `Change to… ${chat}` }),
+    within(question).getByRole("button", { name: place.replace("…", "") }),
   );
-  fireEvent.click(await screen.findByRole("option", { name: place }));
-  fireEvent.click(await screen.findByRole("button", { name: "Make bot" }));
 }
 
 /** Opens the line the workers of a bot are folded under. */

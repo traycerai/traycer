@@ -1,12 +1,9 @@
-import {
-  currentNewBotPack,
-  stillReadyAfterCapture,
-} from "@/stores/composer/composer-toolbar-store";
+import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { NewBotNotice } from "./new-bot-pack-failure";
 import {
-  providerPackPreparingLabel,
-  type NewBotPack,
-} from "@/components/providers/provider-pack-readiness";
+  useComposerPackGate,
+  type ComposerPackGate,
+} from "@/components/home/hooks/use-composer-pack-gate";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
@@ -314,10 +311,7 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
-import {
-  useProviderPackGateForClient,
-  packAgentName,
-} from "@/hooks/providers/use-provider-pack-gate";
+
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
 import {
   useStagedSendSignInCheck,
@@ -849,6 +843,7 @@ function useHasPendingFileAttachment(
  */
 function NewConversationModalAttachmentStrip(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
@@ -896,6 +891,12 @@ function NewConversationModalAttachmentStrip(props: {
                   }}
                   imageFetcher={annotationImageFetcher}
                   sessionObjectUrl={sessionObjectUrl}
+                  opensIn={{
+                    epicId: props.epicId,
+                    // The dialog covers what opens, and keeps its draft.
+                    onOpen: () =>
+                      closeRequestOwnedBy(props.epicId, props.tabId, true),
+                  }}
                 />
               ))}
             </div>
@@ -1648,7 +1649,6 @@ function ComputerNewConversationModalBody(
     handleToolbarSettingsChange,
     {
       hostClient,
-      newBot: true,
       hostId: resolvedHostId,
       chatLineCarriesAutoMode: null,
       ultracodeCarried,
@@ -2049,13 +2049,11 @@ function ComputerNewConversationModalBody(
     (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
-  const pack = useStore(toolbarStore, (state) =>
-    currentNewBotPack(state, resolvedHostId),
-  );
-  const waitingForPack = useStore(
+  const packGate = useComposerPackGate(
     toolbarStore,
-    (state) =>
-      state.checkingNewBot === true || state.catalog.waitingForPack === true,
+    { hostId: resolvedHostId, client: hostClient },
+    harnessId,
+    true,
   );
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
   const {
@@ -2065,9 +2063,7 @@ function ComputerNewConversationModalBody(
     stagedSignInCheck,
     checking: stagedCatalogueNotice,
   } = usePlacementAgentGates({
-    pack,
-    waitingForPack,
-    client: hostClient,
+    packGate,
     harnessId,
     modelSlug,
     chipModel,
@@ -3362,7 +3358,7 @@ function ComputerNewConversationModalBody(
               client={hostClient}
               hostId={resolvedHostId}
               harnessId={harnessId}
-              pack={pack}
+              pack={packGate.pack}
               notice={topNotice.notice}
               pendingNotice={stagedCatalogueNotice}
               onDismiss={topNotice.dismiss}
@@ -3382,6 +3378,7 @@ function ComputerNewConversationModalBody(
         attachmentsStrip={
           <NewConversationModalAttachmentStrip
             epicId={epicId}
+            tabId={tabId}
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}
@@ -3632,9 +3629,7 @@ function useNewConversationDraftFields(
  * what Send would be refused for now by that check.
  */
 function usePlacementAgentGates(input: {
-  readonly pack: NewBotPack | null;
-  readonly waitingForPack: boolean;
-  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly packGate: ComposerPackGate;
   readonly harnessId: GuiHarnessId | null;
   readonly modelSlug: string;
   readonly chipModel: string;
@@ -3653,8 +3648,7 @@ function usePlacementAgentGates(input: {
   readonly checking: ComposerHostNoticeState | null;
   readonly stagedSignInCheck: StagedSendSignInCheck;
 } {
-  const { client, harnessId, active, stagedAhead } = input;
-  const packGate = useProviderPackGateForClient(client, harnessId, active);
+  const { active, stagedAhead, packGate: gate } = input;
   const stagedSignInCheck = useStagedSendSignInCheck({
     harnessId: input.harnessId,
     modelSlug: input.modelSlug,
@@ -3684,12 +3678,7 @@ function usePlacementAgentGates(input: {
       checking,
     };
   }
-  const gate = placementPackGate(
-    input.pack,
-    input.waitingForPack,
-    harnessId,
-    packGate,
-  );
+
   return {
     hint: gate.hint ?? accountHint,
     blocked: gate.blocked || !input.defaultAccountReady || input.profileRemoved,
@@ -3747,20 +3736,4 @@ function useGlobalWorkspaceSnapshot(
       };
     }),
   );
-}
-
-function placementPackGate(
-  pack: NewBotPack | null,
-  waiting: boolean,
-  harnessId: GuiHarnessId | null,
-  legacy: { hint: string | null; blocked: boolean },
-) {
-  if (!pack || harnessId === null) return legacy;
-  return {
-    blocked: waiting,
-    hint:
-      waiting && pack.preparing
-        ? providerPackPreparingLabel(pack.preparing, packAgentName(harnessId))
-        : null,
-  };
 }

@@ -17,6 +17,7 @@ import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcri
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
 import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -179,6 +180,7 @@ export function OpeningTranscript(props: {
   const minimapShown = useRegionShown("minimap");
   const mobileViewport = useIsMobileViewport();
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
+  const marksAtRight = railDrawsTurns && minimapSide === "right";
   if (rows.length === 0) return null;
   const timeline = (
     <SeededChatTimeline
@@ -212,7 +214,9 @@ export function OpeningTranscript(props: {
             >
               {courierSkin ? (
                 <CourierThreadProvider rows={rows} chatId={chat.chatId}>
-                  {timeline}
+                  <CourierActionRoom enabled marksAtRight={marksAtRight}>
+                    {timeline}
+                  </CourierActionRoom>
                 </CourierThreadProvider>
               ) : (
                 timeline
@@ -232,6 +236,7 @@ export function OpeningTranscript(props: {
                   inert
                 >
                   <ChatTurnMinimap
+                    picture={null}
                     rows={rows}
                     listStartRef={listStartRef}
                     transcriptWindow={null}

@@ -1,16 +1,9 @@
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { Archive, PanelRightClose } from "lucide-react";
-import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
-import {
-  FailedIcon,
-  WorkingDots,
-} from "@/components/layout/tabs/side-strip/task-list-row";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { useMemo, useState, type ReactNode } from "react";
+import { PanelRightClose } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { RowWorkers } from "@/components/task-bots/task-panel/task-bots-model";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
-import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -26,12 +19,11 @@ import {
   filteredWorkers,
   sortedWorkers,
   treeWorkers,
-  workerStateOf,
   type DepthRow,
-  type ListedWorker,
   type WorkerFilter,
   type WorkerSort,
 } from "./bots-depth-model";
+import { WorkerRow } from "./bots-depth-worker-row";
 import type { OpenWorkerTile } from "./use-open-worker-tile";
 
 /** How many workers the list shows at once; a factory row holds hundreds. */
@@ -60,12 +52,13 @@ function isWorkerSort(value: string): value is WorkerSort {
 }
 
 /**
- * The workers of the selected row and the rows under it, beside the drawing
+ * The workers of the selected row and the rows under it, beside the drawing or the tree
  * until the person folds the list away,
  * cut by a filter and a search of their names, in the order the person picks:
  * live ones then archived ones until they pick another.
  */
 export function BotsDepthWorkers(props: {
+  readonly epicId: string;
   readonly rows: ReadonlyArray<DepthRow>;
   readonly selected: DepthRow;
   /** The selected row first, then the rows under it. */
@@ -186,6 +179,7 @@ export function BotsDepthWorkers(props: {
             {shown.slice(from, to).map((worker) => (
               <li key={worker.chat.id}>
                 <WorkerRow
+                  epicId={props.epicId}
                   worker={worker}
                   named={worker.row.id !== selected.id}
                   activity={props.activity}
@@ -287,78 +281,5 @@ function ThreadName(props: { readonly row: DepthRow }): ReactNode {
       <ThreadMark className="size-3.5" />
       <span className="min-w-0 truncate">{title}</span>
     </>
-  );
-}
-
-/** One worker: its mark and name, the row it is under where that is not the selected one, when it was last active, and its state's mark. */
-function WorkerRow(props: {
-  readonly worker: ListedWorker;
-  /** Whether to name the thread it was started under. */
-  readonly named: boolean;
-  readonly activity: EpicAgentActivity;
-  readonly failures: ReadonlyMap<string, boolean>;
-  readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
-}): ReactNode {
-  const { worker } = props;
-  const state = worker.archived
-    ? "archived"
-    : workerStateOf(worker.chat, props.activity, props.failures);
-  return (
-    <button
-      type="button"
-      data-testid="bots-depth-worker"
-      className="flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
-      onClick={props.onOpen}
-      onAuxClick={(event) => {
-        if (event.button === 1) props.onOpen(event);
-      }}
-    >
-      <WorkerMark className="size-3.5" />
-      <span className="min-w-0 flex-1 truncate">{worker.title}</span>
-      {props.named ? <UnderThread row={worker.row} /> : null}
-      {state === "working" ? null : (
-        <ChatRowIdleTime
-          updatedAt={worker.chat.archivedAt ?? worker.chat.updatedAt}
-        />
-      )}
-      {state === "working" ? (
-        <>
-          <WorkingDots />
-          <span className="sr-only">Working</span>
-        </>
-      ) : null}
-      {state === "waiting" ? (
-        <StatusGlyph
-          status="background"
-          className="size-3.5"
-          testId={undefined}
-          label="Waiting"
-        />
-      ) : null}
-      {state === "failed" ? (
-        <>
-          <FailedIcon />
-          <span className="sr-only">Failed</span>
-        </>
-      ) : null}
-      {state === "archived" ? (
-        <>
-          <Archive
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <span className="sr-only">Archived</span>
-        </>
-      ) : null}
-    </button>
-  );
-}
-
-function UnderThread(props: { readonly row: DepthRow }): ReactNode {
-  const title = useThreadDisplayTitle(props.row.chat);
-  return (
-    <span className="max-w-24 min-w-0 truncate text-muted-foreground">
-      {title}
-    </span>
   );
 }

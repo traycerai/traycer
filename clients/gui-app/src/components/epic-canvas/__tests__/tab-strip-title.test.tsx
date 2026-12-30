@@ -48,6 +48,11 @@ import {
 } from "@/__tests__/agent-activity-harness";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  beginChatLiveMove,
+  failChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -302,6 +307,7 @@ describe("TabStrip title", () => {
 
   afterEach(() => {
     cleanup();
+    resetChatLiveMovesForTests();
     queryClient.clear();
     __resetAppLocalNotificationsStoreForTests();
     resetAgentActivity();
@@ -462,6 +468,36 @@ describe("TabStrip title", () => {
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
     ).toBeNull();
   });
+
+  it.each([BOT_CHAT_ID, CHAT_ID])(
+    "labels the running dot Moving until a move fails for %s",
+    async (chatId) => {
+      renderTabStrip({ ...TAB, id: chatId }, true);
+      await flushEpicSnapshot();
+      const move = {
+        epicId: EPIC_ID,
+        chatId,
+        sourceHostId: TAB.hostId,
+        targetHostId: "new-host",
+        targetLabel: null,
+        retry: null,
+      };
+      act(() => {
+        beginChatLiveMove({
+          ...move,
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+        });
+      });
+      const mark = screen.getByRole("status", { name: "Moving" });
+      expect(mark.querySelector("[data-testid]")).toBeTruthy();
+      expect(anyTooltipHasText("Moving")).toBe(true);
+      act(() => {
+        failChatLiveMove({ ...move, errorMessage: "Busy" });
+      });
+      expect(screen.queryByRole("status", { name: "Moving" })).toBeNull();
+    },
+  );
 
   it("keeps the title spinner while showing a running dot on first-send overlap", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");

@@ -97,7 +97,10 @@ import {
   type RestorableSetupInterruption,
 } from "@traycer/protocol/persistence/chat-transcript/setup-interruption";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
-import { runtimeTodoStatusSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import {
+  providerUsageSchema,
+  runtimeTodoStatusSchema,
+} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -203,7 +206,7 @@ export const RANGE_REQUEST_ID_MAX_CHARS = 128;
 export const RANGE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** A `requestId` bounded in bytes, not just in code units. */
-const rangeRequestIdSchema = lazySchema(() =>
+export const rangeRequestIdSchema = lazySchema(() =>
   z
     .string()
     .min(1)
@@ -875,9 +878,14 @@ export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
   }),
 );
 
-export const chatTranscriptDerivedSchema = lazySchema(() =>
+export const chatTranscriptDerivedSchemaPreProviderUsage = lazySchema(() =>
   chatTranscriptDerivedSchemaPreCostEstimated.extend({
     latestAssistantUsage: tokenUsageSchema.nullable(),
+  }),
+);
+export const chatTranscriptDerivedSchema = lazySchema(() =>
+  chatTranscriptDerivedSchemaPreProviderUsage.extend({
+    latestProviderUsage: providerUsageSchema.optional(),
   }),
 );
 export type ChatTranscriptDerived = z.infer<typeof chatTranscriptDerivedSchema>;

@@ -1,12 +1,19 @@
+import {
+  canBindLandingRevision,
+  type SentLanding,
+} from "@traycer-clients/shared/landing-send-operations";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopLandingSends,
+  currentDesktopLandingDelete,
+  bindDesktopLandingDelete,
   retireDesktopLandingDraft,
   importDesktopLandingDraftRetirement,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingDraftPresentation,
   useLandingDraftRetirements,
+  useLandingSendStamps,
   type LandingDraftAdmission,
   type LandingDraftRetirementMirror,
 } from "@/lib/persist/landing-sends-port";
@@ -94,12 +101,98 @@ export function recordDesktopLandingDraftRetirement(
   );
 }
 
+// A reload must see the receipt immediately. Only the presenting renderer
+// keeps its existing surface until the tab command actually removes the row.
+const placingPhoneDrafts = new Set<string>();
+
+export function placePhoneLandingSend(
+  draftId: string,
+  sent: SentLanding | undefined,
+  place: () => void,
+): void {
+  if (desktopLandingSends() || readRetirement(draftId)) return place();
+  const key = receiptKey(draftId);
+  placingPhoneDrafts.add(key);
+  try {
+    retirePhoneLandingSend(draftId, sent);
+    place();
+  } finally {
+    placingPhoneDrafts.delete(key);
+  }
+}
+
+/** The Send owns this local retirement. Manual discards have no such proof. */
+export function retirePhoneLandingSend(
+  draftId: string,
+  sent: SentLanding | undefined,
+): void {
+  if (desktopLandingSends() || readRetirement(draftId)) return;
+  if (sent && sent.accountId !== currentDraftBlobOwnerId()) return;
+  writeRetirement(draftId, {
+    sentLanding: sent,
+    hostId: sent?.hostId ?? null,
+    ownerResolved: true,
+    pendingDelete: sent !== undefined,
+    retract: false,
+  });
+}
+
+export function sentLandingVersion(draftId: string): SentLanding | null {
+  const saved = desktopLandingSends()
+    ? useLandingSendStamps
+        .getState()
+        .view?.deliveries.find((row) => row.draftId === draftId)?.sentLanding
+    : readRetirement(draftId)?.sentLanding;
+  return saved && saved.accountId === currentDraftBlobOwnerId() ? saved : null;
+}
+
+/** Freeze a replica read or permanently upgrade a legacy cleanup before dispatch. */
+export function bindSentLandingDelete(
+  draftId: string,
+  target: SentLanding,
+  revision: number,
+): boolean {
+  if (desktopLandingSends())
+    return bindDesktopLandingDelete(draftId, target, revision);
+  const receipt = readRetirement(draftId);
+  if (
+    !receipt?.pendingDelete ||
+    receipt.sentLanding?.landing.operationId !== target.landing.operationId ||
+    receipt.sentLanding.accountId !== target.accountId ||
+    receipt.sentLanding.hostId !== target.hostId ||
+    !canBindLandingRevision(receipt.sentLanding.landing, revision)
+  )
+    return false;
+  writeRetirement(draftId, {
+    ...receipt,
+    sentLanding: {
+      ...receipt.sentLanding,
+      landing: { ...receipt.sentLanding.landing, boundRevision: revision },
+    },
+  });
+  return !volatileRetirements.has(receiptKey(draftId));
+}
+export function legacyLandingDeletePending(
+  draftId: string,
+  operationId: string,
+): boolean {
+  const proof = desktopLandingSends()
+    ? currentDesktopLandingDelete(draftId)
+    : pendingLandingRetirement(draftId)?.sentLanding?.landing;
+  return (
+    proof?.operationId === operationId &&
+    proof.route === "legacy" &&
+    proof.boundRevision === undefined
+  );
+}
+
 export function retireLandingDraft(
   draftId: string,
   hostId: string | null,
 ): boolean {
   if (desktopLandingSends())
     return recordDesktopLandingDraftRetirement(draftId, hostId, false);
+  placingPhoneDrafts.delete(receiptKey(draftId));
   if (readRetirement(draftId) !== undefined) return true;
   writeRetirement(draftId, {
     hostId,
@@ -121,7 +214,7 @@ export function retireLandingDraftForRetract(
   hostId: string,
 ): void {
   const receipt = readRetirement(draftId);
-  if (receipt?.pendingDelete === true) return;
+  if (receipt?.pendingDelete === true || receipt?.sentLanding) return;
   writeRetirement(draftId, {
     ...receipt,
     hostId,
@@ -249,7 +342,10 @@ export function landingDraftPresentation(
   view: LandingDraftRetirementMirror | undefined,
 ): LandingDraftAdmission {
   if (!desktopLandingSends())
-    return readRetirement(draftId) === undefined ? "allowed" : "retired";
+    return placingPhoneDrafts.has(receiptKey(draftId)) ||
+      readRetirement(draftId) === undefined
+      ? "allowed"
+      : "retired";
   return desktopLandingDraftPresentation(draftId, view);
 }
 
@@ -285,7 +381,11 @@ export function pendingLandingDraftDeletesForHost(
   for (const draftId of retiredIds()) {
     const receipt = pendingLandingRetirement(draftId);
     if (receipt?.hostId !== hostId) continue;
-    out.push({ draftId, retract: receipt.retract });
+    out.push({
+      draftId,
+      retract: receipt.retract,
+      ...(receipt.sentLanding ? { sentLanding: receipt.sentLanding } : {}),
+    });
   }
   return out;
 }

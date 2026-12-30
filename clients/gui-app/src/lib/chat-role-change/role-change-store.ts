@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import type {
   ChatRolePlace,
@@ -52,6 +52,8 @@ export interface RefusedChange {
   readonly refusal: Refusal;
   /** Where it was to go, `null` when that was not chosen. */
   readonly place: ChatRolePlace | null;
+  /** Where the chat stood at the press, `null` like `place`. */
+  readonly stoodAtPress: string | null;
   /** Where the chat stood then, `null` when no list could tell. */
   readonly stood: string | null;
   /** The list did not show the reason yet, so its next move ends nothing. */
@@ -158,6 +160,24 @@ export function useChatChange(
     );
   }, [key, moved, stands]);
   return moved === null || moved.isListLate ? change : null;
+}
+
+/** What the rows of the chats say, by chat. Those that say nothing are left out. */
+export function useChatChanges(
+  epicId: string,
+  chatIds: readonly string[],
+): ReadonlyMap<string, ChatChange> {
+  const personId = useCloudChatViewerId();
+  const changes = useRoleChangeStore((state) => state.changes);
+  return useMemo(() => {
+    const byChat = new Map<string, ChatChange>();
+    if (changes.size === 0) return byChat;
+    for (const id of chatIds) {
+      const change = changes.get(roleChangeKey(personId, epicId, id));
+      if (change !== undefined) byChat.set(id, change);
+    }
+    return byChat;
+  }, [personId, epicId, chatIds, changes]);
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {

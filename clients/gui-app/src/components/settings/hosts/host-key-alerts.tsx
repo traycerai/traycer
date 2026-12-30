@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
@@ -52,7 +53,7 @@ export function HostKeyAlert({
       if (!accepted) return;
       if (runner !== null) requestFleetRefresh(runner);
       void binding?.directory.refresh();
-      await queryClient.invalidateQueries({
+      await invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },

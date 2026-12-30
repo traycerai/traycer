@@ -586,7 +586,7 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
       harness.session.emitStatus("open", null);
       harness.session.fireServerFrame(windowedSnapshotEnvelope());
       harness.session.fireServerFrame(accumulatedChangesEnvelope());
-      harness.handle.store.getState().requestTranscriptOrdinal(10);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(10);
 
       const primed = harness.handle.store.getState();
       expect(primed.transcriptWindow.rowCount).toBe(40);
@@ -594,7 +594,7 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
       expect(primed.accumulatedFileChangeCount).toBe(1);
       expect(primed.accumulatedFileChangeSummaries).toHaveLength(1);
       expect(primed.accumulatedSummaryGenerationSeated).toBe(true);
-      expect(primed.jumpTargetOrdinal).toBe(10);
+      expect(primed.heldJumpOrdinals).toEqual([10]);
       expect(primed.messages.map((message) => message.messageId)).toEqual([
         "tail-message",
       ]);
@@ -622,7 +622,7 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
       expect(afterDowngrade.transcriptWindow.rowCount).toBe(0);
       expect(afterDowngrade.transcriptDerived).toBeNull();
       expect(afterDowngrade.accumulatedFileChangeCount).toBe(0);
-      expect(afterDowngrade.jumpTargetOrdinal).toBeNull();
+      expect(afterDowngrade.heldJumpOrdinals).toEqual([10]);
       expect(afterDowngrade.accumulatedFileChangeSummaries).toEqual([]);
       expect(afterDowngrade.accumulatedSummaryGenerationSeated).toBe(false);
       // The captured legacy transcript is what actually rendered - the
@@ -643,22 +643,22 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
   });
 
   // `findReadOrdinal` is reset at the SAME downgrade site as
-  // `jumpTargetOrdinal` - both are "the rest of the windowed line's aux
+  // `jump hold` - both are "the rest of the windowed line's aux
   // state, back to its initial values" in the same `applyAuthoritativeSnapshot`
   // call (`chat-session-store.ts`, the windowed -> legacy downgrade branch).
   // Mirrors the cell above almost verbatim, substituting
-  // `requestFindReadOrdinal` for `requestTranscriptOrdinal`.
-  it("resets findReadOrdinal (alongside jumpTargetOrdinal) on the same windowed -> legacy downgrade", () => {
+  // `requestFindReadOrdinal` for the jump's owned hold.
+  it("resets Find demand while an owned jump hold remains on the same windowed -> legacy downgrade", () => {
     const harness = createConsumerHarness();
     try {
       harness.session.emitStatus("open", null);
       harness.session.fireServerFrame(windowedSnapshotEnvelope());
       harness.session.fireServerFrame(accumulatedChangesEnvelope());
-      harness.handle.store.getState().requestTranscriptOrdinal(10);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(10);
       harness.handle.store.getState().requestFindReadOrdinal(15);
 
       const primed = harness.handle.store.getState();
-      expect(primed.jumpTargetOrdinal).toBe(10);
+      expect(primed.heldJumpOrdinals).toEqual([10]);
       expect(primed.findReadOrdinal).toBe(15);
 
       // The physical stream reconnects and renegotiates onto the older line.
@@ -668,7 +668,7 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
       harness.session.fireServerFrame(capturedLegacySnapshotEnvelope());
 
       const afterDowngrade = harness.handle.store.getState();
-      expect(afterDowngrade.jumpTargetOrdinal).toBeNull();
+      expect(afterDowngrade.heldJumpOrdinals).toEqual([10]);
       expect(afterDowngrade.findReadOrdinal).toBeNull();
     } finally {
       harness.handle.dispose();

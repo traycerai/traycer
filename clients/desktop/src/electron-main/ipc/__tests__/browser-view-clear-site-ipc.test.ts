@@ -397,6 +397,15 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   }),
 }));
 
+// Account changes also retire remote sessions. This suite has none, but
+// loading their cache pulls the host RPC registry back in via the WebSocket client.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  () => ({
+    retireRemoteSessionsExcept: () => [],
+  }),
+);
+
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   isBrowserSavedLoginsEnabled: vi.fn(() => true),
   setBrowserSavedLoginsEnabled: vi.fn(() => Promise.resolve(true)),
@@ -1645,11 +1654,19 @@ describe("clear-site IPC jar targeting", () => {
     expect(fixture.suppressedUnder).not.toContain("user-b");
     expect(fixture.jarClears).not.toContain(accountPartition("user-b"));
 
-    // Still pending for A, it runs on A's jar once A is current again.
+    // Still pending for A, it runs on A's jar once A is current again, and is
+    // then written down as done: the last write to the folder removed below.
+    const marking = Promise.withResolvers<void>();
+    fixture.heldWrite = {
+      path: ledgerPath,
+      entered: marking.resolve,
+      release: Promise.resolve(),
+    };
     signInAs("user-a");
-    await vi.waitFor(() =>
-      expect(fixture.jarClears).toContain(accountPartition("user-a")),
-    );
+    await marking.promise;
+    await ledger.flushBrowserForgetLedger();
+    expect(fixture.jarClears).toContain(accountPartition("user-a"));
+    expect(ledger.browserForgetLedgerPendingClears().forgetAll).toBeNull();
     expect(fixture.suppressedUnder).not.toContain("user-b");
     await rm(ledgerDir, { recursive: true, force: true });
   });

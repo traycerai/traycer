@@ -344,6 +344,70 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "argument-of-unknown-provenance tags (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 3,
+      reason:
+        "At parse time completeRoster passes its fresh ownership maps for the tail and opening rows, and validReply for the reply bodies. The owned helper only checks membership.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance tags.get (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 1,
+      reason:
+        "validReply reads the expected tag for an unchanged record from the maps ownership allocated for this reply.",
+    },
+  ],
+  [
+    "mutation-on-unknown-provenance tags (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 4,
+      reason:
+        "validReply removes supplied messages, events, unchanged records and unavailable keys to catch duplicate outcomes. Both maps are fresh for each parse and share no mutable state with the input.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance record.refine (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 2,
+      reason:
+        "records returns a fresh Zod record frame for each of the open and closed unions. Both attach matchesOwner, which only compares the record kind and ID at parse time.",
+    },
+  ],
+  [
+    "method-on-non-schema chatSubscribeV182.filter (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "filter copies the prior server frame options selected by controlFrame, which only reads each schema's literal kind.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.extend (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "The first option of windowedFramesSinceOutsideActivity is the snapshot frame. Zod extend clones that frame with the new snapshot schema.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.safeExtend (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "The prior snapshot is a Zod object. safeExtend creates a new schema with the turn roster, tagged tail and opening rows, preserving the prior refinements.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.refine (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "Zod refine attaches completeRoster to the extended snapshot. The roster check uses a fresh ID set and ownership maps at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema queueSteerNowClientFrameSchemaPreAuto.extend (protocol/src/host/agent/gui/subscribe.ts)",
     {
       count: 1,

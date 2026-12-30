@@ -54,7 +54,7 @@ function sceneOf(layout: Layout): Scene {
 function windowOf(scene: Scene, count: number) {
   return renderHook(
     ({ rows }: { readonly rows: number }) =>
-      useScrollAreaWindow({ current: scene.list }, rows, SELECTOR),
+      useScrollAreaWindow({ current: scene.list }, rows, SELECTOR, null),
     { initialProps: { rows: count } },
   );
 }
@@ -146,6 +146,32 @@ describe("useScrollAreaWindow", () => {
     });
 
     expect(view.result.current).toEqual({ start: 0, end: 10 });
+  });
+
+  it("offers measured scroll demand before publishing the rendered window", () => {
+    const scene = sceneOf({
+      areaTop: 0,
+      areaHeight: 100,
+      listTop: 0,
+      listHeight: 800,
+    });
+    const seen: { start: number; end: number }[] = [];
+    const list = { current: scene.list };
+    const view = renderHook(() =>
+      useScrollAreaWindow(list, 40, SELECTOR, (window) => {
+        if (window !== null) seen.push(window);
+      }),
+    );
+    expect(seen).toEqual([]);
+
+    scene.layout.listTop = -300;
+    act(() => {
+      scene.area.dispatchEvent(new Event("scroll"));
+      expect(seen).toEqual([{ start: 7, end: 28 }]);
+      expect(view.result.current).toEqual({ start: 0, end: 13 });
+    });
+
+    expect(view.result.current).toEqual({ start: 7, end: 28 });
   });
 
   it("clamps the window it holds to a count that shrank below it", () => {

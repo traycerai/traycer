@@ -1,6 +1,8 @@
 /** The office floor over a list of agents, live and with every agent shown. */
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEW } from "@/components/epic-canvas/comm-graph/__tests__/office-floor-fixture";
+import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import {
   commGraphForeignEndAmong,
@@ -13,6 +15,7 @@ function ignore(): void {}
 export function OfficeFloor(props: {
   readonly epicId: string;
   readonly agents: ReadonlyArray<CommGraphAgentNode>;
+  readonly held?: CommGraphHeldFeed;
 }) {
   const { agents } = props;
   return (
@@ -28,14 +31,18 @@ export function OfficeFloor(props: {
       foreignEndOf={commGraphForeignEndAmong(
         new Set(agents.map((entry) => entry.id)),
       )}
-      held={heldFeedOf({})}
+      held={props.held ?? heldFeedOf({})}
       hosts={[]}
       initialHistoryCaughtUp
       playing={false}
       pulse={null}
       pulseKey={null}
       modeToggle={null}
-      notice={null}
+      notice={
+        props.held === undefined ? null : (
+          <CommGraphNotice epicId={props.epicId} held={props.held} />
+        )
+      }
       position={null}
       view={OFFICE_VIEW}
       officeView={OFFICE_VIEWS.floor}

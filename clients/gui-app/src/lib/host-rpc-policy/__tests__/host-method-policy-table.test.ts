@@ -1030,6 +1030,25 @@ describe("host method poll policy table", () => {
     expect(policy.classify({ submodules: [] })).toBe(false);
   });
 
+  it.each([
+    "epic.listHtmlArtifactVersions",
+    "epic.listFileArtifactVersions",
+  ] as const)(
+    "asks %s again each minute only while no listed version holds what the artifact holds now",
+    (method) => {
+      const policy = HOST_METHOD_POLL_TABLE[method].poll;
+      const everyMinute = { initialDelayMs: 60_000, maxDelayMs: 60_000 };
+
+      expect(policy.classify({ currentVersionNumber: null })).toMatchObject(
+        everyMinute,
+      );
+      expect(policy.classify({ currentVersionNumber: 4 })).toBe(false);
+      expect(policy.classify(undefined)).toBe(false);
+      expect(policy.initialErrorLane).toMatchObject(everyMinute);
+      expect(policy.staleDataErrorLane).toMatchObject(everyMinute);
+    },
+  );
+
   it("keeps notification indicator polling terminal until a future classifier is declared", () => {
     const policy =
       HOST_METHOD_POLL_TABLE["host.notifications.indicatorState"].poll;
@@ -1149,6 +1168,59 @@ function buildHostClient(handlers: MockHandlerMap<HostRpcRegistry>): {
     messenger,
   };
 }
+
+it("starts the replacement index read after cancelling an unfinished remote read", async () => {
+  type Reply = ResponseOfMethod<HostRpcRegistry, "epic.index.read">;
+  const oldResponse = Promise.withResolvers<Reply>();
+  const started = Promise.withResolvers<void>();
+  const fresh: Reply = {
+    authorityEpoch: "epoch-1",
+    revision: { published: 1, edits: 0 },
+    windows: [],
+    ids: [],
+    ancestors: [],
+    reveal: null,
+  };
+  const read = vi
+    .fn<() => Promise<Reply>>()
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return oldResponse.promise;
+    })
+    .mockResolvedValueOnce(fresh);
+  const { requester } = buildHostClient({ "epic.index.read": read });
+  const params: RequestOfMethod<HostRpcRegistry, "epic.index.read"> = {
+    epicId: "epic-1",
+    authorityEpoch: "epoch-1",
+    windows: [],
+    ids: ["artifact-1"],
+  };
+  const abort = new AbortController();
+  const options = {
+    idempotencyKey: null,
+    responseTimeoutMs: null,
+    requiredHostMethodVersion: null,
+  };
+  const abandoned = requester.requestWithOptions("epic.index.read", params, {
+    ...options,
+    signal: abort.signal,
+  });
+  const aborted = expect(abandoned).rejects.toBeDefined();
+  try {
+    await started.promise;
+    abort.abort();
+    await expect(
+      requester.requestWithOptions("epic.index.read", params, {
+        ...options,
+        signal: undefined,
+      }),
+    ).resolves.toEqual(fresh);
+    await aborted;
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    oldResponse.resolve(fresh);
+  }
+});
 
 function buildPutBlobHostClient() {
   return buildHostClient({

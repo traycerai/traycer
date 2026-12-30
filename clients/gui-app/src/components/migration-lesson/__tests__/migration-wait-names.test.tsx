@@ -48,9 +48,15 @@ const TASK_ID = "migration-wait-names-task";
 const environmentArm = vi.hoisted(() => ({
   chats: [] as readonly CloudChatSummaryV17[],
 }));
+const viewport = vi.hoisted(() => ({ phone: false }));
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => environmentArm.chats,
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
 }));
 
 vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
@@ -152,10 +158,6 @@ async function openWait(
     firstFrameIsMigration: true,
     cloudListAnswer: () => Promise.resolve(parsedCloudList(rows)),
   });
-  await task.saySnapshot(undefined, FIRST_EPOCH, {
-    state: "running",
-    progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-  });
   await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
     state: "running",
     progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
@@ -166,7 +168,7 @@ async function openWait(
   return task;
 }
 
-async function openSmallMigrationTask(
+async function openIdleTask(
   cloudListAnswer: () => Promise<CloudListResponse>,
 ): Promise<OpenedTask> {
   const task = await openTask({
@@ -175,11 +177,8 @@ async function openSmallMigrationTask(
     firstFrameIsMigration: true,
     cloudListAnswer,
   });
-  await task.saySnapshot(undefined, FIRST_EPOCH, {
-    state: "running",
-    progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-  });
-  await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  await task.saySnapshot(undefined, FIRST_EPOCH, null);
+  expect(task.windowNode()).toBeNull();
   return task;
 }
 
@@ -203,6 +202,7 @@ async function waitForCachedCloudRows(
 beforeEach(() => {
   useWhatsNewStore.getState().close();
   environmentArm.chats = [];
+  viewport.phone = false;
 });
 
 afterEach(() => {
@@ -213,9 +213,36 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useCloudChatDeletions.setState(useCloudChatDeletions.getInitialState(), true);
   environmentArm.chats = [];
+  viewport.phone = false;
 });
 
 describe("migration wait names", () => {
+  it("keeps the wait and cached names when a wordless migration changes session", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openTask({
+      ...defaultTask(),
+      epicId: TASK_ID,
+      firstFrameIsMigration: true,
+      cloudListAnswer: () => Promise.resolve(parsedCloudList(rows)),
+    });
+    await task.saySnapshot(undefined, FIRST_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    const window = task.windowNode();
+    const calls = task.cloudListCalls();
+
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
+    await waitForRows(9);
+    expect(task.windowNode()).toBe(window);
+    expect(sideRows("Before").map((row) => row.textContent)).toContain(
+      "Conversation 0",
+    );
+    expect(task.cloudListCalls()).toBe(calls);
+  });
+
   it("shows nine own chat names in their old tree and level with grey squares after", async () => {
     const rows = ownNineForTask(TASK_ID);
     await openWait(rows);
@@ -233,6 +260,65 @@ describe("migration wait names", () => {
         "bg-foreground/15",
       );
     }
+  });
+
+  it("shows phone names under both tabs, lights a Before tap under After, and keeps the tab and light through the lesson", async () => {
+    viewport.phone = true;
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openWait(rows);
+    const rowsUnderTab = (title: "Before" | "After" | "Now"): HTMLElement[] => {
+      const tab = screen.getByRole("tab", { name: title });
+      const panelId = tab.getAttribute("aria-controls");
+      if (panelId === null) throw new Error(`${title} tab has no panel id`);
+      const panel = document.getElementById(panelId);
+      if (panel === null) throw new Error(`${title} tab panel is missing`);
+      return within(panel).getAllByRole("button");
+    };
+
+    const after = screen.getByRole("tab", { name: "After" });
+    fireEvent.mouseDown(after);
+    await waitFor(() =>
+      expect(after.getAttribute("aria-selected")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(rowsUnderTab("After")).toHaveLength(rows.length),
+    );
+    const namesAfter = rowsUnderTab("After").map((row) => row.textContent);
+    expect(namesAfter).toEqual(rows.map(({ title }) => title));
+
+    const before = screen.getByRole("tab", { name: "Before" });
+    fireEvent.mouseDown(before);
+    await waitFor(() =>
+      expect(before.getAttribute("aria-selected")).toBe("true"),
+    );
+    const namesBefore = rowsUnderTab("Before").map((row) => row.textContent);
+    expect(namesBefore).toEqual(namesAfter);
+    const selected = rowsUnderTab("Before").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    if (selected === undefined) throw new Error("the Before row was not found");
+    fireEvent.click(selected);
+
+    await waitFor(() =>
+      expect(after.getAttribute("aria-selected")).toBe("true"),
+    );
+    const litAfter = rowsUnderTab("After").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    expect(litAfter?.getAttribute("aria-pressed")).toBe("true");
+
+    const window = await handOverToLesson(
+      task,
+      rows.map(recordFor),
+      "wait-names-epoch-due",
+    );
+    expect(task.windowNode()).toBe(window);
+    const now = screen.getByRole("tab", { name: "Now" });
+    expect(now.getAttribute("aria-selected")).toBe("true");
+    const litNow = rowsUnderTab("Now").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    expect(litNow?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("uses a successful answer that arrived before expected", async () => {
@@ -307,7 +393,7 @@ describe("migration wait names", () => {
 
   it("keeps an earlier-session cache grey until the new session answers", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -368,7 +454,7 @@ describe("migration wait names", () => {
     const rows = ownNineForTask(TASK_ID);
     const held = deferredCloudList();
     const following = deferredCloudList();
-    const task = await openSmallMigrationTask(() => held.promise);
+    const task = await openIdleTask(() => held.promise);
     await waitFor(() => expect(task.cloudListCalls()).toBe(1));
     const observed = observeAddedName("Conversation 0");
 
@@ -387,7 +473,7 @@ describe("migration wait names", () => {
 
   it("reads the list again when a read of the earlier session ends during the wait", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -428,7 +514,7 @@ describe("migration wait names", () => {
 
   it("asks for nothing more when this session's own read is on its way", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -438,20 +524,13 @@ describe("migration wait names", () => {
 
     const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
     await act(async () => {
-      replacement.transport.send({
-        ...lessonSnapshot(undefined, NEXT_EPOCH, null),
-        migration: {
-          state: "running",
-          progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-        },
-      });
+      replacement.transport.send(lessonSnapshot(undefined, NEXT_EPOCH, null));
       await replacement.rig.handle.flush();
     });
     task.renderAgain({
       sessionHandle: replacement.rig.handle,
       sessionPresentation: null,
     });
-    await waitFor(() => expect(task.windowNode()).not.toBeNull());
     const queryKey = cloudChatListQueryKey({
       hostId: HOST_ID,
       viewerUserId: "lesson-viewer",
@@ -461,7 +540,7 @@ describe("migration wait names", () => {
     await waitFor(() =>
       expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
     );
-    expect(task.windowNode()?.getAttribute("data-layout")).not.toBe("banded");
+    expect(task.windowNode()).toBeNull();
 
     await act(async () => {
       replacement.transport.send({
@@ -1029,7 +1108,7 @@ describe("migration wait names", () => {
 
   it("reads an older list once and stays grey when that read fails", async () => {
     const rows = ownNineForTask(TASK_ID);
-    const task = await openSmallMigrationTask(() =>
+    const task = await openIdleTask(() =>
       Promise.resolve(parsedCloudList(rows)),
     );
     await waitForCachedCloudRows(task, 9);
@@ -1266,7 +1345,7 @@ describe("migration wait names", () => {
     );
   });
 
-  it("keeps the small migration window when expected is absent", async () => {
+  it("keeps the big migration window when expected is absent", async () => {
     const task = await openTask({
       ...defaultTask(),
       firstFrameIsMigration: true,
@@ -1275,7 +1354,7 @@ describe("migration wait names", () => {
       state: "running",
       progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
     });
-    expect(task.windowNode()?.getAttribute("data-layout")).toBeNull();
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
     expect(screen.queryByText("Conversation 0")).toBeNull();
   });
 

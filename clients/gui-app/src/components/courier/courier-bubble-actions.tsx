@@ -1,4 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   Check,
   Copy,
@@ -7,23 +14,29 @@ import {
   Reply,
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
-import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
+import { CourierCapsule } from "@/components/courier/courier-capsule";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import {
   beforeAccessMark,
   useCourierFocusMenu,
 } from "@/components/courier/use-courier-focus-menu";
 import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
-import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
+import { useOpenAfterMenu } from "@/components/chat/segments/use-open-after-menu";
+import {
+  CourierDotsMenuContext,
+  useCourierActionPlacement,
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
-  CourierActionLineContext,
   useCourierActionLine,
   useCourierTouchLine,
   actionTabIndex,
   ownHitArea,
-  type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -37,8 +50,6 @@ import {
   viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
-import { watchAfterLayout } from "@/lib/dom/after-layout";
-import { cn } from "@/lib/utils";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
@@ -47,760 +58,146 @@ import {
   type CourierQuotedMessage,
 } from "@/stores/courier/courier-reply-store";
 
-/**
- * Off a touch screen: shown while the pointer is anywhere on the bubble's row
- * of the list ({@link POINTED}), the bubble and the capsule on its edge
- * included, unless a menu opened from another bubble's actions is open in the
- * pane ({@link MENU_OPEN}); while a
- * key's focus is on the bubble or on one of its actions; and while a menu
- * opened from one of them is open. A click leaves nothing that shows them:
- * the bubble takes focus from a click, and only a key's focus
- * (`:focus-visible`) counts; a card the pointer opened hands no focus back as
- * it closes. They fade in over 140ms and out over 100ms, and stop taking the
- * pointer at once. Only the keys take the pointer, never the capsule's shell
- * or the gaps between them. While the pointer shows them over another
- * control ({@link YIELD}) they are not drawn and take no pointer at all.
- */
-const SHOWN_WHILE_POINTED = cn(
-  "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
-  "not-in-[[data-courier-menu-open]]:data-courier-pointed:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:data-courier-pointed:opacity-100 not-in-[[data-courier-menu-open]]:data-courier-pointed:duration-140 not-in-[[data-courier-menu-open]]:data-courier-pointed:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:[&_button]:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-140 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "has-[:focus-visible]:[&_button]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-140 has-[:focus-visible]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "has-data-[state=open]:[&_button]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-140 has-data-[state=open]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "data-[yield]:opacity-0! data-[yield]:[&_button]:pointer-events-none!",
-);
+const PLACEMENT = {
+  above: "top",
+  below: "bottom",
+  beside: "side",
+  dots: "side",
+} as const;
 
 /**
- * The capsule: a pill of the chat's own ground (`--canvas`, a step lighter in
- * a dark theme) on a hairline and a soft shadow, a 4px shell around 24px keys
- * 2px apart, 16px icons, the keys quiet until pointed at, focused or holding
- * an open menu. The hairline is drawn inside its box (`inset`). It is
- * sticky inside its rail ({@link CAPSULE_RAIL}), so it stays in view while the
- * bubble's top is scrolled away.
- */
-const CAPSULE = cn(
-  "sticky top-0 rounded-full p-1",
-  "bg-canvas shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_12%,transparent),0_2px_4px_rgb(0_0_0/0.05),0_6px_16px_rgb(0_0_0/0.09)] dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--canvas))]",
-  "text-[color-mix(in_oklab,var(--foreground)_81%,var(--canvas))] [&_svg]:size-4 [&_svg]:stroke-[1.8]",
-  "[&_button]:rounded-full [&_button]:transition-colors [&_button]:duration-90 [&_button]:ease-out [&_button:is(:hover,:focus-visible,[data-state=open])]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--canvas))] [&_button:is(:hover,:focus-visible,[data-state=open])]:text-foreground",
-  "[&_button:focus-visible]:border-transparent [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-inset",
-);
-
-/**
- * How far the capsule's lower edge reaches into its bubble: the bubble's 1px
- * border and its 0.75rem top inset (`COURIER_BOT_BUBBLE`, and the person's
- * bubble alike), which end above its first line, so the capsule covers no
- * text. The rest of the capsule stands over the gap above the bubble.
- */
-const CAPSULE_OVERLAP_REM = 0.75;
-const CAPSULE_OVERLAP_BORDER_PX = 1;
-
-/** How far in from the bubble's far side the capsule stands, clear of its rounded corner. */
-const CAPSULE_CORNER_REM = 1.25;
-
-/** The name over the run a row opens (`courier-row-author.tsx`). */
-const AUTHOR_NAME = "[data-courier-author-name]";
-
-/**
- * What a key must never stand over, so that a click meant for it lands on
- * it: anything a pointer acts on, an author's name, and a control the rail
- * already stops above ({@link CAPSULE_STOP}).
- */
-const CONTROL = [
-  "a[href]",
-  "button",
-  "summary",
-  "input",
-  "select",
-  "textarea",
-  '[role="button"]',
-  '[role="link"]',
-  AUTHOR_NAME,
-  "[data-courier-capsule-stop]",
-].join(", ");
-
-/**
- * Set on the capsule while the pointer shows it over another control: it is
- * not drawn and takes no pointer, so the click goes to the control beneath.
- */
-const YIELD = "data-yield";
-
-/**
- * Where the capsule stands, inside its bubble, when its place on the top
- * edge would stand over a control above the bubble: as it stands while held
- * at the top of a scrolled bubble, over the end of the first line.
- */
-const CAPSULE_DROP_PX = 4;
-
-/**
- * Where a capsule the pointer shows stands. A hover tries them in this order
- * and takes the first that stands over no control: on the bubble's top edge
- * at the corner away from its sender; dropped just inside the bubble's top;
- * on the top edge at the sender's corner; inside the bubble under the quote
- * strip it leads with, which the dropped place always stands over.
- */
-type CapsulePlace = "edge" | "dropped" | "far-edge" | "below-quote";
-
-/** The places tried after the top edge, in order. */
-const CAPSULE_FALLBACKS: ReadonlyArray<CapsulePlace> = [
-  "dropped",
-  "far-edge",
-  "below-quote",
-];
-
-/** The quote strip a bubble leads with (`CourierQuoteStrip`). */
-const QUOTE_STRIP = "[data-courier-quote-strip]";
-
-/**
- * A control at the foot of a bubble the capsule must never stand over, such
- * as a clamped message's Show more: the capsule's rail ends above it.
- */
-const CAPSULE_STOP = "[data-courier-capsule-stop]";
-
-/** The room the rail leaves above a {@link CAPSULE_STOP}. */
-const CAPSULE_STOP_GAP_PX = 4;
-
-/**
- * The column the capsule is sticky in: from the capsule's place on the
- * bubble's top edge down to the bubble's foot (or a {@link CAPSULE_STOP}
- * above it), as wide as the capsule. While the bubble's top is out of view
- * the capsule stays at the top of the part in view, and it never leaves its
- * own bubble. It takes no pointer and draws nothing of its own.
- */
-const CAPSULE_RAIL = "pointer-events-none absolute z-10";
-
-/** The element a bubble and its actions are one group in. */
-const BUBBLE_GROUP = "[data-courier-bubble-group]";
-
-/** The bubble's own box, the part of the group the pointer shows them from. */
-const BUBBLE_BOX = "[data-courier-bubble-box]";
-
-/**
- * The box around a row of a bot's conversation (`ChatTimelineRow`), which
- * shows its bubble's actions while the pointer is on it ({@link POINTED}): as
- * wide as the list and with no gap to the next row's, so the pointer is on
- * one row wherever it is level with it, beside the reading column too. A row
- * holds at most one bubble: a bot's turn is cut into a row per text block
- * (`assistantTurnPartCuts`).
- */
-const ROW_BOX = "[data-courier-row-box]";
-
-/**
- * Set while the pointer is on a bubble's row, on the three elements that look
- * different then and on no other: the capsule, the bubble's box (its outline,
- * courier-cards.tsx) and the list's item around the row, which stands over
- * the rows around it (`index.css`). Where no capsule is drawn, on the
- * bubble's box alone. A `:hover` rule that reaches them from
- * the row's box makes the browser style everything in the row again, which
- * for a long answer is most of a task switch.
- */
-const POINTED = "data-courier-pointed";
-
-/**
- * Set on the pane while a menu opened from a bubble's actions is open there:
- * that bubble's actions stay shown, and no other bubble's show from the
- * pointer until it closes.
- */
-const MENU_OPEN = "data-courier-menu-open";
-
-/** Whether the pointer is on one of these elements. */
-function isPointedAt(from: ReadonlyArray<HTMLElement | null>): boolean {
-  return from.some((element) => element?.matches(":hover") === true);
-}
-
-/**
- * Calls `enter` as the pointer comes onto these elements and `leave` as it
- * goes off them, not as it goes from one of them to another. Returns what
- * ends that.
- */
-function followPointer(
-  from: ReadonlyArray<HTMLElement | null>,
-  enter: () => void,
-  leave: () => void,
-): () => void {
-  const staysPointed = ({ relatedTarget }: MouseEvent): boolean =>
-    relatedTarget instanceof Node &&
-    from.some((element) => element?.contains(relatedTarget) === true);
-  const entered = (event: MouseEvent): void => {
-    if (!staysPointed(event)) enter();
-  };
-  const left = (event: MouseEvent): void => {
-    if (!staysPointed(event)) leave();
-  };
-  const cameBack = (): void => {
-    if (isPointedAt(from)) enter();
-  };
-  // Mouse events, as pointer events say the pointer left a row as soon as
-  // something of it is dragged. A drag that ends off the row says nothing,
-  // nor does the pointer coming straight back from there.
-  const dropped = (): void => {
-    if (isPointedAt(from)) return;
-    leave();
-    for (const element of from) {
-      element?.addEventListener("mousemove", cameBack, { once: true });
-    }
-  };
-  for (const element of from) {
-    element?.addEventListener("mouseenter", entered);
-    element?.addEventListener("mouseleave", left);
-    element?.addEventListener("dragend", dropped);
-  }
-  return () => {
-    for (const element of from) {
-      element?.removeEventListener("mouseenter", entered);
-      element?.removeEventListener("mouseleave", left);
-      element?.removeEventListener("dragend", dropped);
-      element?.removeEventListener("mousemove", cameBack);
-    }
-  };
-}
-
-/**
- * Marks the bubble's box while the pointer is on its row, for a bubble that
- * draws no capsule: a mouse in a narrow window brightens its outline too.
- */
-function useMarkPointedBubble(bubble: HTMLElement | null): void {
-  useLayoutEffect(() => {
-    const row = bubble?.closest<HTMLElement>(ROW_BOX) ?? null;
-    const box =
-      bubble?.closest(BUBBLE_GROUP)?.querySelector(BUBBLE_BOX) ?? null;
-    if (row === null || box === null) return;
-    const mark = (pointed: boolean): void => {
-      box.toggleAttribute(POINTED, pointed);
-    };
-    mark(isPointedAt([row]));
-    const stop = followPointer(
-      [row],
-      () => {
-        mark(true);
-      },
-      () => {
-        mark(false);
-      },
-    );
-    return () => {
-      stop();
-      mark(false);
-    };
-  }, [bubble]);
-}
-
-/** A menu opened from a bubble's actions, open now. */
-const OPEN_MENU = "[data-courier-line] [data-state=open]";
-
-/**
- * A bubble's actions. Driven by a mouse they show while the bubble is pointed
- * at, holds a key's focus or has one of its menus open, inside the
- * `group/courier-bubble` element (marked `data-courier-bubble-group`) that
- * holds them both, in a capsule on the bubble's top edge at the corner away
- * from its sender. On a touch screen ({@link useCourierTouchLine}) a tap on
- * the bubble shows them over the conversation instead
- * ({@link CourierBubbleTouchLine}). They take no room, so nothing moves when
- * they show. The bubble's time is inside the bubble, so nothing shows at
- * rest. The line is drawn inside the box that holds just the bubble
- * (`bubble`), and kept inside its column (`column`).
+ * Touch keeps its dock. With a pointer only the side placement collapses
+ * the actions into a menu when the reading column leaves too little room.
  */
 export function CourierBubbleLine(props: {
+  /** The side the bubble stands on, which the touch screen's line keeps. */
   readonly align: "start" | "end";
   readonly actions: ReactNode;
   /**
-   * The bubble and its column, once drawn: held by their owner's callback
-   * refs, because both are drawn around the line, and a ref on an element
-   * around it is not yet set when the line is first laid out.
+   * The bubble, once drawn: held by its owner's callback ref, because it can
+   * be drawn around the line, and a ref on an element around it is not yet set
+   * when the line is first laid out.
    */
   readonly bubble: HTMLElement | null;
-  readonly column: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
-  useMarkPointedBubble(touch && props.actions !== null ? props.bubble : null);
+  const position = useCourierActionPlacement();
   if (props.actions === null) return null;
-  if (touch) {
-    return (
-      <CourierBubbleTouchLine
-        align={props.align}
-        actions={props.actions}
-        bubble={props.bubble}
-      />
-    );
-  }
+  const dots = !touch && position === "dots";
   return (
-    <CourierBubbleCapsule
+    <CourierCapsule
       align={props.align}
-      actions={props.actions}
       bubble={props.bubble}
-      column={props.column}
-    />
+      placement={touch ? "touch" : PLACEMENT[position]}
+      dots={dots}
+    >
+      {dots ? (
+        <CourierActionDots>{props.actions}</CourierActionDots>
+      ) : (
+        props.actions
+      )}
+    </CourierCapsule>
   );
 }
 
-function CourierBubbleCapsule(props: {
-  readonly align: "start" | "end";
-  readonly actions: ReactNode;
-  readonly bubble: HTMLElement | null;
-  readonly column: HTMLElement | null;
-}): ReactNode {
-  const { bubble, column } = props;
-  const end = props.align === "end";
-  const railRef = useRef<HTMLDivElement>(null);
-  const lineRef = useRef<HTMLDivElement>(null);
-  // The pane a key's label stays inside.
-  const pane = useMemo(
-    () => column?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null,
-    [column],
+/**
+ * The three dots and the menu behind them: a bubble's actions, each drawn as a
+ * row of it ({@link useCourierDotsMenu}). It closes with its message
+ * ({@link CourierDotsMenuInView}).
+ */
+function CourierActionDots(props: { readonly children: ReactNode }): ReactNode {
+  const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
+  const { tooltipBoundary } = useCourierActionLine();
+  const [open, setOpen] = useState(false);
+  const gone = useRef(false);
+  const closeGone = useCallback((): void => {
+    gone.current = true;
+    setOpen(false);
+  }, []);
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        gone.current = false;
+        setOpen(next);
+      }}
+    >
+      {open ? (
+        <CourierDotsMenuInView dots={triggerRef} onGone={closeGone} />
+      ) : null}
+      <DropdownMenuTrigger asChild>
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Message actions"
+          data-courier-action-dots=""
+          // Opening the menu does nothing yet: what waits for the chat's
+          // access is a row of it.
+          data-before-access=""
+        >
+          <MoreHorizontal className="size-3.5" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-[min(90vw,12rem)]"
+        collisionBoundary={tooltipBoundary}
+        onCloseAutoFocus={(event) => {
+          if (!gone.current) {
+            onCloseAutoFocus(event);
+            return;
+          }
+          // The chat stays where it was scrolled to.
+          event.preventDefault();
+          triggerRef.current?.focus({ preventScroll: true });
+        }}
+      >
+        <CourierDotsMenuContext value={openAfterMenu}>
+          {props.children}
+        </CourierDotsMenuContext>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
-  useLayoutEffect(() => {
-    const rail = railRef.current;
-    const line = lineRef.current;
-    if (rail === null || line === null || bubble === null || column === null) {
+}
+
+/**
+ * While the menu behind the three `dots` is open: closes it (`onGone`) once
+ * the dots are out of the view, or their pane is no longer the focused one.
+ * Not on each scroll, as a bot that is writing keeps its chat scrolling.
+ */
+function CourierDotsMenuInView(props: {
+  readonly dots: RefObject<HTMLElement | null>;
+  readonly onGone: () => void;
+}): ReactNode {
+  const { dots, onGone } = props;
+  const paneFocused = usePaneFocused();
+  useEffect(() => {
+    const element = dots.current;
+    if (element === null) return;
+    if (!paneFocused) {
+      onGone();
       return;
     }
-    const group = column.closest(BUBBLE_GROUP);
-    const box = group?.querySelector<HTMLElement>(BUBBLE_BOX) ?? null;
-    const rowBox = column.closest<HTMLElement>(ROW_BOX);
-    // Drawn outside a list, a bubble has no row: it and its capsule stand in.
-    const pointedFrom = rowBox === null ? [box, line] : [rowBox];
-    const row = column.closest<HTMLElement>("[data-row-key]");
-    const pointedParts = [line, box, rowBox?.parentElement ?? null];
-    const setPointed = (pointed: boolean): void => {
-      for (const part of pointedParts) part?.toggleAttribute(POINTED, pointed);
-    };
-    // Before anything is measured, so that a capsule drawn anew under a
-    // resting pointer is there at once instead of fading in.
-    setPointed(isPointedAt(pointedFrom));
-    // Its place for the hover under way: off the top edge's first corner
-    // while that would stand over a control.
-    let place: CapsulePlace = "edge";
-    // Its place depends on the bubble, its column and its own width alone, not
-    // on the scroll: it moves only when one of them changes size, or when a
-    // hover gives it another place.
-    let placed = false;
-    const placement = (): (() => void) | null => {
-      // A bubble not laid out has no place to measure: its actions keep their
-      // place until it is.
-      if (bubble.getBoundingClientRect().width === 0) return null;
-      const stand = capsulePlacement({
-        rail,
-        line,
-        bubble,
-        column,
-        end,
-        place,
-      });
-      if (stand === null) return null;
-      return () => {
-        placed = true;
-        stand();
-      };
-    };
-    const placeNow = (): void => {
-      placement()?.();
-    };
-    // Placed once the bubble is laid out, before it is painted, and again as a
-    // size changes; a capsule the pointer shows is then checked again, as it
-    // may now stand over a control or have left one. Every capsule in the list
-    // is measured before any is moved.
-    const afterLayout = watchAfterLayout([bubble, column, line], () => {
-      const stand = placement();
-      return () => {
-        stand?.();
-        recheck();
-      };
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)?.isIntersecting === false) onGone();
     });
-    // Escape on one of its keys hands the focus back to the bubble, without
-    // a key's ring, so the actions go once the pointer is off the row, even
-    // while that key's label shows. A menu or card open from them takes its
-    // own Escape first.
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || box === null) return;
-      if (line.querySelector("[aria-expanded=true]") !== null) return;
-      event.preventDefault();
-      box.focus({ preventScroll: true, focusVisible: false });
-    };
-    // Held at the top of the list while its bubble's top edge is above it.
-    const held = (): boolean =>
-      line.getBoundingClientRect().top > rail.getBoundingClientRect().top + 1;
-    // Whether the capsule stands over a control where it is. Over the
-    // bubble's text (held at the top of the list, or inside the bubble) the
-    // check intersects rects, as a short link can lie under any part of a key.
-    // At the sender's corner it stands only on the top edge itself, never held
-    // over the text, and beside what its row draws there outside the bubble,
-    // an author's name among them, which no part of a key may meet.
-    const blockedAt = (): boolean => {
-      if (place !== "far-edge") {
-        return overControl(line, row, !onTopEdge(place) || held());
-      }
-      return (
-        held() ||
-        overControl(line, row, false) ||
-        (row !== null && controlUnder(line, row, keyRects(line), bubble))
-      );
-    };
-    // Shown by the pointer, the capsule never stands over another control.
-    // As the hover begins, before any click, it takes the first of its places
-    // that is clear (`CapsulePlace`), else it yields. While it shows, the
-    // list's scroll moves a capsule held at the top, so each frame of scroll
-    // checks again whether it yields; it moves nothing.
-    const settle = (fresh: boolean): void => {
-      if (shownByKey(box, line)) {
-        line.removeAttribute(YIELD);
-        return;
-      }
-      // A hover or a focus can come before the first placement, and nothing
-      // may be checked where the capsule does not yet stand.
-      if (fresh && place !== "edge") {
-        place = "edge";
-        placeNow();
-      } else if (!placed) {
-        placeNow();
-      }
-      let blocked = blockedAt();
-      if (blocked && fresh) {
-        const hasQuote = bubble.querySelector(QUOTE_STRIP) !== null;
-        for (const next of CAPSULE_FALLBACKS) {
-          if (next === "below-quote" && !hasQuote) continue;
-          place = next;
-          placeNow();
-          blocked = blockedAt();
-          if (!blocked) break;
-        }
-        // With no place clear it yields where it is checked again as the
-        // bubble scrolls or changes: inside the bubble's top.
-        if (blocked && place !== "dropped") {
-          place = "dropped";
-          placeNow();
-        }
-      }
-      if (line.hasAttribute(YIELD) !== blocked) {
-        line.toggleAttribute(YIELD, blocked);
-      }
-    };
-    let scroller: HTMLElement | null = null;
-    let frame = 0;
-    // Moving with its bubble, a capsule keeps what lies under it; only one
-    // held at the top of the list moves over the bubble's text, and one that
-    // yielded there is checked again once it moves with its bubble.
-    const onScroll = (): void => {
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (held() || line.hasAttribute(YIELD)) settle(false);
-      });
-    };
-    // While the pointer is on the row, a change of the bubble's own content
-    // (a streaming message rewritten in place, keeping its size) can bring a
-    // link under a key where the capsule stands, so whether it yields there is
-    // checked again, at most once a frame; it moves nothing. The capsule's own
-    // keys changing is not such a change.
-    let changed = 0;
-    const content = new MutationObserver((records) => {
-      if (records.every((record) => line.contains(record.target))) return;
-      if (changed !== 0) return;
-      changed = requestAnimationFrame(() => {
-        changed = 0;
-        settle(false);
-      });
-    });
-    const enter = (): void => {
-      settle(true);
-      setPointed(true);
-      scroller ??= line.closest<HTMLElement>(SCROLLER);
-      scroller?.addEventListener("scroll", onScroll, { passive: true });
-      content.observe(bubble, {
-        childList: true,
-        characterData: true,
-        subtree: true,
-      });
-    };
-    const leave = (): void => {
-      setPointed(false);
-      scroller?.removeEventListener("scroll", onScroll);
-      cancelAnimationFrame(frame);
-      frame = 0;
-      content.disconnect();
-      cancelAnimationFrame(changed);
-      changed = 0;
-    };
-    const focused = (): void => {
-      settle(false);
-    };
-    // A key's focus or an open menu showed the capsule without the check;
-    // once it lets go with the pointer still on the row, the pointer shows it,
-    // so it is checked as a new hover is, after the focus has settled. So is
-    // a capsule placed under a pointer already resting on its row, which no
-    // pointer entered: it follows the scroll from then on as well.
-    function recheck(): void {
-      if (isPointedAt(pointedFrom)) enter();
-    }
-    let released = 0;
-    const release = (): void => {
-      cancelAnimationFrame(released);
-      released = requestAnimationFrame(recheck);
-    };
-    const stopFollowing = followPointer(pointedFrom, enter, leave);
-    line.addEventListener("focusin", focused);
-    box?.addEventListener("focusin", focused);
-    line.addEventListener("focusout", release);
-    box?.addEventListener("focusout", release);
-    line.addEventListener("keydown", escape);
-    // A menu opening or closing here, as its trigger's `data-state` says,
-    // gives the pane to this bubble's actions or hands it back; so does its
-    // trigger going away with the menu open (the host no longer offering it).
-    const markMenuOpen = (): void => {
-      pane?.toggleAttribute(MENU_OPEN, pane.querySelector(OPEN_MENU) !== null);
-    };
-    const menus = new MutationObserver(() => {
-      markMenuOpen();
-      release();
-    });
-    menus.observe(line, {
-      attributes: true,
-      attributeFilter: ["data-state"],
-      childList: true,
-      subtree: true,
-    });
+    observer.observe(element);
     return () => {
-      afterLayout.stop();
-      menus.disconnect();
-      // A line removed with its menu open hands the pane back once it is gone.
-      queueMicrotask(markMenuOpen);
-      stopFollowing();
-      line.removeEventListener("focusin", focused);
-      line.removeEventListener("focusout", release);
-      box?.removeEventListener("focusout", release);
-      cancelAnimationFrame(released);
-      box?.removeEventListener("focusin", focused);
-      line.removeEventListener("keydown", escape);
-      leave();
+      observer.disconnect();
     };
-  }, [bubble, column, end, pane]);
-  const line = useMemo(
-    (): CourierActionLine => ({ size: "icon-xs", tooltipBoundary: pane }),
-    [pane],
-  );
-  return (
-    <CourierActionLineContext value={line}>
-      <div ref={railRef} data-courier-capsule-rail="" className={CAPSULE_RAIL}>
-        <div
-          ref={lineRef}
-          data-testid="courier-bubble-line"
-          data-courier-line=""
-          className={cn(CAPSULE, SHOWN_WHILE_POINTED)}
-        >
-          <div
-            data-testid="courier-bubble-actions"
-            className="flex items-center gap-0.5"
-          >
-            {props.actions}
-          </div>
-        </div>
-      </div>
-    </CourierActionLineContext>
-  );
-}
-
-/** The list the capsule's bubble scrolls in. */
-const SCROLLER = '[data-testid="chat-messages-scroll"]';
-
-/**
- * Whether a key's focus or a menu open from its keys shows the capsule: then
- * a key, not the pointer, is acting, and the capsule never yields.
- */
-function shownByKey(box: HTMLElement | null, line: HTMLElement): boolean {
-  return (
-    box?.matches(":focus-visible") === true ||
-    line.querySelector(":focus-visible, [data-state=open]") !== null
-  );
-}
-
-/**
- * Whether any key of the capsule stands over another control. On the top
- * edge, what lies under a key's lower half is the bubble's own border and
- * inset, and its upper half rises over the row above, outside the bubble: each
- * key is hit-tested beneath the capsule at its centre and top corners. Over
- * the bubble's text (`overText`: held at the top of the list or dropped into
- * the bubble) the capsule stands within its own row, so the rects of the row's
- * controls are intersected with the keys' rects instead: a link has a rect per
- * line it wraps over, and any overlap at all counts. An author's name counts
- * where its text is, not across its whole line.
- */
-function overControl(
-  line: HTMLElement,
-  row: HTMLElement | null,
-  overText: boolean,
-): boolean {
-  const keys = keyRects(line);
-  if (overText && row !== null) return controlUnder(line, row, keys, null);
-  for (const r of keys) {
-    const midX = (r.left + r.right) / 2;
-    const points: ReadonlyArray<readonly [number, number]> = [
-      [midX, (r.top + r.bottom) / 2],
-      [r.left + 1, r.top + 1],
-      [r.right - 1, r.top + 1],
-    ];
-    for (const [x, y] of points) {
-      if (controlAt(line, x, y)) return true;
-    }
-  }
-  return false;
-}
-
-/** The rects of the capsule's keys that are drawn. */
-function keyRects(line: HTMLElement): readonly DOMRect[] {
-  const keys: DOMRect[] = [];
-  for (const key of line.querySelectorAll<HTMLElement>("button")) {
-    const r = key.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) keys.push(r);
-  }
-  return keys;
-}
-
-/**
- * Whether a rect of any control in `row`, other than the capsule's and those
- * inside `skipped`, meets a key.
- */
-function controlUnder(
-  line: HTMLElement,
-  row: HTMLElement,
-  keys: readonly DOMRect[],
-  skipped: HTMLElement | null,
-): boolean {
-  for (const control of row.querySelectorAll<HTMLElement>(CONTROL)) {
-    if (line.contains(control)) continue;
-    if (skipped?.contains(control) === true) continue;
-    // An engine without `checkVisibility` (older WebKit in the phone's web
-    // view) counts each control as visible; one under `display: none` still
-    // has no rects to meet a key.
-    if (
-      typeof control.checkVisibility === "function" &&
-      !control.checkVisibility({ checkVisibilityCSS: true })
-    ) {
-      continue;
-    }
-    for (const rect of controlRects(control)) {
-      if (rect.width === 0 || rect.height === 0) continue;
-      for (const key of keys) {
-        if (
-          rect.left < key.right &&
-          key.left < rect.right &&
-          rect.top < key.bottom &&
-          key.top < rect.bottom
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-/** A control's rects: per line for an inline one; a name's, its text's. */
-function controlRects(control: HTMLElement): readonly DOMRect[] {
-  if (!control.matches(AUTHOR_NAME))
-    return Array.from(control.getClientRects());
-  const range = document.createRange();
-  range.selectNodeContents(control);
-  return Array.from(range.getClientRects());
-}
-
-function controlAt(line: HTMLElement, x: number, y: number): boolean {
-  const under = document
-    .elementsFromPoint(x, y)
-    .find((element) => !line.contains(element));
-  const control = under?.closest<HTMLElement>(CONTROL) ?? null;
-  if (control === null || line.contains(control)) return false;
-  if (!control.matches(AUTHOR_NAME)) return true;
-  const range = document.createRange();
-  range.selectNodeContents(control);
-  return Array.from(range.getClientRects()).some(
-    (rect) =>
-      x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom,
-  );
-}
-
-/** The app's rem, which the capsule's place is set in. */
-function remPx(): number {
-  return Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-}
-
-/** How much a transform scales `element` on screen. */
-function screenScale(element: HTMLElement): number {
-  if (element.offsetWidth === 0) return 1;
-  return element.getBoundingClientRect().width / element.offsetWidth;
-}
-
-/**
- * The capsule and what it is placed against: its bubble, the bubble's column
- * and whether the bubble stands at the column's end (the person's own).
- */
-interface CapsuleParts {
-  readonly rail: HTMLElement;
-  readonly line: HTMLElement;
-  readonly bubble: HTMLElement;
-  readonly column: HTMLElement;
-  readonly end: boolean;
-  readonly place: CapsulePlace;
-}
-
-function onTopEdge(place: CapsulePlace): boolean {
-  return place === "edge" || place === "far-edge";
-}
-
-/**
- * Measures where the capsule stands at `place` and returns what puts it there: on the bubble's top edge, its lower edge
- * {@link CAPSULE_OVERLAP_REM} into the bubble, or inside the bubble,
- * {@link CAPSULE_DROP_PX} under its top or under the quote strip it leads
- * with; kept inside the column. On a bubble wide enough for it, it ends
- * {@link CAPSULE_CORNER_REM} in from the corner away from the sender, or for
- * `far-edge` from the sender's corner. On a narrower one it starts there and
- * reaches out past that corner. This places its rail ({@link CAPSULE_RAIL});
- * the capsule follows the scroll inside it by CSS.
- */
-function capsulePlacement(parts: CapsuleParts): (() => void) | null {
-  const { rail, line, bubble, column, end, place } = parts;
-  const holder = rail.offsetParent;
-  if (!(holder instanceof HTMLElement)) return null;
-  const scale = screenScale(holder);
-  const rem = remPx() * scale;
-  const width = line.offsetWidth * scale;
-  const height = line.offsetHeight * scale;
-  const b = bubble.getBoundingClientRect();
-  const c = column.getBoundingClientRect();
-  const h = holder.getBoundingClientRect();
-  const corner = CAPSULE_CORNER_REM * rem;
-  const fitsInside = b.width >= width + 2 * corner;
-  const quote =
-    place === "below-quote" ? bubble.querySelector(QUOTE_STRIP) : null;
-  const top = onTopEdge(place)
-    ? b.top +
-      CAPSULE_OVERLAP_REM * rem +
-      CAPSULE_OVERLAP_BORDER_PX * scale -
-      height
-    : (quote?.getBoundingClientRect().bottom ?? b.top) +
-      CAPSULE_DROP_PX * scale;
-  // The corner the capsule stands at is the bubble's left one.
-  const atLeft = end !== (place === "far-edge");
-  const wanted = atLeft
-    ? b.left + corner - (fitsInside ? 0 : width)
-    : b.right - corner - (fitsInside ? width : 0);
-  const left = Math.max(c.left, Math.min(wanted, c.right - width));
-  const stop = bubble.querySelector<HTMLElement>(CAPSULE_STOP);
-  const foot =
-    stop === null
-      ? b.bottom
-      : stop.getBoundingClientRect().top - CAPSULE_STOP_GAP_PX * scale;
-  return () => {
-    rail.style.left = `${(left - h.left) / scale}px`;
-    rail.style.top = `${(top - h.top) / scale}px`;
-    rail.style.height = `${(Math.max(foot, top + height) - top) / scale}px`;
-  };
+  }, [dots, onGone, paneFocused]);
+  return null;
 }
 
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
+ * is still fetching what it carries and whether one just landed.
  */
 export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
+  readonly copying: boolean;
   readonly copied: boolean;
   readonly onCopy: () => void;
 }
@@ -971,13 +368,20 @@ function CourierCreateThreadButton(props: {
 export function CourierBubbleMore(props: {
   readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
-  const { size, tooltipBoundary } = useCourierActionLine();
   if (props.entries.length === 0) return null;
   const alone =
     props.entries.length === 1 ? soleEntryButton(props.entries[0]) : null;
   if (alone !== null) return alone;
+  return <MoreMenu entries={props.entries} />;
+}
+
+function MoreMenu(props: {
+  readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
+}): ReactNode {
+  const { size, tooltipBoundary } = useCourierActionLine();
+  const [open, setOpen] = useCourierActionPopup(size);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <TooltipWrapper
         label="More"
         side="top"
@@ -1021,8 +425,9 @@ function soleEntryButton(entry: CourierBubbleMoreEntry): ReactNode {
 }
 
 /**
- * Copies the bubble's text, showing a check while the copy has just landed,
- * which a status beside it announces.
+ * Copies the bubble's text, showing a spinner while the copy fetches what it
+ * carries and a check once it has just landed, which a status beside it
+ * announces.
  */
 function CopyTextButton(props: {
   readonly entry: CourierBubbleMoreEntry;
@@ -1030,16 +435,31 @@ function CopyTextButton(props: {
   return (
     <>
       <BubbleActionButton label="Copy text" onClick={props.entry.onCopy}>
-        {props.entry.copied ? (
-          <Check className="size-3.5" aria-hidden />
-        ) : (
-          <Copy className="size-3.5" aria-hidden />
-        )}
+        <CopyTextGlyph entry={props.entry} />
       </BubbleActionButton>
       <span className="sr-only" role="status">
         {props.entry.copied ? "Copied" : ""}
       </span>
     </>
+  );
+}
+
+function CopyTextGlyph(props: {
+  readonly entry: CourierBubbleMoreEntry;
+}): ReactNode {
+  if (props.entry.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.entry.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 
@@ -1050,7 +470,21 @@ export function BubbleActionButton(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { size, tooltipBoundary } = useCourierActionLine();
+  const dotsMenu = useCourierDotsMenu();
   const focusMenu = useCourierFocusMenu();
+  if (dotsMenu !== null) {
+    return (
+      <DropdownMenuItem
+        data-before-access={beforeAccessMark(props.label)}
+        onSelect={() => {
+          dotsMenu(props.onClick);
+        }}
+      >
+        {props.children}
+        {props.label}
+      </DropdownMenuItem>
+    );
+  }
   if (focusMenu !== null) {
     return (
       <CourierFocusMenuItem

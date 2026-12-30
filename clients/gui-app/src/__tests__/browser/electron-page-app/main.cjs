@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { app, BrowserWindow } = require("electron");
 
 const pageUrl = process.argv.at(-1);
@@ -38,20 +39,44 @@ if (pageUrl === undefined || !pageUrl.startsWith("http")) {
           app.quit();
           return;
         }
+        const capture = Array.isArray(command.regions);
         if (
           typeof command.id !== "string" ||
-          typeof command.zoom !== "number"
+          (!capture && typeof command.zoom !== "number")
         ) {
-          throw new Error(`Invalid zoom command: ${line}`);
+          throw new Error(`Invalid Electron command: ${line}`);
         }
-        window.webContents.setZoomFactor(command.zoom);
-        await window.webContents.executeJavaScript(
+        const contents = window.webContents;
+        if (capture) contents.invalidate();
+        else contents.setZoomFactor(command.zoom);
+        await contents.executeJavaScript(
           "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
         );
+        const zoom = contents.getZoomFactor();
+        if (capture) {
+          const frame = await contents.capturePage(undefined, {
+            stayHidden: true,
+          });
+          // NativeImage crops in device-independent pixels, before page zoom.
+          const hashes = command.regions.map(({ x, y, width, height }) => {
+            const crop = frame.crop({
+              x: Math.round(x * zoom),
+              y: Math.round(y * zoom),
+              width: Math.round(width * zoom),
+              height: Math.round(height * zoom),
+            });
+            if (crop.isEmpty()) throw new Error("Empty Electron capture");
+            return createHash("sha256").update(crop.toBitmap()).digest("hex");
+          });
+          process.stdout.write(
+            `${JSON.stringify({ id: command.id, hashes })}\n`,
+          );
+          return;
+        }
         process.stdout.write(
           `${JSON.stringify({
             id: command.id,
-            zoom: window.webContents.getZoomFactor(),
+            zoom,
           })}\n`,
         );
       });

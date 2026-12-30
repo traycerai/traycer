@@ -1,3 +1,4 @@
+import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { toast } from "sonner";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
@@ -52,6 +53,13 @@ import {
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
+import {
+  useDraftSandbox,
+  type DraftSandbox,
+} from "@/components/epic-canvas/renderers/use-draft-sandbox";
+import type { ChatSandboxLine } from "@/lib/sandboxes/chat-sandbox-state";
 import { NewBotTabHostNotice } from "@/components/epic-canvas/renderers/new-bot-tab-host-notice";
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -123,7 +131,8 @@ import {
   useNewBotHostUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import {
   ACCOUNTS_LOADING_HINT,
   useSignedOutTerminalDefaultAccount,
@@ -168,6 +177,7 @@ import {
   forgetSentText,
   laterEdit,
   laterText,
+  laterTextAfterRemoval,
   laterTextReader,
   laterTextToSave,
   noteSavedText,
@@ -704,44 +714,41 @@ interface AdoptChatInput {
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  const remaining = await changeChatDraft(draft, (current) => {
-    if (
-      !input.stillMounted() ||
-      current.destination !== chatId ||
-      useAuthStore.getState().profile?.userId !== draft.userId
-    )
-      return current;
-    const later = textToHandOver(current);
-    if (
-      current.issue === null &&
-      current.revision === draft.revision &&
-      (later === null || handOverLaterText(draft, chatId, later))
-    ) {
-      openChatInDraftTabs(input);
-      return null;
-    }
-    // The text stays the draft's unsent edit, for the person to send.
-    forgetSentText(draft.id);
-    closeSentDraft(draft.id);
-    return later === null
-      ? current
-      : editedDraft(current, {
-          ...withUnsentLaterText(draft, current, later),
-          later: null,
-          selection: null,
-        });
+  const adoption = { handled: false };
+  await changeChatDraft(draft, {
+    includingMissing(saved) {
+      const current = saved ?? draft;
+      if (
+        !input.stillMounted() ||
+        !hasDraftTile(draft) ||
+        current.destination !== chatId ||
+        useAuthStore.getState().profile?.userId !== draft.userId
+      )
+        return saved ?? null;
+      const later =
+        saved === undefined
+          ? laterTextAfterRemoval(draft, laterText(draft.id))
+          : textToHandOver(saved);
+      adoption.handled = true;
+      if (
+        current.issue === null &&
+        current.revision === draft.revision &&
+        (later === null || handOverLaterText(draft, chatId, later))
+      ) {
+        openChatInDraftTabs(input);
+        return null;
+      }
+      closeSentDraft(draft.id);
+      return later === null
+        ? current
+        : editedDraft(current, {
+            ...withUnsentLaterText(draft, current, later),
+            later: null,
+            selection: null,
+          });
+    },
   });
-  if (remaining !== undefined) return;
-  // Another window removed the draft first, so the step above never ran here.
-  if (
-    hasDraftTile(draft) &&
-    useAuthStore.getState().profile?.userId === draft.userId
-  ) {
-    const later = laterText(draft.id);
-    if (later !== null) handOverLaterText(draft, chatId, later);
-    openChatInDraftTabs(input);
-  }
-  forgetSentText(draft.id);
+  if (adoption.handled) forgetSentText(draft.id);
 }
 
 /** Puts the chat in place of every tab that shows the draft. */
@@ -2018,6 +2025,7 @@ function useDraftToolbar(input: {
 
 /** What of the agent shown holds Send, and the reason to say. */
 function useShownAgentGate(input: {
+  readonly hostId: string | null;
   readonly draft: ChatDraft;
   readonly toolbarStore: ComposerToolbarStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
@@ -2034,15 +2042,17 @@ function useShownAgentGate(input: {
   const modelsPending = listPending && draft.submission === null;
   const accountPending =
     draft.submission === null && !input.defaultAccountReady;
-  const packGate = useProviderPackGateForClient(
-    hostClient,
-    settingsPending ? null : harnessId,
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: input.hostId, client: hostClient },
+    settingsPending || draft.submission !== null ? null : harnessId,
     active,
   );
   const modelHint = modelsPending ? LOADING_MODELS_HINT : null;
   return {
     modelsPending,
     accountPending,
+    pack: packGate.pack,
     packBlocked: packGate.blocked,
     hint: packGate.hint ?? (accountPending ? ACCOUNTS_LOADING_HINT : modelHint),
   };
@@ -2283,6 +2293,50 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
+/**
+ * What says how the draft's sandbox is doing. The computer picker names its
+ * state, so the line under the box stays away while there is nothing to add:
+ * the sandbox is on its way, or typing in the empty box wakes it. The host
+ * notice is for a host that is no sandbox at rest or on its way.
+ */
+function draftHostSays(
+  sandbox: DraftSandbox,
+  draft: ChatDraft,
+  content: JsonContent,
+  unavailable: boolean,
+): {
+  readonly notice: boolean;
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+} {
+  const typingStarts = sandbox.canWake && !hasSomethingToSend(draft, content);
+  const quiet = choosesPlace(draft) && (sandbox.pickerSays || typingStarts);
+  return {
+    notice: unavailable && sandbox.line === null,
+    line: quiet ? null : sandbox.line,
+    typingStarts,
+  };
+}
+
+/** The sandbox's line under the box, also while whose credits it uses is unknown. */
+function DraftSandboxLine(props: {
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+}): ReactNode {
+  const unbilled = chatSandboxStateLine(props.line, null);
+  if (unbilled === null)
+    return <ChatSandboxFooter {...props} changeHost={null} />;
+  return (
+    <div
+      data-chat-sandbox-footer=""
+      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
+      <p className="min-w-0 flex-1">{unbilled.line}</p>
+      {unbilled.actions}
+    </div>
+  );
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2334,6 +2388,13 @@ function DraftEditor(props: {
   const hostHold = draftHostHold(
     rule,
     { hostId: activeHostId, chosenBy },
+    poolUnavailable,
+  );
+  const sandbox = useDraftSandbox(draft, activeHostId);
+  const hostSays = draftHostSays(
+    sandbox,
+    draft,
+    local.content,
     poolUnavailable,
   );
   const [start] = useState(() => editorStart(initial, local.content));
@@ -2391,6 +2452,7 @@ function DraftEditor(props: {
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
   const agentGate = useShownAgentGate({
+    hostId: activeHostId,
     draft,
     toolbarStore,
     hostClient,
@@ -2460,6 +2522,7 @@ function DraftEditor(props: {
     !agentGate.modelsPending,
     !carriedSettingsPending,
     !hostHold.held,
+    sandbox.sendHint === null,
     workspaceCanStart,
   ].every(Boolean);
   const mayLaunch = [
@@ -2470,7 +2533,7 @@ function DraftEditor(props: {
   const canSubmit = readyToSend({
     draft,
     content: local.content,
-    held: held || pending,
+    held: [held, pending, sandbox.sendHint !== null].some(Boolean),
     problem,
     mayLaunch,
   });
@@ -2543,6 +2606,13 @@ function DraftEditor(props: {
       announceSurfaceHostPick(draft.id);
     }
     // A retry sends its first press's chat id again.
+    const pressed = toolbarStore.getState();
+    const stillReady = () =>
+      draft.submission !== null ||
+      settingsPending ||
+      stillReadyAfterCapture(pressed, toolbarStore.getState());
+    const targetChanged = (current: ChatDraft) =>
+      !current.submission && (current.hostId !== activeHostId || !stillReady());
     const started = draft.submission === null ? prestart.take() : null;
     const saving = local.flush();
     // Heard again below, unless another window holds the draft.
@@ -2577,7 +2647,7 @@ function DraftEditor(props: {
       let sendWorkspaceMode: WorktreeBindingWorkspaceMode | null = null;
       let sendWorktreeIntent: WorktreeIntent | null = null;
       let deferWorktreeProvisioning = false;
-      if (!current.submission && submitHostId !== activeHostId) {
+      if (targetChanged(current)) {
         setProblem("Check the model and task folders before sending.");
         return;
       }
@@ -2619,6 +2689,10 @@ function DraftEditor(props: {
         "message",
       );
       if (files === null) return;
+      if (!stillReady()) {
+        setProblem("Check the model before sending.");
+        return;
+      }
       if (preparesWorkspace) {
         const prepared = prepareWorkspaceSend({
           epicId,
@@ -2664,19 +2738,30 @@ function DraftEditor(props: {
           dispatch.started = true;
           const targetHostId = request.hostId;
           if (!hostClient || !currentTarget(targetHostId))
-            throw new Error("Reconnect to this computer and retry.");
+            throw new FirstSendValidationError(
+              "Reconnect to this computer and retry.",
+            );
           if (!request.initialMessage)
-            throw new Error("The draft has no opening message.");
+            throw new FirstSendValidationError(
+              "The draft has no opening message.",
+            );
           const resent = await reinlineRefusedSendContent({
             content: request.initialMessage.content,
             hostId: targetHostId,
           });
           const content = sendableContent(resent.content, files);
-          if (resent.unresolved.length > 0 || content === null)
-            throw new Error("An attachment isn't available. Try again.");
+          if (resent.unresolved.length > 0 || content === null) {
+            const message = "An attachment isn't available. Try again.";
+            if (!current.submission) toast.error(message);
+            throw new FirstSendValidationError(message);
+          }
           if (!currentTarget(targetHostId))
-            throw new Error(
+            throw new FirstSendValidationError(
               "Reconnect to the computer and account that started this draft.",
+            );
+          if (!stillReady())
+            throw new FirstSendValidationError(
+              "Check the model before sending.",
             );
           return create.mutateAsync({
             ...request,
@@ -2802,6 +2887,12 @@ function DraftEditor(props: {
           sending={pending}
         />
       }
+      footer={
+        <DraftSandboxLine
+          line={hostSays.line}
+          typingStarts={hostSays.typingStarts}
+        />
+      }
     >
       {prestart.connection}
       <ComposerBody
@@ -2819,7 +2910,7 @@ function DraftEditor(props: {
         editorReadOnly={false}
         attachmentPending={held}
         workspaceDisabledHint={
-          [hostHold.hint, workspaceDisabledHint].find(
+          [sandbox.sendHint, hostHold.hint, workspaceDisabledHint].find(
             (hint) => hint !== null,
           ) ?? agentGate.hint
         }
@@ -2836,11 +2927,17 @@ function DraftEditor(props: {
                 rule={rule}
                 hostId={activeHostId}
                 follows={chosenBy === "rule" && rule?.taskPin === null}
-                unavailable={poolUnavailable}
+                unavailable={hostSays.notice}
                 onPick={pickHost}
                 onSandboxReady={(hostId) => {
                   if (hasDraftTile(draft)) moveHost(hostId, "person");
                 }}
+              />
+              <NewBotNotice
+                client={hostClient}
+                hostId={activeHostId}
+                harnessId={selection.harnessId}
+                pack={agentGate.pack}
               />
               <NeedsUpdateNotice draft={draft} hostId={activeHostId} />
               <BotSettingsNotice
@@ -2893,6 +2990,7 @@ function DraftEditor(props: {
         onAuthoredDocumentChange={() => {
           forgetAskedSend(draft.id);
           prestart.noteEdit();
+          if (sandbox.canWake) sandbox.startOnUse();
         }}
         onSelectionChange={local.onSelectionChange}
       />
@@ -3152,6 +3250,10 @@ function readyToSend({
   // start a chat with doesn't hold it.
   if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
+  return hasSomethingToSend(draft, content);
+}
+
+function hasSomethingToSend(draft: ChatDraft, content: JsonContent): boolean {
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
 
@@ -3200,6 +3302,7 @@ function DraftAttachments({
       onRemove={removeCapture}
       imageFetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
+      opensIn={{ epicId: draft.epicId, onOpen: null }}
     />
   ));
   return (

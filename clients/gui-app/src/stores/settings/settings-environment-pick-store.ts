@@ -1,3 +1,5 @@
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
+import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -11,8 +13,8 @@ import {
 import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import {
   UNRESOLVED_PICK,
+  environmentPickValue,
   type EnvironmentPick,
-  type ConfigurationPick,
 } from "@/lib/settings-environment-pages";
 
 /** Only these facts about an unanswered move travel with the window's pick. */
@@ -30,8 +32,9 @@ export interface SavedMove extends OnePlanMoveIntent {
 export interface ConfirmedMove {
   readonly hostId: string;
   readonly act: number;
-  readonly configuration: ConfigurationPick;
+  readonly configuration: Exclude<EnvironmentPick, { kind: "unresolved" }>;
   readonly commitGeneration: number;
+  readonly joiningClaimName?: string;
 }
 
 /** The press owns navigation. A later pick can supersede it without cancelling the move. */
@@ -56,8 +59,8 @@ interface InFlightMoveStart {
  * WHICH CONFIGURATION Settings ▸ Environment is showing: Personal, a team, or
  * a Local row (a computer whose settings have not moved).
  *
- * Beside `settings-host-scope-store` and independent of it: the Environment
- * dropdown picks what you edit, the Host picker what machine you look at.
+ * Choosing a different environment returns the editors to shared settings.
+ * Automatic placement leaves the host selection with `settings-host-scope-store`.
  * Kept per window, as that store is. `pick`, with the computer the window
  * shows inside its configuration, is saved per window and per account by
  * `SettingsEnvironmentPickPersistLifecycleBridge`, so it survives a reload.
@@ -125,6 +128,60 @@ interface SettingsEnvironmentPickState {
     hostId: string | null,
     isOwnComputer: boolean,
   ) => void;
+}
+
+/** The same press owns both the pick and the selected computer across Overview remounts. */
+export function currentConfirmedMove(
+  state: SettingsEnvironmentPickState,
+): ConfirmedMove | null {
+  const move = state.confirmedMove;
+  return move !== null &&
+    move.configuration === state.pick &&
+    move.act === state.acts &&
+    state.moveActs.get(move.hostId) === move.act
+    ? move
+    : null;
+}
+
+/**
+ * Lists and ownership labels can lag even a successful reconnect. A cloud
+ * binding proves the exact destination after its status arrives. Local has
+ * no binding of its own (it shares Personal's), so a matching status cannot
+ * release the pick to an unversioned list. Only a later move or act can.
+ */
+export function reconcileHostPlacement(
+  owner: { readonly hostId: string; readonly act: number },
+  pick: EnvironmentPick,
+  status: EnvironmentStatusResponseV14 | null,
+  bindingCurrent: (() => boolean) | undefined,
+): boolean {
+  const store = useSettingsEnvironmentPickStore;
+  const state = store.getState();
+  if (state.acts !== owner.act) return false;
+  const confirmed = currentConfirmedMove(state);
+  if (confirmed === null) return true;
+  if (
+    owner.hostId !== confirmed.hostId ||
+    status === null ||
+    status.moveDestination !== null ||
+    status.sharingGeneration === null ||
+    status.sharingGeneration < confirmed.commitGeneration
+  )
+    return false;
+  if (
+    status.sharingGeneration === confirmed.commitGeneration &&
+    (pick.kind === "local" ||
+      environmentPickValue(pick) !==
+        environmentPickValue(confirmed.configuration))
+  )
+    return false;
+  if (
+    pick.kind !== "local" &&
+    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
+  )
+    return false;
+  store.setState({ confirmedMove: null });
+  return true;
 }
 
 let endsFollowsOnAccountChange = false;
@@ -249,14 +306,26 @@ export const useSettingsEnvironmentPickStore =
       set((state) => ({
         pendingMoves: state.pendingMoves.filter((entry) => entry !== pending),
       })),
-    setPick: (pick) =>
+    setPick: (pick) => {
+      const previous = get();
+      const from = previous.pick ?? previous.defaultPick;
+      if (
+        environmentPickValue(from) !==
+        environmentPickValue(pick ?? previous.defaultPick)
+      )
+        useSettingsHostScopeStore.getState().editEnvironment();
       set((state) => ({
         pick: computerPick(pick),
         acts: state.acts + 1,
         confirmedMove: null,
-      })),
+      }));
+    },
     setPickUnprompted: (pick) =>
-      set({ pick: computerPick(pick), confirmedMove: null }),
+      set((state) =>
+        pick?.kind === "personal" && currentConfirmedMove(state) !== null
+          ? state
+          : { pick: computerPick(pick), confirmedMove: null },
+      ),
     startFollow: () => {
       endFollowsOnAccountChange();
       const act = get().acts + 1;

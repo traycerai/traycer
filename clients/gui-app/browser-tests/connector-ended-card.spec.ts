@@ -31,12 +31,6 @@ const SCENES = [
     buttons: [],
   },
   {
-    scene: "chat-disconnected",
-    words: `Dana Reed disconnected PagerDuty, ${NO_INCIDENTS}`,
-    title: "PagerDuty disconnected",
-    buttons: ["Connect"],
-  },
-  {
     scene: "webhook-off-chat",
     words: SWITCHED_OFF,
     title: "PagerDuty webhook off",
@@ -62,9 +56,16 @@ const SCENES = [
   },
 ] as const;
 
-/** A note that has no card: a later one has it, or the bot asks what to do. */
+/**
+ * A note that has no card: a later one has it, the bot asks what to do, or the
+ * service isn't offered to anyone who hasn't connected it.
+ */
 const BARE_SCENES = [
   { scene: "ended-older", words: ACCESS_ENDED },
+  {
+    scene: "chat-disconnected",
+    words: `Dana Reed disconnected PagerDuty, ${NO_INCIDENTS}`,
+  },
   {
     scene: "other-account-chat",
     words: "PagerDuty is now connected to globex. I was watching acme.",

@@ -6,7 +6,10 @@ import {
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { Button } from "@/components/ui/button";
 import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
-import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
+import {
+  HostOverviewTabs,
+  HostOverviewTabSections,
+} from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   type HostOverviewTabBodies,
@@ -18,38 +21,35 @@ import "@/index.css";
 /**
  * The desktop host tab strip inside the chrome that gives it its width:
  * the app side strip, the Settings rail, the capped settings shell, and the
- * Hosts list beside the detail. Seven machine tool tabs, with the provider menu
- * as the first control of the Providers body.
+ * Hosts list beside the detail and the first control in Overview.
  */
 
 function emptyBody(tab: HostOverviewTab): ReactNode {
   return <div data-testid={`fixture-tab-body-${tab}`} />;
 }
 
-function providersBody(): ReactNode {
+function overviewBody(): ReactNode {
   return (
-    <div className="flex flex-col gap-4" data-testid="host-providers-tab">
+    <HostOverviewTabSections>
       <div className="flex flex-col items-start gap-2.5">
         <Button
           type="button"
           variant="outline"
           size="sm"
-          data-testid="host-provider-menu-trigger"
+          data-testid="overview-control"
         >
-          Codex CLI
+          Running
         </Button>
       </div>
-    </div>
+    </HostOverviewTabSections>
   );
 }
 
 function bodies(): HostOverviewTabBodies {
   return {
-    overview: emptyBody("overview"),
+    overview: overviewBody(),
     running: emptyBody("running"),
     updates: emptyBody("updates"),
-    providers: providersBody(),
-    variables: emptyBody("variables"),
     ports: emptyBody("ports"),
     simulators: emptyBody("simulators"),
     data: emptyBody("data"),
@@ -95,10 +95,11 @@ export function Fixture(): ReactNode {
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div className="flex min-h-0 min-w-0 flex-col">
                   <HostOverviewTabs
-                    tab="providers"
+                    tab="overview"
                     onSelectTab={() => undefined}
                     isMobile={false}
                     badges={NO_HOST_OVERVIEW_TAB_BADGES}
+                    notices={null}
                     bodies={bodies()}
                   />
                 </div>

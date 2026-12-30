@@ -1,7 +1,7 @@
 /**
  * The iOS status-bar tap adapter: the native bridge controller fires a
- * `statusTap` window event per tap, and the shell forwards it as a
- * payload-free signal on `IRunnerHost.statusBarTap`.
+ * `statusTap` window event per tap, and the shell forwards it with the tap's
+ * place across the screen on `IRunnerHost.statusBarTap`.
  *
  * The window is replaced by a plain `EventTarget`, so the claims are about the
  * adapter alone: one handler call per tap, silence after disposal, and
@@ -21,6 +21,19 @@ describe("MobileStatusBarTap", () => {
     target.dispatchEvent(new Event(STATUS_TAP_EVENT));
 
     expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("says how far across the tap was, where the event does", () => {
+    const target = new EventTarget();
+    const handler = vi.fn();
+    new MobileStatusBarTap(target).onTap(handler);
+
+    target.dispatchEvent(
+      Object.assign(new Event(STATUS_TAP_EVENT), { tapX: 24 }),
+    );
+    target.dispatchEvent(new Event(STATUS_TAP_EVENT));
+
+    expect(handler.mock.calls).toEqual([[24], [null]]);
   });
 
   it("ignores events other than the status-bar tap", () => {

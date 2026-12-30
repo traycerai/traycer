@@ -166,7 +166,12 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.76 outside activity in the index and reading on replies.
     // @1.77 opening rows from the owner’s other computers.
     // @1.78 worker answers on the original arrival.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(79);
+    // @1.79 confirms unchanged ranges of a running turn.
+    // @1.80 reads the outcome of an earlier send.
+    // @1.81 carries provider usage.
+    // @1.82 carries relayed permissions.
+    // @1.83 adds ordered record updates.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(83);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -195,7 +200,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries,
-    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.17 adds `team.computer.claimed`, @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
@@ -204,7 +209,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(16);
+    ).toBe(17);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);

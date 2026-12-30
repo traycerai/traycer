@@ -272,6 +272,7 @@ describe("ChatSearchResultsView: expansion", () => {
     expect(renderExpansion).toHaveBeenCalledWith({
       chatTitle: "title-c1",
       epicId: "epic-1",
+      ownerUserId: "user-1",
       chatId: "c1",
       best: null,
       matchCount: 6,
@@ -376,8 +377,22 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     );
 
     expect(onOpen.mock.calls).toEqual([
-      [{ epicId: "epic-1", chatId: "c1", messageId: "best-id" }],
-      [{ epicId: "epic-1", chatId: "c1", messageId: "best-id" }],
+      [
+        {
+          epicId: "epic-1",
+          chatId: "c1",
+          messageId: "best-id",
+          ownerUserId: "user-1",
+        },
+      ],
+      [
+        {
+          epicId: "epic-1",
+          chatId: "c1",
+          messageId: "best-id",
+          ownerUserId: "user-1",
+        },
+      ],
     ]);
   });
 
@@ -395,6 +410,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     expect(renderExpansion).toHaveBeenCalledWith({
       chatTitle: "title-c1",
       epicId: "epic-1",
+      ownerUserId: "user-1",
       chatId: "c1",
       best,
       matchCount: 25,
@@ -515,6 +531,7 @@ describe("ChatSearchResultsView: opening rows", () => {
     expect(onOpen).toHaveBeenCalledWith({
       epicId: "epic-1",
       chatId: "c1",
+      ownerUserId: "user-1",
       messageId: null,
     });
   });
@@ -537,6 +554,7 @@ describe("ChatSearchResultsView: opening rows", () => {
     expect(onOpen).toHaveBeenCalledWith({
       epicId: "epic-1",
       chatId: "c1",
+      ownerUserId: "user-1",
       messageId: "best-message-id",
     });
   });

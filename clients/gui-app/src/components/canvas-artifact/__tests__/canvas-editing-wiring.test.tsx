@@ -150,7 +150,7 @@ vi.mock("@xyflow/react", () => ({
   MiniMap: () => null,
   NodeResizer: () => null,
   // The node chrome scales with the canvas zoom; the test canvas is unzoomed.
-  useStore: (select: (state: { transform: number[] }) => unknown) =>
+  useViewportStore: (select: (state: { transform: number[] }) => unknown) =>
     select({ transform: [0, 0, 1] }),
 }));
 
@@ -210,7 +210,7 @@ function paragraph(): CanvasElement {
 /** The page's answer for a locator: the element it names, or nothing. */
 function describedElement(locator: CanvasElementLocator): CanvasElement | null {
   if ("marker" in locator) return pageElement(locator.marker);
-  return locator.tid === "headline" ? headline() : null;
+  return "tid" in locator && locator.tid === "headline" ? headline() : null;
 }
 
 function selectionOf(element: CanvasElement): CanvasSelection {

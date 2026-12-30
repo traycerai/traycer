@@ -2,18 +2,29 @@ import {
   holdRecords,
   holdStatus,
   serveWholeListTask,
+  serveFreshExport,
   ARTIFACT_ID,
   queuedWrites,
-  expectQueued,
+  expectOneQueuedDelete,
   openRowMenu,
   exporting,
   openHandle,
-  USER_ID,
   type ServedTask,
   storeReaches,
+  serveWholeListWith,
+  deliverWholeListRemoval,
 } from "./whole-list-records-hold-test-support";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { AUTHENTICATED_USER_FIXTURE_ID as USER_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import { EPIC_ID, TAB_ID } from "./whole-list-records-hold-sidebar";
+import {
+  deriveEpicWriteCommandAlert,
+  summarizeEpicWriteCommands,
+} from "@/lib/epic-sync-pill-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The computer refuses the task for good: the connection reads closed. */
@@ -38,7 +49,7 @@ describe.each([
 ])(
   "a whole-list task's sidebar while its $stream stream reopens",
   ({ hold }) => {
-    it("keeps the bulk selection and its open confirmation, and queues the delete", async () => {
+    it("keeps the selection and queues one bulk Delete during the hold without a dialog", async () => {
       const task = await serveWholeListTask();
       fireEvent.pointerDown(
         await screen.findByRole("button", { name: "More artifact actions" }),
@@ -49,28 +60,20 @@ describe.each([
       );
       fireEvent.click(screen.getByTestId(`epic-sidebar-select-${ARTIFACT_ID}`));
       const count = screen.getByTestId("epic-sidebar-artifact-selection-count");
-      expect(count.textContent).toBe("1 selected");
-      fireEvent.click(
-        screen.getByRole("button", { name: "Delete 1 selected artifact" }),
-      );
-      const dialog = await screen.findByRole("dialog");
 
       await hold(task);
 
-      expect(screen.getByRole("dialog")).toBe(dialog);
       expect(screen.getByTestId("epic-sidebar-artifact-selection-count")).toBe(
         count,
       );
       expect(count.textContent).toBe("1 selected");
-      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-        name: "Delete",
-      });
-      expect(confirm.disabled).toBe(false);
       expect(queuedWrites()).toBe("[]");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete 1 selected artifact" }),
+      );
 
-      fireEvent.click(confirm);
-
-      await expectQueued(ARTIFACT_ID);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await expectOneQueuedDelete();
     });
   },
 );
@@ -118,10 +121,19 @@ async function exportUpToTheArchive(task: ServedTask) {
     if (type === "success" || type === "error") settled.resolve(type);
   });
   openRowMenu();
-  fireEvent.click(
-    await screen.findByTestId(`epic-sidebar-export-markdown-${ARTIFACT_ID}`),
+  const item = await screen.findByTestId(
+    `epic-sidebar-export-markdown-${ARTIFACT_ID}`,
   );
-  await act(() => building.promise);
+  const prematureSettlement = settled.promise.then((type): never => {
+    throw new Error(
+      `Export reported ${type} before reaching the archive builder`,
+    );
+  });
+  await Promise.race([
+    serveFreshExport(task, () => fireEvent.click(item)),
+    prematureSettlement,
+  ]);
+  await act(() => Promise.race([building.promise, prematureSettlement]));
   /** Hands the builder's archive over and answers how the export ended. */
   return async (): Promise<string> => {
     await act(async () => {
@@ -168,3 +180,108 @@ describe("a whole-list export whose archive is still being built", () => {
     expect(exporting.save).not.toHaveBeenCalled();
   });
 });
+
+function WholeListPhone() {
+  const handle = useMaybeOpenEpicHandle();
+  const loaded = useEpicSnapshotLoaded();
+  if (handle === null || !loaded) return null;
+  return (
+    <SwitcherArtifactsList
+      epicId={EPIC_ID}
+      tabId={TAB_ID}
+      onClose={() => undefined}
+    />
+  );
+}
+
+it.each(["row menu", "selection", "phone"] as const)(
+  "keeps the saved rename when the whole-list %s Delete arrives first",
+  async (surface) => {
+    const phone = surface === "phone";
+    const task = phone
+      ? await serveWholeListWith(
+          <WholeListPhone />,
+          `switcher-artifact-row-${ARTIFACT_ID}`,
+        )
+      : await serveWholeListTask();
+    const deletion = Promise.withResolvers<() => void>();
+    task.endpoint.requestHandler = (socket, streamId, frame) => {
+      const answer = (result: { updated: true } | { deleted: true }) =>
+        socket.sendResponse(streamId, {
+          requestId: frame.requestId,
+          method: frame.method,
+          result,
+          error: null,
+        });
+      if (frame.method === "epic.renameArtifact") answer({ updated: true });
+      if (frame.method === "epic.deleteArtifact")
+        deletion.resolve(() => answer({ deleted: true }));
+    };
+    const state = openHandle().store.getState;
+    const title = "Saved before Delete";
+    const renameId = await act(() =>
+      state().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: ARTIFACT_ID,
+        title,
+      }),
+    );
+    if (renameId === null) throw new Error("expected the rename to queue");
+    await expect(
+      act(() => state().waitForWriteCommand(renameId)),
+    ).resolves.toMatchObject({
+      state: "committed",
+    });
+
+    if (surface === "selection") {
+      fireEvent.pointerDown(
+        await screen.findByRole("button", { name: "More artifact actions" }),
+        { button: 0 },
+      );
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(
+        await screen.findByTestId(`epic-sidebar-select-${ARTIFACT_ID}`),
+      );
+      fireEvent.click(
+        await screen.findByTestId("epic-sidebar-delete-selected-artifacts"),
+      );
+    } else {
+      const prefix = phone ? "switcher" : "epic-sidebar";
+      fireEvent.pointerDown(
+        await screen.findByTestId(`${prefix}-more-${ARTIFACT_ID}`),
+        { button: 0 },
+      );
+      fireEvent.click(
+        await screen.findByTestId(`${prefix}-delete-${ARTIFACT_ID}`),
+      );
+    }
+    const acknowledge = await act(() => deletion.promise);
+    const command = state().writeCommands.find(
+      ({ intent }) => intent.kind === "delete-artifact",
+    );
+    if (command === undefined) throw new Error("expected the Delete to queue");
+    act(() => deliverWholeListRemoval(task, title));
+    await act(() =>
+      storeReaches((current) =>
+        Object.hasOwn(current.deletedArtifacts.byId, ARTIFACT_ID),
+      ),
+    );
+    const outcome = state().waitForWriteCommand(command.commandId);
+    await act(async () => {
+      acknowledge();
+      await outcome;
+    });
+    await expect(outcome).resolves.toMatchObject({ state: "committed" });
+    expect(
+      state().writeCommands.find(({ commandId }) => commandId === renameId)
+        ?.state,
+    ).toBe("committed");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(state().writeCommands),
+      ),
+    ).toBeNull();
+  },
+);

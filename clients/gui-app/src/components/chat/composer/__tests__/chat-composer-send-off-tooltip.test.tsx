@@ -72,6 +72,17 @@ vi.mock(
     }),
   }),
 );
+// These tests isolate Stop and Send. Traycer uses the OpenCode engine,
+// so its provider read must also answer before a press can proceed.
+vi.mock("@/hooks/providers/use-providers-list-query", async (original) => {
+  const answer = { data: { providers: [] }, isFetchedAfterMount: true };
+  return {
+    ...(await original<
+      typeof import("@/hooks/providers/use-providers-list-query")
+    >()),
+    useProvidersListForClient: () => answer,
+  };
+});
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => false,
   useHostMethodSchemaVersion: (hostId: string | null, method: string) => {

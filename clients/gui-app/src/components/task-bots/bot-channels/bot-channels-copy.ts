@@ -24,7 +24,7 @@ export const SLACK_REFUSAL_COPY: Readonly<Record<SlackChannelRefusal, string>> =
   {
     paid_plan_required: "A paid Slack plan is required.",
     admin_usergroups_required:
-      "Ask a Slack admin to allow managing user groups.",
+      "A Slack admin can allow user groups in Workspace settings, under Roles & permissions.",
     handle_taken: "That handle is taken in Slack.",
   };
 

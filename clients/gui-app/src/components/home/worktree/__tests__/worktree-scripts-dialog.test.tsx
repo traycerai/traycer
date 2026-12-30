@@ -7,6 +7,7 @@ import {
   render as renderWithLibrary,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type {
   WorktreeBinding,
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   // Flips a test's `mutateAsync` to reject, exercising the dialog's failed-save
   // path (must NOT show "Saved").
   rejectSave: { current: false },
+  scriptsUpdated: { current: true },
   // Host method gate for the repo-prefix section Save button.
   supportsSetRepoBranchPrefix: { current: true },
   // The mutation's simulated RPC response - `false` reproduces the host's
@@ -83,7 +85,7 @@ vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
       mocks.setRepoScriptsMutate(variables, undefined);
       return mocks.rejectSave.current
         ? Promise.reject(new Error("save failed"))
-        : Promise.resolve();
+        : Promise.resolve({ updated: mocks.scriptsUpdated.current });
     },
     isPending: false,
   }),
@@ -346,8 +348,8 @@ function renderDialog(
       />
     </TooltipProvider>
   );
-  const view = render(dialog());
-  return { onOpenChange, refresh: () => view.rerender(dialog()) };
+  const { rerender } = render(dialog());
+  return { onOpenChange, rerender: () => rerender(dialog()) };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -382,6 +384,7 @@ describe("<WorktreeScriptsDialog />", () => {
     mocks.setRepoScriptsMutate.mockReset();
     mocks.setRepoBranchPrefixMutate.mockReset();
     mocks.rejectSave.current = false;
+    mocks.scriptsUpdated.current = true;
     mocks.supportsSetRepoBranchPrefix.current = true;
     mocks.repoBranchPrefixUpdated.current = true;
     mocks.listAllForHost.mockReset();
@@ -511,13 +514,13 @@ describe("<WorktreeScriptsDialog />", () => {
       isSuccess: false,
       error: null,
     });
-    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
     const setup = setupDefaultField();
     setup.focus();
     fireEvent.change(setup, { target: { value: "make build" } });
     expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
     answerListing(initialWorktreeScripts);
-    refresh();
+    rerender();
 
     expect(setupDefaultField().value).toBe("make build");
     expect(document.activeElement).toBe(setup);
@@ -537,11 +540,11 @@ describe("<WorktreeScriptsDialog />", () => {
     },
   ])("keeps the first listing when a refresh returns $name", ({ scripts }) => {
     answerListing(initialWorktreeScripts);
-    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
     fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
 
     answerListing(scripts);
-    refresh();
+    rerender();
     fireEvent.click(saveScriptsButton());
 
     expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
@@ -559,7 +562,7 @@ describe("<WorktreeScriptsDialog />", () => {
         error: new Error("offline"),
       });
       mocks.rejectSave.current = outcome === "refused";
-      const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+      const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
       fireEvent.change(setupDefaultField(), {
         target: { value: "make build" },
       });
@@ -572,7 +575,7 @@ describe("<WorktreeScriptsDialog />", () => {
         teardown: { default: "" },
       });
       answerListing(initialWorktreeScripts);
-      refresh();
+      rerender();
       expect(teardown.value).toBe("");
       if (outcome === "accepted") {
         await screen.findByRole("button", { name: "Saved" });
@@ -589,7 +592,7 @@ describe("<WorktreeScriptsDialog />", () => {
           isSuccess: false,
           error: new Error("offline again"),
         });
-        refresh();
+        rerender();
         await screen.findByDisplayValue("make clean");
         expect(screen.queryByRole("alert")).toBeNull();
         mocks.rejectSave.current = false;
@@ -608,7 +611,7 @@ describe("<WorktreeScriptsDialog />", () => {
       isSuccess: false,
       error: new Error("offline"),
     });
-    const { refresh } = renderDialog(
+    const { rerender } = renderDialog(
       IN_EPIC_CONTEXT,
       summaryWith({
         setup: osScript("primary"),
@@ -618,7 +621,7 @@ describe("<WorktreeScriptsDialog />", () => {
     );
     expect(setupDefaultField().value).toBe("primary");
     answerListing(initialWorktreeScripts);
-    refresh();
+    rerender();
     fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
     fireEvent.click(saveScriptsButton());
     expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
@@ -629,10 +632,10 @@ describe("<WorktreeScriptsDialog />", () => {
   });
 
   it("compares with the opening scripts even when the first listing was empty", () => {
-    const { refresh } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
     fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
     answerListing(initialWorktreeScripts);
-    refresh();
+    rerender();
     fireEvent.change(setupDefaultField(), { target: { value: "" } });
     expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
   });
@@ -661,7 +664,7 @@ describe("<WorktreeScriptsDialog />", () => {
       isSuccess: true,
       isError: false,
     });
-    const { refresh } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
     fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
 
     mocks.readScriptsAtRef.mockReturnValue({
@@ -669,7 +672,7 @@ describe("<WorktreeScriptsDialog />", () => {
       isSuccess: false,
       isError: true,
     });
-    refresh();
+    rerender();
     fireEvent.click(saveScriptsButton());
 
     expect(
@@ -684,7 +687,7 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps an intentional deletion in staged scripts when the branch read finishes", () => {
+  it("keeps edits to a staged override when the source branch read settles", () => {
     useWorktreeIntentStagingStore.getState().setIntent(
       STAGING_KEY,
       stagedWorktreeIntent({
@@ -692,36 +695,27 @@ describe("<WorktreeScriptsDialog />", () => {
         teardown: osScript(""),
       }),
     );
+
     mocks.readScriptsAtRef.mockReturnValue({
       data: undefined,
       isSuccess: false,
       isError: false,
     });
-    const { refresh } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-    fireEvent.change(setupDefaultField(), { target: { value: "" } });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    expect(setupDefaultField().value).toBe("echo staged");
+    fireEvent.change(setupDefaultField(), { target: { value: "echo edited" } });
     mocks.readScriptsAtRef.mockReturnValue({
       data: { scripts: null },
       isSuccess: true,
       isError: false,
     });
-    refresh();
-
-    expect(setupDefaultField().value).toBe("");
-    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
-  });
-
-  it("prefills from the staged override for a new worktree", () => {
-    useWorktreeIntentStagingStore.getState().setIntent(
-      STAGING_KEY,
-      stagedWorktreeIntent({
-        setup: osScript("echo staged"),
-        teardown: osScript(""),
-      }),
-    );
-
-    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-
-    expect(setupDefaultField().value).toBe("echo staged");
+    rerender();
+    fireEvent.click(saveScriptsButton());
+    const staged =
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING];
+    expect(staged?.entries[0]).toMatchObject({
+      scripts: { setup: { default: "echo edited" } },
+    });
   });
 
   it("prefills from the SOURCE branch's committed scripts for a new worktree (not the primary checkout)", () => {
@@ -781,7 +775,7 @@ describe("<WorktreeScriptsDialog />", () => {
 
     // summary.scripts is the stale primary-checkout value — it must NOT be
     // seeded when the source-branch read fails.
-    const { refresh } = renderDialog(
+    const { rerender } = renderDialog(
       PRE_CREATE_CONTEXT,
       summaryWith({
         setup: osScript("echo primary"),
@@ -799,7 +793,7 @@ describe("<WorktreeScriptsDialog />", () => {
       isSuccess: true,
       isError: false,
     });
-    refresh();
+    rerender();
     fireEvent.click(saveScriptsButton());
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
@@ -820,6 +814,27 @@ describe("<WorktreeScriptsDialog />", () => {
 
     expect(setupDefaultField().value).toBe("echo wt-own");
   });
+
+  it.each([
+    { target: "local", context: PRE_CREATE_CONTEXT },
+    { target: "existing worktree", context: IN_EPIC_CONTEXT },
+  ])(
+    "keeps the $target script draft open when the host reports updated false",
+    async ({ context }) => {
+      mocks.scriptsUpdated.current = false;
+      renderDialog(context, summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "make build" },
+      });
+      await userEvent.setup().click(saveScriptsButton());
+
+      expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+      expect(setupDefaultField().value).toBe("make build");
+      const save = screen.getByRole("button", { name: /^(Save|Saved)$/ });
+      expect(save.textContent.trim()).toBe("Save");
+      expect(save.hasAttribute("disabled")).toBe(false);
+    },
+  );
 
   it("renders scripts, then Branch naming, and titles the dialog Repository settings", () => {
     renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));

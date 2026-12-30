@@ -9,6 +9,7 @@ import {
   FakePeer,
   layout,
   NOTE,
+  NOTE_AND_BOARD,
   openOn,
   type SentFrame,
 } from "./canvas-peer-test-support";
@@ -25,7 +26,7 @@ describe("RecordsCanvasLayoutStore", () => {
   it("takes an edit made while no peer serves the task to the next one, once", () => {
     const computer = new FakePeer(1, "computer");
     const pool = new FakePeer(1, POOL_HOST_ID);
-    const store = openOn(computer);
+    const store = openOn(computer, NOTE_AND_BOARD);
 
     store.setPeer(null);
     expect(store.getSnapshot().readOnly).toBe(false);
@@ -63,7 +64,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("resends an edit whose answer was lost with the values of its first send", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.moveItems([{ boardPath: "a.html", x: 5, y: 6 }], []);
     store.setNoteText("n", "new");
     const [move, text] = peer.last.edits();
@@ -81,7 +82,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("sends only the latest value of each field, numbered without a gap", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.setPeer(null);
     store.setNoteText("n", "one");
     store.moveItems(
@@ -269,7 +270,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
     it("keeps one edit per field while a computer answers late", () => {
       const peer = new FakePeer(1, "computer");
-      const store = openOn(peer);
+      const store = openOn(peer, NOTE_AND_BOARD);
       for (let x = 1; x <= 50; x += 1) {
         move(x, 0)(store);
         peer.last.snapshot(layout(NOTE, at(x, 0)), 10, 0);
@@ -287,7 +288,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
     it("keeps a value whose earlier one was refused", () => {
       const peer = new FakePeer(1, "computer");
-      const store = openOn(peer);
+      const store = openOn(peer, NOTE_AND_BOARD);
       store.setNoteText("n", "far too long");
       store.setNoteText("n", "short");
       peer.last.refuse(1);
@@ -301,7 +302,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
     it("always sends an edit made without a connection, then compares it", () => {
       const peer = new FakePeer(1, "computer");
-      const store = openOn(peer);
+      const store = openOn(peer, NOTE_AND_BOARD);
       const theirs = layout({ n: { ...NOTE.n, text: "theirs" } }, BOARD);
       store.setPeer(null);
       store.setNoteText("n", "mine");
@@ -371,7 +372,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
     it("compares on any computer, whichever peer it was sent to before", () => {
       for (const first of [POOL_HOST_ID, "computer"]) {
-        const store = openOn(new FakePeer(1, first));
+        const store = openOn(new FakePeer(1, first), NOTE_AND_BOARD);
         const other = new FakePeer(1, "other");
         move(5, 5)(store);
         store.setPeer(other);
@@ -383,7 +384,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
     it("does not take what the pool showed in between for a value from before", () => {
       const theirs = layout({ n: { ...NOTE.n, text: "theirs" } }, BOARD);
-      const store = openOn(new FakePeer(1, "computer"));
+      const store = openOn(new FakePeer(1, "computer"), NOTE_AND_BOARD);
       store.setNoteText("n", "mine");
       const pool = new FakePeer(1, POOL_HOST_ID);
       store.setPeer(pool);
@@ -398,7 +399,7 @@ describe("RecordsCanvasLayoutStore", () => {
     });
 
     it("sends everything to the pool, which compares the times itself", () => {
-      const store = openOn(new FakePeer(1, "computer"));
+      const store = openOn(new FakePeer(1, "computer"), NOTE_AND_BOARD);
       const pool = new FakePeer(1, POOL_HOST_ID);
       move(5, 5)(store);
       for (let open = 0; open < 2; open += 1) {
@@ -413,7 +414,7 @@ describe("RecordsCanvasLayoutStore", () => {
   it("lets a newer change by someone else stand once the resend is answered", () => {
     const computer = new FakePeer(1, "computer");
     const pool = new FakePeer(1, POOL_HOST_ID);
-    const store = openOn(computer);
+    const store = openOn(computer, NOTE_AND_BOARD);
     store.moveItems([{ boardPath: "a.html", x: 5, y: 5 }], []);
     store.setPeer(pool);
     const theirs = { "a.html": { ...BOARD["a.html"], x: 90, y: 90 } };
@@ -432,7 +433,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("takes back only the edit that was refused", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.moveItems([{ boardPath: "a.html", x: 5, y: 5 }], []);
     store.setNoteText("n", "far too long");
     store.renameBoard("a.html", "Home");
@@ -453,7 +454,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("never resends an automatic fit", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.updateNote("n", { h: 40 }, true);
     store.resizeBoard("a.html", { x: 0, y: 0, w: 100, h: 300 }, true);
     expect(peer.last.edits().map((frame) => frame.editSeq)).toEqual([1, 2]);
@@ -468,7 +469,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("does not bring back a note removed before the peer saw it", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.setPeer(null);
     store.addNote("m", { type: "sticky", x: 1, y: 1, text: "" });
     store.setNoteText("m", "hello");
@@ -485,7 +486,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("keeps a held stream's edits on that stream when it resumes", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     peer.last.status("reconnecting", null, null, "held");
     store.setNoteText("n", "during the hold");
     peer.last.status("open", null, null, "continued");
@@ -494,7 +495,7 @@ describe("RecordsCanvasLayoutStore", () => {
   });
 
   it("drops the edits when the next peer says the person may only read", () => {
-    const store = openOn(new FakePeer(1, "computer"));
+    const store = openOn(new FakePeer(1, "computer"), NOTE_AND_BOARD);
     const pool = new FakePeer(1, POOL_HOST_ID);
     store.setPeer(null);
     store.setNoteText("n", "too late");
@@ -510,7 +511,7 @@ describe("RecordsCanvasLayoutStore", () => {
   /** An edit the peer has not answered as it ends the stream for good. */
   function closeWithEdit(code: string, doorReason: string | undefined) {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.setNoteText("n", "mine");
     peer.last.status(
       "closed",
@@ -561,7 +562,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("keeps them while a peer cannot read the canvas, and sends them once it can", () => {
     const peer = new FakePeer(1, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.setNoteText("n", "mine");
     peer.last.recordsUnavailable();
     expect(store.hasUnsavedEdits()).toBe(true);
@@ -575,7 +576,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("is read-only without a connection on a computer that speaks 1.0", () => {
     const peer = new FakePeer(0, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     store.setNoteText("n", "new");
     expect(peer.last.edits()).toEqual([
       {
@@ -596,7 +597,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("leaves undo to a computer that speaks 1.0", () => {
     const peer = new FakePeer(0, "computer");
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     expect(store.getSnapshot().canUndo).toBe(true);
     store.undo();
     store.redo();
@@ -608,7 +609,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("starts counting anew when the peer's store was restored to an older state", () => {
     const peer = new FakePeer(1, POOL_HOST_ID);
-    const store = openOn(peer);
+    const store = openOn(peer, NOTE_AND_BOARD);
     const [open] = peer.opens;
     expect(open.params()).toMatchObject({
       seenPosition: 10,

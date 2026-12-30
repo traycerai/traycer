@@ -176,6 +176,16 @@ describe("an assistant message's fork action", () => {
 });
 
 describe("the chat's clone flow, opened from beside its tile", () => {
+  it("does not offer a fork until the thread’s bot is known", () => {
+    renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(vi.fn()),
+        forkParent: { kind: "awaiting-bot" },
+      }),
+    );
+    expect(openChatClone("chat-1")).toBe(false);
+  });
+
   it("carries the draft from the whole-chat Clone button", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();
@@ -217,5 +227,50 @@ describe("the chat's clone flow, opened from beside its tile", () => {
     );
     unmount();
     expect(openChatClone("chat-1")).toBe(false);
+  });
+
+  const CLONE_SOURCE = {
+    epicId: "epic-1",
+    chatId: "chat-1",
+    sourceHostId: "host-1",
+    sourceTileInstanceId: "instance-1",
+  };
+
+  it("forks in the originating pane and withdraws the action when it closes", () => {
+    const firstPane = vi.fn();
+    const secondPane = vi.fn();
+    const first = renderHook(() => useChatMessageActions(inputFor(firstPane)));
+    const second = inputFor(secondPane);
+    renderHook(() =>
+      useChatMessageActions({
+        ...second,
+        node: { ...second.node, instanceId: "instance-2" },
+      }),
+    );
+    expect(openChatClone(CLONE_SOURCE)).toBe(true);
+    expect(firstPane).toHaveBeenCalledTimes(1);
+    first.unmount();
+    expect(openChatClone(CLONE_SOURCE)).toBe(false);
+    expect(secondPane).not.toHaveBeenCalled();
+  });
+
+  it("opens a published copy’s fork for the owner, not its serving computer", () => {
+    const open = vi.fn();
+    renderHook(() =>
+      useChatMessageActions({ ...inputFor(open), ownerHostId: "owner" }),
+    );
+    expect(openChatClone(CLONE_SOURCE)).toBe(false);
+    expect(openChatClone({ ...CLONE_SOURCE, sourceHostId: "owner" })).toBe(
+      true,
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects the same tile id on a different source host", () => {
+    const open = vi.fn();
+    renderHook(() => useChatMessageActions(inputFor(open)));
+    const other = { ...CLONE_SOURCE, sourceHostId: "host-2" };
+    expect(openChatClone(other)).toBe(false);
+    expect(open).not.toHaveBeenCalled();
   });
 });

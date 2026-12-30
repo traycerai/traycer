@@ -96,9 +96,7 @@ describe("task move review model", () => {
     const inputs: MoveInputs = {
       ...INPUTS,
       chats: INPUTS.chats.map((chat) =>
-        chat.chatId === "c-scratch"
-          ? { ...chat, isPrivate: true, parentChatId: "c-api" }
-          : chat,
+        chat.chatId === "c-scratch" ? { ...chat, parentChatId: "C-API" } : chat,
       ),
       activeTurnChatIds: new Set(["c-api"]),
       runningShellChatIds: new Set(["c-notes"]),
@@ -107,6 +105,7 @@ describe("task move review model", () => {
     expect(model.privateSection?.privateUnderSharedWarning).toContain(
       "private sub-bot",
     );
+    expect(model.privateSection?.privateBots).toEqual([]);
     expect(model.bots.freezeStopNote).toBe(
       "Running shells stop when the move starts. Active turns must finish or be stopped.",
     );

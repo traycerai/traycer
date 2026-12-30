@@ -95,7 +95,7 @@ export function withHostLoginItemRegistrationLock<Result>(
  * callers (`ensureHost`, the respawn handler) can branch exhaustively
  * instead of inspecting raw Electron strings.
  *
- * - `enabled` - registered AND loaded by launchd. The agent should spawn.
+ * - `enabled` - registered with macOS. Launchd may still have no job.
  * - `requires-approval` - registered but disabled by the user in System
  *   Settings → Login Items. launchd refuses to spawn until they re-enable.
  * - `not-registered` - SMAppService has no record of this plist.
@@ -124,6 +124,7 @@ export type HostLoginItemStatus =
  */
 export type RegisterHostLoginItemResult =
   | HostLoginItemStatus
+  | "enabled-without-job"
   | "removed-by-user"
   | "deferred-busy"
   /**
@@ -188,6 +189,28 @@ export async function hostManagesHostLoginItem(): Promise<boolean> {
  */
 export function readHostLoginItemStatus(): HostLoginItemStatus {
   return readLoginItemStatus(HOST_SERVICE_NAME);
+}
+
+/** A repair must not mistake an unreadable approval state for permission. */
+export function readHostStartLoginItemStatus(): HostLoginItemStatus | null {
+  const primary = readLoginItemStatusEvidence(HOST_SERVICE_NAME);
+  const legacy = readLoginItemStatusEvidence(LEGACY_HOST_SERVICE_NAME);
+  if (
+    (primary.kind === "read" && primary.status === "requires-approval") ||
+    (legacy.kind === "read" && legacy.status === "requires-approval")
+  ) {
+    return "requires-approval";
+  }
+  if (
+    primary.kind !== "read" ||
+    !primary.explicit ||
+    legacy.kind !== "read" ||
+    !legacy.explicit ||
+    legacy.status === "enabled"
+  ) {
+    return null;
+  }
+  return primary.status;
 }
 
 /**
@@ -508,10 +531,9 @@ const REGISTER_JOB_POLL_INTERVAL_MS = 200;
  * *job* loaded until a cycle actually proceeds.
  *
  * That coupling no longer extends to the manifest FILE:
- * `retireCompetingCliRegistrationAtLaunch` deletes it on every launch with
- * no busy check. Deliberate - an orphaned loaded job keeps running on
- * launchd's in-memory definition, so the only thing lost is its auto-restart
- * after a crash, and that is precisely the competing host we want gone.
+ * `retireCompetingCliRegistrationAtLaunch` can delete it once launchd
+ * confirms a running SMAppService job. The loaded CLI job keeps running
+ * on launchd's in-memory definition until it exits.
  *
  * The agent-label bootout (step 4) is the load-bearing LWCR step on macOS
  * 26+; the SMAppService unregister → register pair is kept for
@@ -743,7 +765,7 @@ async function registerHostLoginItemUnserialized(
         "[host-login-item] SMAppService reports the agent enabled but launchd holds no job under its label - treating the register as failed",
         { serviceName: HOST_SERVICE_NAME, label: HOST_AGENT_LABEL },
       );
-      return "not-registered";
+      return "enabled-without-job";
     }
     // Whatever prompted this cycle (a normal ensure, or the already-ready
     // fast path applying a deferred install), the on-disk plist is now the
@@ -970,21 +992,16 @@ async function removeCliLabelManifest(
 export type LaunchCompetingRegistrationRepair =
   | "not-applicable"
   | "agent-not-enabled"
-  // The agent reads `enabled` but its `launchctl print` carries positive
-  // wedge markers (spawn failed / EX_CONFIG / LWCR mismatch) - or the
-  // probe could not answer. The CLI registration below may be the only
-  // host that works on this machine (including one installed via
-  // `service install --takeover`), so the retirement is skipped.
+  // The agent reads `enabled` but launchd has no verified SMAppService
+  // job for it, or the job has failed to spawn. Keep the CLI registration
+  // because it may be the only one that works on this machine.
   | "agent-possibly-wedged"
   | "nothing-to-retire"
   | "retired"
   | "retire-failed";
 
-// Real spawn observation for the retirement gate: classify the agent's own
-// `launchctl print` through the shared wedge predicate. Only POSITIVE
-// markers report `wedged` - at launch the agent may legitimately not have
-// spawned yet, so the loaded-but-no-pid heuristic stays disarmed
-// (`loginItemEnabled: null`).
+// Only a running agent with a positive pid can pass the retirement gate.
+// A job that has yet to spawn is unknown, not evidence of a wedge.
 export type AgentWedgeProbeResult = "wedged" | "not-wedged" | "unknown";
 
 type AgentPrintRunner = (
@@ -1065,19 +1082,52 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
   const target = `gui/${process.getuid()}/${HOST_AGENT_LABEL}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
+    result = await runAgentPrint(target, REGISTER_JOB_POLL_DEADLINE_MS);
   } catch {
     return "unknown";
   }
   const probe = classifyLaunchctlPrintResult(result, null, HOST_AGENT_LABEL);
-  if (probe.kind === "absent") return "not-wedged";
-  if (probe.kind === "indeterminate") return "unknown";
+  // An enabled login item can have no job after a rejected registration.
+  // Keep the fallback across app relaunches until launchd can identify the
+  // bundled job again. Even a successful print can describe another owner.
+  if (
+    probe.kind !== "observed" ||
+    probe.ownership.kind !== "smappservice" ||
+    // A generic Submitted job can name a different manager.
+    (probe.fields.has("managed_by") &&
+      !probe.ownership.signals.managedByServiceManagement)
+  ) {
+    return "unknown";
+  }
+  const { jobState, pid } = probe.runState;
+  if (
+    jobState.kind !== "observed" ||
+    jobState.value.toLowerCase() !== "running" ||
+    pid.kind !== "observed" ||
+    pid.value <= 0
+  ) {
+    return "unknown";
+  }
   const verdict = deriveWedgeVerdict(probe, {
     loginItemEnabled: null,
     hasPidMetadata: false,
     hasAttemptProgress: false,
   });
   return verdict.kind === "wedged" ? "wedged" : "not-wedged";
+}
+
+/**
+ * Only refresh an agent already running under SMAppService. A pending
+ * revision or a saved owner can outlive a fallback to the CLI. Starting a
+ * second supervisor as a trial is unsafe: it exits successfully when it
+ * sees the incumbent, so even a briefly live pid can leave both jobs down.
+ */
+export async function canRefreshHostLoginItem(): Promise<boolean> {
+  return (
+    readHostLoginItemStatus() === "enabled" &&
+    (await probeAgentWedgeForRetirement()) === "not-wedged" &&
+    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none"
+  );
 }
 
 /**
@@ -1115,11 +1165,8 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
  *      `service install --takeover`). The "real spawn observation this
  *      code has no access to" now exists: the agent's own `launchctl
  *      print` classified through the shared wedge predicate
- *      (`probeAgentWedgeForRetirement`). Positive wedge markers - or an
- *      unanswerable probe - skip the retirement: wrongly keeping a
- *      duplicate costs one more login of dual-host (which Layer 0 makes
- *      data-safe), wrongly deleting costs the machine its only working
- *      host.
+ *      (`probeAgentWedgeForRetirement`). Only a verified running job
+ *      with a positive pid and no wedge markers permits retirement.
  *   2. Removes the manifest but does NOT bootout the running job. Boot-out
  *      would kill a host that may be serving this session's tabs right now
  *      - and at launch we have no idea whether the competing host or the

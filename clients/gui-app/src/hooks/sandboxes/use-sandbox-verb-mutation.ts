@@ -1,3 +1,8 @@
+import {
+  invalidateListAfterMutation,
+  withListTrigger,
+  listActivity,
+} from "@/lib/list-reads";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -227,7 +232,7 @@ export function useSandboxVerb(
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
@@ -379,9 +384,13 @@ async function directWake(
       ended.resolve(null);
       return;
     }
-    void client.refetchQueries(
-      { queryKey, exact: true, type: "active" },
-      { cancelRefetch: false },
+    if (client.getQueryState(queryKey)?.fetchStatus === "fetching")
+      listActivity.count("capacity-wake:timer", "join", 1);
+    void withListTrigger(client, "capacity-wake:timer", () =>
+      client.refetchQueries(
+        { queryKey, exact: true, type: "active" },
+        { cancelRefetch: false },
+      ),
     );
   }, 2_000);
   try {

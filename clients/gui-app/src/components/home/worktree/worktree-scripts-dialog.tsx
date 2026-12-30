@@ -212,7 +212,7 @@ function WorktreeScriptsDialogBody(props: {
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
       : null;
-  const waitingForBranch = !branchReadSettled && stagedScripts === null;
+  const seedPending = !branchReadSettled && stagedScripts === null;
 
   const saveMutation = useWorktreeSetRepoScriptsFor(context.hostClient);
   // Radix's Dialog dismissable layer listens for Escape on `document` in the
@@ -240,33 +240,34 @@ function WorktreeScriptsDialogBody(props: {
     listingPending: hostWorktrees.isPending,
     // A failed refresh can still supply the previous successful listing.
     listingError: hostWorktrees.dataUpdatedAt > 0 ? null : hostWorktrees.error,
-    waitingForBranch,
+    seedPending,
     worktreeOwnScripts,
     branchScripts,
     branchReadFailed,
   });
   const descriptor = describeTarget({ resolved, workspacePath });
 
-  const handleSave = (scripts: WorktreeEntryScripts): Promise<unknown> => {
+  const handleSave = async (scripts: WorktreeEntryScripts): Promise<void> => {
     if (
       resolved.kind === "new-branch-worktree" ||
       resolved.kind === "checkout-branch-worktree"
     ) {
       stageScripts(context.stagingKey, workspacePath, scripts);
-      return Promise.resolve();
+      return;
     }
     const targetPath =
       resolved.kind === "existing-worktree"
         ? resolved.worktreePath
         : workspacePath;
-    // `mutateAsync` rejects on a host/write failure, so the dialog won't show a
-    // false "Saved" (the mutation's onError still surfaces the toast).
-    return saveMutation.mutateAsync({
+    const result = await saveMutation.mutateAsync({
       epicId: context.epicId,
       workspacePath: targetPath,
       setup: scripts.setup,
       teardown: scripts.teardown,
     });
+    // A vanished checkout can resolve without writing. Only a completed
+    // write may advance the shared dialog to its saved state.
+    if (!result.updated) throw new Error("Repository scripts were not updated");
   };
 
   // Only a different target should start a fresh form. The listing or
@@ -284,7 +285,7 @@ function WorktreeScriptsDialogBody(props: {
       description={environmentDialogDescription(summary, workspacePath)}
       path={descriptor.path}
       scriptSeed={scriptSeed}
-      seedPending={waitingForBranch}
+      seedPending={seedPending}
       errorNote={errorNote}
       scriptsNote={descriptor.scriptsNote}
       // `null`, not an always-truthy element wrapping a component that
@@ -620,7 +621,7 @@ function resolveScriptSeed(input: {
   readonly stagedScripts: RepoScriptsSeed | null;
   readonly listingPending: boolean;
   readonly listingError: Error | null;
-  readonly waitingForBranch: boolean;
+  readonly seedPending: boolean;
   readonly worktreeOwnScripts: RepoScriptsSeed | null;
   readonly branchScripts: RepoScriptsSeed | null;
   readonly branchReadFailed: boolean;
@@ -652,8 +653,7 @@ function resolveScriptSeed(input: {
   ) {
     if (stagedScripts !== null)
       return { scriptSeed: stagedScripts, errorNote: null };
-    if (input.waitingForBranch)
-      return { scriptSeed: undefined, errorNote: null };
+    if (input.seedPending) return { scriptSeed: undefined, errorNote: null };
     // A failed source-branch read must NOT seed the primary checkout (the stale
     // value this flow avoids); start blank and surface the error to the user.
     if (branchReadFailed)

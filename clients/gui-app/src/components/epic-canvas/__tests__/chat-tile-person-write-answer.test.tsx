@@ -38,6 +38,7 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // Host access verdicts on `chat.subscribe@1.63` drive the tile's composer and
 // report/retry actions, while task-level set-aside still keeps the live tile
@@ -80,6 +81,8 @@ const DONE: ChatMigrationResult = {
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetNegotiatedManifests();
@@ -220,7 +223,96 @@ describe("host access verdicts on a live tile", () => {
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
   });
 
-  it("shows unchecked notice and Report issue without Try again on unchecked-no-evidence, and reports as the tile kind", async () => {
+  it("offers Try again for a kindless child and waits for the host to allow writing", async () => {
+    const retry = vi.fn();
+    await openChatWithVerdict();
+    const { store } = liveHandle();
+    act(() => {
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+        "epic.retryChatMigration",
+      ]);
+      store.setState({ retryChatMigration: retry });
+      store.getState().applyChatRecords(
+        [
+          listedChat({
+            chatId: "parent",
+            chatKind: "bot",
+            parentKind: "none",
+          }),
+          listedChat({ parentChatId: "parent", parentKind: "chat" }),
+        ],
+        null,
+      );
+    });
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "no-evidence" },
+      },
+      { kind: "refused", code: "unchecked-no-evidence" },
+    );
+    expect(taskPanelChatList(store.getState(), CHAT_ARTIFACT.id)).toBe(
+      "agents",
+    );
+    expect(sendBox()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(sendBox()).toBeNull();
+    hostSays({ kind: "bot" }, { kind: "allowed" });
+    expect(sendBox()).not.toBeNull();
+  });
+
+  it("retires Try again on terminal close until the new stream confirms the refusal", async () => {
+    await openChatWithVerdict();
+    act(() => {
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+        "epic.retryChatMigration",
+      ]);
+    });
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "no-evidence" },
+      },
+      { kind: "refused", code: "unchecked-no-evidence" },
+    );
+    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "Chat is not visible",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+    expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+    expect(sendBox()).toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+    act(() => emitChatSnapshot(chatHarness.callbacks(), "owner", []));
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "unreachable" },
+      },
+      { kind: "refused", code: "unchecked-unreachable" },
+    );
+    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+  });
+
+  it("keeps Report issue without Try again when the host lacks the retry method", async () => {
     const retry = vi.fn();
     await openChatWithVerdict();
     act(() => {

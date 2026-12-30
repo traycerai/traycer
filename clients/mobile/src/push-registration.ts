@@ -33,7 +33,7 @@
  * and replayed on subscribe.
  */
 import type { PluginListenerHandle } from "@capacitor/core";
-import { captureMessage, withScope } from "@sentry/browser";
+import { captureMessage, getClient, Scope, withScope } from "@sentry/browser";
 import { hostNotificationSeveritySchema } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
   PushPermissionState,
@@ -1890,24 +1890,25 @@ function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // vocabulary leaves the process, without inherited user data or breadcrumbs,
   // plus which build and phone sent it - taken from the shell's own approved
   // copies, never from the processed event's tags or contexts.
-  withScope((scope) => {
-    scope.clear();
-    scope.addEventProcessor((event) => {
-      const details = approvedBuildAndPhoneDetails();
-      return {
-        event_id: event.event_id,
-        timestamp: event.timestamp,
-        platform: event.platform,
-        release: event.release,
-        environment: event.environment,
-        level: "error",
-        message: "Mobile push registration failed",
-        contexts: details.contexts,
-        tags: { ...details.tags, "push.failure": reason },
-      };
-    });
-    captureMessage("Mobile push registration failed", "error");
+  const scope = new Scope();
+  scope.setClient(getClient());
+  scope.addEventProcessor((event) => {
+    const details = approvedBuildAndPhoneDetails();
+    return {
+      event_id: event.event_id,
+      timestamp: event.timestamp,
+      platform: event.platform,
+      release: event.release,
+      environment: event.environment,
+      level: "error",
+      message: "Mobile push registration failed",
+      contexts: details.contexts,
+      tags: { ...details.tags, "push.failure": reason },
+    };
   });
+  withScope(scope, () =>
+    captureMessage("Mobile push registration failed", "error"),
+  );
 }
 
 function logPushFailure(context: string): (error: unknown) => void {
@@ -2013,9 +2014,11 @@ function readString(value: unknown): string | null {
  * no chat, or one the person can no longer open, one about a connector opens
  * the Connectors page it names, and one about an approved connection opens
  * Connectors on that service. A row that names a message of its chat, a bot's
- * told answer, opens the chat there. Anything less returns `{}`,
- * which the bridge parses as `unknown` and answers by opening the notification
- * center - the honest fallback, never a dropped tap.
+ * told answer, opens the chat there. A row about a comment opens the artifact
+ * with that thread. Anything less returns `{}`, which the bridge parses as
+ * `unknown` and answers by opening the notification center - the honest
+ * fallback, never a dropped tap. The bridge also decides, by `recipient`, what
+ * a push for another account opens.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2030,14 +2033,17 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const route =
     target ??
     connectorsPushTarget(record) ??
+    commentPushTarget(record, epicId) ??
     coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
+  const recipient = readString(record.recipient);
   return {
     kind: "notificationActivation",
     version: 1,
     route,
     feed: { source: "cloud", id: entryId },
     originHostId,
+    ...(recipient === null ? {} : { recipient }),
   };
 }
 
@@ -2071,6 +2077,18 @@ function connectorsPushTarget(
   return environmentId === null || catalogueId === null
     ? null
     : { kind: "connectors", environmentId, catalogueId };
+}
+
+/** The comment thread a push is about, on its artifact in the task. */
+function commentPushTarget(
+  record: Record<string, unknown>,
+  epicId: string | null,
+): Record<string, string> | null {
+  const artifactId = readString(record.commentArtifactId);
+  const threadId = readString(record.commentThreadId);
+  return epicId === null || artifactId === null || threadId === null
+    ? null
+    : { kind: "artifact", epicId, artifactId, threadId };
 }
 
 /** The sandbox setup a push is about, by its environment and system. */

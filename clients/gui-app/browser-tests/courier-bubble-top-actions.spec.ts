@@ -81,11 +81,7 @@ test.describe("focused message widths and top actions", () => {
           );
           if (bubble === null) throw new Error("expected message bubble");
           const b = bubble.getBoundingClientRect();
-          const column = bot
-            ? group.querySelector(":scope > div > div.relative")
-            : group;
-          if (column === null) throw new Error("expected message column");
-          const c = column.getBoundingClientRect();
+          const c = group.getBoundingClientRect();
           return bot ? c.right - b.right : b.left - c.left;
         };
         return [geometry(botGroup, true), geometry(personGroup, false)];
@@ -108,20 +104,14 @@ test.describe("focused message widths and top actions", () => {
       await expectActionsShown(subject.line);
       await nextFrames(page, 4);
       const geometry = await subject.line.evaluate((line, bot) => {
-        const bubble = line
-          .closest(".group\\/courier-bubble")
-          ?.querySelector("[data-courier-bubble], [data-courier-bubble-box]");
-        if (bubble === null || bubble === undefined)
-          throw new Error("expected bubble");
+        const column = line.closest("[data-courier-bubble-group]");
+        if (column === null) throw new Error("expected message column");
+        const bubble = column.querySelector(
+          "[data-courier-bubble], [data-courier-bubble-box]",
+        );
+        if (bubble === null) throw new Error("expected bubble");
         const l = line.getBoundingClientRect();
         const b = bubble.getBoundingClientRect();
-        const column =
-          (bot
-            ? line
-                .closest(".group\\/courier-bubble")
-                ?.querySelector(":scope > div > div.relative")
-            : line.closest(".group\\/courier-bubble")) ?? null;
-        if (column === null) throw new Error("expected message column");
         const c = column.getBoundingClientRect();
         const button = line.querySelector("button");
         if (button === null) throw new Error("expected action button");
@@ -463,13 +453,9 @@ test.describe("focused message widths and top actions", () => {
         );
         if (group === null || bubble === null || bubble === undefined)
           throw new Error("expected a short message bubble");
-        const column = bot
-          ? group.querySelector<HTMLElement>(":scope > div > div.relative")
-          : group;
-        if (column === null) throw new Error("expected message column");
         const p = line.getBoundingClientRect();
         const b = bubble.getBoundingClientRect();
-        const c = column.getBoundingClientRect();
+        const c = group.getBoundingClientRect();
         const range = document.createRange();
         range.selectNodeContents(
           bubble.querySelector("[data-courier-stamp-body]") ?? bubble,
@@ -573,11 +559,9 @@ test.describe("focused message widths and top actions", () => {
     await expect(subject.group.getByText("Review the changelog")).toBeVisible();
     const width = await subject.group.evaluate((group) => {
       const bubble = group.querySelector("[data-courier-bubble]");
-      const column = group.querySelector(":scope > div > div.relative");
-      if (bubble === null || column === null)
-        throw new Error("expected group reply column and bubble");
+      if (bubble === null) throw new Error("expected group reply bubble");
       const b = bubble.getBoundingClientRect();
-      const c = column.getBoundingClientRect();
+      const c = group.getBoundingClientRect();
       return c.right - b.right;
     });
     expect(Math.abs(width - 48)).toBeLessThanOrEqual(1);
@@ -639,11 +623,8 @@ test.describe("focused widths on touch", () => {
       ).find((node) => node.textContent.startsWith("btw its better"));
       if (bot === undefined || person === undefined)
         throw new Error("expected message bubbles");
-      const botColumn =
-        bot
-          .closest(".group\\/courier-bubble")
-          ?.querySelector(":scope > div > div.relative") ?? null;
-      const column = person.closest(".group\\/courier-bubble");
+      const botColumn = bot.closest("[data-courier-bubble-group]");
+      const column = person.closest("[data-courier-bubble-group]");
       if (botColumn === null || column === null)
         throw new Error("expected message columns");
       return {

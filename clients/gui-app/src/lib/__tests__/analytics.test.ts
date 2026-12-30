@@ -42,7 +42,6 @@ describe("analytics", () => {
       disable_session_recording: true,
       disable_surveys: true,
       disable_surveys_automatic_display: true,
-      disable_product_tours: true,
       disable_web_experiments: true,
       advanced_disable_flags: true,
       advanced_disable_feature_flags: true,
@@ -370,6 +369,10 @@ describe("analytics", () => {
       favorite_repo: "/Users/alice/secret-repo",
     });
 
+    expect(captured.map(({ event }) => event)).toEqual([
+      "chat_message_sent",
+      "$identify",
+    ]);
     const custom = captured.find(({ event }) => event === "chat_message_sent");
     const identify = captured.find(({ event }) => event === "$identify");
     expect(typeof custom?.properties.distinct_id).toBe("string");

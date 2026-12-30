@@ -784,7 +784,7 @@ function attachMovedMarkWatchers(
     });
   }
   if (observer.stopLiveMoves === null) {
-    observer.stopLiveMoves = subscribeChatLiveMoves(() => {
+    observer.stopLiveMoves = subscribeChatLiveMoves(handle.epicId, null, () => {
       recomputeMovedMarks(handle, observer);
     });
   }

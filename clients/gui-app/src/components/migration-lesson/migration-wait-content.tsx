@@ -1,8 +1,12 @@
 import { useMemo, type ReactNode } from "react";
 import { archivedChats } from "@/components/migration-lesson/before-now-pairs";
-import { BeforeNowWait } from "@/components/migration-lesson/before-now-view";
+import {
+  BeforeNowWait,
+  type ShownSide,
+} from "@/components/migration-lesson/before-now-view";
 import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
 import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
+import { isSameChat } from "@/components/migration-lesson/lesson-chats";
 import { waitPairs } from "@/components/migration-lesson/wait-pairs";
 import {
   STEP_LABELS,
@@ -14,9 +18,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
 
 /** The big window of a migration before its lesson: the wait, or its failure. */
 export function MigrationWaitContent(props: {
+  readonly shown: ShownSide;
   readonly title: string;
   readonly description: string;
   readonly list: WaitList;
@@ -32,7 +40,8 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { chats, isWhole, view, onViewChange } = props.list;
+  const { isWhole, view, onViewChange } = props.list;
+  const chats = useStableItems(props.list.chats, isSameChat);
   const { pairs, archived } = useMemo(() => {
     const sides = waitPairs(chats);
     return { pairs: sides, archived: archivedChats(chats, sides) };
@@ -44,6 +53,7 @@ export function MigrationWaitContent(props: {
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
       <BeforeNowWait
+        shown={props.shown}
         pairs={pairs}
         state={view}
         onStateChange={onViewChange}
@@ -70,6 +80,7 @@ export function MigrationProgress(props: {
   readonly progress: WaitProgress;
 }): ReactNode {
   const { step, percent } = props.progress;
+  const isPhone = useIsMobileViewport();
   const label = STEP_LABELS[step];
   const filled = step === "finalize" ? 100 : (percent ?? 0);
   const count = percent === null ? null : `${String(percent)}%`;
@@ -79,7 +90,10 @@ export function MigrationProgress(props: {
       aria-label={props.name}
       aria-valuenow={percent ?? undefined}
       aria-valuetext={count === null ? label : `${label} ${count}`}
-      className="relative flex h-8 w-44 max-w-full items-center justify-center gap-2 overflow-hidden rounded-md bg-foreground/5 px-3 font-medium ring-1 ring-border ring-inset"
+      className={cn(
+        "relative flex h-8 w-44 max-w-full items-center justify-center gap-2 overflow-hidden rounded-md bg-foreground/5 px-3 font-medium ring-1 ring-border ring-inset",
+        isPhone && "grow",
+      )}
     >
       <span
         style={{ width: `${String(filled)}%` }}

@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -605,7 +606,7 @@ describe("Update N hosts on the Hosts page", () => {
   });
 
   it.each([false, true])(
-    "reveals the suspended search result on clear, explicit selection %s",
+    "keeps the selected computer when clearing a suspended result, clicked %s",
     async (click) => {
       onTestFinished(installListLayout());
       // The harness's second registered host is the last guest in this fleet.
@@ -630,10 +631,10 @@ describe("Update N hosts on the Hosts page", () => {
         screen
           .getByTestId("hosts-segment-sandboxes")
           .getAttribute("aria-selected"),
-      ).toBe("true");
+      ).toBe(String(click));
       expect(
         screen
-          .getByTestId(`hosts-list-row-${LAPTOP_ID}`)
+          .getByTestId(`hosts-list-row-${click ? LAPTOP_ID : STUDIO_ID}`)
           .getAttribute("aria-current"),
       ).toBe("true");
     },
@@ -676,25 +677,62 @@ describe("Update N hosts on the Hosts page", () => {
     fireEvent.change(search, { target: { value: "" } });
   });
 
-  it("keeps the cleared host in Differs but leaves it out of the batch", async () => {
+  it("keeps both settings links inherited when only a retired skill row remains", async () => {
     onTestFinished(installListLayout());
-    const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);
-    const differing = new Set([STUDIO_ID, AWAKE, RESTING]);
+    const { harness } = serveHosts([STUDIO], NEXT);
     harness.cloudResponses.set(
       `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
       () =>
         authnAnswer(200, {
-          hosts: [...differing].map((hostId) => ({
+          hosts: [
+            {
+              hostId: STUDIO_ID,
+              overrideRevision: "1",
+              entries: [
+                { kind: "host_skill", key: "retired", effectiveEnvOs: null },
+              ],
+            },
+          ],
+        }),
+    );
+    await renderSection("host");
+    for (const tab of ["providers", "variables"]) {
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("host-settings-link-" + tab).textContent,
+        ).toContain("From Personal"),
+      );
+    }
+  });
+  it("drops a host from the filtered list and batch when its last own setting clears", async () => {
+    onTestFinished(installListLayout());
+    const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);
+    let studioOwnsCli = true;
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
+      () =>
+        authnAnswer(200, {
+          hosts: [STUDIO_ID, AWAKE, RESTING].map((hostId) => ({
             hostId,
             overrideRevision: "1",
-            entries: [{ kind: "cli_path", key: "codex", effectiveEnvOs: null }],
+            entries:
+              hostId === STUDIO_ID && !studioOwnsCli
+                ? [
+                    {
+                      kind: "host_mcp_server",
+                      key: "codex:node_repl",
+                      effectiveEnvOs: null,
+                      origin: "provider_config",
+                    },
+                  ]
+                : [{ kind: "cli_path", key: "codex", effectiveEnvOs: null }],
           })),
         }),
     );
     await renderSection("host");
-    fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
+    act(() => useHostsPageStore.getState().setOwnOnly(true));
     expect(batchButton()?.textContent).toContain("Update 3 hosts");
-    differing.delete(STUDIO_ID);
+    studioOwnsCli = false;
     await act(() =>
       harness.queryClient.refetchQueries({
         queryKey: hostOverrideQueryKeys.summary(
@@ -703,9 +741,7 @@ describe("Update N hosts on the Hosts page", () => {
         ),
       }),
     );
-    expect(
-      screen.getByTestId(`hosts-list-row-${STUDIO_ID}`).textContent,
-    ).toContain("Matches Personal");
+    expect(screen.queryByTestId(`hosts-list-row-${STUDIO_ID}`)).toBeNull();
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
     expect(targetRows(openBatchDialog())).toEqual([
       `awake-boxTraycer ${BEHIND} · Awake`,

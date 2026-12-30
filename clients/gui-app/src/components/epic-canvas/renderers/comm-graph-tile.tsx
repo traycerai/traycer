@@ -258,11 +258,8 @@ function officeViewForCanvas(
       officeCameraView: resolvedViewId,
     };
   }
-  // THE PROJECTION. `officeCamera` is where the office's framing lives; the
-  // canvas reads a plain camera and is told nothing about the split. `null`
-  // becomes the neutral camera, which is what that canvas reads as "fit
-  // yourself" - and what `isDefaultCommGraphView` then answers `true` for,
-  // so an unframed office still arms auto-fit exactly as it always has.
+  // The canvas reads a plain camera. A neutral camera asks it to choose
+  // the opening framing after it has measured the floor and viewport.
   return { ...view, ...(view.officeCamera ?? NEUTRAL_CAMERA) };
 }
 

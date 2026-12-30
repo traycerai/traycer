@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -100,7 +101,7 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
  * recovery group rather than an error anyone could trace back to here.
  *
  * Second, the guarantee is now enforced where it belongs: the renderer matches
- * `item.id === manualRungAnchorId` against the items it is actually mounting,
+ * `segmentKey(item.segment) === manualRungAnchorId` against the items it is actually mounting,
  * so an anchor that reaches no row renders nothing anywhere. The old code
  * could only ever have hidden that by silently picking a different block,
  * which is the failure mode, not the protection.
@@ -113,8 +114,8 @@ export function manualRungAnchorSegmentId(
   for (const segment of segments) {
     if (segment.kind !== "error") continue;
     if (segment.code === QUEUE_PAUSED_AFTER_ERROR_CODE) continue;
-    lastCandidate = segment.id;
-    if (segment.failure !== null) lastWithFailure = segment.id;
+    lastCandidate = segmentKey(segment);
+    if (segment.failure !== null) lastWithFailure = lastCandidate;
   }
   return lastWithFailure ?? lastCandidate;
 }

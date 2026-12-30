@@ -7,7 +7,12 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
-import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
+import {
+  publishCloudRows,
+  commentEntry,
+  commentEntryOn,
+  threadChangeEntryOn,
+} from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -62,7 +67,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
@@ -667,7 +672,7 @@ const STALE_ORIGIN_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV116 {
+): HostNotificationsCloudFeedRowV117 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -1209,7 +1214,7 @@ describe("NotificationsPopover", () => {
       threadId: "thread",
       updatedAt: 40,
     });
-    const mention: HostNotificationsCloudFeedRowV116 = {
+    const mention: HostNotificationsCloudFeedRowV117 = {
       ...reply,
       entryId: "mention",
       coalesceKey: "collab:comment:threadCreated:thread",
@@ -1234,7 +1239,7 @@ describe("NotificationsPopover", () => {
       },
     };
     let local = [hostDone("local", 10, null)];
-    let cloudRows: HostNotificationsCloudFeedRowV116[] = [invite];
+    let cloudRows: HostNotificationsCloudFeedRowV117[] = [invite];
     let version = 1;
     const receiveCloud = (): void => {
       const unread = cloudRows.filter((row) => row.entry.readAt === null);
@@ -2510,6 +2515,89 @@ describe("NotificationsPopover", () => {
     expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
     expect(within(row).getAllByRole("button")).toHaveLength(1);
   });
+
+  it.each(["html", "canvas", "file"])(
+    "opens a reply on a %s artifact at its thread, beside one of an unknown kind that opens nothing",
+    async (artifactType) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        commentEntryOn("a-later-kind", {
+          id: "unknown",
+          updatedAt: 2,
+          epicId: "epic-later",
+          artifactId: "art-later",
+          threadId: "thread-later",
+        }),
+        commentEntryOn(artifactType, {
+          id: "reply",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      const [unknown, reply] =
+        await screen.findAllByTestId("notification-entry");
+      expect(unknown.dataset.notificationId).toBe("cloud:unknown");
+      expect(unknown.textContent).toContain("New reply in a comment thread");
+      expect(within(unknown).getAllByRole("button")).toEqual([
+        within(unknown).getByTestId("notification-acknowledge"),
+      ]);
+
+      fireEvent.click(activateButtonFor(reply));
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
+
+  it.each(
+    (["created", "resolved", "deleted"] as const).flatMap((change) =>
+      ["spec", "html", "canvas", "file"].map((artifactType) => ({
+        change,
+        artifactType,
+      })),
+    ),
+  )(
+    "opens a $change thread on a $artifactType artifact at that thread",
+    async ({ change, artifactType }) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        threadChangeEntryOn(change, artifactType, {
+          id: "thread-change",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      fireEvent.click(
+        activateButtonFor(await screen.findByTestId("notification-entry")),
+      );
+
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
 
   it("filters both Attention and Recent through the Kind menu while keeping Mark all read enabled", async () => {
     applyHostSnapshot(

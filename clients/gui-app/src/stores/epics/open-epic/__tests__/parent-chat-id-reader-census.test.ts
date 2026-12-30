@@ -61,6 +61,7 @@ const classGuide = Object.entries(classMeaning)
 
 const expectedReaders: Record<string, ParentReaderClass> = {
   "components/chat-role-change/make-role-dialog.tsx": "place-request",
+  "components/chat/composer/picker/task-bot-mention-entries.ts": "teammate",
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
   "components/migration-lesson/wait-pairs.ts": "old-tree",

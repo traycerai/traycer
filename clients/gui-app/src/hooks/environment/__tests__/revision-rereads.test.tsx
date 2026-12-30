@@ -61,7 +61,7 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { environmentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
@@ -533,7 +533,9 @@ function mountPage(harness: TeamPageHarness, props: PageProps): Page {
         ),
       });
       const items = useConfigurationItemMutations();
-      const policy = useConfigurationPolicyMutation();
+      const policy = useConfigurationPolicyMutation(
+        environmentMutationKeys.configurationPolicyPut(),
+      );
       return {
         connectorViewer,
         lists,

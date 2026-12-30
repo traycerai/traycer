@@ -23,19 +23,97 @@ concurrency:
 
 jobs:
   analyze:
-    name: Analyze (javascript-typescript)
+    name: Analyze (javascript-typescript, ${{ matrix.part }})
     # The one job a team PR into `main` runs (AGENTS.md, "When CI runs"): a new
     # alert shows on the PR that introduces it instead of after the merge, and
     # Scorecard's SAST check counts only merged PRs that carried a scan. It is
     # not a required check, so it never holds the merge button.
+    #
+    # Four disjoint parts keep each leg under five minutes on `ubuntu-24.04` at
+    # the cost of cross-part data flow: three name folders, and `rest` ignores
+    # those exact folders so a new folder (and `.github/workflows/**`) is always
+    # scanned. `rest` keeps `/language:javascript-typescript` so that category
+    # never goes stale in code scanning.
     runs-on: ubuntu-24.04
     permissions:
       security-events: write # upload results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: gui-surfaces
+            category: /language:javascript-typescript/gui-surfaces
+          - part: gui-state
+            category: /language:javascript-typescript/gui-state
+          - part: desktop-protocol-cli
+            category: /language:javascript-typescript/desktop-protocol-cli
+          - part: rest
+            category: /language:javascript-typescript
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+
+      # `.github/codeql/codeql-config.yml` stays the single source of the base
+      # `paths-ignore` list and its reasoning. `codeql-action/init` ignores
+      # `config-file` when `config` is also set and refuses a `config-file`
+      # outside the workspace, so combine the base file with this leg's folder
+      # scope here and pass it through `config`.
+      - name: Scope CodeQL config to matrix part
+        id: config
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          gui_surfaces=(
+            clients/gui-app/src/components/chat
+            clients/gui-app/src/components/epic-canvas
+            clients/gui-app/src/components/layout
+            clients/gui-app/src/components/settings
+          )
+          gui_state=(
+            clients/gui-app/src/lib
+            clients/gui-app/src/stores
+          )
+          desktop_protocol_cli=(
+            clients/desktop
+            clients/shared
+            clients/traycer-cli
+            protocol
+          )
+          append_paths() {
+            cat .github/codeql/codeql-config.yml
+            printf '\npaths:\n'
+            printf '  - "%s"\n' "$@"
+          }
+          {
+            echo "yaml<<EOF_CODEQL_CONFIG"
+            case "$PART" in
+              gui-surfaces)
+                append_paths "${gui_surfaces[@]}"
+                ;;
+              gui-state)
+                append_paths "${gui_state[@]}"
+                ;;
+              desktop-protocol-cli)
+                append_paths "${desktop_protocol_cli[@]}"
+                ;;
+              rest)
+                EXTRA="$(printf '  - "%s"\n' "${gui_surfaces[@]}" "${gui_state[@]}" "${desktop_protocol_cli[@]}")" \
+                  awk '
+                    /^paths-ignore:[[:space:]]*$/ { print; print ENVIRON["EXTRA"]; found = 1; next }
+                    { print }
+                    END { if (!found) exit 1 }
+                  ' .github/codeql/codeql-config.yml
+                ;;
+              *)
+                echo "::error::Unknown CodeQL matrix part: $PART" >&2
+                exit 1
+                ;;
+            esac
+            echo "EOF_CODEQL_CONFIG"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -44,8 +122,9 @@ jobs:
           # Default + security-focused queries; the codebase is interpreted, so
           # no build step is needed.
           queries: security-extended
-          # Narrows WHAT is scanned (test specs are excluded), never WHICH rules
-          # run - the config file deliberately carries no `queries` key, so
+          # Narrows WHAT is scanned (test specs are excluded, and each matrix
+          # leg takes its slice of the tree), never WHICH rules run - the
+          # config file deliberately carries no `queries` key, so
           # `security-extended` above still applies.
           #
           # If you change either input, check both halves rather than trusting
@@ -56,9 +135,11 @@ jobs:
           # with every CodeQL release, so a pinned count would be stale within
           # weeks and read as a regression. Compare against the previous
           # analysis on the same ref instead.
-          config-file: ./.github/codeql/codeql-config.yml
+          config: ${{ steps.config.outputs.yaml }}
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
-          category: "/language:javascript-typescript"
+          category: ${{ matrix.category }}
+          # The zipped database is only for external variant-analysis downloads; SARIF carries the alerts.
+          upload-database: false

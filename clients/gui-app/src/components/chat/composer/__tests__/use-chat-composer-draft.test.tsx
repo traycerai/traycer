@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Editor } from "@tiptap/core";
+import { readDisplayedComposerDraftId } from "../composer-displayed-draft";
 
 import {
   composerDraftRememberSynced,
@@ -40,7 +41,6 @@ import {
   appendQuoteToDraft,
 } from "../../quote/append-quote-to-draft";
 
-import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 import { chatMention } from "./chat-mention-fixture";
@@ -79,18 +79,15 @@ function ChatDraftWithAttachHarness(props: {
   readonly takesMention?: boolean;
   /** The host of the tab: a draft another host owns forks at its first edit. */
   readonly tabHostId?: string;
+  readonly onEditorHandle?: (handle: ComposerPromptEditorHandle | null) => void;
 }) {
   const { chatId, put, takesMention, tabHostId } = props;
-  const authority = useChatComposerDraftAuthority({
-    address: epic1Chat(chatId),
-    tabHostId: tabHostId ?? "host-1",
-  });
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const draft = useChatComposerDraft({
     address: epic1Chat(chatId),
     followsStoredDraft: true,
-    hostId: "host-1",
+    hostId: tabHostId ?? "host-1",
     editorRef,
     editorReadyTick,
     takesMention,
@@ -119,6 +116,7 @@ function ChatDraftWithAttachHarness(props: {
       <ComposerPromptEditor
         ref={(instance) => {
           editorRef.current = instance;
+          props.onEditorHandle?.(instance);
         }}
         initialContent={draft.initialContent}
         initialSelection={draft.initialSelection}
@@ -131,10 +129,7 @@ function ChatDraftWithAttachHarness(props: {
         hasPastedImageBytes={null}
         ingestPastedComposerImages={null}
         stabilizeImageAttachmentCaret={false}
-        onDocumentChange={(content, selection) => {
-          authority.noteEdit();
-          draft.handleDocumentChange(content, selection);
-        }}
+        onDocumentChange={draft.handleDocumentChange}
         onAuthoredDocumentChange={() => {
           recordComposerAuthoredEdit(epic1Chat(chatId));
         }}
@@ -952,6 +947,80 @@ describe("same-owner host refresh while the restored edit is provisional", () =>
   });
 });
 
+describe("the displayed id of a foreign composer draft", () => {
+  it.each(["current", "superseded"])(
+    "follows a fork synchronously only in the editor that changed its %s draft",
+    async (version) => {
+      const chatId = "foreign-draft-first-edit-display";
+      const address = epic1Chat(chatId);
+      const content = doc("same text");
+      const original = {
+        ...composerHostDocument({
+          draftId: "foreign-draft-original",
+          chatId,
+          revision: 1,
+          content,
+          selection: null,
+        }),
+        ownerHostId: "host-2",
+        adoption: { state: "adopted", hostId: "host-2" } as const,
+      };
+      await act(async () => {
+        await applyIncomingDraftDocument(original);
+      });
+      function mountEditor() {
+        const fixture = createFakeComposerPromptEditorHandle({
+          ready: true,
+          content,
+          selection: null,
+          isEmpty: false,
+          onFocus: null,
+          onClear: null,
+        });
+        const { result } = renderBridgeHook({
+          chatId,
+          editorRef: fixture.editorRef,
+          editorReadyTick: 1,
+        });
+        const displayed = () =>
+          readDisplayedComposerDraftId(fixture.handle.getEditorIncarnation());
+        expect(displayed()).toBe(original.draftId);
+        return { result, displayed };
+      }
+      const edited = mountEditor();
+      const sibling = mountEditor();
+      act(() => {
+        // A sibling can replace the stored id before this editor has applied it.
+        const parentId =
+          version === "current" ? original.draftId : "newer-foreign-draft";
+        if (version === "superseded") {
+          useComposerDraftStore.setState((state) => ({
+            drafts: {
+              ...state.drafts,
+              [chatDraftKey(address)]: {
+                ...readComposerDraftSnapshot(address),
+                draftId: parentId,
+                supersedes: original.draftId,
+              },
+            },
+          }));
+        }
+        edited.result.current.handleDocumentChange(doc("same text!"), {
+          from: 11,
+          to: 11,
+        });
+        const fork = readComposerDraftSnapshot(address);
+        expect(fork.supersedes).toBe(parentId);
+        expect(fork.draftId).not.toBeNull();
+        expect(edited.displayed()).toBe(
+          version === "current" ? fork.draftId : original.draftId,
+        );
+        expect(sibling.displayed()).toBe(original.draftId);
+      });
+    },
+  );
+});
+
 function draftAnnotation(annotationId: string): BrowserAnnotationRecord {
   return {
     kind: "browser-annotation",
@@ -1640,6 +1709,8 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
     setDraftLocalEditListener((draftId) => {
       edits.push(draftId);
     });
+    requestComposerMention(address, chatMention("worker-1"));
+    let editorHandle: ComposerPromptEditorHandle | null = null;
     try {
       render(
         <ChatDraftWithAttachHarness
@@ -1647,15 +1718,12 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
           put={okPut()}
           takesMention
           tabHostId="host-2"
+          onEditorHandle={(handle) => {
+            editorHandle = handle;
+          }}
         />,
       );
       await screen.findByRole("textbox", { name: "test" });
-      expect(readComposerDraftSnapshot(address).draftId).toBe(original.draftId);
-
-      act(() => {
-        requestComposerMention(address, chatMention("worker-1"));
-      });
-
       await waitFor(() => {
         expect(readComposerDraftSnapshot(address).draftId).not.toBe(
           original.draftId,
@@ -1663,6 +1731,14 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
       });
       const forked = readComposerDraftSnapshot(address);
       expect(forked.supersedes).toBe(original.draftId);
+      await waitFor(() => {
+        expect(editorHandle).not.toBeNull();
+        expect(
+          readDisplayedComposerDraftId(
+            editorHandle?.getEditorIncarnation() ?? null,
+          ),
+        ).toBe(forked.draftId);
+      });
       // Saved under the fresh id only: the fork and the chip's content each say so.
       expect(edits.length).toBeGreaterThan(0);
       expect(new Set(edits)).toEqual(new Set([forked.draftId]));

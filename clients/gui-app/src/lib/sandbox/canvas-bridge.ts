@@ -42,7 +42,8 @@ export interface CanvasPageError {
 }
 export type CanvasElementLocator =
   | { readonly marker: number }
-  | { readonly tid: string };
+  | { readonly tid: string }
+  | { readonly selector: string };
 export type CanvasMode = "edit" | "play";
 
 /**
@@ -166,6 +167,9 @@ export function parseCanvasScroll(value: unknown): CanvasScroll | null {
       }),
   };
 }
+/** Where a page has an element, or that it does not draw it, or has none. */
+export type CanvasElementPlace = CanvasBox | "not-drawn" | "not-there";
+
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
   const { x, y, width, height } = value;

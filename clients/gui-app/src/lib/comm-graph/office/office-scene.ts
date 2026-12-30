@@ -2146,6 +2146,11 @@ export class OfficeScene {
     return this.seats.locate(agentId, projector, null);
   }
 
+  /** Opening focus prefers a person over a desk with nobody at it. */
+  locateCharacter(agentId: string): OfficeRect | null {
+    return this.characters.has(agentId) ? this.locate(agentId) : null;
+  }
+
   /**
    * The hover card's "where" line: the place this agent is, in the words the
    * floor plan uses for it.

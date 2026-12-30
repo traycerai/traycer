@@ -27,6 +27,7 @@ import {
 } from "@/components/layout/bridges/soundtrack-signals-bridge";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
+import { OffersBehindSettingsBridge } from "@/components/layout/bridges/offers-behind-settings-bridge";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
@@ -47,7 +48,6 @@ import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
-import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
@@ -223,6 +223,7 @@ export function RootComponent() {
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <OffersBehindSettingsBridge />
           <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />
@@ -232,7 +233,6 @@ export function RootComponent() {
             <NotificationFocusBridge />
             <EpicAccessCoordinator />
             <TeamRemovalTileCloser />
-            <ClaimedComputerNotifier />
             <ProviderProfileAddFlowHost />
           </HostScopeReady>
           {/* One diff worker pool for everything in the window that can draw

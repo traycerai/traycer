@@ -1,9 +1,14 @@
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentProps,
   type Dispatch,
   type ReactNode,
 } from "react";
@@ -28,7 +33,10 @@ import type {
   CommGraphEvent,
   CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
-import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
+import {
+  environmentFeedReads,
+  personFeedReads,
+} from "@/lib/comm-graph/comm-graph-feed-reads";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
@@ -42,16 +50,24 @@ import type {
   PagedConversationSource,
   PairConversation,
   PairState,
+  PairStep,
 } from "@/components/agent-conversation/conversation-source";
 import {
   isAnchoredAt,
   savedReadingAnchor,
+  savedConversationPosition,
   useConversationFeeds,
   useConversationList,
   useTeamFeeds,
   type PersonRead,
   type TeamFeeds,
 } from "@/components/agent-conversation/use-conversation-feeds";
+import {
+  useConversationWindow,
+  type WindowReader,
+  type ConversationWindowView,
+} from "./conversation-window";
+import { conversationPlace } from "@/components/agent-conversation/conversation-feeds";
 import { ConversationTeamReaders } from "@/components/agent-conversation/conversation-team-readers";
 import {
   usePairConversation,
@@ -74,11 +90,15 @@ import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   agentConversation,
+  conversationRowId,
   isConversationMessage,
   type AgentConversation,
   type AgentConversationSides,
 } from "@/components/agent-conversation/agent-conversation-rows";
-import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
+import {
+  nextConversationRequestId,
+  useAgentConversationFocus,
+} from "@/components/agent-conversation/agent-conversation-focus";
 
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
@@ -208,7 +228,7 @@ function PairConversationBody(
     /** The computers that read its feed. */
     readonly computers: CommGraphRelays;
     readonly changeSource: Dispatch<ConversationAction>;
-    readonly onRead: (environmentId: null, read: PersonRead) => void;
+    readonly onRead: (environmentId: string | null, read: PersonRead) => void;
   },
 ): ReactNode {
   const { source, computers, changeSource, onRead, sides, teams, ...view } =
@@ -231,14 +251,14 @@ function PairConversationBody(
     }),
     [changeSource, leave, onRead, readId],
   );
-  const { relay, undeliverable, nobodyToAsk, retry, exhausted } =
-    useConversationRelay({
-      epicId: node.epicId,
-      wanted: visible || read.opening === null,
-      read,
-      computers,
-      onExhausted: source.kind === "pair" ? leave : null,
-    });
+  const delivery = useConversationRelay({
+    epicId: node.epicId,
+    wanted: visible || read.opening === null,
+    read,
+    computers,
+    onExhausted: source.kind === "pair" ? leave : null,
+  });
+  const { relay, undeliverable, nobodyToAsk, retry, exhausted } = delivery;
   const openTransport = useDurableStreamTransportFactory();
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
   const opener = useMemo(
@@ -266,8 +286,29 @@ function PairConversationBody(
     if (source.waits !== waits) changeSource({ type: "wait", waits });
   }, [changeSource, source.waits, waits]);
   const list = useConversationList(pair, teams);
-  if (source.waits) {
-    return <WaitingConversationBody {...view} sides={sides} teams={teams} />;
+  const window = useTileWindow({
+    node,
+    read,
+    delivery,
+    teams,
+    onRead,
+    list,
+    awaitsList: computers.awaitsList,
+    onDenied: (reader) => {
+      if (reader.id === null && relay?.turn.isCurrent())
+        readers.onDenied(relay.turn.feed);
+    },
+  });
+  const handoff = useWindowHandoff(window, list);
+  if (source.waits && !window.showing && !window.exit) {
+    return (
+      <WaitingConversationBody
+        {...view}
+        sides={sides}
+        teams={teams}
+        window={window}
+      />
+    );
   }
   return (
     <PairConversationView
@@ -275,10 +316,120 @@ function PairConversationBody(
       key={list.drawn.readId}
       {...view}
       list={list}
+      window={window}
+      handoff={handoff}
       undeliverable={undeliverable || nobodyToAsk}
       retry={bothRetries(source.kind === "feed" ? retry : null, teams.retry)}
     />
   );
+}
+
+function useTileWindow(args: {
+  readonly node: AgentConversationTileRef;
+  readonly read: PairState;
+  readonly delivery: ConversationRelay;
+  readonly teams: TeamFeeds;
+  readonly onRead: (feed: string | null, read: PersonRead) => void;
+  readonly list: ConversationList;
+  readonly awaitsList: boolean;
+  readonly onDenied: (reader: WindowReader) => void;
+}): ConversationWindowView {
+  const { node, read, delivery, teams, onRead, list, awaitsList } = args;
+  const { relay, undeliverable, nobodyToAsk } = delivery;
+  const unavailable =
+    undeliverable ||
+    list.hasFailed ||
+    (read.feed !== null && nobodyToAsk && !awaitsList);
+  const ask = useWindowAsk(node);
+  const pool = teams.pool?.client ?? null;
+  const teamClients = useMemo(
+    () =>
+      new Map(
+        teams.environmentIds.map((environmentId) => [
+          environmentId,
+          pool === null
+            ? null
+            : environmentFeedReads(pool, {
+                epicId: node.epicId,
+                environmentId,
+              }),
+        ]),
+      ),
+    [node.epicId, pool, teams.environmentIds],
+  );
+  const windowReaders: WindowReader[] = [
+    {
+      id: null,
+      read,
+      client: relay?.reads ?? null,
+      ...(relay === null ? {} : { ended: relay.turn.ended }),
+    },
+  ];
+  for (const [id, team] of teams.teams) {
+    if (team.kind !== "denied")
+      windowReaders.push({
+        id,
+        read: team.read,
+        client: teamClients.get(id) ?? null,
+        turn: pool,
+      });
+  }
+  const join = useCallback(
+    (reader: WindowReader, step: Extract<PairStep, { type: "stretch" }>) => {
+      onRead(reader.id, {
+        type: "read",
+        readId: reader.read.readId,
+        step,
+        supplier: undefined,
+      });
+    },
+    [onRead],
+  );
+  return useConversationWindow({
+    ask,
+    readers: windowReaders,
+    pending:
+      teams.pending === true ||
+      teams.teams.size !== teams.environmentIds.length,
+    unavailable: unavailable || teams.pending === "failed",
+    failed:
+      read.reads.some(({ sides }) => sides === null) ||
+      [...teams.teams.values()].some(({ kind }) => kind === "denied"),
+    join,
+    onDenied: args.onDenied,
+  });
+}
+
+function useWindowAsk(node: AgentConversationTileRef) {
+  const target = useAgentConversationFocus((focus) =>
+    Object.hasOwn(focus.targets, node.id) ? focus.targets[node.id] : null,
+  );
+  const [saved] = useState(() =>
+    target === null ? savedConversationPosition(node) : null,
+  );
+  const [explicit, setExplicit] = useState(target !== null);
+  if (target !== null && !explicit) setExplicit(true);
+  const savedAsk = useMemo(
+    () =>
+      saved === null
+        ? null
+        : {
+            id: 0,
+            anchor: { kind: "position" as const, ...saved },
+          },
+    [saved],
+  );
+  return useMemo(() => {
+    if (target?.kind === "receipt")
+      return { id: target.requestId, anchor: target };
+    if (target !== null)
+      return {
+        id: target.requestId,
+        anchor: null,
+        messageId: target.messageId,
+      };
+    return explicit ? null : savedAsk;
+  }, [explicit, savedAsk, target]);
 }
 
 function bothRetries(
@@ -300,46 +451,38 @@ function bothRetries(
 export function PairConversationView(
   props: ConversationBodyProps & {
     readonly list: ConversationList;
+    readonly window?: ConversationWindowView;
+    readonly handoff?: WindowHandoff;
     /** Nothing can be delivered for now, whatever is in already. */
     readonly undeliverable: boolean;
     readonly retry: (() => void) | null;
   },
 ): ReactNode {
-  const { node, active, visible, list, undeliverable, onListed } = props;
-  const { opened } = list;
-  const { events, sides } = list.drawn;
-  useLayoutEffect(() => {
-    onListed(events);
-  }, [events, onListed]);
-  const [previous, setPrevious] = useState<AgentConversation | null>(null);
-  const conversation = useMemo(
-    () => agentConversation(events, sides, previous),
-    [events, previous, sides],
-  );
-  if (conversation !== previous) setPrevious(conversation);
-  const openedLanding = useLandingRequest(node.id, conversation.rowByMessageId);
-  // Where the reader left this tab, read once as the list will restore it;
-  // given up, like a landing, once the reader moves first.
-  const [savedAnchor] = useState(() => savedReadingAnchor(node));
-  const [readerMoved, setReaderMoved] = useState(false);
-  const restorePending =
-    !readerMoved &&
-    savedAnchor !== null &&
-    !conversation.rows.some((row) => isAnchoredAt(savedAnchor, row.id));
-  const landingReaderMoved = openedLanding.readerMoved;
-  const landing = useMemo(
-    (): AgentConversationLanding => ({
-      ...openedLanding,
-      readerMoved: () => {
-        setReaderMoved(true);
-        landingReaderMoved();
-      },
-    }),
-    [landingReaderMoved, openedLanding],
-  );
+  const { node, active, visible, list, undeliverable, onListed, window } =
+    props;
+  const { sides } = list.drawn;
+  const { pause = false, rows = null } = window ?? {};
+  const handoff = props.handoff ?? NO_WINDOW_HANDOFF;
+  const events = rows?.events ?? handoff.kept ?? list.drawn.events;
+  const conversation = useDrawnConversation(events, sides, onListed);
+  const { landing, restorePending, requestNewest } = useWindowLanding({
+    node,
+    conversation,
+    window,
+    events,
+    handoff,
+  });
+  const scroll = useWindowViewport({
+    window,
+    conversation,
+    events,
+    visible,
+    handoff,
+    requestNewest,
+  });
   // A message that is not in yet: the one the tab was opened at, or the place the
   // reader left it. It is looked for as far back as there are messages.
-  const isSearching = landing.pending || restorePending;
+  const isSearching = landing.pending || restorePending || handoff.seeking;
   const firstRowId = conversation.rows.at(0)?.id ?? null;
   const older = useOlderPages({
     list,
@@ -348,12 +491,10 @@ export function PairConversationView(
     canMiss: undeliverable || !list.replaying,
     isSearching,
     visible,
+    paused: pause,
   });
-  const history = pairHistoryState({
-    unavailable: undeliverable || list.hasFailed,
-    // Empty is only a fact once no page is left and no message is held back.
-    settled: opened && (firstRowId !== null || list.complete),
-  });
+  const history = listHistory(list, undeliverable, firstRowId);
+  const missing = landing.pending && list.complete && !pause;
   return (
     <AgentConversationView
       node={node}
@@ -363,10 +504,297 @@ export function PairConversationView(
       conversation={conversation}
       history={history}
       landing={landing}
-      older={older}
+      older={scroll.older ?? older}
+      viewport={scroll.viewport}
+      missing={missing}
       retry={props.retry}
     />
   );
+}
+
+function useDrawnConversation(
+  events: ReadonlyArray<CommGraphEvent>,
+  sides: AgentConversationSides,
+  onListed: (events: ReadonlyArray<CommGraphEvent>) => void,
+): AgentConversation {
+  useLayoutEffect(() => {
+    onListed(events);
+  }, [events, onListed]);
+  const [previous, setPrevious] = useState<AgentConversation | null>(null);
+  const conversation = useMemo(
+    () => agentConversation(events, sides, previous),
+    [events, previous, sides],
+  );
+  if (conversation !== previous) setPrevious(conversation);
+  return conversation;
+}
+
+function listHistory(
+  list: ConversationList,
+  undeliverable: boolean,
+  firstRowId: string | null,
+): CommGraphHistoryState {
+  return pairHistoryState({
+    unavailable: undeliverable || list.hasFailed,
+    settled: list.opened && (firstRowId !== null || list.complete),
+  });
+}
+
+interface WindowHandoff {
+  readonly top: string | null;
+  readonly setTop: (rowId: string | null) => void;
+  readonly record: (snapshot: SavedChatTabScrollState) => void;
+  readonly seeking: boolean;
+  readonly request: ChatMessageScrollRequest | null;
+  readonly stop: () => void;
+  readonly kept: ReadonlyArray<CommGraphEvent> | null;
+}
+
+const NO_WINDOW_HANDOFF: WindowHandoff = {
+  top: null,
+  setTop: ignore,
+  record: ignore,
+  seeking: false,
+  request: null,
+  stop: ignore,
+  kept: null,
+};
+
+function useWindowHandoff(
+  window: ConversationWindowView,
+  list: ConversationList,
+): WindowHandoff {
+  const [top, setTop] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const snapshot = useRef<Extract<
+    ChatMessageScrollRequest,
+    { kind: "boundary" }
+  > | null>(null);
+  const listeners = useRef(new Set<() => void>());
+  const getSnapshot = useCallback(() => snapshot.current, []);
+  const subscribe = useCallback((listener: () => void) => {
+    listeners.current.add(listener);
+    return () => {
+      listeners.current.delete(listener);
+    };
+  }, []);
+  const stop = useCallback(() => {
+    setTop(null);
+    setAnchor(null);
+    snapshot.current = null;
+    for (const tell of listeners.current) tell();
+  }, []);
+  const record = useCallback((reading: SavedChatTabScrollState) => {
+    const rowId = reading.anchorRowKey ?? reading.anchorMessageId;
+    if (rowId === null) return;
+    const previous = snapshot.current;
+    if (previous?.rowId === rowId && previous.viewOffset === reading.offset)
+      return;
+    snapshot.current = {
+      kind: "boundary",
+      rowId,
+      viewOffset: reading.offset,
+      requestId:
+        previous?.rowId === rowId
+          ? previous.requestId
+          : nextConversationRequestId(),
+    };
+    if (previous?.rowId !== rowId) setAnchor(rowId);
+    for (const tell of listeners.current) tell();
+  }, []);
+  const row = anchor ?? top;
+  const present =
+    row !== null &&
+    list.drawn.events.some((event) =>
+      isAnchoredAt(row, conversationRowId(event)),
+    );
+  const seeking = window.exit && row !== null && !list.complete && !present;
+  const ready = window.exit && present;
+  const request = useSyncExternalStore(
+    ready ? subscribe : noViewportSubscription,
+    ready ? getSnapshot : noActions,
+  );
+  return {
+    top,
+    setTop,
+    seeking,
+    record,
+    stop,
+    request,
+    kept: seeking ? window.kept : null,
+  };
+}
+
+function noViewportSubscription(): () => void {
+  return ignore;
+}
+
+function useWindowLanding(args: {
+  readonly node: AgentConversationTileRef;
+  readonly conversation: AgentConversation;
+  readonly window: ConversationWindowView | undefined;
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly handoff: WindowHandoff;
+}): {
+  readonly landing: AgentConversationLanding;
+  readonly restorePending: boolean;
+  readonly requestNewest: (() => void) | null;
+} {
+  const { node, conversation, window, events, handoff } = args;
+  const openedLanding = useLandingRequest(
+    node.id,
+    conversation.rowByMessageId,
+    events,
+  );
+  // Where the reader left this tab, read once as the list will restore it;
+  // given up, like a landing, once the reader moves first.
+  const [savedAnchor] = useState(() => savedReadingAnchor(node));
+  const [readerMoved, setReaderMoved] = useState(false);
+  const [endRequestId, setEndRequestId] = useState<number | null>(null);
+  const endTaken = useCallback((id: number) => {
+    setEndRequestId((current) => (current === id ? null : current));
+  }, []);
+  const ownsNewest =
+    window?.asking ||
+    window?.showing ||
+    handoff.seeking ||
+    handoff.request !== null;
+  const restorePending =
+    !readerMoved &&
+    savedAnchor !== null &&
+    !conversation.rows.some((row) => isAnchoredAt(savedAnchor, row.id));
+  const landingReaderMoved = openedLanding.readerMoved;
+  const landing = useMemo(
+    (): AgentConversationLanding => ({
+      ...openedLanding,
+      request:
+        endRequestId === null
+          ? (handoff.request ?? openedLanding.request)
+          : { kind: "end", requestId: endRequestId, animated: false },
+      settled: (id) => {
+        if (handoff.request?.requestId === id) {
+          window?.drop();
+          handoff.stop();
+        } else openedLanding.settled(id);
+      },
+      onEndRequestTaken: endTaken,
+      readerMoved: () => {
+        setReaderMoved(true);
+        if (handoff.kept === null) {
+          if (window && !window.showing) window.drop();
+          if (window?.exit === true) handoff.stop();
+        }
+        landingReaderMoved();
+      },
+    }),
+    [
+      landingReaderMoved,
+      openedLanding,
+      endRequestId,
+      endTaken,
+      handoff,
+      window,
+    ],
+  );
+  const requestNewest = ownsNewest
+    ? () => {
+        window?.drop();
+        handoff.stop();
+        setReaderMoved(true);
+        landingReaderMoved();
+        setEndRequestId(nextConversationRequestId());
+      }
+    : null;
+  return { landing, restorePending, requestNewest };
+}
+
+interface WindowViewport {
+  readonly viewport: ComponentProps<
+    typeof ChatMessages
+  >["conversationViewport"];
+  readonly older: AgentConversationOlderPages | null;
+}
+
+function useWindowViewport(args: {
+  readonly window: ConversationWindowView | undefined;
+  readonly conversation: AgentConversation;
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly visible: boolean;
+  readonly handoff: WindowHandoff;
+  readonly requestNewest: (() => void) | null;
+}): WindowViewport {
+  const {
+    window,
+    conversation,
+    events,
+    visible,
+    handoff: { top, setTop, record, kept },
+    requestNewest,
+  } = args;
+  const [bottom, setBottom] = useState<string | null>(null);
+  const onDirection = useWindowPaging(window, visible, conversation, {
+    top,
+    bottom,
+  });
+  const shown = window?.showing === true;
+  const endOutsideRows = shown || kept !== null;
+  const viewport: ComponentProps<typeof ChatMessages>["conversationViewport"] =
+    {
+      onBottomMessageChange: shown ? setBottom : ignore,
+      onScrollDirection: shown ? onDirection : ignore,
+      ...(endOutsideRows ? { onSnapshot: record } : {}),
+      requestNewest,
+      endOutsideRows,
+      positionOf: (rowId) => {
+        const row = events.find((event) => conversationRowId(event) === rowId);
+        return row === undefined ? undefined : conversationPlace(row);
+      },
+    };
+  return {
+    viewport,
+    older: shown
+      ? { loading: window.loadingOlder, onTopMessageChange: setTop }
+      : null,
+  };
+}
+
+function useWindowPaging(
+  window: ConversationWindowView | undefined,
+  visible: boolean,
+  conversation: AgentConversation,
+  {
+    top,
+    bottom,
+  }: { readonly top: string | null; readonly bottom: string | null },
+): (towardNewest: boolean | null, readerGesture: boolean) => void {
+  const first = conversation.rows.at(0)?.id ?? null;
+  const last = conversation.rows.at(-1)?.id ?? null;
+  const { before = null, newer = null } = window?.rows ?? {};
+  const turn = window?.turn;
+  const edgeRecheck = window?.edgeRecheck;
+  const direction = useRef<boolean | null>(null);
+  function ask(towardNewest: boolean | null): void {
+    if (!visible || !window?.showing) return;
+    if (first === null) {
+      if (before !== null) window.older();
+      else if (newer !== null) window.newer();
+    } else {
+      if (towardNewest === false && top === first && before !== null)
+        window.older();
+      if (towardNewest === true && bottom === last && newer !== null)
+        window.newer();
+    }
+  }
+  const askAtEdge = useEffectEvent(() => ask(direction.current));
+  useEffect(() => {
+    askAtEdge();
+  }, [before, bottom, edgeRecheck, first, last, newer, top, turn, visible]);
+  return (towardNewest, readerGesture) => {
+    if (towardNewest === null) return;
+    direction.current = towardNewest;
+    if (readerGesture) window?.retryOnScroll(towardNewest ? "newer" : "before");
+    ask(towardNewest);
+  };
 }
 
 /**
@@ -385,9 +813,10 @@ function useOlderPages(args: {
   /** Only an older page can bring a message that is missing. */
   readonly canMiss: boolean;
   readonly isSearching: boolean;
+  readonly paused: boolean;
   readonly visible: boolean;
 }): AgentConversationOlderPages {
-  const { list, firstRowId, canMiss, isSearching, visible } = args;
+  const { list, firstRowId, canMiss, isSearching, paused, visible } = args;
   const { loadOlder, loadingOlder } = list;
   // The first message in view, as the list last said.
   const [topRowId, setTopRowId] = useState<string | null>(null);
@@ -395,7 +824,7 @@ function useOlderPages(args: {
     firstRowId === null
       ? visible && canMiss
       : list.before !== null && topRowId === firstRowId;
-  const wantsOlder = wantsMore || (isSearching && canMiss);
+  const wantsOlder = !paused && (wantsMore || (isSearching && canMiss));
   useEffect(() => {
     if (wantsOlder) loadOlder?.();
   }, [loadOlder, wantsOlder]);
@@ -479,6 +908,7 @@ function useConversationRelay(args: {
             : { ...current, status, exhausted };
         });
       },
+      null,
     );
     return made;
   }, [epicId, readId]);
@@ -546,7 +976,9 @@ function pairHistoryState(input: {
  * The conversation from what the task's shared feed already holds, brought for
  * the graph, while there is nobody to ask. It opens nothing.
  */
-function WaitingConversationBody(props: TeamsConversationProps): ReactNode {
+function WaitingConversationBody(
+  props: TeamsConversationProps & { readonly window: ConversationWindowView },
+): ReactNode {
   const { node, sides } = props;
   const held = useHeldCommGraphEvents(node.epicId);
   const messages = useMemo(
@@ -566,6 +998,7 @@ function WaitingConversationBody(props: TeamsConversationProps): ReactNode {
 function UndeliveredConversationBody(
   props: TeamsConversationProps & {
     readonly held: ReadonlyArray<CommGraphEvent>;
+    readonly window?: ConversationWindowView;
   },
 ): ReactNode {
   const { held, sides, teams, ...view } = props;
@@ -631,6 +1064,7 @@ function ConversationGone(props: { readonly onClose: () => void }): ReactNode {
 
 /** What lands the tab on the message it was opened at. */
 export interface AgentConversationLanding {
+  readonly onEndRequestTaken?: (requestId: number) => void;
   readonly request: ChatMessageScrollRequest | null;
   /** A message to land on is named whose row is not in yet. */
   readonly pending: boolean;
@@ -656,6 +1090,10 @@ export function AgentConversationView(props: {
   readonly history: CommGraphHistoryState;
   readonly landing: AgentConversationLanding;
   readonly older: AgentConversationOlderPages;
+  readonly viewport?: ComponentProps<
+    typeof ChatMessages
+  >["conversationViewport"];
+  readonly missing?: boolean;
   readonly retry: (() => void) | null;
 }): ReactNode {
   const { node, tileId, conversation, history, landing, older } = props;
@@ -674,6 +1112,14 @@ export function AgentConversationView(props: {
           <ConversationSide chatId={node.toChatId} />
         </div>
       </div>
+      {props.missing === true && history !== "unavailable" ? (
+        <p
+          role="status"
+          className="text-center text-muted-foreground text-ui-xs"
+        >
+          That message isn't available.
+        </p>
+      ) : null}
       <HistoryNotice
         history={history}
         empty={conversation.rows.length === 0}
@@ -699,6 +1145,8 @@ export function AgentConversationView(props: {
                 transcriptWindow={null}
                 onVisibleOrdinalRangeChange={ignore}
                 onTopMessageChange={older.onTopMessageChange}
+                conversationViewport={props.viewport}
+                onEndRequestTaken={landing.onEndRequestTaken}
                 onFindReadOrdinalChange={ignore}
                 baselineEpoch={0}
                 hydrationSequence={0}
@@ -853,13 +1301,23 @@ const SIDE = "\u0001";
 function useLandingRequest(
   tileId: string,
   rowByMessageId: ReadonlyMap<string, string>,
+  events: ReadonlyArray<CommGraphEvent>,
 ): AgentConversationLanding {
   const target = useAgentConversationFocus((state) =>
     Object.hasOwn(state.targets, tileId) ? state.targets[tileId] : null,
   );
   const finish = useAgentConversationFocus((state) => state.finish);
-  const rowId =
-    target === null ? null : (rowByMessageId.get(target.messageId) ?? null);
+  let rowId: string | null = null;
+  if (target?.kind === "receipt") {
+    const event = events.find(
+      (row) =>
+        row.originRefId === target.messageId &&
+        row.senderAgentId === target.senderAgentId &&
+        row.receiverAgentId === target.receiverAgentId,
+    );
+    if (event) rowId = conversationRowId(event);
+  } else if (target !== null)
+    rowId = rowByMessageId.get(target.messageId) ?? null;
   const request = useMemo((): ChatMessageScrollRequest | null => {
     if (target === null || rowId === null) return null;
     return {

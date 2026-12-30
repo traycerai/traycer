@@ -327,6 +327,7 @@ function createBaseRunnerHost(): IRunnerHost {
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -562,6 +563,7 @@ function createDirtyEpicHandle(
   const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    noteArtifactWriteReceipt: () => undefined,
     displayedWriterByArtifactId: {},
     heldForRecordsByArtifactId: {},
     epicId,
@@ -572,6 +574,8 @@ function createDirtyEpicHandle(
     poolTaskStatus: null,
     artifactRecordMode: null,
     artifactRecordDisplayMode: null,
+    artifactMembershipNeedsSnapshot: false,
+    refreshArtifactMembership: () => Promise.resolve(false),
     poolTaskUnserved: null,
     indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,

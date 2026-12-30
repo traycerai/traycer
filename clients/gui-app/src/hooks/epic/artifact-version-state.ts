@@ -1,5 +1,7 @@
-import { useCallback } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useCallback, useSyncExternalStore } from "react";
 import {
+  notifyManager,
   useQueryClient,
   type QueryKey,
   type UseQueryResult,
@@ -10,6 +12,8 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 export interface ListedArtifactVersion {
   readonly id: string;
   readonly versionNumber: number;
+  /** Only a page is ever shown in a chat, so only its versions carry this. */
+  readonly shownInChat?: true;
 }
 
 /** One page of an artifact's version history, newest first. */
@@ -24,18 +28,17 @@ export interface ArtifactVersionPage<Listed extends ListedArtifactVersion> {
 /**
  * Whether a version history control works on the tile's host:
  * - `"available"`: the host negotiated the methods it reads;
- * - `"disabled"`: Traycer cloud holds the task, and version history lives on a
- *   computer, so the control is shown but not pressable;
+ * - `"disabled"`: Traycer cloud holds the task but did not negotiate history;
  * - `"hidden"`: a computer serves that predates the methods.
  */
 export type ArtifactVersionsAvailability = "available" | "disabled" | "hidden";
 
 export function artifactVersionsAvailability(input: {
   readonly supported: boolean;
-  readonly computerNeeded: boolean;
+  readonly hostId: string;
 }): ArtifactVersionsAvailability {
-  if (input.computerNeeded) return "disabled";
-  return input.supported ? "available" : "hidden";
+  if (input.supported) return "available";
+  return input.hostId === POOL_HOST_ID ? "disabled" : "hidden";
 }
 
 /** The live version's number, when this list can confirm its identity. */
@@ -46,20 +49,41 @@ export function useLiveCurrentVersionNumber<
   firstPageHash: string,
   matchesLive: (version: Listed) => boolean,
 ): number | null {
-  const queryClient = useQueryClient();
-  if (page === undefined || page.currentVersionNumber === null) return null;
-  const isCurrent = (version: Listed): boolean =>
-    version.versionNumber === page.currentVersionNumber;
-  // Older pages can reuse proof from the newest page for this same live
-  // content, but the server's number alone does not identify its bytes.
-  const current =
-    page.versions.find(isCurrent) ??
-    queryClient
-      .getQueryCache()
-      .get<ArtifactVersionPage<Listed>>(firstPageHash)
-      ?.state.data?.versions.find(isCurrent);
+  const cache = useQueryClient().getQueryCache();
+  const currentVersionNumber = page?.currentVersionNumber ?? null;
+  const listed = page?.versions.find(
+    (version) => version.versionNumber === currentVersionNumber,
+  );
+  // An older page can use the newest page's version to identify the live bytes.
+  const proofHash =
+    currentVersionNumber !== null && listed === undefined
+      ? firstPageHash
+      : null;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (proofHash === null) return () => undefined;
+      const notify = notifyManager.batchCalls(onChange);
+      return cache.subscribe(({ query }) => {
+        if (query.queryHash === proofHash) notify();
+      });
+    },
+    [cache, proofHash],
+  );
+  const readProof = useCallback(
+    () =>
+      proofHash === null
+        ? undefined
+        : cache
+            .get<ArtifactVersionPage<Listed>>(proofHash)
+            ?.state.data?.versions.find(
+              (version) => version.versionNumber === currentVersionNumber,
+            ),
+    [cache, currentVersionNumber, proofHash],
+  );
+  const proof = useSyncExternalStore(subscribe, readProof, readProof);
+  const current = listed ?? proof;
   return current !== undefined && matchesLive(current)
-    ? page.currentVersionNumber
+    ? currentVersionNumber
     : null;
 }
 

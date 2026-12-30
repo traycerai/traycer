@@ -157,7 +157,7 @@ const TONE_CLASSES: Record<
  * region is announced twice.
  *
  * While an update runs, waits or restarts the card is withheld: the update
- * card in the notices strip above the tab bar is on screen for exactly that
+ * card in the notices strip under the tab bar is on screen for exactly that
  * span and is the one place that describes the update. The catalog's answer
  * mid-update ("v1.5.1 is available.") would contradict it, and activation
  * debt's ("v1.5.1 is installed — restart host to finish.") would repeat it.

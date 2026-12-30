@@ -10,7 +10,13 @@ import {
 } from "node:http";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, {
+  readFileSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +24,8 @@ import type { Mock } from "vitest";
 import type { AppAdapter } from "electron-updater/out/AppAdapter";
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
 import { NsisUpdater } from "electron-updater/out/NsisUpdater";
+
+const blockSize = 16 * 1024;
 
 interface FixtureRelease {
   readonly tag: string;
@@ -46,6 +54,8 @@ interface FixtureState {
   readonly releaseList: unknown[];
   index: string;
   latest: string;
+  lastRangeStatus: 503 | 200 | null;
+  firstRangeStatus: 200 | 206 | 503;
   failCdnInstaller: boolean;
   // Runs once, as the server answers the CDN installer with its 503, so a test
   // can change the fixture while a download is already in progress.
@@ -169,20 +179,216 @@ afterEach(async ({ task }) => {
   vi.doUnmock("../../../config");
 });
 
-describe("desktop release reader against electron-updater 6.8.9", () => {
-  it.each([false, true])(
-    "follows stableHead and downloads differentially with versionlessAsset=%s",
-    async (versionlessAsset) => {
+describe("desktop release reader against electron-updater 6.8.12", () => {
+  async function prepareInstaller(
+    multiple: boolean,
+    status: FixtureState["lastRangeStatus"],
+    checksum: "sha512" | "sha512-hex" | "sha2",
+  ) {
+    const block = (letter: string) => Buffer.alloc(blockSize, letter);
+    const previous = makeRelease(
+      "1.0.0",
+      "stable",
+      [block(multiple ? "B" : "A"), block(multiple ? "A" : "D"), block("C")],
+      null,
+    );
+    const selected = makeRelease(
+      "1.2.0",
+      "stable",
+      [block("B"), block("C"), block("E")],
+      null,
+    );
+    const state = makeFixtureState(
+      [previous, selected],
+      selected.version,
+      "stable",
+    );
+    state.lastRangeStatus = status;
+    if (checksum !== "sha512") {
+      const digest = createHash(checksum === "sha2" ? "sha256" : "sha512")
+        .update(selected.installer)
+        .digest("hex");
+      const manifest = manifestYaml(selected, selected.assetName).replaceAll(
+        /sha512: \S+/g,
+        `${checksum === "sha2" ? "sha2" : "sha512"}: ${digest}`,
+      );
+      state.assets.set(
+        `/desktop/${selected.version}/latest.yml`,
+        Buffer.from(manifest),
+      );
+    }
+    const { serverUrl } = await startFixtureServer(state);
+    const { autoUpdater } = await loadRealUpdater(serverUrl, previous.version, {
+      environment: "production",
+    });
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.setFeedURL({
+      provider: "generic",
+      url: "https://example.invalid/desktop/1.2.0/",
+      useMultipleRangeRequest: multiple,
+    });
+    const cache = join(
+      fixtureDirectory ?? tmpdir(),
+      "cache",
+      "test-updater-cache",
+    );
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "installer.exe"), previous.installer);
+    await autoUpdater.checkForUpdates();
+    return { state, autoUpdater, selected, cache };
+  }
+
+  it.each(["sha2", "sha512-hex"] as const)(
+    "accepts a full download with a %s manifest",
+    async (checksum) => {
+      const { autoUpdater, selected } = await prepareInstaller(
+        false,
+        null,
+        checksum,
+      );
+      autoUpdater.disableDifferentialDownload = true;
+      const ready = vi.fn();
+      autoUpdater.on("update-downloaded", ready);
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { full: true, checksum: "sha512" },
+    { full: false, checksum: "sha512" },
+    { full: true, checksum: "sha2" },
+  ] as const)(
+    "rejects a damaged file on disk and retries cleanly (full=$full, $checksum)",
+    async ({ full, checksum }) => {
+      const { autoUpdater, cache, selected } = await prepareInstaller(
+        false,
+        null,
+        checksum,
+      );
+      autoUpdater.disableDifferentialDownload = full;
+      const ready = vi.fn();
+      autoUpdater.on("update-downloaded", ready);
+      const create = fs.createWriteStream;
+      const spy = vi
+        .spyOn(fs, "createWriteStream")
+        .mockImplementation((path, options) => {
+          const stream = create(path, options);
+          if (typeof path === "string" && path.endsWith(".exe")) {
+            stream.once("finish", () => fs.appendFileSync(path, "extra"));
+          }
+          return stream;
+        });
+      await expect(autoUpdater.downloadUpdate()).rejects.toThrow(
+        "checksum mismatch on disk",
+      );
+      expect(ready).not.toHaveBeenCalled();
+      expect(fs.readdirSync(join(cache, "pending"))).toEqual([]);
+      spy.mockRestore();
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { multiple: false, status: 503 },
+    { multiple: false, status: 200 },
+    { multiple: true, status: 503 },
+  ] as const)(
+    "closes the partial file before retrying a $status with multiple=$multiple",
+    async ({ multiple, status }) => {
+      const { state, autoUpdater, selected } = await prepareInstaller(
+        multiple,
+        status,
+        "sha512",
+      );
+      // Hold the first write callback while the copy queues and the last range fails.
+      const create = fs.createWriteStream;
+      let partial: fs.WriteStream | undefined;
+      let closedBeforeRetry = false;
+      vi.spyOn(fs, "createWriteStream").mockImplementation((path, options) => {
+        if (!String(path).endsWith(".exe") || typeof options === "string")
+          return create(path, options);
+        if (partial !== undefined) {
+          closedBeforeRetry = partial.closed;
+          return create(path, options);
+        }
+        partial = create(path, {
+          ...options,
+          fs: {
+            open: fs.open,
+            close: fs.close,
+            write(
+              fd: number,
+              buffer: Buffer,
+              offset: number,
+              length: number,
+              position: number | null,
+              callback: (
+                err: NodeJS.ErrnoException | null,
+                written: number,
+              ) => void,
+            ) {
+              fs.write(fd, buffer, offset, length, position, (err, written) =>
+                setTimeout(() => callback(err, written), 80),
+              );
+            },
+          },
+        });
+        return partial;
+      });
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(closedBeforeRetry).toBe(true);
+      expect(
+        state.requests
+          .filter((r) => r.path.endsWith(".exe"))
+          .map((r) => r.range),
+      ).toEqual(
+        multiple
+          ? ["bytes=32768-49151", null]
+          : ["bytes=0-16383", "bytes=32768-49151", null],
+      );
+    },
+  );
+
+  it.each([
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 206,
+      expectedRanges: ["bytes=0-2", "bytes=6-7"],
+    },
+    {
+      versionlessAsset: true,
+      firstRangeStatus: 206,
+      expectedRanges: ["bytes=0-2", "bytes=6-7"],
+    },
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 200,
+      expectedRanges: ["bytes=0-2", null],
+    },
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 503,
+      expectedRanges: ["bytes=0-2", null],
+    },
+  ] as const)(
+    "downloads stableHead with first range status $firstRangeStatus and versionlessAsset=$versionlessAsset",
+    async ({ versionlessAsset, firstRangeStatus, expectedRanges }) => {
       const previous = makeRelease(
         "1.0.0",
         "stable",
-        Buffer.from("oldZIP"),
+        Buffer.from("oldZIPv1"),
         versionlessAsset ? "Traycer.exe" : null,
       );
       const selected = makeRelease(
         "1.2.0",
         "stable",
-        Buffer.from("oldNEW"),
+        Buffer.from("newZIPv2"),
         versionlessAsset ? "Traycer.exe" : null,
       );
       const higherStable = makeRelease(
@@ -196,6 +402,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         selected.version,
         "stable",
       );
+      state.firstRangeStatus = firstRangeStatus;
       const { serverUrl } = await startFixtureServer(state);
       const { updater, autoUpdater } = await loadRealUpdater(
         serverUrl,
@@ -218,6 +425,10 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         status: "available",
         latestVersion: selected.version,
       });
+      const percentages: number[] = [];
+      autoUpdater.on("download-progress", (progress) => {
+        percentages.push(progress.percent);
+      });
       updater.startUpdateDownload();
       await waitForReady(updater);
 
@@ -226,15 +437,17 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         state.requests.some((request) => request.origin === "github.com"),
       ).toBe(false);
       expect(
-        state.requests.some((request) => request.range === "bytes=3-5"),
-        JSON.stringify(state.requests),
-      ).toBe(true);
+        state.requests
+          .filter(
+            (request) =>
+              request.path ===
+              `/desktop/${selected.version}/${selected.assetName}`,
+          )
+          .map((request) => request.range),
+      ).toEqual(expectedRanges);
+      expect(Math.max(...percentages)).toBe(100);
       expect(
-        state.requests.some(
-          (request) =>
-            request.path ===
-            `/desktop/${selected.version}/${selected.assetName}`,
-        ),
+        state.requests.every((request) => request.authorization === null),
       ).toBe(true);
     },
   );
@@ -757,13 +970,13 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
       const previous = makeRelease(
         oldVersion,
         channel,
-        Buffer.from("oldZIP"),
+        Buffer.from("oldZIPv1"),
         null,
       );
       const candidate = makeRelease(
         version,
         channel,
-        Buffer.from("oldNEW"),
+        Buffer.from("newZIPv2"),
         null,
       );
       const releases =
@@ -825,12 +1038,16 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         ),
       ).toBe(true);
       expect(
-        state.requests.some(
-          (request) =>
-            request.origin === "github.com" &&
-            request.path.endsWith(`/${candidate.assetName}`) &&
-            request.range === "bytes=3-5",
-        ),
+        state.requests
+          .filter(
+            (request) =>
+              request.origin === "github.com" &&
+              request.path.endsWith(`/${candidate.assetName}`),
+          )
+          .map((request) => request.range),
+      ).toEqual(["bytes=0-2", "bytes=6-7"]);
+      expect(
+        state.requests.every((request) => request.authorization === null),
       ).toBe(true);
     },
   );
@@ -1562,7 +1779,38 @@ async function routeRequest(
       );
       return;
     }
-    if (range !== null) {
+    if (state.lastRangeStatus !== null && path.endsWith(".exe")) {
+      if (range === "bytes=32768-49151") {
+        send(
+          response,
+          state.lastRangeStatus,
+          state.lastRangeStatus === 503 ? Buffer.alloc(0) : asset,
+          "application/octet-stream",
+        );
+        return;
+      }
+      if (range === null) {
+        response.writeHead(200, { "content-length": asset.length });
+        response.write(asset.subarray(0, blockSize));
+        setTimeout(() => response.end(asset.subarray(blockSize)), 150);
+        return;
+      }
+    }
+    if (range === "bytes=0-2" && state.firstRangeStatus !== 206) {
+      send(
+        response,
+        state.firstRangeStatus,
+        state.firstRangeStatus === 200 ? asset : Buffer.from("unavailable"),
+        "application/octet-stream",
+      );
+      return;
+    }
+    // The CDN ignores multipart ranges. GitHub release storage rejects them.
+    if (range?.includes(",") && origin === "github.com") {
+      send(response, 501, Buffer.alloc(0), "application/octet-stream");
+      return;
+    }
+    if (range !== null && !range.includes(",")) {
       const match = /^bytes=(\d+)-(\d+)$/.exec(range);
       if (match === null) {
         send(response, 416, Buffer.alloc(0), "application/octet-stream");
@@ -1612,6 +1860,8 @@ function makeFixtureState(
     releaseList: [],
     index: "",
     latest: "",
+    firstRangeStatus: 206,
+    lastRangeStatus: null,
     failCdnInstaller: false,
     onCdnInstallerFailure: null,
     failGithubInstaller: false,
@@ -1722,17 +1972,23 @@ function setIndex(
 function makeRelease(
   version: string,
   channel: "stable" | "rc" | "staging",
-  zipPayload: Buffer,
+  zipPayload: Buffer | Buffer[],
   sharedAssetName: string | null,
 ): FixtureRelease {
+  const blocks: Buffer[] = Array.isArray(zipPayload) ? zipPayload : [];
+  if (Buffer.isBuffer(zipPayload)) {
+    for (let offset = 0; offset < zipPayload.length; offset += 3) {
+      blocks.push(zipPayload.subarray(offset, offset + 3));
+    }
+  }
   const blockmapObject = {
     version: "1",
     files: [
       {
         name: "file",
         offset: 0,
-        sizes: [3, 3],
-        checksums: ["shared", version],
+        sizes: blocks.map((block) => block.length),
+        checksums: blocks.map((block) => block.toString("base64")),
       },
     ],
   };
@@ -1743,7 +1999,7 @@ function makeRelease(
     version,
     channel,
     assetName: sharedAssetName ?? installerName(version),
-    installer: zipPayload,
+    installer: Buffer.concat(blocks),
     blockmap,
   };
 }

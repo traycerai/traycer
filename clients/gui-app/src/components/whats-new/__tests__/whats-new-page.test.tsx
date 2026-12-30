@@ -20,9 +20,12 @@ import type { TourSetup } from "@/components/whats-new/tour-setup";
 import { WhatsNewNotice } from "@/components/whats-new/whats-new-notice";
 import { WhatsNewPage } from "@/components/whats-new/whats-new-page";
 import {
+  giveWhatsNewBotToTask,
+  takeWhatsNewBotTask,
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
 } from "@/stores/onboarding/whats-new-progress-store";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -62,6 +65,19 @@ vi.mock("@/components/whats-new/whats-new-stage", () => ({
   },
 }));
 
+const NO_ANSWER = vi.hoisted(() => ({ data: undefined, isSuccess: false }));
+const catalogue = vi.hoisted(
+  (): {
+    current: {
+      readonly data: SandboxCatalogue | undefined;
+      readonly isSuccess: boolean;
+    };
+  } => ({ current: NO_ANSWER }),
+);
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => catalogue.current,
+}));
+
 // So do its rooms on the menu.
 vi.mock("@/components/whats-new/building/room-picture", () => {
   const picture = document.createElement("canvas");
@@ -88,6 +104,7 @@ beforeEach(() => {
   startNewTask.mockClear();
   toast.mockClear();
   scenes.length = 0;
+  catalogue.current = NO_ANSWER;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
   useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
@@ -112,7 +129,7 @@ function rideTo(to: string): void {
   while (heading() !== to) {
     fireEvent.click(
       screen.getByRole("button", {
-        name: /^(Turn on the light|Next floor)$/,
+        name: /^(Turn on the light|Next)$/,
       }),
     );
   }
@@ -129,8 +146,8 @@ const toTheEnd = (): void => wait(3_500);
 const toTheLastScreen = (): void => {
   fireEvent.click(screen.getByRole("button", { name: /Floor 6/ }));
   press("Turn on the light");
-  press("Wake the bot");
-  press("Light it all up");
+  press("Send it to the cloud");
+  press("Finish");
   toTheEnd();
 };
 const lampSwitch = (): HTMLElement | null => screen.queryByRole("switch");
@@ -147,8 +164,8 @@ describe("WhatsNewPage", () => {
       fireEvent.keyDown(window, { key: "ArrowRight" });
       said += document.body.textContent;
     }
-    // On the last floor that woke the bot.
-    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    // On the last floor that sent the message.
+    expect(scenes.at(-1)).toMatchObject({ step: 5, sent: true });
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(scenes.at(-1)).toMatchObject({ step: "lighting" });
     toTheEnd();
@@ -275,7 +292,7 @@ describe("WhatsNewPage", () => {
     fireEvent.click(screen.getByRole("switch"));
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: false });
     press("Turn on the light");
-    press("Next floor");
+    press("Next");
     wait(60_000);
     expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: false });
     fireEvent.keyDown(window, { key: "ArrowRight" });
@@ -288,7 +305,7 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     lightUp();
-    press("Next floor");
+    press("Next");
     lightUp();
     press("Floor 1, Bots");
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 0 });
@@ -296,43 +313,67 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 1 });
   });
 
-  it("leaves the bot in the sandbox asleep until it is sent the message", () => {
+  it("sends nothing to the sandbox until the person sends the message", () => {
     openTour("new");
     press("Show me around");
     press("Floor 6, Sandboxes");
     wait(60_000);
-    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, sent: false });
     // Somebody who only looked at other floors has not sent it.
     press("Floor 1, Bots");
     press("Floor 6, Sandboxes");
-    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
-    fireEvent.click(screen.getByText(/Test a wrong password/));
-    expect(scenes.at(-1)).toMatchObject({ woken: true });
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, sent: false });
+    fireEvent.click(screen.getByText(/Run every test before we ship/));
+    expect(scenes.at(-1)).toMatchObject({ sent: true });
     press("Play again");
-    expect(scenes.at(-1)).toMatchObject({ woken: false });
+    expect(scenes.at(-1)).toMatchObject({ sent: false });
     // The yellow button sends it too, and only then leads on.
     expect(screen.getByRole("status").textContent).toBe("");
-    press("Wake the bot");
-    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    press("Send it to the cloud");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, sent: true });
     expect(screen.getByRole("status").textContent).toBe(
-      "You asked it to test a wrong password. Passed. You can retry without reloading.",
+      "You: Run every test before we ship. Your bot: All passed. Your laptop stayed free.",
     );
-    expect(
-      screen.getByRole("button", { name: "Light it all up" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
     // Somebody who comes back finds it as they left it.
     press("Floor 1, Bots");
     press("Floor 6, Sandboxes");
-    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    expect(scenes.at(-1)).toMatchObject({ step: 5, sent: true });
   });
 
-  it("lights the Sandboxes floor when its bot is woken in the dark", () => {
+  it("says that sandboxes are closed while the server offers none", () => {
+    catalogue.current = { data: { providers: [] }, isSuccess: true };
+    openTour("from-v1");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    press("Turn on the light");
+    expect(heading()).toBe("Send the heavy work to the cloud.");
+    expect(document.body.textContent).toContain(
+      "New sandboxes aren’t available right now.",
+    );
+    expect(document.body.textContent).not.toContain(
+      "or choose one as a new task’s computer",
+    );
+  });
+
+  it("keeps the usual words when the answer that closed sandboxes fails to refresh", () => {
+    catalogue.current = { data: { providers: [] }, isSuccess: false };
+    openTour("from-v1");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    press("Turn on the light");
+    expect(document.body.textContent).toContain(
+      "or choose one as a new task’s computer",
+    );
+  });
+
+  it("lights the Sandboxes floor when its message is sent in the dark", () => {
     openTour("new");
     press("Show me around");
     press("Floor 6, Sandboxes");
     expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: false });
-    press("Wake the bot");
-    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: true });
+    press("Send it to the cloud");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, sent: true });
   });
 
   it("closes the building before it leaves the tour", () => {
@@ -354,7 +395,7 @@ describe("WhatsNewPage", () => {
     openTour("new");
     const go = screen.getByRole("button", { name: "Show me around" });
     fireEvent.click(go, { detail: 1 });
-    fireEvent.click(screen.getByRole("button", { name: "Next floor" }), {
+    fireEvent.click(screen.getByRole("button", { name: "Next" }), {
       detail: 2,
     });
     expect(heading()).toBe("Give a bot a task.");
@@ -377,7 +418,7 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     lightUp();
-    press("Next floor");
+    press("Next");
     press("Floor 1, Bots");
     for (const detail of [1, 2]) {
       fireEvent.click(screen.getByRole("button", { name: "Play again" }), {
@@ -387,20 +428,34 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, round: 2 });
   });
 
-  it("keeps a bot that was dressed for the next task of whoever looks around first", () => {
-    openTour("new");
-    press("Show me around");
-    rideTo("Close the laptop.");
-    press("Wake the bot");
-    press("Light it all up");
-    toTheEnd();
-    press("Cat");
-    press("Look around first");
-    expect(useWhatsNewProgressStore.getState().progress).toMatchObject({
-      botWaits: true,
-      bot: { look: { mark: { kind: "mascot", shape: "cat" } } },
-    });
-  });
+  it.each(["Escape", "Look around first"])(
+    "gives the dressed bot to the next task once after leaving with %s",
+    (exit) => {
+      openTour("new");
+      press("Show me around");
+      rideTo("Send the heavy work to the cloud.");
+      press("Send it to the cloud");
+      press("Finish");
+      toTheEnd();
+      press("Cat");
+      expect(useWhatsNewProgressStore.getState().progress.botWaits).toBe(false);
+      if (exit === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+      else press(exit);
+      expect(useWhatsNewProgressStore.getState().progress).toMatchObject({
+        botWaits: true,
+        onStartPage: true,
+      });
+      giveWhatsNewBotToTask("user-1", {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+      });
+      expect(takeWhatsNewBotTask("epic-1", "user-1")).toMatchObject({
+        look: { mark: { kind: "mascot", shape: "cat" } },
+      });
+      expect(takeWhatsNewBotTask("epic-1", "user-1")).toBeNull();
+    },
+  );
 
   it("shows the chats somebody upgrading had open, named ones only, up to the end", () => {
     const chat = (id: string, name: string): EpicArtifactRef => ({
@@ -615,9 +670,9 @@ describe("WhatsNewPage", () => {
   it("starts the next task with the bot that was made", () => {
     openTour("new");
     press("Show me around");
-    rideTo("Close the laptop.");
-    press("Wake the bot");
-    press("Light it all up");
+    rideTo("Send the heavy work to the cloud.");
+    press("Send it to the cloud");
+    press("Finish");
     toTheEnd();
     press("Cat");
     press("Red");

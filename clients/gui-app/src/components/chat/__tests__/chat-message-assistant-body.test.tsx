@@ -1,3 +1,4 @@
+import { setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
@@ -1575,6 +1576,7 @@ function courierMarksFor(segmentId: string): CourierThreadMarks {
     personBubbleTime: new Map(),
     afterRunEnd: new Set(),
     group: false,
+    botFace: false,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     cardRunTime: new Map(),
@@ -1658,6 +1660,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     afterRunEnd: new Set(),
     cardRunTime: new Map(),
     group: false,
+    botFace: false,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -1711,13 +1714,13 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(screen.queryByTestId("courier-sending-bar")).toBeNull();
   });
 
-  it("keeps no least room for its time: the bot's frame has a zero minimum, as it always did", () => {
+  it("keeps no fixed room for the bot's time", () => {
     const { container } = render(<Bubble skin hidden={false} />);
 
     const frame = container.querySelector<HTMLElement>(
       "[data-courier-stamp-frame]",
     );
-    expect(frame?.style.getPropertyValue("--courier-stamp-min")).toBe("0");
+    expect(frame?.style.getPropertyValue("--courier-stamp-width")).toBe("auto");
     expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
       JSON.stringify(courierBubbleTimeLabel(SENT_AT, Date.now())),
     );
@@ -1889,6 +1892,38 @@ describe("the next steps a bot's reply offers", () => {
       );
 
       expect(screen.queryByTestId("traycer-next-steps")).toBeNull();
+    },
+  );
+
+  it.each(["Courier", "Detailed"] as const)(
+    "keeps a repeated offer available on the later record in %s",
+    (surface) => {
+      if (REPLY_AT_100.kind !== "tool") throw new Error("expected reply");
+      const first = { ...REPLY_AT_100 };
+      const later = { ...first, startedAt: 300 };
+      setSegmentSource(first, "first");
+      setSegmentSource(later, "later");
+      const used = usedReplyNextSteps(
+        [
+          { ...makeMessage(0, "assistant"), segments: [first] },
+          { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
+          { ...makeMessage(2, "assistant"), segments: [later] },
+        ],
+        [],
+      );
+      const actions = { canSend: true, onSend: vi.fn(() => true) };
+      render(
+        <UsedReplyNextStepsContext value={used}>
+          {replyView(surface, first, actions)}
+          {replyView(surface, later, actions)}
+        </UsedReplyNextStepsContext>,
+      );
+      const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+        name: "Go ahead",
+      });
+      expect(buttons.map((button) => button.disabled)).toEqual([true, false]);
+      fireEvent.click(buttons[1]);
+      expect(actions.onSend).toHaveBeenCalledTimes(1);
     },
   );
 

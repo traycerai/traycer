@@ -104,6 +104,7 @@ function snapshotFetchErrorFrom(
       ? { hostAccessRevoked: true as const }
       : {}),
     upgradeGuidance: details.upgradeGuidance,
+    clientCompatibilityRequirement: details.clientCompatibilityRequirement,
     localStoreRemedy: details.localStoreRemedy,
   };
 }

@@ -119,8 +119,7 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRouterState } from "@tanstack/react-router";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
-import { useTabsStore } from "@/stores/tabs/store";
-import { flattenStripItemRefs } from "@/stores/tabs/layout";
+import { useSettingsTabVisible } from "@/hooks/settings/use-settings-tab-visible";
 import {
   formatUnavailableReason,
   resolvePopoverProviderRateLimitState,
@@ -180,8 +179,6 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutStore } from "@/stores/layout/layout-store";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -986,16 +983,13 @@ function RateLimitPopoverScopedBody({
   const { openSettings } = useSystemTabModalActions();
   const openOpenCodeModelProviders = useCallback((): void => {
     onClose();
-    const focus = useProvidersFocusStore.getState();
-    focus.setFocusHarnessId("opencode");
-    focus.setFocusTab("modelProviders");
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
+      provider: { harnessId: "opencode", tab: "modelProviders" },
     });
   }, [displayedHostId, onClose, openSettings]);
   // "Manage provider", beside each provider's name. Same deep link the model
@@ -1004,20 +998,13 @@ function RateLimitPopoverScopedBody({
   const manageProvider = useCallback(
     (providerId: ProviderId): void => {
       onClose();
-      const focus = useProvidersFocusStore.getState();
-      focus.setFocusHarnessId(providerIdToGuiHarnessId(providerId));
-      // No tab named, so Providers resolves that provider's OWN first tab.
-      // `setFocusHarnessId` deliberately leaves the tab half alone (a profile
-      // deep link sets both), which means a previous link's tab stays armed -
-      // and this link, which names no tab, would then land on it.
-      focus.clearFocusTab();
-      carryViewedHostIntoSettingsScope(displayedHostId);
       openSettings({
         section: "providers",
         resetToGeneral: false,
         tab: null,
         draft: null,
-        hostId: null,
+        hostId: displayedHostId,
+        provider: { harnessId: providerIdToGuiHarnessId(providerId) },
       });
     },
     [displayedHostId, onClose, openSettings],
@@ -1025,21 +1012,18 @@ function RateLimitPopoverScopedBody({
 
   const signInProfile = (providerId: ProviderId, profileId: string): void => {
     onClose();
-    const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
-      harnessId: providerIdToGuiHarnessId(providerId),
-      hostId: displayedHostId,
-      profileId,
-      startSignIn: true,
-    });
-    focus.setFocusTab("usage");
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
+      provider: {
+        harnessId: providerIdToGuiHarnessId(providerId),
+        profileId,
+        startSignIn: true,
+        tab: "usage",
+      },
     });
   };
 
@@ -1151,15 +1135,7 @@ function RateLimitPopoverHostHeader(props: {
   const settingsRouteOpen = useRouterState({
     select: (state) => isSettingsPath(state.location.pathname),
   });
-  const settingsTabVisible = useTabsStore((state) => {
-    const item = state.items.find(
-      (candidate) => candidate.id === state.activeItemId,
-    );
-    return (
-      item !== undefined &&
-      flattenStripItemRefs(item).some((ref) => ref.kind === "settings")
-    );
-  });
+  const settingsTabVisible = useSettingsTabVisible();
   const settingsVisible =
     settingsOverlayOpen || settingsRouteOpen || settingsTabVisible;
   return (
@@ -3702,13 +3678,12 @@ function RateLimitZeroState({
   const { openSettings } = useSystemTabModalActions();
   const openProviderSettings = (): void => {
     onClose();
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
     });
   };
   return (

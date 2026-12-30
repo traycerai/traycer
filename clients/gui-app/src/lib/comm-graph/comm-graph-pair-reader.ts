@@ -155,12 +155,18 @@ export function createCommGraphPairReader(input: {
       graph.isDisposed()
         ? undefined
         : graph.drawnArms.find((arm) => arm.environmentId === environmentId);
-    const lifetime = drawn()?.lifetime;
+    const initial = drawn();
     return {
       reads: environmentFeedReads(pool, { epicId, environmentId }),
       appliedThrough: () => {
         const arm = drawn();
-        if (arm === undefined || arm.lifetime !== lifetime) {
+        if (
+          arm === undefined ||
+          initial === undefined ||
+          arm.appliedThrough === null ||
+          arm.lifetime !== initial.lifetime ||
+          arm.readScope !== initial.readScope
+        ) {
           throw new Error("The team's feed changed");
         }
         return arm.appliedThrough;
@@ -211,6 +217,7 @@ export function createCommGraphPairReader(input: {
     const lacksTexts = rows.some((row) => row.detailsMissing === true);
     if (!feed.areTextsRead || !lacksTexts) return { rows, next: page.next };
     const whole = await withFeedTexts(feed.reads, rows, signal);
+    feed.appliedThrough();
     return {
       rows: whole.map((row) => ({ ...row, detailsMissing: false })),
       next: page.next,

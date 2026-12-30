@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import {
@@ -39,6 +40,7 @@ import {
   ChatTileSetAside,
   type ChatTilePreContentSession,
 } from "../chat-tile-runtime-gate";
+import { ChatStateLineContext } from "../chat-state-line";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -53,8 +55,18 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import {
+  buildOverviewManagement,
+  NOT_INSTALLED_CONTROLLER_STATUS,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: vi.fn(() => null),
+}));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
 }));
@@ -163,7 +175,7 @@ function frameForHostKind(
     restartWait,
     reachability: { ...reachability(status), hostKind },
     hasReadySession: false,
-    sandboxFooter: false,
+    sandbox: null,
   };
 }
 
@@ -239,6 +251,7 @@ function arm(): string | null {
 }
 
 beforeEach(() => {
+  vi.mocked(useReactiveLocalHostId).mockReturnValue(null);
   publishHostVersion(null);
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
@@ -264,6 +277,68 @@ afterEach(() => {
   useDesktopDialogStore.setState(INITIAL_DIALOG_STATE, true);
   forgetEndedSandboxHost(HOST_ID);
 });
+
+it.each(["1.2.0", "2.0.0-rc.1"])(
+  "offers reopen only for an incompatible local owner of a chat waiting on the cloud (%s)",
+  async (runningRuntimeVersion) => {
+    vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const hostManagement = buildOverviewManagement({
+      reopenForHostUpdate,
+      getHostControllerStatus: () =>
+        Promise.resolve({
+          ...NOT_INSTALLED_CONTROLLER_STATUS,
+          runningRuntimeVersion,
+          reachable: true,
+          lastEnsureFailure: {
+            code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+            message: "Update blocked",
+          },
+        }),
+    });
+    const runner = createFakeRunnerHost({ hostManagement });
+    const frame = frameForHostKind(
+      firstRenderWait(),
+      "checking",
+      vi.fn(),
+      "pool",
+    );
+    const tile = () => (
+      <RunnerHostContext value={runner}>
+        <ChatTilePreContent
+          calmWait="body"
+          chatId="chat-1"
+          testId={TEST_ID}
+          frame={frame}
+          session={session({})}
+        />
+      </RunnerHostContext>
+    );
+    const client = new QueryClient();
+    await client.fetchQuery(hostControllerStatusQueryOptions(hostManagement));
+    const mounted = render(tile(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    if (runningRuntimeVersion === "2.0.0-rc.1") {
+      expect(
+        screen.queryByRole("button", { name: "Reopen Traycer" }),
+      ).toBeNull();
+      expect(body()).toBeTruthy();
+      return;
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await vi.waitFor(() =>
+      expect(reopenForHostUpdate).toHaveBeenCalledTimes(1),
+    );
+    vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
+    mounted.rerender(tile());
+    expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
+  },
+);
 
 describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   const FATAL = {
@@ -620,6 +695,105 @@ describe("<ChatTilePreContent />: the calm waits", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a sandbox on its way", () => {
+  const LINE = "Connecting to build-box…";
+  const frameWhileSandboxWaits = (
+    hostAnswers: boolean,
+  ): ChatTilePreContentFrame => ({
+    ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+    sandbox: {
+      line: { allowsPoolActions: false, line: LINE, actions: null },
+      hostAnswers,
+    },
+  });
+  const failedLoad = (): ChatTilePreContentSession =>
+    session({
+      connectionStatus: "closed",
+      fatalClose: {
+        code: "CHAT_STORE_UNUSABLE",
+        reason: "CHAT_STORE_UNUSABLE: damaged",
+        upgradeGuidance: null,
+      },
+    });
+
+  it.each([false, true])(
+    "says the sandbox's wait in the loading line's place (host answers: %s)",
+    (hostAnswers) => {
+      renderPreContent(frameWhileSandboxWaits(hostAnswers), session({}));
+
+      expect(arm()).toBe("sandbox-wait");
+      expect(screen.getByText(LINE)).toBeTruthy();
+      expect(screen.queryByText(/Loading/)).toBeNull();
+    },
+  );
+
+  it("shows the wait for a load that failed only because the sandbox does not answer yet", () => {
+    renderPreContent(frameWhileSandboxWaits(false), failedLoad());
+
+    expect(arm()).toBe("sandbox-wait");
+  });
+
+  it("shows a failed load, with Try again, once the host answers", () => {
+    renderPreContent(frameWhileSandboxWaits(true), failedLoad());
+
+    expect(arm()).toBe("failed");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("leaves the wait to the footer over a drawn transcript", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameWhileSandboxWaits(false),
+      session({}),
+    );
+
+    expect(container.textContent).toBe("");
+  });
+
+  describe("while the message box says the same line, its payer not known yet", () => {
+    const renderBesideBox = (
+      calmWait: "body" | "transcript",
+      hostAnswers: boolean,
+      sessionValue: ChatTilePreContentSession,
+    ): RenderResult =>
+      render(
+        <ChatStateLineContext
+          value={{ allowsPoolActions: false, line: LINE, actions: null }}
+        >
+          <ChatTilePreContent
+            calmWait={calmWait}
+            chatId="chat-1"
+            testId={TEST_ID}
+            frame={frameWhileSandboxWaits(hostAnswers)}
+            session={sessionValue}
+          />
+        </ChatStateLineContext>,
+        { wrapper: WithQueryClient },
+      );
+
+    it("still shows a failed load once the host answers", () => {
+      renderBesideBox("body", true, failedLoad());
+
+      expect(arm()).toBe("failed");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([false, true])(
+      "never covers a drawn first message (host answers: %s)",
+      (hostAnswers) => {
+        const { container } = renderBesideBox(
+          "transcript",
+          hostAnswers,
+          session({}),
+        );
+
+        expect(container.textContent).toBe("");
+      },
+    );
+  });
+});
+
 describe("<ChatTilePreContent /> over a transcript drawn before the snapshot", () => {
   it("renders nothing for a calm wait", () => {
     const { container } = renderPreContentOver(
@@ -942,7 +1116,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     expect(arm()).toBe("failed");
     expect(screen.getByText("This agent could not be opened.")).toBeTruthy();
-    expect(screen.getByText("this agent no longer exists")).toBeTruthy();
+    expect(screen.getByText("This agent no longer exists")).toBeTruthy();
     expect(body().getAttribute("data-error-code")).toBe("CHAT_INVALID");
     // The attempt is over: no spinner, and the live region ESCALATES rather
     // than going away. The wait and the verdict are the same element, so a

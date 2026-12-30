@@ -22,16 +22,27 @@ import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-st
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 
+const phoneLayout = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phoneLayout.enabled,
+}));
+
 function View(props: {
   readonly pairs: readonly BeforeNowPair[];
   readonly nowSlot: string | null;
   readonly showsNumbers?: boolean;
   readonly archived?: { readonly before: number; readonly now: number } | null;
+  readonly initialState?: BeforeNowState;
 }) {
-  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  const [state, setState] = useState<BeforeNowState>(
+    props.initialState ?? NOTHING_LIT_OR_OPEN,
+  );
   return (
     <BeforeNowView
+      shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
+      found={null}
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}
@@ -39,19 +50,56 @@ function View(props: {
       archived={props.archived ?? null}
       notKnownLine={null}
       nowRowEnd={null}
+      pull={null}
     />
   );
 }
 
-function WaitView(props: { readonly pairs: readonly BeforeNowPair[] }) {
+function WaitView(props: {
+  readonly pairs: readonly BeforeNowPair[];
+  readonly showsNumbers: boolean;
+}) {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
     <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
       pairs={props.pairs}
       state={state}
       onStateChange={setState}
       nowSlot="You can change chats when this finishes"
-      showsNumbers={false}
+      showsNumbers={props.showsNumbers}
+      archived={{ before: 0, now: 0 }}
+      spoken={null}
+    />
+  );
+}
+
+function PhoneWaitView(props: { readonly showsNumbers: boolean }) {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={[]}
+      state={state}
+      onStateChange={setState}
+      nowSlot="Waiting for chats"
+      showsNumbers={props.showsNumbers}
+      archived={{ before: 2, now: 1 }}
+      spoken={null}
+    />
+  );
+}
+
+function EmptyPhoneWaitView() {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={[]}
+      state={state}
+      onStateChange={setState}
+      nowSlot="You can change chats when this finishes"
+      showsNumbers
       archived={{ before: 0, now: 0 }}
       spoken={null}
     />
@@ -76,13 +124,326 @@ function chat(
   };
 }
 
+function oldGroup(size: number, promoted: number): readonly BeforeNowChat[] {
+  return [
+    chat("parent", "bot", null),
+    ...Array.from({ length: size }, (_, index) => {
+      const id = `child-${String(index + 1)}`;
+      return {
+        ...chat(id, "worker", "parent"),
+        ...(index < promoted ? { isUnder: null } : {}),
+      };
+    }),
+  ];
+}
+
+/** Steps from 0 to 6, each at most one further in than the row above it. */
+function generatedDepths(count: number): readonly number[] {
+  let seed = 2;
+  const depths = [0];
+  while (depths.length < count) {
+    seed = (seed * 1_664_525 + 1_013_904_223) % 2 ** 32;
+    const back = [0, 0, 0, 1, 2, 4][Math.floor((seed / 2 ** 32) * 6)];
+    const furthest = Math.min(depths[depths.length - 1] + 1, 6);
+    depths.push(Math.max(furthest - back, 0));
+  }
+  return depths;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  phoneLayout.enabled = false;
   dropLibraryStylesheets();
 });
 
+function panelOf(tab: HTMLElement): HTMLElement {
+  const id = tab.getAttribute("aria-controls");
+  if (id === null) throw new Error("tab has no panel id");
+  const panel = document.getElementById(id);
+  if (panel === null) throw new Error("tab panel is missing");
+  return panel;
+}
+
+function greyShapeBars(panel: HTMLElement): NodeListOf<HTMLSpanElement> {
+  return panel.querySelectorAll<HTMLSpanElement>(
+    '[aria-hidden] span[style*="rem"]',
+  );
+}
+
+it("shows archived counts instead of grey shapes only while phone chat numbers are shown", () => {
+  phoneLayout.enabled = true;
+  const mounted = render(<PhoneWaitView showsNumbers />);
+  const before = panelOf(screen.getByRole("tab", { name: /^Before/ }));
+  const after = panelOf(screen.getByRole("tab", { name: /^After/ }));
+
+  expect(greyShapeBars(before)).toHaveLength(0);
+  expect(greyShapeBars(after)).toHaveLength(0);
+  expect(within(before).getByText("2 archived")).toBeTruthy();
+  expect(within(after).getByText("1 archived")).toBeTruthy();
+
+  mounted.rerender(<PhoneWaitView showsNumbers={false} />);
+  expect(greyShapeBars(before).length).toBeGreaterThan(0);
+  expect(greyShapeBars(after).length).toBeGreaterThan(0);
+  expect(within(before).queryByText("2 archived")).toBeNull();
+  expect(within(after).queryByText("1 archived")).toBeNull();
+});
+
+it("shows the empty line without the change prompt on phone", () => {
+  phoneLayout.enabled = true;
+  render(<EmptyPhoneWaitView />);
+  expect(screen.getAllByText("No chats to show for this task.")).toHaveLength(
+    2,
+  );
+  expect(
+    screen.queryByText("You can change chats when this finishes"),
+  ).toBeNull();
+});
+
+it("shows the empty line instead of the change prompt when both lists are empty", () => {
+  render(<WaitView pairs={[]} showsNumbers />);
+  expect(screen.getByText("No chats to show for this task.")).toBeTruthy();
+  expect(
+    screen.queryByText("You can change chats when this finishes"),
+  ).toBeNull();
+});
+
+it("shows no empty line while chat lists are not known", () => {
+  render(<WaitView pairs={[]} showsNumbers={false} />);
+  expect(screen.queryByText("No chats to show for this task.")).toBeNull();
+  expect(
+    screen.getByText("You can change chats when this finishes"),
+  ).toBeTruthy();
+});
+
+it("shows the archived count on each completed side", () => {
+  const pairs = beforeNowPairs([chat("live bot", "bot", null)]);
+  render(
+    <View pairs={pairs} nowSlot={null} archived={{ before: 3, now: 2 }} />,
+  );
+
+  expect(screen.getByText("3 archived")).toBeTruthy();
+  expect(screen.getByText("2 archived")).toBeTruthy();
+});
+
 describe("<BeforeNowView />", () => {
+  it("keeps a known worker and unknown chats together in the wait", () => {
+    const pairs = beforeNowPairs([
+      chat("parent", "bot", null),
+      chat("known-worker", "worker", "parent"),
+      ...Array.from({ length: 59 }, (_, index) => ({
+        ...chat(`unknown-${String(index + 1)}`, "not-known", "parent"),
+      })),
+    ]);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
+
+    const before = screen.getByRole("group", { name: "Before" });
+    const after = screen.getByRole("group", { name: "After" });
+    expect(
+      within(before)
+        .getByRole("button", { name: "60 chats inside" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      within(after)
+        .getByRole("button", { name: "1 worker" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      within(after).queryByRole("button", { name: "60 chats inside" }),
+    ).toBeNull();
+
+    fireEvent.click(within(after).getByRole("button", { name: "1 worker" }));
+    expect(
+      within(before).getAllByRole("button", {
+        name: /^unknown-|known-worker$/,
+      }),
+    ).toHaveLength(10);
+    expect(
+      within(after).getAllByRole("button", { name: /^unknown-|known-worker$/ }),
+    ).toHaveLength(10);
+    expect(
+      within(after).getByRole("button", { name: "Show 50 more" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(after).getByRole("button", { name: "Show 50 more" }),
+    );
+    expect(
+      within(before).getAllByRole("button", {
+        name: /^unknown-|known-worker$/,
+      }),
+    ).toHaveLength(60);
+    expect(
+      within(after).getAllByRole("button", { name: /^unknown-|known-worker$/ }),
+    ).toHaveLength(60);
+  });
+
+  it("settles Before only after the wait gets all its chats when numbers are hidden", () => {
+    const mounted = render(
+      <WaitView pairs={beforeNowPairs(oldGroup(20, 0))} showsNumbers={false} />,
+    );
+    const before = screen.getByRole("group", { name: "Before" });
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(20);
+
+    mounted.rerender(
+      <WaitView pairs={beforeNowPairs(oldGroup(60, 0))} showsNumbers={false} />,
+    );
+    expect(
+      within(before)
+        .getByRole("button", { name: "60 chats inside" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
+  it("settles Before open from the first chats when numbers are shown", () => {
+    const mounted = render(
+      <WaitView pairs={beforeNowPairs(oldGroup(20, 0))} showsNumbers />,
+    );
+    const before = screen.getByRole("group", { name: "Before" });
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(20);
+
+    mounted.rerender(
+      <WaitView pairs={beforeNowPairs(oldGroup(60, 0))} showsNumbers />,
+    );
+    expect(
+      within(before).queryByRole("button", { name: /chats inside/ }),
+    ).toBeNull();
+    expect(
+      within(before).getAllByRole("button", { name: /^child-/ }),
+    ).toHaveLength(60);
+  });
+
+  it.each([
+    { old: 50, folded: false },
+    { old: 51, folded: true },
+  ])(
+    "shows Before folded only above fifty old chats ($old)",
+    ({ old, folded }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(old - 1, 0))} nowSlot={null} />,
+      );
+      const before = screen.getAllByRole("group", { name: "Before" })[0];
+      expect(
+        within(before).queryByRole("button", { name: /chats inside/i }) !==
+          null,
+      ).toBe(folded);
+    },
+  );
+
+  it.each([
+    { children: 12, more: null, place: null },
+    { children: 13, more: "Show 3 more", place: "row 1 of 13" },
+  ])(
+    "opens $children workers with the right fold and row place",
+    ({ children, more, place }) => {
+      render(
+        <View pairs={beforeNowPairs(oldGroup(children, 0))} nowSlot={null} />,
+      );
+      const fold = screen.getByRole("button", {
+        name: `${String(children)} workers`,
+      });
+      fireEvent.click(fold);
+      expect(screen.getAllByRole("button", { name: "child-1" })).toHaveLength(
+        2,
+      );
+      expect(
+        screen
+          .queryAllByRole("button", { name: /^Show .* more$/ })
+          .map((row) => row.textContent),
+      ).toEqual(more === null ? [] : [more]);
+      const row = within(
+        screen.getAllByRole("group", { name: "Now" })[0],
+      ).getByRole("button", { name: "child-1" });
+      const descriptionId = row.getAttribute("aria-describedby");
+      const description = document.getElementById(
+        descriptionId ?? "",
+      )?.textContent;
+      if (place === null) expect(description).not.toMatch(/row \d+ of \d+/);
+      else expect(description).toContain(place);
+    },
+  );
+
+  it("opens a long old list on both sides and folds it back to ten on reopen", () => {
+    render(<View pairs={beforeNowPairs(oldGroup(331, 1))} nowSlot={null} />);
+    const beforeFold = screen.getByRole("button", { name: "331 chats inside" });
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+    expect(
+      screen.getAllByRole("button", { name: "Show 50 more" }),
+    ).toHaveLength(2);
+    expect(
+      within(screen.getAllByRole("group", { name: "Now" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(61);
+    fireEvent.click(beforeFold);
+    fireEvent.click(beforeFold);
+    expect(
+      within(screen.getAllByRole("group", { name: "Before" })[0]).getAllByRole(
+        "button",
+        { name: /^child-/ },
+      ),
+    ).toHaveLength(11);
+  });
+
+  it("offers Skip the list and 50 more while a list is long", () => {
+    const mounted = render(
+      <View
+        pairs={beforeNowPairs(oldGroup(130, 0))}
+        nowSlot={"After the list"}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "130 workers" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Show 50 more" })[0]);
+    expect(screen.getByRole("button", { name: "Skip the list" })).toBeTruthy();
+    mounted.rerender(<View pairs={EXAMPLE_PAIRS} nowSlot={"After the list"} />);
+    expect(screen.queryByRole("button", { name: "Skip the list" })).toBeNull();
+  });
+
+  it("keeps a changed row behind Show more on both sides", () => {
+    render(
+      <View
+        pairs={beforeNowPairs(oldGroup(55, 0))}
+        nowSlot={null}
+        initialState={{
+          ...NOTHING_LIT_OR_OPEN,
+          changed: new Set(["child-55"]),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "55 chats inside" }));
+    expect(screen.getAllByRole("button", { name: "child-55" })).toHaveLength(2);
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Show .* more$/ })
+        .map((row) => row.textContent),
+    ).toEqual(["Show 44 more", "Show 44 more"]);
+  });
   it("shows equal Before and Now groups, counts, one face per bot and the three word card", () => {
     render(<View pairs={EXAMPLE_PAIRS} nowSlot="An example task" />);
     expect(screen.getByRole("heading", { name: "Before" })).toBeTruthy();
@@ -136,6 +497,85 @@ describe("<BeforeNowView />", () => {
     );
     expect(document.getElementById(threadDescription ?? "")?.textContent).toBe(
       "a thread of bot",
+    );
+  });
+
+  it.each([
+    { below: "none", workers: [], lines: [2, 1, 1, 0] },
+    {
+      below: "the workers",
+      workers: [chat("worker", "worker", "bot")],
+      lines: [2, 1, 2, 1],
+    },
+  ])(
+    "draws the lines beside a thread on to the rows below it, with $below under the last",
+    ({ workers, lines }) => {
+      const pairs = beforeNowPairs([
+        chat("bot", "bot", null),
+        chat("thread-a", "thread", "bot"),
+        chat("thread-b", "thread", "thread-a"),
+        chat("thread-c", "thread", "bot"),
+        chat("thread-d", "thread", "thread-c"),
+        ...workers,
+      ]);
+      render(<View pairs={pairs} nowSlot={null} />);
+      const now = screen.getByRole("group", { name: "Now" });
+      const linesBeside = (name: string): number | undefined =>
+        within(now)
+          .getByRole("button", { name })
+          .parentElement?.parentElement?.querySelectorAll(
+            ':scope > [aria-hidden="true"]',
+          ).length;
+      expect(
+        ["thread-a", "thread-b", "thread-c", "thread-d"].map(linesBeside),
+      ).toEqual(lines);
+    },
+  );
+
+  it("draws a line for each step that a row below still hangs on, in a deep group", () => {
+    const depths = generatedDepths(50);
+    const above = ["bot"];
+    const threads = depths.map((depth, index) => {
+      const id = `thread-${String(index)}`;
+      above[depth + 1] = id;
+      return chat(id, "thread", above[depth]);
+    });
+    const worker = chat("worker", "worker", "bot");
+    render(
+      <View
+        pairs={beforeNowPairs([chat("bot", "bot", null), ...threads, worker])}
+        nowSlot={null}
+      />,
+    );
+    const now = screen.getByRole("group", { name: "Now" });
+    const lines = within(now)
+      .getAllByRole("button", { name: /^thread-/ })
+      .map((row) => [
+        ...(row.parentElement?.parentElement?.querySelectorAll<HTMLElement>(
+          ':scope > [aria-hidden="true"]',
+        ) ?? []),
+      ]);
+    // Only the line of a row's own step starts at its bend.
+    const stepAt = new Map(
+      lines.flatMap((beside, index) =>
+        beside
+          .filter((line) => line.classList.contains("top-2"))
+          .map((line) => [line.style.left, depths[index]] as const),
+      ),
+    );
+    expect(stepAt.size).toBe(7);
+
+    // The workers are the last row, on the first step.
+    const rows = [...depths, 0];
+    expect(
+      lines.map((beside) => beside.map((line) => stepAt.get(line.style.left))),
+    ).toEqual(
+      depths.map((_, index) => {
+        const below = rows.slice(index + 1);
+        return below.filter((step, at) =>
+          below.slice(0, at).every((each) => each > step),
+        );
+      }),
     );
   });
 
@@ -219,6 +659,24 @@ describe("<BeforeNowView />", () => {
     expect(screen.getAllByRole("button", { name: "thread" })).toHaveLength(2);
   });
 
+  it("says under an open bot how many of its workers are archived, without a grey one", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("live", "worker", "bot"),
+      { ...chat("gone-1", "worker", "bot"), isArchived: true },
+      { ...chat("gone-2", "worker", "bot"), isArchived: true },
+      { ...chat("grey", "worker", "bot"), isArchived: true },
+      chat("under-grey", "worker", "grey"),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.queryByText(/archived$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 workers" }));
+    const now = screen.getByRole("group", { name: "Now" });
+    expect(within(now).getByRole("button", { name: "grey" })).toBeTruthy();
+    expect(within(now).getByText("2 archived")).toBeTruthy();
+    expect(screen.getAllByText(/archived$/)).toHaveLength(1);
+  });
+
   it("shows one moved line for a pair with no chats left on Now", () => {
     const pairs = beforeNowPairs([
       { ...chat("moved-worker", "worker", null), isUnder: "target-bot" },
@@ -233,7 +691,7 @@ describe("<BeforeNowView />", () => {
       { ...chat("moved-worker", "worker", null), isUnder: "worker-bot" },
       chat("worker-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will work for worker-bot")).toBeTruthy();
   });
 
@@ -246,7 +704,7 @@ describe("<BeforeNowView />", () => {
       },
       chat("thread-bot", "bot", null),
     ]);
-    render(<WaitView pairs={pairs} />);
+    render(<WaitView pairs={pairs} showsNumbers={false} />);
     expect(screen.getByText("Will be a thread of thread-bot")).toBeTruthy();
   });
 

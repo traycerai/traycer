@@ -1,3 +1,5 @@
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+
 export const NOTIFICATION_EVENT_TYPES = {
   INVITED: "invited",
   ROLE_CHANGED: "roleChanged",
@@ -30,7 +32,7 @@ export interface RevokedEvent {
 /** Shared base shape for all comment-related notification events. */
 export interface CommentEventBase {
   epicId: string;
-  artifactType: "spec" | "ticket" | "story" | "review";
+  artifactType: EpicArtifactKind;
   artifactId: string;
   threadId: string;
   actorName: string;

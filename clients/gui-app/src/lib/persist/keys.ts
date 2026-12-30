@@ -471,6 +471,7 @@ export const PERSIST_STORES = [
     leaf: "dashboard-preferences",
     kind: "static",
   },
+  { camelName: "workersView", leaf: "workers-view", kind: "static" },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -680,12 +681,6 @@ export const PERSIST_STORES = [
     leaf: "bot-rules-list-hidden",
     kind: "static",
   },
-  // Each claim notice is shown once per device.
-  {
-    camelName: "claimNoticesTold",
-    leaf: "claim-notices-told",
-    kind: "static",
-  },
   // Each finished task move is told once per device (`task-move-told-store.ts`).
   {
     camelName: "taskMovesTold",
@@ -704,6 +699,13 @@ export const PERSIST_STORES = [
   {
     camelName: "chatGreetings",
     leaf: "chat-greetings",
+    kind: "static",
+  },
+  // The page revision each comment attached to a message on this device was made
+  // on (`attached-comment-revision-store.ts`).
+  {
+    camelName: "attachedCommentRevisions",
+    leaf: "attached-comment-revisions",
     kind: "static",
   },
   // How far the person got in the What's new tour on this device, and the bot

@@ -47,6 +47,7 @@ import {
   nativeListResultSchema,
   nativeListResultSchemaV1016,
   nativeListResultSchemaV1022,
+  nativeListResultSchemaV1025,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -3197,8 +3198,13 @@ export const providersListResponseSchemaV1022Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1023Preimage = lazySchema(() =>
   providersListResponseSchemaV1022Preimage.clone(),
 );
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1024Preimage = lazySchema(() =>
   providersListResponseSchemaV1023Preimage.clone(),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1024Preimage.extend({
+    native: nativeListResultSchemaV1025.nullable().default(null),
+  }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
 
@@ -5687,6 +5693,25 @@ export const providersStartTerminalLoginRequestSchemaV20 = lazySchema(() =>
     rows: z.number().int().positive(),
   }),
 );
+export const providersStartTerminalLoginRequestSchemaV30 = lazySchema(() =>
+  providersStartTerminalLoginRequestSchemaV20.extend({
+    profileId: z.string().min(1).nullable(),
+  }),
+);
+export type ProvidersStartTerminalLoginRequestV30 = z.infer<
+  typeof providersStartTerminalLoginRequestSchemaV30
+>;
+
+export const providersCreateKiroProfileRequestSchema = lazySchema(() =>
+  z.strictObject({ label: z.string().trim().min(1).max(64) }),
+);
+export type ProvidersCreateKiroProfileRequest = z.infer<
+  typeof providersCreateKiroProfileRequestSchema
+>;
+export const providersCreateKiroProfileResponseSchema = lazySchema(() =>
+  z.strictObject({ profileId: z.string().min(1) }),
+);
+
 export type ProvidersStartTerminalLoginRequestV20 = z.infer<
   typeof providersStartTerminalLoginRequestSchemaV20
 >;

@@ -57,6 +57,7 @@ export type {
 } from "./replica";
 export {
   authorityEpochTransition,
+  authorityRefusedTransition,
   resumeTooOldTransition,
   securityEpochTransition,
 } from "./replica";

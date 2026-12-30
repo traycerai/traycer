@@ -20,6 +20,7 @@ import {
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
+  Monitor,
   Move,
   Package,
   Shield,
@@ -920,6 +921,7 @@ const HOST_KIND_GLYPHS: Record<
   "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
   // Drawn only for a service this build has no mark for.
   "connector.request.ended": NEUTRAL_BELL,
+  "team.computer.claimed": { icon: Monitor, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

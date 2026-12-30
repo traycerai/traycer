@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import { expect } from "vitest";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { connectedToolsService } from "./environment-connectors-plain-row-fixtures";
@@ -146,15 +146,19 @@ export function list(): HTMLElement | null {
 /** Presses GitHub's tile, from the part that holds it. */
 export async function pressTile(): Promise<void> {
   if (openPart() !== "add") press("Add a connector");
-  await userEvent.click(within(github()).getByRole("button"));
+  await setupConnectorUser().click(within(github()).getByRole("button"));
+}
+
+async function tripStarted(page: Page): Promise<void> {
+  await within(github()).findByText(WAITING_LINE);
+  await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
+  await settled(page.harness);
 }
 
 /** A trip to GitHub, begun from the tile, up to the row that waits. */
 export async function leaveForGithub(page: Page): Promise<void> {
   await pressTile();
-  await within(github()).findByText(WAITING_LINE);
-  await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
-  await settled(page.harness);
+  await tripStarted(page);
 }
 
 /** The browser comes back and GitHub's claim is answered with `result`. */
@@ -165,30 +169,58 @@ export async function answerClaim(page: Page, result: unknown): Promise<void> {
   await settled(page.harness);
 }
 
-export async function openAccountList(): Promise<HTMLElement> {
-  await userEvent.click(
+async function pressUseAnotherAccount(): Promise<void> {
+  const user = setupConnectorUser();
+  await user.click(
     within(github()).getByRole("button", { name: "More for GitHub" }),
   );
-  await userEvent.click(
+  await user.click(
     screen.getByRole("menuitem", { name: "Use another account" }),
   );
-  return screen.findByRole("dialog", { name: LIST_TITLE });
+}
+
+// The account query can replace the loading dialog. Look up the current
+// dialog and its button together so the click reaches the live list.
+export function accountButton(name: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const accounts = list();
+    const button = accounts && within(accounts).queryByRole("button", { name });
+    if (!button)
+      throw new Error(`Waiting for ${name} in the GitHub account list.`);
+    return button;
+  });
+}
+
+export async function openAccountList(): Promise<void> {
+  await pressUseAnotherAccount();
+  await screen.findByRole("dialog", { name: LIST_TITLE });
+}
+
+/** Begin an installation from the account list, before returning to the app. */
+export async function installOnAnotherAccount(): Promise<Page> {
+  const page = await mount([], true);
+  await pressTile();
+  await setupConnectorUser().click(
+    await accountButton("Install on another account"),
+  );
+  await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
+  await settled(page.harness);
+  return page;
 }
 
 export const LIT = "connector-row-connected";
 
-/** A trip begun from the row of a connected GitHub. */
-export async function leaveFromRow(): Promise<Page> {
-  const page = await mount([CONNECTED], false);
-  await userEvent.click(
-    within(github()).getByRole("button", { name: "More for GitHub" }),
-  );
-  await userEvent.click(
-    screen.getByRole("menuitem", { name: "Use another account" }),
-  );
-  await within(github()).findByText(WAITING_LINE);
-  await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
-  await settled(page.harness);
+/** Start from the tile for a first account or the row for another one. */
+export async function startTrip(
+  accounts: GithubConnectorAccount[],
+): Promise<Page> {
+  const page = await mount(accounts, false);
+  if (accounts.length === 0) {
+    await leaveForGithub(page);
+    return page;
+  }
+  await pressUseAnotherAccount();
+  await tripStarted(page);
   return page;
 }
 

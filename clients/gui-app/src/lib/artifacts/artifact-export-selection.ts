@@ -1,9 +1,9 @@
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { displayTitle } from "@/lib/display-title";
 import {
   isMarkdownArtifactKind,
   MARKDOWN_ARTIFACT_KINDS,
 } from "@/lib/artifacts/node-display";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { ArtifactsSlice, TreeSlice } from "@/stores/epics/open-epic/types";
 
 /** The two projected slices an export walks to lay itself out as the tree. */
@@ -128,7 +128,7 @@ export function arrangeArtifactExport(
  * index lane.
  */
 export function countsNestedMarkdown(
-  descendants: ArtifactDescendantCounts,
+  descendants: Readonly<Record<EpicArtifactKind, number>>,
 ): boolean {
   return MARKDOWN_ARTIFACT_KINDS.some((kind) => descendants[kind] > 0);
 }

@@ -1,4 +1,4 @@
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { useState } from "react";
 import { Download } from "lucide-react";
@@ -49,48 +49,45 @@ export function IndexedBulkExportActions({
 }) {
   const { session, sort, tree, state } = index;
   const meta = useEpicSnapshotMeta();
-  const active = useArtifactIndexSession() === session;
+  const shown = useArtifactIndexDisplaySession() === session;
   const supported = useIndexArtifactExportAvailable(session);
-  const enabled = active && supported;
   const exporter = useIndexArtifactExport(session);
   const eligibility = useIndexExportEligibility({
     session,
     selection: state,
     sort,
     layout: tree.servedLayout,
-    enabled,
+    enabled: shown && supported,
   });
   const placement = useColumnOverlayPlacement("row");
   const [opening, setOpening] = useState<ExportMenuOpening | null>(null);
   const canExport = eligibility.eligible && !exporter.isPending;
   const menu = currentOpening(
-    opening,
+    shown ? opening : null,
     state.selection,
-    active,
+    !eligibility.reconnecting,
     canExport ? eligibility.passId : null,
   );
   if (menu !== opening) setOpening(menu);
-  const menuIsCurrent = menu !== null && !menu.held;
+  const menuCanExport = menu !== null && canExport;
 
   const select = (format: ArtifactExportFormat): void => {
-    if (!menuIsCurrent) return;
-    exporter.start(
-      {
-        request: {
-          epicId: session.epicId,
-          selection: {
-            kind: "selection",
-            selection: state.selection,
-            includeNested: false,
-          },
+    if (!menuCanExport || !eligibility.isCurrent()) return;
+    exporter.start({
+      request: {
+        epicId: session.epicId,
+        selection: {
+          kind: "selection",
+          selection: state.selection,
+          includeNested: false,
         },
-        format,
-        archive: true,
-        archiveTitle: meta?.epicLight?.title ?? "Traycer",
-        minimumPlanned: 2,
       },
-      eligibility.confirm,
-    );
+      format,
+      archive: true,
+      archiveTitle: meta?.epicLight?.title ?? "Traycer",
+      minimumPlanned: 2,
+      rowId: null,
+    });
   };
 
   return (
@@ -103,7 +100,7 @@ export function IndexedBulkExportActions({
             ? {
                 passId: eligibility.passId,
                 selection: state.selection,
-                held: false,
+                held: eligibility.reconnecting,
               }
             : null,
         );
@@ -136,14 +133,14 @@ export function IndexedBulkExportActions({
       >
         <DropdownMenuItem
           data-testid="epic-sidebar-export-selected-markdown"
-          disabled={!menuIsCurrent}
+          disabled={!menuCanExport}
           onSelect={() => select("markdown")}
         >
           Export as Markdown ZIP
         </DropdownMenuItem>
         <DropdownMenuItem
           data-testid="epic-sidebar-export-selected-pdf"
-          disabled={!menuIsCurrent}
+          disabled={!menuCanExport}
           onSelect={() => select("pdf")}
         >
           Export as PDF ZIP

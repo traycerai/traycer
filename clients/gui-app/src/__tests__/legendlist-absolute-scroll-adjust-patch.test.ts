@@ -7224,8 +7224,34 @@ recheckReaderAnchor(ctx);`,
         immediate: false,
       },
       {
-        name: "during a scroll command",
-        override: { scrollingTo: {} },
+        name: "during a scroll command to another row",
+        override: { scrollingTo: { index: 3, viewPosition: 1 } },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "during an animated scroll to the end",
+        override: {
+          scrollingTo: { animated: true, index: 68, viewPosition: 1 },
+        },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "with a scroll to the end placed there",
+        override: { scrollingTo: { index: 68, viewPosition: 1 } },
+        offset: 5703,
+        immediate: true,
+      },
+      {
+        name: "with a scroll to the end still waiting for the layout",
+        override: { pendingScrollToEnd: {} },
+        offset: 5703,
+        immediate: true,
+      },
+      {
+        name: "during a deferred size pass",
+        override: { mvcpDeferredSizePassRunning: true },
         offset: 5703,
         immediate: false,
       },
@@ -7244,7 +7270,7 @@ recheckReaderAnchor(ctx);`,
       const lock = { id: "question" };
       const ctx = {
         state: {
-          props: {},
+          props: { data: { length: 69 } },
           scroll: 5703,
           scrollLength: 800,
           totalSize: 6471,
@@ -7254,7 +7280,7 @@ recheckReaderAnchor(ctx);`,
         },
       };
       const run: unknown = runInNewContext(
-        `${sliceFunction(source, "readerAnchorHasOtherOwner")}
+        `${sliceFunction(source, "commandYieldsToEndClamp")}
         ${sliceFunction(source, "runOrScheduleMVCPRecalculate")}
         runOrScheduleMVCPRecalculate`,
         {

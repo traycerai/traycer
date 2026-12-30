@@ -1,3 +1,8 @@
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
+import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
+import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import type { ComponentProps, ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
@@ -49,7 +54,11 @@ import {
 } from "@/components/settings/hosts/tabs/host-running-state";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
-import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openHostSettings } from "@/stores/settings/hosts-page-store";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
+
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
@@ -77,6 +86,8 @@ export interface HostOverviewMainTabProps {
   readonly environmentName: string;
   readonly isTeamEnvironment: boolean;
   readonly isLocalSettingsHost: boolean;
+  /** Opens the settings of a still-local computer seen from Personal. */
+  readonly onOpenOwnSettings: (() => void) | null;
   readonly retryInventory: (() => void) | null;
   readonly sandbox: HostScopeSandbox | null;
   /** What the host has different from its environment; `null` while not known. */
@@ -114,9 +125,15 @@ export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
   const serviceConfirms = useOsServiceConfirms(props.service);
+  const local = props.isLocalSettingsHost && props.sandbox === null;
+  const claim = useClaimPlacementRead(props.hostId, local);
   return (
     <HostOverviewTabSections>
-      {props.isLocalSettingsHost && props.sandbox === null ? (
+      {local &&
+      !claim.isLoading &&
+      (claim.data === undefined ||
+        claim.data === null ||
+        claim.data.state === "local") ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
       <HostOverviewAttention
@@ -186,42 +203,47 @@ export function HostOverviewUpdatesTab(
 
 /** The pages that hold this host's own settings and its worktrees. */
 function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
-  const openOverrides = (tab: "providers" | "variables"): void => {
-    const page = useHostsPageStore.getState();
-    const api = getSystemTabModalApi();
-    // Filtered comparisons keep their Save and next queue on Hosts.
-    if (page.hostFilter !== null || page.differs || api === null) {
-      page.selectTab(tab);
-      return;
-    }
-    api.openSettings({
-      section: tab === "providers" ? "providers" : "shell",
-      tab: "host-overrides",
+  const scopeKey = useHostSelectionKey();
+  const phone = useIsMobileViewport();
+  const openOverrides = (tab: "providers" | "variables") =>
+    openHostSettings({
+      scopeKey,
+      hostName: props.hostName,
       hostId: props.hostId,
-      draft: null,
-      resetToGeneral: false,
+      section: tab === "providers" ? "providers" : "shell",
     });
-  };
   const compact = useSettingsDensity() === "compact";
   const { overrides, environmentName } = props;
-  const forProviders =
-    overrides?.filter((entry) => entry.harnessId !== null).length ?? null;
-  const forVariables =
-    overrides === null || forProviders === null
-      ? null
-      : overrides.length - forProviders;
+  const own = new Set(overrides?.map((row) => row.harnessId));
+  const providers = ORDERED_PROVIDERS.map((p) => p.providerId)
+    .filter((providerId) => own.has(harnessIdOfProvider(providerId)))
+    .map((providerId) => PROVIDER_DISPLAY_NAMES[providerId]);
+  const from = overrides === null ? null : `From ${environmentName}`;
+
   return (
     <section className="flex min-w-0 flex-col">
-      <h3
+      <div
         className={cn(
-          "wrap-anywhere px-1 font-semibold text-ui-xs text-muted-foreground",
+          "flex min-w-0 items-center justify-between gap-3 px-1",
           compact ? "mb-1" : "mb-1.5",
         )}
       >
-        Settings for {props.hostName}
-      </h3>
+        <h3 className="min-w-0 wrap-anywhere font-semibold text-ui-xs text-muted-foreground">
+          Settings for {props.hostName}
+        </h3>
+        {props.onOpenOwnSettings === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="host-open-own-settings"
+            onClick={props.onOpenOwnSettings}
+          >
+            Open this host’s settings
+          </Button>
+        )}
+      </div>
       <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
-        {/* The host can differ from an environment's Providers and Variables. */}
         {props.environmentId !== null && !props.isLocalSettingsHost ? (
           <>
             <HostOverviewLinkRow
@@ -230,7 +252,13 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               label="Providers"
               onOpen={() => openOverrides("providers")}
             >
-              <DiffersFrom count={forProviders} environment={environmentName} />
+              {providers.length > 0 ? (
+                <OwnSettingsLabel>
+                  {phone ? "Own" : "Own settings"}: {providers.join(", ")}
+                </OwnSettingsLabel>
+              ) : (
+                from
+              )}
             </HostOverviewLinkRow>
             <HostOverviewLinkRow
               testId="host-settings-link-variables"
@@ -238,7 +266,11 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               label="Variables & shells"
               onOpen={() => openOverrides("variables")}
             >
-              <DiffersFrom count={forVariables} environment={environmentName} />
+              {own.has(null) ? (
+                <OwnSettingsLabel>Own settings</OwnSettingsLabel>
+              ) : (
+                from
+              )}
             </HostOverviewLinkRow>
           </>
         ) : null}
@@ -264,21 +296,6 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
   );
 }
 
-function DiffersFrom(props: {
-  /** `null` while it isn't known, which is said by nothing at all. */
-  readonly count: number | null;
-  readonly environment: string;
-}): ReactNode {
-  const { count, environment } = props;
-  if (count === null) return null;
-  if (count === 0) return `Same as ${environment}`;
-  return (
-    <span className="text-foreground">
-      {`${count} ${count === 1 ? "differs" : "differ"} from ${environment}`}
-    </span>
-  );
-}
-
 /** A whole row that opens another page or tab, with what it says of it. */
 function HostOverviewLinkRow(props: {
   readonly testId: string;
@@ -300,7 +317,7 @@ function HostOverviewLinkRow(props: {
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4">
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 md:gap-x-4">
         <span className="font-medium">{props.label}</span>
         <span className="min-w-0 wrap-anywhere text-muted-foreground">
           {props.children}
@@ -421,7 +438,7 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
 }): ReactNode {
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
   const statusText = props.isLocalSettingsHost
-    ? `Local · settings stay on ${props.hostName}`
+    ? "Local"
     : props.environmentName;
 
   let control: ReactNode = null;
@@ -475,6 +492,12 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
     }
   }
 
+  const content = (
+    <>
+      <span className="min-w-0 wrap-anywhere">{statusText}</span>
+      {control}
+    </>
+  );
   return (
     <div className="shrink-0" data-testid="host-settings-source">
       <HostOverviewRow
@@ -488,8 +511,11 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
           />
         }
       >
-        <span className="min-w-0 wrap-anywhere">{statusText}</span>
-        {control}
+        {props.isLocalSettingsHost && !props.isSandbox ? (
+          <ClaimPlacementRow hostId={props.hostId}>{content}</ClaimPlacementRow>
+        ) : (
+          content
+        )}
       </HostOverviewRow>
     </div>
   );

@@ -302,10 +302,7 @@ export function createElementStamper(
               marker,
               elementId,
             );
-      if (tried?.result.ok === false)
-        return NEEDS_NEW_PICK.has(tried.result.reason)
-          ? "page-changed"
-          : "refused";
+      if (tried?.result.ok === false) return "refused";
       const stamped = await page.bridge
         .stampTid({ marker, tagName, tid: elementId })
         .catch(() => false);

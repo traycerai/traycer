@@ -1,6 +1,5 @@
-import { useHostLeases } from "@/hooks/host/use-host-lease";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import {
   useSurfaceHostPin,
   useTabSurfaceKey,
@@ -46,10 +45,10 @@ export function useBrowserOpenHost(
  */
 export function useServingLocalHostId(): string | null {
   const localHostId = useReactiveLocalHostId();
-  const leases = useHostLeases();
-  const authorityAttached = useSelectionAuthorityAttached();
-  return localHostId !== null &&
-    !isSurfacePinDeposed(localHostId, { authorityAttached, leases })
-    ? localHostId
-    : null;
+  return useSelectionAuthorityStore(({ attached, leases }) =>
+    localHostId !== null &&
+    !isSurfacePinDeposed(localHostId, { authorityAttached: attached, leases })
+      ? localHostId
+      : null,
+  );
 }

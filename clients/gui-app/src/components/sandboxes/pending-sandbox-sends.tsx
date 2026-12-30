@@ -1,3 +1,6 @@
+import { withListTrigger } from "@/lib/list-reads";
+import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
+import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
@@ -6,6 +9,7 @@ import {
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
+  type AgentGate,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
@@ -69,7 +73,7 @@ import {
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -99,6 +103,7 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { usePreparingDeliveries } from "./preparing-deliveries";
 import { KeptPicksAfterSend } from "@/components/sandboxes/kept-picks-after-send";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
@@ -239,7 +244,10 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
-import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
+import {
+  useFirstMessageDefaultProfileId,
+  type PendingOpeningScope,
+} from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -1488,35 +1496,67 @@ function PendingSendDelivery(
     surfaceKey,
     send,
   );
-  const { rowState } = sandbox;
+  const { rowState, opening, confirmedStart } = sandbox;
   const { client, requested, model, environment } = usePendingDeliveryReadiness(
     send,
     stage,
-    sandbox.environment,
+    sandbox,
     props.chatLineReady,
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
-  const { agentsAnswered, providersAnswered } = requested;
-  useEffect(() => {
+  const { agentsAnswered, providersAnswered, gate } = requested;
+  // Open the delivery before the scoped query's mount dispatch can attach its hint.
+  useLayoutEffect(() => {
     if (delivering)
-      markSandboxDeliveryReadiness(send.id, environment, {
-        agents: agentsAnswered,
-        providers: providersAnswered,
-      });
-  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
+      markSandboxDeliveryReadiness(
+        send.id,
+        environment,
+        {
+          agents: agentsAnswered,
+          providers: providersAnswered,
+          gate,
+        },
+        stage,
+      );
+  }, [
+    delivering,
+    send.id,
+    environment,
+    agentsAnswered,
+    providersAnswered,
+    gate,
+    stage,
+  ]);
+  const [mountToken] = useState(() => Symbol());
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
-    return earlier !== undefined && !sameHandoffTarget(earlier, stage);
+    return (
+      earlier !== undefined &&
+      (earlier.mountToken !== mountToken ||
+        !sameHandoffTarget(earlier.stage, stage) ||
+        earlier.openingId !== opening?.identity)
+    );
   });
-  // Preparation can outlive the settings read, the connection or this row.
-  const liveSettings = useRef<(() => ConfirmedClaim | null) | null>(null);
+  // A new settings receipt cannot confirm an account chosen before the
+  // sign-in or admission changed while this send was preparing its files.
+  const liveSettings = useRef<
+    ((captured: PendingOpeningScope | null) => ConfirmedClaim | null) | null
+  >(null);
   useLayoutEffect(() => {
-    liveSettings.current = client === null ? null : sandbox.confirmedStart;
+    liveSettings.current = (captured) => {
+      if (
+        client === null ||
+        captured?.identity !== opening?.identity ||
+        (captured && !captured.current())
+      )
+        return null;
+      return confirmedStart();
+    };
     return () => {
       liveSettings.current = null;
     };
-  }, [client, sandbox.confirmedStart]);
+  }, [client, opening, confirmedStart]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1560,10 +1600,12 @@ function PendingSendDelivery(
       return;
     function settingsCurrent(latest: StagedSandbox) {
       return sameHandoffTarget(latest, stage)
-        ? (liveSettings.current?.() ?? null)
+        ? (liveSettings.current?.(opening) ?? null)
         : null;
     }
     executePendingReadiness({
+      mountToken,
+      opening,
       settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
@@ -1598,6 +1640,8 @@ function PendingSendDelivery(
     requested.readiness,
     requested.removedProfiles,
     waitingForEarlierRequest,
+    mountToken,
+    opening,
     prepareFixFile,
     rowState,
     send,
@@ -1747,6 +1791,8 @@ type SupplyHeldFiles = (
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
@@ -1777,6 +1823,8 @@ function executePendingReadiness(input: {
     return;
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
+    mountToken: input.mountToken,
+    opening: input.opening,
     send,
     settingsCurrent: input.settingsCurrent,
     stage: current,
@@ -1794,6 +1842,8 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1833,6 +1883,8 @@ function preparePendingReadySend(input: {
     });
   else if (client !== null)
     prepareAndDeliverSend({
+      mountToken: input.mountToken,
+      opening: input.opening,
       send,
       stage,
       settingsCurrent: input.settingsCurrent,
@@ -1888,6 +1940,7 @@ function usePendingProbeRefresh(
 }
 
 interface PendingAgentReadiness {
+  readonly gate: AgentGate | undefined;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
@@ -1903,7 +1956,13 @@ interface PendingAgentReadiness {
 function usePendingDeliveryReadiness(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
-  sandbox: PendingSendFacts,
+  {
+    environment: sandbox,
+    opening,
+  }: {
+    readonly environment: PendingSendFacts;
+    readonly opening: PendingOpeningScope | null;
+  },
   chatLineReady: boolean,
 ): {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1924,6 +1983,7 @@ function usePendingDeliveryReadiness(
     hostId,
     active,
     early,
+    opening,
     send,
     opencodeLine,
   });
@@ -1959,17 +2019,36 @@ function usePendingDeliveryReadiness(
   return { client, requested, model, environment };
 }
 
+function accountClient(
+  input: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly early: boolean;
+    readonly opening: PendingOpeningScope | null;
+    readonly send: PendingSandboxSend;
+  },
+  activeChat: boolean,
+) {
+  if (activeChat) return input.client;
+  return input.early &&
+    input.opening &&
+    input.send.accountFollowsDefault &&
+    input.client?.getRequestContextUserId() === input.send.userId
+    ? input.client
+    : null;
+}
+
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
- * profile also resolve it here. Requests start once the sandbox is active; only
- * the agents are asked for early. The provider list is not: accounts still
- * arrive while the settings apply, and an account is chosen from that list.
+ * profile also resolve it here. A filtered lookup can start with the harness
+ * check. Keep the full list and the account decision at handoff because
+ * accounts can still change while settings apply.
  */
 function useRequestedAgentOnHost(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly active: boolean;
   readonly early: boolean;
+  readonly opening: PendingOpeningScope | null;
   readonly send: PendingSandboxSend;
   readonly opencodeLine: OpencodeLine | null;
 }): PendingAgentReadiness {
@@ -2006,10 +2085,18 @@ function useRequestedAgentOnHost(input: {
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });
+  const activeChat = active && isNewChat;
+  const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
-    client: active && isNewChat ? client : null,
+    pendingSandbox: {
+      opening: input.opening,
+      fullEntryHash: providers.entryHash,
+      hintBuilt: (attempt) =>
+        markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
+    },
+    client: accountClient(input, activeChat),
     requestId: send.id,
-    active: active && isNewChat && baseReadiness?.kind === "ready",
+    active: activeChat && launchReady,
     hostId,
     harnessId,
     profileId: send.settings.profileId,
@@ -2044,8 +2131,10 @@ function useRequestedAgentOnHost(input: {
     void refetchProviders({ cancelRefetch: false });
     void refetchScopedProvider?.({ cancelRefetch: false });
   }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
+  const gate = launchReady ? defaultAccount.decision : "pending-executable";
   return {
     readiness,
+    gate: isNewChat ? gate : undefined,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
@@ -2326,9 +2415,11 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
-/** The row's setup stamp as a render input: a new admission or a dropped guard re-renders. */
-const useReadyStamp = (row: SandboxSummary | null) =>
-  setup.useSetupAfter((setups) => row && setups.get(row.hostId)?.stamp);
+/** The same row object can be admitted again under a different guard. */
+function useAdmission(row: SandboxSummary | null) {
+  const guard = setup.useSetupAfter((setups) => row && setups.get(row.hostId));
+  return { stamp: guard?.stamp, proof: guard?.proof ?? null };
+}
 
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
@@ -2420,6 +2511,55 @@ function admittedSettingsProof(
     : null;
 }
 
+function useOpeningScope(
+  row: PendingSandboxRowFacts,
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  admission: {
+    readonly stamp: number | undefined;
+    readonly proof: WeakSet<object> | null;
+    readonly episode: string;
+    readonly episodeNow: () => string;
+  },
+): PendingOpeningScope | null {
+  const binding = useHostBinding();
+  const target = row.row;
+  const { stamp, proof, episode, episodeNow } = admission;
+  const signIn = useSignInLifetimeWhile(
+    !!stamp &&
+      !!proof &&
+      send?.request.kind === "chat" &&
+      send.accountFollowsDefault === true,
+  );
+  if (
+    !binding ||
+    !signIn ||
+    !send?.userId ||
+    !target?.environmentId ||
+    !row.ready ||
+    target.id !== stage?.createdSandboxId ||
+    target.hostId !== stage.createdHostId ||
+    !setup.admitted(target)
+  )
+    return null;
+  return {
+    environmentId: target.environmentId,
+    identity: JSON.stringify([
+      send.userId,
+      signIn,
+      target.id,
+      target.environmentId,
+      stamp,
+      episode,
+    ]),
+    current: () =>
+      signInLifetimeKey(binding.auth) === signIn &&
+      useAuthStore.getState().profile?.userId === send.userId &&
+      admittedSettingsProof(target, stamp) === proof &&
+      episodeNow() === episode,
+  };
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2430,6 +2570,7 @@ function useWatchedSandboxRow(
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
   readonly confirmedStart: () => ConfirmedClaim | null;
+  readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -2441,8 +2582,9 @@ function useWatchedSandboxRow(
   );
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
-  const stamp = useReadyStamp(row.row);
+  const { stamp, proof } = useAdmission(row.row);
   const { episode, episodeNow, failureNow } = settings;
+
   const renderedFailure = settings.isError ? null : settings.failure;
   useEffect(() => {
     if (!row.ready || !renderedFailure) return;
@@ -2535,6 +2677,12 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    opening: useOpeningScope(row, send, stage, {
+      stamp,
+      proof,
+      episode,
+      episodeNow,
+    }),
     confirmedStart: () =>
       environment.host === "awake" &&
       !environment.frozen &&
@@ -2783,6 +2931,8 @@ function heldContentToDeliver(
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
@@ -2819,10 +2969,15 @@ function prepareAndDeliverSend(input: {
     return;
   }
   usePreparingDeliveries.setState(
-    new Map(running).set(send.id, input.stage),
+    new Map(running).set(send.id, {
+      mountToken: input.mountToken,
+      stage: input.stage,
+      openingId: input.opening?.identity,
+    }),
     true,
   );
   const stillPreparing = () =>
+    input.opening?.current() !== false &&
     isCurrentHandoff(surfaceKey, input.stage) &&
     preparingSendCurrent(send) &&
     sendsAsQueueOwner(input.client, send.userId);
@@ -3000,12 +3155,6 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
     }),
   ).effects.includes("persist-claim");
 }
-
-/** Only a replacement waits for release. Same-request rerenders must not
- * schedule another preparation when their own work finishes. */
-const usePreparingDeliveries = create<ReadonlyMap<string, StagedSandbox>>(
-  () => new Map(),
-);
 
 function sameHandoffTarget(left: StagedSandbox, right: StagedSandbox): boolean {
   return (
@@ -6282,6 +6431,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
+  const queryClient = useQueryClient();
   const sandboxList = useSandboxList();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const epicId = send.epicId;
@@ -6382,7 +6532,10 @@ function PendingStagedSendItem(props: {
         stopAttention.set(send.id, attention.current);
         noteOpeningPressed(send, props.tabId, null);
       },
-      () => sandboxList.refetch({ cancelRefetch: false }),
+      () =>
+        withListTrigger(queryClient, "sandbox-query:mutation", () =>
+          sandboxList.refetch({ cancelRefetch: false }),
+        ),
     );
   };
   const name =

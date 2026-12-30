@@ -7,7 +7,21 @@ import {
   fallbackReasonLabel,
   fallbackRungLabel,
 } from "@traycer/protocol/host/notifications/presentation";
-import { HOST_NOTIFICATION_STOPPED_REASONS } from "@traycer/protocol/host/notifications/payloads";
+import {
+  HOST_NOTIFICATION_STOPPED_REASONS,
+  parseKnownHostNotificationPayloadForKind,
+} from "@traycer/protocol/host/notifications/payloads";
+import {
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV110,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
+} from "@traycer/protocol/host/notifications/host-notifications";
 import { hostNotificationEntrySchemaV21 } from "@traycer/protocol/host/notifications/contracts";
 import { FALLBACK_RUNG_KINDS } from "@traycer/protocol/host/fallback-policy";
 
@@ -693,6 +707,82 @@ describe("formatHostNotificationPresentation", () => {
       title: "Private task title",
       body: "Private chat title • Failed",
     });
+  });
+});
+
+describe("a reply on an artifact of a kind this reader may not know", () => {
+  function replyRow(entryId: string, artifactType: string) {
+    return {
+      entryId,
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: `collab:comment:commentAdded:${entryId}`,
+      presentation: { epicTitle: "Roadmap", chatTitle: null },
+      entry: {
+        id: entryId,
+        updatedAt: 10,
+        readAt: null,
+        sourceRef: null,
+        epicId: "epic-1",
+        chatId: null,
+        kind: "collab.comment.added",
+        severity: "info",
+        outcome: "completed",
+        payload: {
+          kind: "collab_comment_added",
+          epicId: "epic-1",
+          artifactType,
+          artifactId: "artifact-1",
+          threadId: "thread-1",
+          actorName: "Alice",
+        },
+      },
+    };
+  }
+
+  const NAMED = "Alice replied in a comment thread on a task";
+
+  it.each([
+    ["1.9", hostNotificationsCloudFeedSubscribeServerFrameSchemaV19],
+    ["1.10", hostNotificationsCloudFeedSubscribeServerFrameSchemaV110],
+    ["1.11", hostNotificationsCloudFeedSubscribeServerFrameSchemaV111],
+    ["1.12", hostNotificationsCloudFeedSubscribeServerFrameSchemaV112],
+    ["1.13", hostNotificationsCloudFeedSubscribeServerFrameSchemaV113],
+    ["1.14", hostNotificationsCloudFeedSubscribeServerFrameSchemaV114],
+    ["1.15", hostNotificationsCloudFeedSubscribeServerFrameSchemaV115],
+    ["1.16", hostNotificationsCloudFeedSubscribeServerFrameSchemaV116],
+    ["1.17", hostNotificationsCloudFeedSubscribeServerFrameSchemaV117],
+  ])("keeps every row of a cloudFeed @%s snapshot", (_line, schema) => {
+    const frame = schema.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 1,
+      rows: [
+        replyRow("html", "html"),
+        replyRow("unknown", "a-later-kind"),
+        replyRow("canvas", "canvas"),
+        replyRow("file", "file"),
+      ],
+      summary: { totalCount: 4, unreadCount: 4, attentionCount: 0 },
+    });
+    if (frame.kind !== "snapshot") throw new Error("not a snapshot");
+
+    expect(
+      frame.rows.map((row) => ({
+        id: row.entryId,
+        known:
+          parseKnownHostNotificationPayloadForKind(
+            row.entry.kind,
+            row.entry.payload,
+          ) !== null,
+        body: formatHostNotificationPresentation(row.entry).body,
+      })),
+    ).toEqual([
+      { id: "html", known: true, body: NAMED },
+      { id: "unknown", known: false, body: "New reply in a comment thread" },
+      { id: "canvas", known: true, body: NAMED },
+      { id: "file", known: true, body: NAMED },
+    ]);
   });
 });
 

@@ -1,3 +1,28 @@
+import { decodedLocalImageSource } from "@/lib/images/assistant-image-resolution";
+import {
+  isKnownInterviewDisplayToolName,
+  toolUseIdFromInterviewBlockId,
+} from "@traycer/protocol/host/agent/gui/interview-tools";
+import {
+  useMessageIndex,
+  type TurnDraft,
+  type TurnMessageUpdate,
+} from "@/components/courier/use-focused-live-message";
+import {
+  blockKey,
+  segmentSources,
+  setSegmentSource,
+  type BlockKey,
+  segmentBlockKey,
+  imageCardId,
+  segmentKey,
+} from "./segment-block-ids";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import {
+  matchesRangeInterview,
+  mergeInterviewFact,
+} from "@/stores/chats/range-interview-authority";
 import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
@@ -29,6 +54,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   BotSendReceipt,
+  ImageGenerationResult,
   ChatRequestStamp,
   ExternalReplyStamp,
   ToolCallPersonReaction,
@@ -110,6 +136,11 @@ import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-n
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
+  liveMessageImages,
+  transientMessageImages,
+  type MessageImages,
+} from "./assistant-message-images";
+import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
@@ -158,6 +189,7 @@ import {
   personMessageOf,
   personReactionOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import {
   buildSetupCardRows,
   type SetupCardWindows,
@@ -227,7 +259,25 @@ export interface RenderedMessagesDisplayContext {
   ) => string;
 }
 
-export interface RenderedMessagesInput {
+interface RecordProjection {
+  readonly recordTurns?: TranscriptWindow["turns"];
+  readonly recordView?: "focused" | "detailed" | null;
+  readonly messageUpdate?: TurnMessageUpdate;
+}
+
+export function recordProjection(
+  window: TranscriptWindow | null,
+  focused: boolean,
+): RecordProjection {
+  if (window?.turns === undefined) return {};
+  return {
+    recordTurns: window.turns,
+    recordView: focused ? "focused" : "detailed",
+    messageUpdate: window.messageUpdate,
+  };
+}
+
+export interface RenderedMessagesInput extends RecordProjection {
   /** Also covers later turns whose records are outside the loaded window. */
   readonly skeleton?: readonly ({ readonly rowId: string } | undefined)[];
   /** In Focused, the full chat's last settled assistant record, or its index. */
@@ -274,10 +324,9 @@ export interface RenderedMessagesInput {
    */
   readonly unansweredSendIds?: ReadonlySet<string>;
   /**
-   * In a bot's or a thread's chat, the person's messages sent while a turn
-   * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status ("Sent · waiting for" its bot), where
-   * the queue panel used to list it. Absent: none.
+   * The queued items the transcript draws rather than the queue panel
+   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation its
+   * waiting service messages. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
@@ -721,18 +770,61 @@ function checkpointSignature(view: CheckpointManifestView | null): string {
 }
 
 /**
- * Pure event-log projection of a `turn.stopped` event - everything
- * `turnStoppedInfoByTurnKey` can know without looking at the turn's
- * rendered rows. `withTurnCompletion` upgrades this into the UI-facing
- * `ChatMessageStoppedInfo` (adding `turnHadOutput`) once it has row
- * visibility, which this pure scan does not.
- *
  * `turn.stopped` folding lives in the shared row projection: a stopped turn can
  * ADD a row (the synthesized boundary after a trailing steer) and can BE a row
  * (a Stop that landed before any assistant record), so the host numbers
  * ordinals from this exact fold. Consumed here rather than mirrored.
  */
-type TurnStoppedEventInfo = TurnStoppedInfo;
+type TurnStoppedEventInfo = TurnStoppedInfo & { readonly earlierReply?: true };
+
+// A Stop can belong to a new launch with no row of its own. Keep the
+// previous part out of this turn's elapsed time and copy action.
+function stopsWithEarlierReplies(
+  events: readonly OpenChatEvent[],
+  messages: readonly OpenMessage[],
+  timings: ReadonlyMap<string, TurnLifecycleTiming>,
+): ReadonlyMap<string, TurnStoppedEventInfo> {
+  const stops = turnStoppedInfoByTurnKey(events);
+  if (!stops.size) return stops;
+  const replies = new Map<string, string>();
+  // Focused copies omit the starter on turn.started, but keep it on Stop.
+  let prompt: string | null = null;
+  for (const message of messages) {
+    if (message.role === "user") {
+      prompt = message.messageId;
+      continue;
+    }
+    const key = assistantTurnKey(message);
+    const request = timings.get(key)?.first ?? prompt;
+    if (
+      request &&
+      message.blocks.some((block) =>
+        block.type === "text"
+          ? !block.providerNotice && block.text.trim().length > 0
+          : block.type === "tool_call" &&
+            (block.botSendReceipt?.kind === "reply" ||
+              block.externalReply?.status === "posted" ||
+              (personMessageOf(block)?.reached && !block.externalReply)),
+      )
+    )
+      replies.set(key, request);
+  }
+  const answered = new Set<string>();
+  const result = new Map<string, TurnStoppedEventInfo>(stops);
+  for (const event of events) {
+    if (event.turnId === null) continue;
+    if (event.type === "turn.interrupted") {
+      const request = replies.get(event.turnId);
+      if (request) answered.add(request);
+    }
+    if (event.type === "turn.stopped") {
+      const stop = stops.get(event.turnId);
+      if (stop?.messageId && answered.has(stop.messageId))
+        result.set(event.turnId, { ...stop, earlierReply: true });
+    }
+  }
+  return result;
+}
 
 interface TurnLifecycleTiming {
   readonly first: string | null;
@@ -740,6 +832,24 @@ interface TurnLifecycleTiming {
   readonly endedAt: number | null;
   /** The turn ended by itself: not stopped, interrupted or failed. */
   readonly completed: boolean;
+  readonly continuedMove?: true;
+}
+
+// Detailed keeps the move event after the host removes the provisional
+// warning. Only the next start of the same request can confirm it.
+function markContinuedMove(
+  timings: Map<string, TurnLifecycleTiming>,
+  moved: string,
+  start: OpenChatEvent,
+): void {
+  const cut = timings.get(moved);
+  if (
+    cut &&
+    start.turnId !== moved &&
+    cut.first !== null &&
+    cut.first === start.messageId
+  )
+    timings.set(moved, { ...cut, continuedMove: true });
 }
 
 /**
@@ -762,10 +872,15 @@ function turnLifecycleTimingFromEvents(
   events: ReadonlyArray<OpenChatEvent>,
 ): ReadonlyMap<string, TurnLifecycleTiming> {
   const out = new Map<string, TurnLifecycleTiming>();
+  let moved: string | null = null;
   for (const event of events) {
     if (event.turnId === null) continue;
     switch (event.type) {
       case "turn.started": {
+        if (moved !== null) {
+          markContinuedMove(out, moved, event);
+          moved = null;
+        }
         const previous = out.get(event.turnId);
         out.set(event.turnId, {
           first:
@@ -781,6 +896,12 @@ function turnLifecycleTimingFromEvents(
       case "turn.completed":
       case "turn.stopped":
       case "turn.interrupted": {
+        if (
+          event.type === "turn.interrupted" &&
+          event.metadata?.["moved"] === true
+        )
+          moved = event.turnId;
+        if (event.type === "turn.stopped") moved = null;
         const current = out.get(event.turnId) ?? {
           first: null,
           startedAt: null,
@@ -1068,7 +1189,7 @@ function turnPauseSignature(pause: TurnPauseAccounting): string {
 function stoppedSignature(stopped: TurnStoppedEventInfo | null): string {
   return stopped === null
     ? "stopped:none"
-    : `stopped:${stopped.stoppedAt}:${stopped.reason ?? ""}`;
+    : `stopped:${Boolean(stopped.earlierReply)}:${stopped.stoppedAt}:${stopped.reason ?? ""}`;
 }
 
 /** What the walk below learned about one durable assistant turn. */
@@ -1492,6 +1613,31 @@ function isInterviewWaitEndEvent(event: OpenChatEvent): boolean {
   );
 }
 
+// A provider can rename the running turn before its new bodies arrive.
+// Keep the working indicator on the published assistant until the same
+// message moves. A dependency or a shared steer alone isn't a rename.
+function drawnActiveTurnId(
+  turnId: string,
+  turns: TranscriptWindow["turns"],
+): string {
+  const next = "t/" + turnId;
+  if (!turns?.frozen.has(next) || turns.published.has(next)) return turnId;
+  const group = turns.linked.get(next);
+  const target = turns.targets?.get(next);
+  if (!group || !target) return turnId;
+  for (const owner of group) {
+    const previous = turns.published.get(owner);
+    if (!previous) continue;
+    for (const ref of target.manifest.order) {
+      if (ref.kind !== "message") continue;
+      const message = previous.get(ref)?.record;
+      if (message && "role" in message && message.role === "assistant")
+        return message.turnId ?? turnId;
+    }
+  }
+  return turnId;
+}
+
 /**
  * The active turn's stable primitive fields, or all-`null` when no turn is
  * running. Spelled out once here so `useRenderedMessages` reads them as plain
@@ -1499,7 +1645,10 @@ function isInterviewWaitEndEvent(event: OpenChatEvent): boolean {
  * branches in the hook body for no gain, and the absent turn is one decision,
  * not five.
  */
-function activeTurnPrimitives(activeTurn: ChatActiveTurn | null): {
+function activeTurnPrimitives(
+  activeTurn: ChatActiveTurn | null,
+  turns: TranscriptWindow["turns"],
+): {
   readonly turnId: string | null;
   readonly userMessageId: string | null;
   readonly harnessId: ChatActiveTurn["harnessId"] | null;
@@ -1514,7 +1663,7 @@ function activeTurnPrimitives(activeTurn: ChatActiveTurn | null): {
     };
   }
   return {
-    turnId: activeTurn.turnId,
+    turnId: drawnActiveTurnId(activeTurn.turnId, turns),
     userMessageId: activeTurn.userMessageId,
     harnessId: activeTurn.harnessId,
     profileId: activeTurn.profileId,
@@ -1588,6 +1737,45 @@ function withJoiningApprovals(
     : live;
 }
 
+function useTurnPartition(
+  input: RenderedMessagesInput,
+  activeTurnId: string | null,
+) {
+  const records = input.recordView !== undefined && input.recordView !== null;
+  const legacyLive = records ? null : input.liveAssistantMessage;
+  const legacyTurn = legacyLive?.turnId ?? null;
+  const { messages: indexedMessages, drafts } = useMessageIndex(
+    input.messages,
+    records,
+    input.recordView === "focused" ? activeTurnId : null,
+    input.messageUpdate,
+  );
+  // Only old hosts send a separate live message to fold into the tail.
+  const partition = useMemo(() => {
+    if (legacyTurn === null)
+      return { settled: indexedMessages, changingRecords: NO_MESSAGES };
+    const changingRecords: OpenMessage[] = [];
+    const settled = indexedMessages.filter((message) => {
+      if (message.role !== "assistant" || message.turnId !== legacyTurn)
+        return true;
+      changingRecords.push(message);
+      return false;
+    });
+    return {
+      settled: changingRecords.length ? settled : indexedMessages,
+      changingRecords,
+    };
+  }, [indexedMessages, legacyTurn]);
+  return {
+    records,
+    legacyLive,
+    liveTurnKey: records ? activeTurnId : legacyTurn,
+    indexedMessages,
+    drafts,
+    ...partition,
+  };
+}
+
 export function useRenderedMessages(
   input: RenderedMessagesInput,
   displayContext: RenderedMessagesDisplayContext,
@@ -1601,7 +1789,16 @@ export function useRenderedMessages(
     userMessageId: activeTurnUserMessageId,
     harnessId: activeTurnHarnessId,
     profileId: activeTurnProfileId,
-  } = activeTurnPrimitives(input.activeTurn);
+  } = activeTurnPrimitives(input.activeTurn, input.recordTurns);
+  const {
+    records,
+    legacyLive,
+    liveTurnKey,
+    indexedMessages,
+    settled,
+    drafts,
+    changingRecords,
+  } = useTurnPartition(input, activeTurnId);
   // Re-keyed from ROW ids to TURN keys once per publish. Every row of a turn
   // carries the same context object, so the map is at most one entry per
   // hydrated turn, and the derivations below all hold a turn key rather than a
@@ -1619,7 +1816,7 @@ export function useRenderedMessages(
   const profileLabelsByTurnKey = useMemo(
     () =>
       profileLabelsByTurnKeyFromMessages({
-        messages: input.messages,
+        messages: indexedMessages,
         contextByTurnKey,
         activeTurnId,
         activeTurnUserMessageId,
@@ -1627,7 +1824,7 @@ export function useRenderedMessages(
         activeTurnProfileId,
       }),
     [
-      input.messages,
+      indexedMessages,
       contextByTurnKey,
       activeTurnId,
       activeTurnUserMessageId,
@@ -1638,7 +1835,21 @@ export function useRenderedMessages(
   const pendingTurn = input.pendingTurn ?? null;
   const [firstObservedAt] = useState(() => Date.now());
   const observedAt = input.turnObservedAt ?? firstObservedAt;
-  const localPrompt = localPromptForPresentation(input, pendingTurn);
+  const localPrompt = useMemo(
+    () =>
+      localPromptForPresentation(
+        indexedMessages,
+        input.pendingUserMessages,
+        activeTurnUserMessageId,
+        pendingTurn,
+      ),
+    [
+      indexedMessages,
+      input.pendingUserMessages,
+      activeTurnUserMessageId,
+      pendingTurn,
+    ],
+  );
   const presentation = resolveTurnPresentation({
     chatId: input.ownerId,
     pendingTurn,
@@ -1708,13 +1919,18 @@ export function useRenderedMessages(
     () => completedSteerMessageIds(input.events, input.rowContext),
     [input.events, input.rowContext],
   );
-  const turnStoppedByTurnKey = useMemo(
-    () => turnStoppedInfoByTurnKey(input.events),
-    [input.events],
-  );
   const turnLifecycleTimingByTurnKey = useMemo(
     () => turnLifecycleTimingFromEvents(input.events),
     [input.events],
+  );
+  const turnStoppedByTurnKey = useMemo(
+    () =>
+      stopsWithEarlierReplies(
+        input.events,
+        indexedMessages,
+        turnLifecycleTimingByTurnKey,
+      ),
+    [input.events, indexedMessages, turnLifecycleTimingByTurnKey],
   );
   // The setup card row(s) are derived from the same event log, keyed on events
   // plus the (stable) binding identity, so a streamed delta doesn't re-scan or
@@ -1779,15 +1995,15 @@ export function useRenderedMessages(
   const { userMessagesById, joiningTurnId } = useMemo(
     () =>
       indexUserMessages(
-        input.messages,
+        indexedMessages,
         activeTurnId,
         activeTurnUserMessageId,
         activeStartedAt,
       ),
-    [input.messages, activeTurnId, activeTurnUserMessageId, activeStartedAt],
+    [indexedMessages, activeTurnId, activeTurnUserMessageId, activeStartedAt],
   );
 
-  // The live row's blocks merge INTO a persisted turn only when a persisted
+  // On legacy streams the live row merges into a turn only when a persisted
   // assistant message already shares its `turnId` (multi-record / post-snapshot
   // turns). The store routes streamed deltas to EITHER `messages` or
   // `liveAssistantMessage`, never both, so in the common streaming case the
@@ -1795,46 +2011,14 @@ export function useRenderedMessages(
   const liveAssistant = useMemo(
     () =>
       withJoiningApprovals(
-        input.liveAssistantMessage,
+        legacyLive,
         joiningTurnId,
         pendingApprovals,
         input.pendingRequests,
       ),
-    [
-      input.liveAssistantMessage,
-      joiningTurnId,
-      pendingApprovals,
-      input.pendingRequests,
-    ],
+    [legacyLive, joiningTurnId, pendingApprovals, input.pendingRequests],
   );
-  const liveTurnKey = liveAssistant === null ? null : liveAssistant.turnId;
-
-  // Head/tail partition for the merge case: carve the live turn's records out
-  // of the settled walk so a streaming delta re-derives ONLY the active turn
-  // (the tail), leaving the settled head untouched per tick. The final memo
-  // re-interleaves the partitions through the shared `createdAt` sort, so the
-  // split never changes row ids or order. Per-tick stability: every dep here
-  // changes on snapshots or turn boundaries, never on streamed deltas. An
-  // empty `activeTurn` means the live row (if any) stands alone.
-  const partition = useMemo((): {
-    readonly settled: ReadonlyArray<OpenMessage>;
-    readonly activeTurn: ReadonlyArray<OpenMessage>;
-  } => {
-    const isActiveTurnRecord = (message: OpenMessage): boolean =>
-      message.role === "assistant" && message.turnId === liveTurnKey;
-    const activeTurn =
-      liveTurnKey === null
-        ? NO_MESSAGES
-        : input.messages.filter(isActiveTurnRecord);
-    if (activeTurn.length === 0) {
-      return { settled: input.messages, activeTurn: NO_MESSAGES };
-    }
-    return {
-      settled: input.messages.filter((message) => !isActiveTurnRecord(message)),
-      activeTurn,
-    };
-  }, [input.messages, liveTurnKey]);
-  const liveMergesIntoPersisted = partition.activeTurn.length > 0;
+  const liveMergesIntoPersisted = changingRecords.length > 0;
 
   // A withdrawn opening anchors nothing: its row is hidden below, and a
   // record-less `turn.stopped` naming it (a legacy chat's stop during the old
@@ -1852,9 +2036,9 @@ export function useRenderedMessages(
     return users;
   }, [userMessagesById, input.pendingUserMessages, hiddenWithdrawnMessageId]);
 
-  const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
-    partition.activeTurn,
-    liveAssistant,
+  const activeTurnSteeredIdsKey = useMemo(
+    () => activeTurnSteeredIdsContentKey(changingRecords, liveAssistant),
+    [changingRecords, liveAssistant],
   );
   const activeTurnSteeredMessageIds = useMemo(
     (): ReadonlySet<string> =>
@@ -1870,7 +2054,7 @@ export function useRenderedMessages(
   // sweep; anything else fell out of the transcript (branch edits, deletes).
   const retainedTurnKeys = useMemo((): ReadonlySet<string> => {
     const keys = new Set(
-      input.messages
+      indexedMessages
         .filter(
           (message): message is OpenAssistantMessage =>
             message.role === "assistant",
@@ -1879,7 +2063,7 @@ export function useRenderedMessages(
     );
     if (liveTurnKey !== null) keys.add(liveTurnKey);
     return keys;
-  }, [input.messages, liveTurnKey]);
+  }, [indexedMessages, liveTurnKey]);
   const stoppedWithoutAssistantRecords = useMemo(
     () =>
       renderStoppedTurnsWithoutAssistantRecords(
@@ -1894,22 +2078,23 @@ export function useRenderedMessages(
   const finishedTurns = useMemo(
     () =>
       finishedWebhookTurns({
-        messages: input.messages,
+        messages: indexedMessages,
         events: input.events,
         lifecycles: turnLifecycleTimingByTurnKey,
         running: [activeTurnId, liveTurnKey],
       }),
     [
-      input.messages,
+      indexedMessages,
       input.events,
       turnLifecycleTimingByTurnKey,
       activeTurnId,
       liveTurnKey,
     ],
   );
-  const persisted = useMemo(() => {
-    const rows = renderPersistedMessages({
-      messages: partition.settled,
+  const renderHead = useMemo(() => {
+    const projection: PersistedMessagesRenderInput = {
+      messages: settled,
+      records,
       continuation: {
         running: activeTurnId ?? liveTurnKey,
         activeTurnUserMessageId,
@@ -1938,8 +2123,8 @@ export function useRenderedMessages(
       ctx: displayContext,
       epicId,
       chatId: ownerId,
-    });
-    return withFinishedTurns(rows, finishedTurns);
+    };
+    return prepareTranscript(projection, finishedTurns);
   }, [
     finishedTurns,
     input.skeleton,
@@ -1948,7 +2133,8 @@ export function useRenderedMessages(
     activeTurnUserMessageId,
     pendingTurn,
     liveTurnKey,
-    partition,
+    settled,
+    records,
     userMessagesById,
     profileLabelsByTurnKey,
     contextByTurnKey,
@@ -1966,16 +2152,14 @@ export function useRenderedMessages(
     ownerId,
   ]);
 
-  // The tail: re-derives per streamed delta, but walks only the active turn's
-  // records. The live turn always carries `startedAt` (set at turn start), so
-  // the settled walk's `lastUserTimestamp` legacy anchor fallback is not
-  // needed here.
-  const activeTurn = useMemo(
+  // Legacy live blocks merge with their persisted records here.
+  const tail = useMemo(
     () =>
-      partition.activeTurn.length === 0
+      changingRecords.length === 0
         ? NO_RENDERED_MESSAGES
         : renderPersistedMessages({
-            messages: partition.activeTurn,
+            messages: changingRecords,
+            records,
             userMessagesById,
             profileLabelsByTurnKey,
             contextByTurnKey,
@@ -1994,9 +2178,10 @@ export function useRenderedMessages(
             ctx: displayContext,
             epicId,
             chatId: ownerId,
-          }),
+          }).rows,
     [
-      partition,
+      changingRecords,
+      records,
       userMessagesById,
       profileLabelsByTurnKey,
       contextByTurnKey,
@@ -2014,6 +2199,11 @@ export function useRenderedMessages(
     ],
   );
 
+  const persisted = useMemo(() => {
+    const rows = renderHead(drafts);
+    return tail.length ? [...rows, ...tail] : rows;
+  }, [renderHead, drafts, tail]);
+
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
     () =>
@@ -2030,7 +2220,7 @@ export function useRenderedMessages(
   const { opening, openingId } = useKeptOpening({
     handed: input.opening,
     pending: input.pendingUserMessages,
-    hostRows: [persisted, activeTurn, waiting],
+    hostRows: [persisted, waiting],
     queue: input.queueItems,
     withdrawnMessageId: hiddenWithdrawnMessageId,
   });
@@ -2102,10 +2292,6 @@ export function useRenderedMessages(
       withoutRequeued(persisted, requeued),
       hiddenWithdrawnMessageId,
     );
-    const shownActiveTurn = withoutWithdrawnUserRow(
-      withoutRequeued(activeTurn, requeued),
-      hiddenWithdrawnMessageId,
-    );
     const shownPending = withoutWithdrawnUserRow(
       pending,
       hiddenWithdrawnMessageId,
@@ -2143,12 +2329,7 @@ export function useRenderedMessages(
             activeTurnStartedAt: presentation.elapsedStartedAt,
             activeTurnMeta: activeRunMeta,
             turnPauseAccounting,
-            rendered: [
-              ...shownPersisted,
-              ...shownActiveTurn,
-              ...shownPending,
-              ...live,
-            ],
+            rendered: [...shownPersisted, ...shownPending, ...live],
           });
 
     // A prompt is drawn in one place.
@@ -2159,9 +2340,7 @@ export function useRenderedMessages(
     // optimistic row stays in the store (a queued send is not a lost send) and
     // is not drawn. Once the host has persisted the message, that transcript
     // row is the copy; the optimistic row shares its id and drops.
-    const persistedIds = new Set(
-      [...shownPersisted, ...shownActiveTurn].map((message) => message.id),
-    );
+    const persistedIds = new Set(shownPersisted.map((message) => message.id));
     // A waiting message's transcript row is its copy once the host has
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
@@ -2198,10 +2377,8 @@ export function useRenderedMessages(
     // `pinImportedChatMarkers`), so sorting them would only file them wrongly.
     const baseRows = [
       ...shownPersisted,
-      ...shownActiveTurn,
       ...placeOpeningFollowUps(opening, dedupedPending, [
         shownPersisted,
-        shownActiveTurn,
         shownWaiting,
       ]),
       ...shownWaiting,
@@ -2304,7 +2481,6 @@ export function useRenderedMessages(
     );
   }, [
     persisted,
-    activeTurn,
     pending,
     waiting,
     live,
@@ -2335,22 +2511,19 @@ export function useRenderedMessages(
   // A memo of its own, off the one above: `chatWorking` flips with every
   // background edge and must not rebuild the row list to restamp one row.
   const chatWorking = input.chatWorking ?? false;
-  return useMemo(
+  const presentRow = useMemo(
     () =>
-      withOwedAutonomousResume(
-        presentActiveRows({
-          rows,
-          joiningTurnId,
-          input: { ownerId: input.ownerId, activeTurn: input.activeTurn },
-          pendingTurn,
-          observedAt,
-          localPrompt,
-          meta: activeRunMeta,
-        }),
-        chatWorking,
-      ),
+      activeRowPresenter({
+        records,
+        joiningTurnId,
+        input: { ownerId: input.ownerId, activeTurn: input.activeTurn },
+        pendingTurn,
+        observedAt,
+        localPrompt,
+        meta: activeRunMeta,
+      }),
     [
-      rows,
+      records,
       joiningTurnId,
       input.ownerId,
       input.activeTurn,
@@ -2358,8 +2531,11 @@ export function useRenderedMessages(
       observedAt,
       localPrompt,
       activeRunMeta,
-      chatWorking,
     ],
+  );
+  return useMemo(
+    () => withOwedAutonomousResume(rows.map(presentRow), chatWorking),
+    [rows, presentRow, chatWorking],
   );
 }
 
@@ -2372,16 +2548,19 @@ function pendingRunState(
 }
 
 function localPromptForPresentation(
-  input: RenderedMessagesInput,
+  messages: readonly OpenMessage[],
+  pending: readonly PendingUserMessage[],
+  activeUserId: string | null,
   pendingTurn: PendingTurn | null,
 ): PendingUserMessage | undefined {
-  const id = input.activeTurn?.userMessageId ?? pendingTurn?.messageId;
+  const id = activeUserId ?? pendingTurn?.messageId;
   if (
     id === undefined ||
-    input.messages.some((message) => message.messageId === id)
+    !pending.length ||
+    messages.some((message) => message.messageId === id)
   )
     return undefined;
-  return input.pendingUserMessages.find((message) => message.messageId === id);
+  return pending.find((message) => message.messageId === id);
 }
 
 function activePresentationMeta(
@@ -2399,28 +2578,36 @@ function activePresentationMeta(
   return { ...resolved, envCredentialVar, costUsd, costEstimated };
 }
 
-function presentActiveRows(args: {
+function activeRowPresenter(args: {
   readonly joiningTurnId: string | null;
-  readonly rows: ReadonlyArray<ChatMessageModel>;
+  readonly records: boolean;
   readonly input: Pick<RenderedMessagesInput, "ownerId" | "activeTurn">;
   readonly pendingTurn: PendingTurn | null;
   readonly observedAt: number;
   readonly localPrompt: PendingUserMessage | undefined;
   readonly meta: AssistantTurnMeta | null;
-}): ReadonlyArray<ChatMessageModel> {
-  const { rows, input, pendingTurn, observedAt, localPrompt, meta } = args;
+}): (row: ChatMessageModel) => ChatMessageModel {
+  const { input, pendingTurn, observedAt, localPrompt, meta } = args;
   // messageAccepted can precede the steer block. Keep the request on its
   // own turn even when an optimistic send sorts after the incoming event.
   const joining = args.joiningTurnId;
-  return rows.map((row) => {
+  const cache = args.records
+    ? new WeakMap<ChatMessageModel, ChatMessageModel>()
+    : null;
+  return (row) => {
     if (row.role !== "assistant") return row;
+    const cached = cache?.get(row);
+    if (cached) return cached;
     const current =
       joining !== null &&
       row.turnId === joining &&
       !row.outsideInputs?.byRow.size
         ? { ...row, joiningOutside: true }
         : row;
-    if (row.runState === null) return current;
+    if (row.runState === null) {
+      if (current !== row) cache?.set(row, current);
+      return current;
+    }
     const resolved = resolveTurnPresentation({
       chatId: input.ownerId,
       pendingTurn,
@@ -2429,14 +2616,16 @@ function presentActiveRows(args: {
       localMessageCreatedAt: localPrompt?.timestamp ?? null,
       hostAnchorAt: row.createdAt,
     });
-    return {
+    const presented = {
       ...current,
       createdAt: resolved.rowAnchorAt,
       elapsedStartedAt: resolved.elapsedStartedAt,
       workingVerbSeed: resolved.verbSeed,
       assistantMeta: activePresentationMeta(meta, row.assistantMeta),
     };
-  });
+    cache?.set(row, presented);
+    return presented;
+  };
 }
 
 /**
@@ -3022,6 +3211,7 @@ interface AssistantTurnAccumulator {
    * `ChatMessage.sendRecordIds`.
    */
   sendRecordIds: Map<string, string> | null;
+  imageRecordIds?: Map<readonly ImageGenerationResult[], string>;
   /**
    * How many of `blocks` are already mapped in `sendRecordIds`: each merge
    * maps only the blocks the previous record brought, so a turn of many
@@ -3105,14 +3295,21 @@ interface AssistantTurnAccumulator {
   feedbackDraft: BotFeedbackDraftProjection | null;
   /** The member's post a bot's direct reply answers; `null` on every other turn. */
   repliesTo: string | null;
-  imageResolutionsByBlockId: Map<
+  blockOwners: Map<OpenContentBlock, string> | null;
+  imageResolutions: Map<
     string,
     ReadonlyArray<AssistantMarkdownImageResolution>
   >;
-  generatedImageBlockIdByHash: Map<string, string>;
+  imageCardsByHash: Map<string, ImageCards>;
+}
+
+interface ImageCards {
+  readonly first: string;
+  readonly byOwner: Map<string, string>;
 }
 
 interface PersistedMessagesRenderInput {
+  readonly records: boolean;
   readonly continuation?: {
     readonly running: string | null;
     readonly activeTurnUserMessageId: string | null;
@@ -3184,28 +3381,98 @@ interface RenderLiveAssistantInput {
   readonly chatId: string;
 }
 
-function renderPersistedMessages(
+interface TurnPosition {
+  readonly indices: number[];
+  readonly start: number;
+  readonly count: number;
+  readonly lastUserTimestamp: number | null;
+  readonly isLastTurn: boolean;
+}
+
+function renderDraft(
   input: PersistedMessagesRenderInput,
-): ReadonlyArray<ChatMessageModel> {
+  turnKey: string,
+  position: TurnPosition,
+  draft: TurnDraft,
+): readonly ChatMessageModel[] {
+  const updated = new Map<string, AssistantTurnAccumulator>();
+  for (const index of position.indices) {
+    const message = draft.get(index) ?? input.messages[index];
+    if (message.role === "assistant")
+      addAssistantMessageToAccumulator(updated, message, input, undefined);
+  }
+  const acc = updated.get(turnKey);
+  if (!acc) return [];
+  return renderPersistedAssistantMessageTurn({
+    input,
+    turnKey,
+    acc,
+    turnCache: assistantTurnCacheForContext(input.ctx),
+    isLastTurn: position.isLastTurn,
+    lastUserTimestamp: position.lastUserTimestamp,
+  });
+}
+
+// A turn can emit several rows or none. Apply the latest drafts at their
+// original positions, from right to left so earlier offsets stay valid.
+function prepareTranscript(
+  input: PersistedMessagesRenderInput,
+  finished: ReadonlyMap<string, string>,
+): (drafts: ReadonlyMap<string, TurnDraft>) => readonly ChatMessageModel[] {
+  const { rows, turns } = renderPersistedMessages(input);
+  const base = withFinishedTurns(rows, finished);
+  const cache = new WeakMap<TurnDraft, readonly ChatMessageModel[]>();
+  return (drafts) => {
+    if (!drafts.size) return base;
+    const patches = [];
+    for (const [key, draft] of drafts) {
+      const position = turns.get(key);
+      if (!position) continue;
+      let replacement = cache.get(draft);
+      if (!replacement) {
+        replacement = withFinishedTurns(
+          renderDraft(input, key, position, draft),
+          finished,
+        );
+        cache.set(draft, replacement);
+      }
+      patches.push({ position, replacement });
+    }
+    const out = base.slice();
+    patches.sort((a, b) => b.position.indices[0] - a.position.indices[0]);
+    for (const { position, replacement } of patches)
+      out.splice(position.start, position.count, ...replacement);
+    return out;
+  };
+}
+
+function renderPersistedMessages(input: PersistedMessagesRenderInput): {
+  rows: readonly ChatMessageModel[];
+  turns: ReadonlyMap<string, TurnPosition>;
+} {
   const userCache = userCacheForContext(input.ctx);
   const turnCache = assistantTurnCacheForContext(input.ctx);
   const turnAccumulator = new Map<string, AssistantTurnAccumulator>();
+  const positions = liveBlockPositions(input.liveAssistant);
   for (const message of input.messages) {
     if (message.role !== "assistant") continue;
     addAssistantMessageToAccumulator(
       turnAccumulator,
       message,
-      input.profileLabelsByTurnKey.get(assistantTurnKey(message)) ?? null,
+      input,
+      positions && input.liveAssistant?.turnId === assistantTurnKey(message)
+        ? positions
+        : undefined,
     );
   }
-  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant);
+  appendLiveAssistantBlocks(turnAccumulator, input.liveAssistant, positions);
   const userMessagesById = input.userMessagesById;
   const nestedSteeredMessageIds = new Set([
     ...nestedSteeredMessageIdsFromTurns(turnAccumulator, userMessagesById),
     ...input.externallyNestedSteeredMessageIds,
   ]);
 
-  const emittedTurns = new Set<string>();
+  const turns = new Map<string, TurnPosition>();
   const out: ChatMessageModel[] = [];
   // Prefer `assistantMessage.startedAt` (schema field, set at turn-start and
   // never overwritten). Legacy records persisted before that field exists come
@@ -3214,7 +3481,7 @@ function renderPersistedMessages(
   // has a meaningful anchor instead of collapsing onto the (per-delta
   // rewritten) `acc.timestamp`. `acc.timestamp` is the last-resort floor.
   let lastUserTimestamp: number | null = null;
-  for (const message of input.messages) {
+  for (const [index, message] of input.messages.entries()) {
     if (message.role === "user") {
       if (nestedSteeredMessageIds.has(message.messageId)) {
         // A steered user message is a mid-turn interjection rendered INSIDE its
@@ -3227,22 +3494,36 @@ function renderPersistedMessages(
       out.push(renderPersistedUserMessage(message, input, userCache));
       continue;
     }
-    out.push(
-      ...renderPersistedAssistantMessageTurn({
-        message,
-        input,
-        turnAccumulator,
-        emittedTurns,
-        turnCache,
-        userMessagesById,
-        lastUserTimestamp,
-      }),
-    );
+    const turnKey = assistantTurnKey(message);
+    const earlier = turns.get(turnKey);
+    if (earlier) {
+      earlier.indices.push(index);
+      continue;
+    }
+    const acc = turnAccumulator.get(turnKey);
+    if (!acc) continue;
+    const isLastTurn = turns.size + 1 === turnAccumulator.size;
+    const models = renderPersistedAssistantMessageTurn({
+      input,
+      turnKey,
+      acc,
+      isLastTurn,
+      turnCache,
+      lastUserTimestamp,
+    });
+    turns.set(turnKey, {
+      indices: [index],
+      start: out.length,
+      count: models.length,
+      isLastTurn,
+      lastUserTimestamp,
+    });
+    out.push(...models);
   }
   if (input.sweepRetainedTurnKeys !== null) {
     sweepAssistantTurnCache(input.ctx, input.sweepRetainedTurnKeys);
   }
-  return out;
+  return { rows: out, turns };
 }
 
 /**
@@ -3409,12 +3690,11 @@ function renderPersistedUserMessage(
 }
 
 interface PersistedAssistantTurnRenderInput {
-  readonly message: OpenAssistantMessage;
   readonly input: PersistedMessagesRenderInput;
-  readonly turnAccumulator: ReadonlyMap<string, AssistantTurnAccumulator>;
-  readonly emittedTurns: Set<string>;
+  readonly turnKey: string;
+  readonly acc: AssistantTurnAccumulator;
+  readonly isLastTurn: boolean;
   readonly turnCache: Map<string, AssistantTurnCacheEntry>;
-  readonly userMessagesById: ReadonlyMap<string, OpenUserMessage>;
   readonly lastUserTimestamp: number | null;
 }
 
@@ -3626,16 +3906,13 @@ export function lastTurnPromisesContinuation(
   return false;
 }
 
-function hasContinued(
-  args: PersistedAssistantTurnRenderInput,
-  acc: AssistantTurnAccumulator,
-  turnKey: string,
-): boolean {
+function hasContinued(args: PersistedAssistantTurnRenderInput): boolean {
+  const { acc, turnKey } = args;
   const evidence = args.input.continuation;
   if (!evidence || !acc.blocks.some(promisesContinuation)) return false;
   // Each turn enters the accumulator once, in transcript order. A person's
   // next message alone does not mean work has started.
-  if (args.emittedTurns.size < args.turnAccumulator.size) return true;
+  if (!args.isLastTurn) return true;
   const { running, skeleton } = evidence;
   if (running !== null && running !== turnKey) return true;
   // A turn can start and end without leaving an assistant record.
@@ -3705,21 +3982,17 @@ function movedEnding(block: OpenContentBlock): boolean {
 
 // Only the host can retire a moved ending. A later turn could be a new
 // request, and a Focused copy can omit the original request id entirely.
-function hideLiveMoveEnding(
+function hideMoveEnding(
   args: PersistedAssistantTurnRenderInput,
-  acc: AssistantTurnAccumulator,
-  first: string | null,
+  lifecycle: TurnLifecycleTiming | null,
 ): boolean {
+  if (!args.acc.blocks.some(movedEnding))
+    return lifecycle?.continuedMove === true;
+  const first = lifecycle?.first ?? null;
   const { continuation, activeRunState } = args.input;
-  if (
-    !continuation ||
-    activeRunState !== "running" ||
-    !acc.blocks.some(movedEnding)
-  )
-    return false;
+  if (!continuation || activeRunState !== "running") return false;
   // Before the host names the running turn, only the tail is awaiting it.
-  if (continuation.activating)
-    return args.emittedTurns.size === args.turnAccumulator.size;
+  if (continuation.activating) return args.isLastTurn;
   return first !== null && continuation.activeTurnUserMessageId === first;
 }
 
@@ -3753,13 +4026,8 @@ function turnStarter(
 function renderPersistedAssistantMessageTurn(
   args: PersistedAssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
-  const { emittedTurns, input, message, turnAccumulator, turnCache } = args;
-  const turnKey = assistantTurnKey(message);
-  if (emittedTurns.has(turnKey)) return [];
-  const acc = turnAccumulator.get(turnKey);
-  if (acc === undefined) return [];
-  emittedTurns.add(turnKey);
-  const continued = hasContinued(args, acc, turnKey);
+  const { input, turnKey, acc, turnCache } = args;
+  const continued = hasContinued(args);
 
   const checkpointView = input.checkpointViews.get(turnKey) ?? null;
   // The "Changes" group is held back until the assistant turn completes, so
@@ -3799,13 +4067,13 @@ function renderPersistedAssistantMessageTurn(
     notificationOnlyAutonomousResume,
     acc.timestamp,
   );
-  const { first, signature } = turnStarter(lifecycle, args.userMessagesById);
-  const hideMovedEnding = hideLiveMoveEnding(args, acc, first);
+  const { first, signature } = turnStarter(lifecycle, input.userMessagesById);
+  const hideMovedEnding = hideMoveEnding(args, lifecycle);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
     checkpointSignature(checkpointView),
-    nestedSteeredUsersSignature(acc.blocks, args.userMessagesById, input.ctx),
+    nestedSteeredUsersSignature(acc.blocks, input.userMessagesById, input.ctx),
     completionToken,
     String(retryTurnEnded),
     String(continued),
@@ -3848,7 +4116,7 @@ function renderPersistedAssistantMessageTurn(
     runState,
     pause,
     stopped,
-    userMessagesById: args.userMessagesById,
+    userMessagesById: input.userMessagesById,
     rowAnchorAt: timing.rowAnchorAt,
     elapsedStartedAt: timing.elapsedStartedAt,
     ctx: input.ctx,
@@ -3908,39 +4176,66 @@ function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
   };
 }
 
+// Map only the previous record's blocks, before advancing the owner.
+function indexPreviousRecord(
+  existing: AssistantTurnAccumulator,
+  records: boolean,
+) {
+  // On the records line each send carries its source even if IDs repeat.
+  const sendRecordIds = records
+    ? null
+    : (existing.sendRecordIds ?? new Map<string, string>());
+  for (
+    let index = existing.sendRecordIndexedBlocks;
+    index < existing.blocks.length;
+    index += 1
+  ) {
+    const block = existing.blocks[index];
+    // Tool ids can collide with a reaction target in another message.
+    // A segment with an explicit source takes priority over this fallback.
+    if (block.type === "tool_call" && block.imageResults.length) {
+      (existing.imageRecordIds ??= new Map()).set(
+        block.imageResults,
+        existing.messageId,
+      );
+    }
+    if (
+      sendRecordIds &&
+      isPersonSendBlock(block) &&
+      !sendRecordIds.has(block.blockId)
+    ) {
+      sendRecordIds.set(block.blockId, existing.messageId);
+    }
+  }
+  existing.sendRecordIds = sendRecordIds;
+  existing.sendRecordIndexedBlocks = existing.blocks.length;
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
-  profileLabel: string | null,
+  input: PersistedMessagesRenderInput,
+  positions: LivePositions | undefined,
 ): void {
   const turnKey = assistantTurnKey(message);
+  const { records } = input;
+  const profileLabel = input.profileLabelsByTurnKey.get(turnKey) ?? null;
   const existing = turnAccumulator.get(turnKey);
   if (existing !== undefined) {
-    // Every send to the person not mapped yet came from the record folded last:
-    // the earlier ones were mapped at their own merge.
-    const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
-    for (
-      let index = existing.sendRecordIndexedBlocks;
-      index < existing.blocks.length;
-      index += 1
-    ) {
-      const block = existing.blocks[index];
-      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
-        sendRecordIds.set(block.blockId, existing.messageId);
-      }
-    }
-    existing.sendRecordIds = sendRecordIds;
-    existing.sendRecordIndexedBlocks = existing.blocks.length;
+    indexPreviousRecord(existing, records);
+    existing.turnMessageIds = [
+      ...(existing.turnMessageIds ?? [existing.messageId]),
+      message.messageId,
+    ];
+    existing.messageId = message.messageId;
     ownedTurnBlocks(existing).push(...message.blocks);
-    addAssistantImageProjection(
+    addAssistantBlockProjection(
       existing,
       message.blocks,
-      assistantImageResolutions(message).map((entry) => ({
-        messageId: message.messageId,
-        entry,
-      })),
+      storedImageProjection(message, records),
+      positions,
     );
-    existing.signatureParts.push(assistantRecordSignature(message));
+    existing.signatureParts.push(assistantRecordSignature(message, records));
     // A turn split across multiple AssistantMessage records (subagent flows,
     // legacy/migrated snapshots) must merge timestamps, not keep the FIRST
     // record's: completedAt = max(timestamp) so the elapsed reflects the real
@@ -3973,11 +4268,6 @@ function addAssistantMessageToAccumulator(
       existing.costEstimated = nextCost.costEstimated;
     }
     mergeBotRowFields(existing, message);
-    existing.turnMessageIds = [
-      ...(existing.turnMessageIds ?? [existing.messageId]),
-      message.messageId,
-    ];
-    existing.messageId = message.messageId;
     return;
   }
   const created: AssistantTurnAccumulator = {
@@ -3992,7 +4282,7 @@ function addAssistantMessageToAccumulator(
     // Alias, not a copy - `ownedTurnBlocks` clones on the first mutation.
     blocks: message.blocks,
     blocksOwned: false,
-    signatureParts: [assistantRecordSignature(message)],
+    signatureParts: [assistantRecordSignature(message, records)],
     profileLabel,
     reasoningEffort: message.reasoningEffort,
     serviceTier: message.serviceTier,
@@ -4004,44 +4294,90 @@ function addAssistantMessageToAccumulator(
     surface: null,
     feedbackDraft: null,
     repliesTo: null,
-    imageResolutionsByBlockId: new Map(),
-    generatedImageBlockIdByHash: new Map(),
+    blockOwners: records ? new Map() : null,
+    imageResolutions: new Map(),
+    imageCardsByHash: new Map(),
   };
   mergeBotRowFields(created, message);
-  addAssistantImageProjection(
+  addAssistantBlockProjection(
     created,
     message.blocks,
-    assistantImageResolutions(message).map((entry) => ({
-      messageId: message.messageId,
-      entry,
-    })),
+    storedImageProjection(message, records),
+    positions,
   );
   turnAccumulator.set(turnKey, created);
 }
 
-function addAssistantImageProjection(
+function storedImageProjection(
+  message: OpenAssistantMessage & {
+    readonly [transientMessageImages]?: MessageImages;
+  },
+  records: boolean,
+): MessageImages {
+  if (!records && message[transientMessageImages])
+    return message[transientMessageImages];
+  return {
+    current: assistantImageResolutions(message).map((entry) => ({
+      messageId: message.messageId,
+      entry,
+    })),
+  };
+}
+
+function addAssistantBlockProjection(
   acc: AssistantTurnAccumulator,
   blocks: ReadonlyArray<OpenContentBlock>,
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
+  images: MessageImages,
+  positions: LivePositions | undefined,
 ): void {
-  for (const block of blocks) {
-    if (block.type === "text") {
-      acc.imageResolutionsByBlockId.set(block.blockId, resolutions);
-      continue;
-    }
-    if (block.type !== "tool_call" || block.toolName !== "image_generation") {
-      continue;
-    }
-    // Image-generation cards stay top-level even when their tool call belongs
-    // to a subagent, so their hashes are valid echo-deduplication targets.
-    for (const result of block.imageResults) {
-      if (!acc.generatedImageBlockIdByHash.has(result.attachmentHash)) {
-        acc.generatedImageBlockIdByHash.set(
-          result.attachmentHash,
-          block.blockId,
-        );
+  // The plan can split and rehome blocks. A block id can repeat across
+  // records, so keep its owner even when that record has no resolutions.
+  const owner = acc.messageId;
+  if (acc.blockOwners) acc.imageResolutions.set(owner, images.current);
+  const offset = acc.blocks.length - blocks.length;
+  let part = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match) match.index = match.index === undefined ? offset + i : null;
+    const generated =
+      block.type === "tool_call" && block.toolName === "image_generation";
+    if (acc.blockOwners) {
+      // Shared immutable blocks can occur in two different records.
+      let occurrence = block;
+      if (acc.blockOwners.has(block)) {
+        occurrence = { ...block };
+        ownedTurnBlocks(acc)[offset + i] = occurrence;
       }
+      acc.blockOwners.set(occurrence, owner);
+    } else if (block.type === "steer") {
+      part++;
+    } else if (block.type === "text" || hasReplyImage(block)) {
+      acc.imageResolutions.set(
+        block.blockId,
+        images.beforeSteer?.[part] ?? images.current,
+      );
     }
+    if (generated) addGeneratedImageCard(acc, block);
+  }
+}
+
+function addGeneratedImageCard(
+  acc: AssistantTurnAccumulator,
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): void {
+  const owner = acc.messageId;
+  const cardId = acc.blockOwners
+    ? imageCardId(owner, block.blockId)
+    : block.blockId;
+  for (const { attachmentHash } of block.imageResults) {
+    let cards = acc.imageCardsByHash.get(attachmentHash);
+    if (!cards) {
+      cards = { first: cardId, byOwner: new Map() };
+      acc.imageCardsByHash.set(attachmentHash, cards);
+    }
+    if (acc.blockOwners && !cards.byOwner.has(owner))
+      cards.byOwner.set(owner, cardId);
   }
 }
 
@@ -4051,49 +4387,132 @@ function minNullable(a: number | null, b: number | null): number | null {
   return a < b ? a : b;
 }
 
+// Only look for live ids in the existing image walk. A command and its
+// approval can share an id, so only repetitions within a type are ambiguous.
+interface LivePosition {
+  // Unseen until the first match. A second match makes the position ambiguous.
+  index: number | undefined | null;
+}
+type LivePositions = Partial<
+  Record<OpenContentBlock["type"], Map<string, LivePosition>>
+>;
+
+function liveBlockPositions(
+  live: LiveAssistantMessage | null,
+): LivePositions | undefined {
+  if (!live?.blocks.length) return undefined;
+  const positions: LivePositions = {};
+  for (const { type, blockId } of live.blocks) {
+    const byId = (positions[type] ??= new Map<string, LivePosition>());
+    byId.set(blockId, { index: byId.has(blockId) ? null : undefined });
+  }
+  return positions;
+}
+
 function appendLiveAssistantBlocks(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   liveAssistant: LiveAssistantMessage | null,
+  positions: LivePositions | undefined,
 ): void {
   if (liveAssistant === null) return;
   const acc = turnAccumulator.get(liveAssistant.turnId);
   if (acc === undefined) return;
-  ownedTurnBlocks(acc).push(...liveAssistant.blocks);
+  const stored = ownedTurnBlocks(acc);
+  for (const block of liveAssistant.blocks) {
+    const match = positions?.[block.type]?.get(block.blockId);
+    if (match && typeof match.index === "number") {
+      const once = sharedDisplayBlock(stored[match.index], block);
+      // For equal or prefix-related text, the longer copy contains both
+      // inputs. An image can have different owners even for identical text.
+      if (once && (once.type !== "text" || !mayContainImage(once.text))) {
+        stored[match.index] = once;
+        continue;
+      }
+    }
+    stored.push(block);
+  }
   // The live record carries a monotonic version, so the streaming turn
   // re-signs in O(1) per delta instead of re-hashing its whole block list.
   acc.signatureParts.push(
-    `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
+    `live:${liveAssistant.blocksVersion}:${identityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
   addLiveAssistantImageProjection(acc, liveAssistant);
+}
+
+function hasReplyImage(block: OpenContentBlock): boolean {
+  if (block.type !== "tool_call") return false;
+  const reply = personMessageOf(block);
+  return reply?.reached === true && mayContainImage(reply.text);
+}
+
+// Inline, reference and incomplete Markdown images all start with ![.
+// The raw HTML parser also accepts <image> as an alias for <img>.
+function mayContainImage(text: string): boolean {
+  return (
+    text.includes("![") || (text.includes("<") && /<im(?:g|age)/i.test(text))
+  );
+}
+
+// Live and stored versions count different writes. Only collapse copies
+// when equality, interview settlement or append-only content proves overlap.
+function sharedDisplayBlock(
+  stored: OpenContentBlock,
+  live: OpenContentBlock,
+): OpenContentBlock | null {
+  if (
+    stored.type === "interview" &&
+    live.type === "interview" &&
+    matchesRangeInterview(stored, live)
+  )
+    return mergeInterviewFact(stored, live);
+  if (jsonValuesEqual(stored, live)) return stored;
+  if (stored.parentBlockId !== live.parentBlockId) return null;
+  if (
+    stored.type === "text" &&
+    live.type === "text" &&
+    !stored.providerNotice &&
+    !live.providerNotice &&
+    jsonValuesEqual(stored.browserSession, live.browserSession) &&
+    jsonValuesEqual(stored.answersEvent, live.answersEvent) &&
+    jsonValuesEqual(stored.externalReply, live.externalReply)
+  ) {
+    return longerContent(stored, live, stored.text, live.text);
+  }
+  if (stored.type === "reasoning" && live.type === "reasoning")
+    return longerContent(stored, live, stored.content, live.content);
+  return null;
+}
+
+function longerContent(
+  stored: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  live: Extract<OpenContentBlock, { type: "text" | "reasoning" }>,
+  a: string,
+  b: string,
+): OpenContentBlock | null {
+  if (!a.startsWith(b) && !b.startsWith(a)) return null;
+  const longer = a.length >= b.length ? stored : live;
+  const other = longer === stored ? live : stored;
+  return longer.status === "streaming" && other.status === "completed"
+    ? {
+        ...longer,
+        status: "completed",
+        timestamp: Math.max(longer.timestamp, other.timestamp),
+      }
+    : longer;
 }
 
 function addLiveAssistantImageProjection(
   acc: AssistantTurnAccumulator,
   liveAssistant: LiveAssistantMessage,
 ): void {
-  const liveResolutionMessageIds = new Set(
-    liveAssistant.imageResolutions.map((resolution) => resolution.messageId),
-  );
-  let ownerMessageId: string | null =
-    liveAssistant.imageResolutionOwnerMessageId ?? null;
-  if (liveAssistant.imageResolutionOwnerMessageId === undefined) {
-    ownerMessageId = acc.messageId;
-  }
-  if (
-    liveAssistant.imageResolutionOwnerMessageId === undefined &&
-    isTransientLiveAssistantMessageId(acc.messageId)
-  ) {
-    const [onlyMessageId] = liveResolutionMessageIds;
-    ownerMessageId = liveResolutionMessageIds.size === 1 ? onlyMessageId : null;
-  }
-  addAssistantImageProjection(
+  addAssistantBlockProjection(
     acc,
     liveAssistant.blocks,
-    ownerMessageId === null
-      ? []
-      : liveAssistant.imageResolutions.filter(
-          (resolution) => resolution.messageId === ownerMessageId,
-        ),
+    liveMessageImages(
+      liveAssistant,
+      isTransientLiveAssistantMessageId(acc.messageId) ? null : acc.messageId,
+    ),
+    undefined,
   );
 }
 
@@ -4126,7 +4545,7 @@ const assistantRecordSignatureCache = new WeakMap<
 >();
 
 /**
- * Stable per-array identity token.
+ * Stable identity for an immutable record or a legacy block array.
  *
  * `blocksVersion` alone is not sufficient even for a single record: an
  * authoritative snapshot can replace a record's blocks while preserving its
@@ -4140,14 +4559,14 @@ const assistantRecordSignatureCache = new WeakMap<
  * cases at O(1): same array plus same counter really is the same content;
  * a new array is a replacement regardless of what the counter says.
  */
-let blocksIdentityCounter = 0;
-const blocksIdentity = new WeakMap<ReadonlyArray<OpenContentBlock>, number>();
-function blocksIdentityToken(blocks: ReadonlyArray<OpenContentBlock>): number {
-  const existing = blocksIdentity.get(blocks);
+let identityCounter = 0;
+const recordIdentity = new WeakMap<object, number>();
+function identityToken(value: object): number {
+  const existing = recordIdentity.get(value);
   if (existing !== undefined) return existing;
-  blocksIdentityCounter += 1;
-  blocksIdentity.set(blocks, blocksIdentityCounter);
-  return blocksIdentityCounter;
+  identityCounter += 1;
+  recordIdentity.set(value, identityCounter);
+  return identityCounter;
 }
 
 /**
@@ -4217,13 +4636,19 @@ function imageResolutionsIdentityToken(
   return imageResolutionsIdentityCounter;
 }
 
-function assistantRecordSignature(message: OpenAssistantMessage): string {
+function assistantRecordSignature(
+  message: OpenAssistantMessage,
+  records: boolean,
+): string {
+  // A published record is immutable. Its identity covers the owner as
+  // well as whole-body replacements with unchanged lengths or counters.
+  if (records) return `record:${identityToken(message)}`;
   const imageIdentity = imageResolutionsIdentityToken(
     assistantImageResolutions(message),
   );
   const version = message.blocksVersion;
   if (version !== undefined) {
-    return `v:${version}#${blocksIdentityToken(message.blocks)}#i:${imageIdentity}`;
+    return `v:${version}#${identityToken(message.blocks)}#i:${imageIdentity}`;
   }
   const cached = assistantRecordSignatureCache.get(message);
   if (cached !== undefined) return cached;
@@ -4239,7 +4664,8 @@ function assistantRecordSignature(message: OpenAssistantMessage): string {
  * `blocksVersion` with its blocks' array identity so a replacement is caught
  * even when the counter is preserved (see `assistantRecordSignature`).
  *
- * A MULTI-record turn needs more than that. Records are minted at
+ * Immutable records fully describe the merged list in order.
+ * A legacy MULTI-record turn needs more than that. Records are minted at
  * `blocksVersion: 0`, so joining per-record parts positionally is only as
  * strong as the weakest part, and the merged list is what the render actually
  * consumes: two different merges can be assembled from parts that each look
@@ -4249,6 +4675,7 @@ function assistantRecordSignature(message: OpenAssistantMessage): string {
  */
 function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
   if (acc.signatureParts.length === 1) return acc.signatureParts[0];
+  if (acc.blockOwners) return acc.signatureParts.join("|");
   return `h:${turnSignature(acc.blocks)}#records:${acc.signatureParts.join("|")}`;
 }
 
@@ -4282,16 +4709,20 @@ interface AssistantTurnRenderInput {
 /** Infer legacy placement before steer boundaries split a turn into rows. */
 function resolveResumeDeliveryPlacements(
   blocks: ReadonlyArray<OpenContentBlock>,
+  owners: Map<OpenContentBlock, string> | null,
 ): ReadonlyArray<OpenContentBlock> {
   let hasAssistantWork = false;
   return blocks.map((block) => {
     if (block.type === "autonomous_resume") {
       const placement = block.deliveryPlacement ?? null;
       if (placement !== null) return block;
-      return {
+      const placed: OpenContentBlock = {
         ...block,
         deliveryPlacement: hasAssistantWork ? "in_turn" : "turn_start",
       };
+      const owner = owners?.get(block);
+      if (owner !== undefined) owners?.set(placed, owner);
+      return placed;
     }
     // Use the renderer's existing block vocabulary and visibility rules.
     // Steer markers map to null; notifications were handled above and do not
@@ -4357,14 +4788,18 @@ function activityInputs(
 function renderAssistantTurnRows(
   input: AssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
-  const blocks = resolveResumeDeliveryPlacements(input.acc.blocks);
+  const blocks = resolveResumeDeliveryPlacements(
+    input.acc.blocks,
+    input.acc.blockOwners,
+  );
   const plan = planAssistantTurnRows(blocks);
-  const homedSlices = sliceBlockIndicesHomedToCards(plan, blocks);
+  const cards = indexTurnCards(blocks, input.acc.blockOwners);
+  const homedSlices = sliceBlockIndicesHomedToCards(plan, blocks, cards);
   const rowIdByBlockId = assistantRowIdsByBlockId(
     plan,
     homedSlices,
     blocks,
-    input.turnKey,
+    input,
   );
 
   const outsideInputs = activityInputs(
@@ -4445,8 +4880,22 @@ function renderAssistantTurnRows(
       rowAnchorAt: input.rowAnchorAt,
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
+      parentKey: cards.parentKey,
     });
-    return outsideInputs ? { ...slice, outsideInputs } : slice;
+    const visible = input.hideMovedEnding
+      ? {
+          ...slice,
+          segments: slice.segments.map((segment) =>
+            segment.kind === "tool" &&
+            segment.endState === "interrupted" &&
+            !segment.stopped &&
+            isPersonReplyToolName(segment.toolName)
+              ? { ...segment, endState: null }
+              : segment,
+          ),
+        }
+      : slice;
+    return outsideInputs ? { ...visible, outsideInputs } : visible;
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
@@ -4559,7 +5008,7 @@ function withManualRungAnchor(
   return rows.map((row) => {
     if (
       row.role !== "assistant" ||
-      !row.segments.some((segment) => segment.id === anchorId)
+      !row.segments.some((segment) => segmentKey(segment) === anchorId)
     ) {
       return row;
     }
@@ -4647,6 +5096,7 @@ function withTurnCompletion(
       : {
           stoppedAt: input.stopped.stoppedAt,
           reason: input.stopped.reason,
+          ...(input.stopped.earlierReply ? { earlierReply: true } : {}),
           turnHadOutput: turnReplySegments.some(
             (segment) => segment.kind !== "autonomous_resume",
           ),
@@ -4685,6 +5135,7 @@ const NO_HOMED_SLICES: ReadonlyMap<number, ReadonlyArray<number>> = new Map();
 function sliceBlockIndicesHomedToCards(
   plan: AssistantTurnRowPlan,
   blocks: ReadonlyArray<OpenContentBlock>,
+  cards: TurnCards,
 ): ReadonlyMap<number, ReadonlyArray<number>> {
   if (!plan.split) return NO_HOMED_SLICES;
   const sliceByIndex = new Map<number, number>();
@@ -4696,39 +5147,69 @@ function sliceBlockIndicesHomedToCards(
       sliceByIndex.set(index, entry.chunkIndex);
     }
   }
-  const cardIndexById = cardBlockIndexById(blocks);
   let moved = false;
   for (let index = 0; index < blocks.length; index += 1) {
     const own = sliceByIndex.get(index);
     if (own === undefined) continue;
     const home =
-      sliceByIndex.get(rootCardBlockIndex(blocks, cardIndexById, index)) ?? own;
+      sliceByIndex.get(rootCardBlockIndex(blocks, cards, index)) ?? own;
     if (home !== own) moved = true;
     homed.get(home)?.push(index);
   }
   return moved ? homed : NO_HOMED_SLICES;
 }
 
-/**
- * Blocks a child can name as its card: a rendered subagent block, or a tool
- * call (a tool row that owns children draws as a card - see
- * `withToolCardParents`). A subagent wins an id it shares with a tool call.
- */
-function cardBlockIndexById(
-  blocks: ReadonlyArray<OpenContentBlock>,
-): ReadonlyMap<string, number> {
-  const byId = new Map<string, number>();
+type ParentKey = (
+  sourceMessageId: string | undefined,
+  parentId: string,
+) => BlockKey | undefined;
+interface TurnCards {
+  readonly parentKey: ParentKey;
+  readonly indexOfParent: (
+    block: OpenContentBlock,
+    parentId: string,
+  ) => number | undefined;
+}
+
+/** Resolve parents once over the whole turn, before splitting it. A child
+ * may continue a worker from another record only if the reference is
+ * unambiguous. Splitting first could make two candidates look unique. */
+function indexTurnCards(
+  blocks: readonly OpenContentBlock[],
+  owners: ReadonlyMap<OpenContentBlock, string> | null,
+): TurnCards {
+  if (!blocks.some((block) => (block.parentBlockId ?? null) !== null))
+    return { parentKey: blockKey, indexOfParent: () => undefined };
+  const indices = new Map<BlockKey, number>();
+  const unique = new Map<string, BlockKey | null>();
   blocks.forEach((block, index) => {
-    if (block.type === "subagent" && isRenderableSubAgentBlock(block)) {
-      byId.set(block.blockId, index);
-    }
+    if (
+      block.type !== "tool_call" &&
+      !(block.type === "subagent" && isRenderableSubAgentBlock(block))
+    )
+      return;
+    const key = blockKey(owners?.get(block), block.blockId);
+    // A subagent wins over its tool in the same record.
+    if (block.type === "subagent" || !indices.has(key)) indices.set(key, index);
+    if (owners === null) return;
+    const prior = unique.get(block.blockId);
+    unique.set(
+      block.blockId,
+      prior === undefined || prior === key ? key : null,
+    );
   });
-  blocks.forEach((block, index) => {
-    if (block.type === "tool_call" && !byId.has(block.blockId)) {
-      byId.set(block.blockId, index);
-    }
-  });
-  return byId;
+  const parentKey: ParentKey = (source, id) => {
+    const key = blockKey(source, id);
+    if (owners === null || indices.has(key)) return key;
+    return unique.get(id) ?? undefined;
+  };
+  return {
+    parentKey,
+    indexOfParent(block, id) {
+      const key = parentKey(owners?.get(block), id);
+      return key === undefined ? undefined : indices.get(key);
+    },
+  };
 }
 
 /**
@@ -4738,7 +5219,7 @@ function cardBlockIndexById(
  */
 function rootCardBlockIndex(
   blocks: ReadonlyArray<OpenContentBlock>,
-  cardIndexById: ReadonlyMap<string, number>,
+  cards: TurnCards,
   start: number,
 ): number {
   const seen = new Set<number>([start]);
@@ -4749,7 +5230,7 @@ function rootCardBlockIndex(
       ? (block.parentBlockId ?? null)
       : null;
     const parentIndex =
-      parentId === null ? undefined : cardIndexById.get(parentId);
+      parentId === null ? undefined : cards.indexOfParent(block, parentId);
     if (parentIndex === undefined || seen.has(parentIndex)) return current;
     seen.add(parentIndex);
     current = parentIndex;
@@ -4781,7 +5262,7 @@ function assistantRowIdsByBlockId(
   plan: AssistantTurnRowPlan,
   homedSlices: ReadonlyMap<number, ReadonlyArray<number>>,
   blocks: ReadonlyArray<OpenContentBlock>,
-  turnKey: string,
+  { turnKey, acc }: AssistantTurnRenderInput,
 ): ReadonlyMap<string, string> {
   const rowIdByBlockId = new Map<string, string>();
   for (const entry of plan.entries) {
@@ -4789,7 +5270,16 @@ function assistantRowIdsByBlockId(
     const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, plan.split);
     const indices = homedSlices.get(entry.chunkIndex) ?? entry.blockIndices;
     for (const index of indices) {
-      rowIdByBlockId.set(blocks[index].blockId, rowId);
+      const block = blocks[index];
+      if (
+        acc.blockOwners &&
+        (block.type !== "tool_call" || block.toolName !== "image_generation")
+      )
+        continue;
+      const owner = acc.blockOwners?.get(block);
+      const id =
+        owner === undefined ? block.blockId : imageCardId(owner, block.blockId);
+      rowIdByBlockId.set(id, rowId);
     }
   }
   return rowIdByBlockId;
@@ -4813,6 +5303,7 @@ interface AssistantTurnSliceRenderInput {
   readonly epicId: string;
   readonly chatId: string;
   readonly rowIdByBlockId: ReadonlyMap<string, string>;
+  readonly parentKey: ParentKey;
 }
 
 function renderAssistantTurnSlice(
@@ -4865,9 +5356,11 @@ function renderAssistantTurnSlice(
         retryTurnEnded: input.retryTurnEnded,
         epicId: input.epicId,
         chatId: input.chatId,
-        resolutionsByBlockId: input.acc.imageResolutionsByBlockId,
-        generatedImageBlockIdByHash: input.acc.generatedImageBlockIdByHash,
+        blockOwners: input.acc.blockOwners,
+        resolutions: input.acc.imageResolutions,
+        imageCardsByHash: input.acc.imageCardsByHash,
         rowIdByBlockId: input.rowIdByBlockId,
+        parentKey: input.parentKey,
       },
     ),
     structuredContent: null,
@@ -4887,6 +5380,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.imageRecordIds && {
+      imageRecordIds: input.acc.imageRecordIds,
+    }),
     ...(input.acc.sendRecordIds === null
       ? {}
       : { sendRecordIds: input.acc.sendRecordIds }),
@@ -4921,11 +5417,11 @@ function renderAssistantTurnSlice(
 }
 
 function deduplicatedAssistantImageTargets(
-  generatedImageBlockIdByHash: ReadonlyMap<string, string>,
+  imageCardsByHash: ReadonlyMap<string, ImageCards>,
   rowIdByBlockId: ReadonlyMap<string, string>,
   resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
 ): ReadonlyMap<string, AssistantMarkdownImageTarget> {
-  if (generatedImageBlockIdByHash.size === 0) {
+  if (imageCardsByHash.size === 0) {
     return NO_DEDUPLICATED_IMAGE_TARGETS;
   }
 
@@ -4933,8 +5429,11 @@ function deduplicatedAssistantImageTargets(
   for (const resolution of resolutions) {
     const entry = resolution.entry;
     if (entry.state !== "resolved") continue;
-    const toolBlockId = generatedImageBlockIdByHash.get(entry.attachmentHash);
-    if (toolBlockId === undefined) continue;
+    // A later record can echo an earlier card. Prefer its own generation
+    // when both records produced identical bytes, else keep the first match.
+    const cards = imageCardsByHash.get(entry.attachmentHash);
+    if (!cards) continue;
+    const toolBlockId = cards.byOwner.get(resolution.messageId) ?? cards.first;
     const rowId = rowIdByBlockId.get(toolBlockId);
     if (rowId === undefined) continue;
     const target = { toolBlockId, rowId };
@@ -5004,6 +5503,7 @@ function attachRunStateToTrailingAssistantSlice(
       rowAnchorAt: createdAt,
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
+      parentKey: blockKey,
     }),
   ];
 }
@@ -5543,6 +6043,7 @@ function renderWaitingPersonSend(
       {
         ...row,
         persistentMessageId: null,
+        queuedPrompt: true,
         ...(item.status === "paused" ? { heldOutside: true } : {}),
       },
     ];
@@ -5565,8 +6066,15 @@ function renderWaitingPersonSend(
       : WAITING_STATUS_LABEL,
     ctx,
   );
-  if (!turnRunning || !waitsForNextTurn(item)) return [row];
-  return [{ ...row, waitingForTurn: { queueItemId: item.queueItemId } }];
+  return [
+    {
+      ...row,
+      queuedPrompt: true,
+      ...(turnRunning && waitsForNextTurn(item)
+        ? { waitingForTurn: { queueItemId: item.queueItemId } }
+        : {}),
+    },
+  ];
 }
 
 /**
@@ -5689,7 +6197,7 @@ function renderLiveAssistant(
     blocks: [...liveAssistant.blocks],
     blocksOwned: true,
     signatureParts: [
-      `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
+      `live:${liveAssistant.blocksVersion}:${identityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
     ],
     profileLabel:
       input.profileLabelsByTurnKey.get(liveAssistant.turnId) ?? null,
@@ -5713,8 +6221,9 @@ function renderLiveAssistant(
     surface: null,
     feedbackDraft: null,
     repliesTo: null,
-    imageResolutionsByBlockId: new Map(),
-    generatedImageBlockIdByHash: new Map(),
+    blockOwners: null,
+    imageResolutions: new Map(),
+    imageCardsByHash: new Map(),
   };
   addLiveAssistantImageProjection(acc, liveAssistant);
   return renderAssistantTurnRows({
@@ -5890,6 +6399,7 @@ function renderStoppedTurnsWithoutAssistantRecords(
       stopped: {
         stoppedAt: stopped.stoppedAt,
         reason: stopped.reason,
+        ...(stopped.earlierReply ? { earlierReply: true } : {}),
         turnHadOutput: false,
         turnReplySegments: [],
       },
@@ -5978,6 +6488,44 @@ function placeObjectArtifactCards(
   return ordered;
 }
 
+// A card can stand in for a call that the activity timeline hides. Attach
+// the call before nesting or filtering, while these segments are still private.
+function addressRepresentedCalls(rows: readonly MessageSegment[]): void {
+  if (!rows.some((row) => row.kind === "subagent" || row.kind === "interview"))
+    return;
+  const cards = new Map<BlockKey, MessageSegment>();
+  const questions = new Map<string, MessageSegment>();
+  for (const row of rows) {
+    if (row.kind === "subagent" && row.spawnToolCallId !== null)
+      cards.set(blockKey(row.sourceMessageId, row.spawnToolCallId), row);
+    if (row.kind !== "interview" || row.sourceMessageId === undefined) continue;
+    const id = toolUseIdFromInterviewBlockId(row.id);
+    if (id !== null) cards.set(blockKey(row.sourceMessageId, id), row);
+    if (row.toolName !== null && isKnownInterviewDisplayToolName(row.toolName))
+      questions.set(row.sourceMessageId, row);
+  }
+  attachRepresentedCalls(rows, cards, questions);
+}
+
+function attachRepresentedCalls(
+  rows: readonly MessageSegment[],
+  cards: ReadonlyMap<BlockKey, MessageSegment>,
+  questions: ReadonlyMap<string, MessageSegment>,
+): void {
+  for (const row of rows) {
+    if (row.kind !== "tool" || row.sourceMessageId === undefined) continue;
+    const card =
+      cards.get(segmentBlockKey(row)) ?? questions.get(row.sourceMessageId);
+    if (
+      !card ||
+      (card.kind === "interview" &&
+        !isKnownInterviewDisplayToolName(row.toolName))
+    )
+      continue;
+    Object.assign(card, segmentSources(card, [row]));
+  }
+}
+
 function buildAssistantSegments(
   blocks: ReadonlyArray<OpenContentBlock>,
   checkpointView: CheckpointManifestView | null,
@@ -5987,12 +6535,14 @@ function buildAssistantSegments(
     readonly retryTurnEnded: boolean;
     readonly epicId: string;
     readonly chatId: string;
-    readonly resolutionsByBlockId: ReadonlyMap<
+    readonly blockOwners: ReadonlyMap<OpenContentBlock, string> | null;
+    readonly resolutions: ReadonlyMap<
       string,
       ReadonlyArray<AssistantMarkdownImageResolution>
     >;
-    readonly generatedImageBlockIdByHash: ReadonlyMap<string, string>;
+    readonly imageCardsByHash: ReadonlyMap<string, ImageCards>;
     readonly rowIdByBlockId: ReadonlyMap<string, string>;
+    readonly parentKey: ParentKey;
   },
 ): ReadonlyArray<MessageSegment> {
   const flat: MessageSegment[] = [];
@@ -6006,14 +6556,59 @@ function buildAssistantSegments(
     const cached = targetsByResolutions.get(resolutions);
     if (cached !== undefined) return cached;
     const computed = deduplicatedAssistantImageTargets(
-      imageProjection.generatedImageBlockIdByHash,
+      imageProjection.imageCardsByHash,
       imageProjection.rowIdByBlockId,
       resolutions,
     );
     targetsByResolutions.set(resolutions, computed);
     return computed;
   };
+  const withImageContext = (
+    segment: MessageSegment,
+    block: OpenContentBlock,
+    sourceMessageId: string | undefined,
+  ): MessageSegment => {
+    if (
+      segment.kind !== "text" &&
+      !(segment.kind === "tool" && hasReplyImage(block))
+    ) {
+      return segment;
+    }
+    const key =
+      imageProjection.blockOwners === null ? block.blockId : sourceMessageId;
+    const all =
+      key === undefined
+        ? NO_IMAGE_RESOLUTIONS
+        : (imageProjection.resolutions.get(key) ?? NO_IMAGE_RESOLUTIONS);
+    // Text can record an unavailable remote source. Person replies have
+    // their own HTTPS renderer, so they inherit local attachments only.
+    const resolutions =
+      segment.kind === "tool"
+        ? all.filter(
+            ({ entry }) => decodedLocalImageSource(entry.source) !== null,
+          )
+        : all;
+    if (segment.kind === "tool" && resolutions.length === 0) {
+      return segment;
+    }
+    return {
+      ...segment,
+      assistantImageContext: {
+        sourceBlockId: block.blockId,
+        epicId: imageProjection.epicId,
+        chatId: imageProjection.chatId,
+        resolutions,
+        // A reply survives Focused projection even when its generation
+        // card does not. Its image must stand on its own.
+        deduplicatedTargetsBySource:
+          segment.kind === "tool"
+            ? NO_DEDUPLICATED_IMAGE_TARGETS
+            : targetsFor(resolutions),
+      },
+    };
+  };
   for (const block of placeObjectArtifactCards(blocks)) {
+    const sourceMessageId = imageProjection.blockOwners?.get(block);
     if (
       block.type === "error" &&
       codexRetryVisibility(
@@ -6022,7 +6617,7 @@ function buildAssistantSegments(
         imageProjection.retryTurnEnded,
       ) === "active"
     ) {
-      flat.push({
+      const notice: MessageSegment = {
         id: block.blockId,
         kind: "provider_notice",
         status: "streaming",
@@ -6034,31 +6629,23 @@ function buildAssistantSegments(
         details: [{ label: "Reported by Codex", value: block.message }],
         receipt: null,
         parentId: block.parentBlockId ?? null,
-      });
+      };
+      if (sourceMessageId !== undefined)
+        setSegmentSource(notice, sourceMessageId);
+      flat.push(notice);
       continue;
     }
     const segment = blockToSegment(block);
-    if (segment !== null) {
-      const resolutions =
-        imageProjection.resolutionsByBlockId.get(block.blockId) ??
-        NO_IMAGE_RESOLUTIONS;
-      flat.push(
-        segment.kind === "text"
-          ? {
-              ...segment,
-              assistantImageContext: {
-                epicId: imageProjection.epicId,
-                chatId: imageProjection.chatId,
-                resolutions,
-                deduplicatedTargetsBySource: targetsFor(resolutions),
-              },
-            }
-          : segment,
-      );
-    }
+    if (segment === null) continue;
+    if (sourceMessageId !== undefined)
+      setSegmentSource(segment, sourceMessageId);
+    flat.push(withImageContext(segment, block, sourceMessageId));
   }
   const { rows, folded } = dedupeAndFoldRequestRows(flat);
-  const nested = suppressRedundantResumeMarkers(nestSubagentChildren(rows));
+  if (imageProjection.blockOwners !== null) addressRepresentedCalls(rows);
+  const nested = suppressRedundantResumeMarkers(
+    nestSubagentChildren(rows, imageProjection.parentKey),
+  );
   // Auth errors (`code: "auth"`) deliberately render as normal error segments:
   // suppressing them made a headless (A2A-triggered) auth failure completely
   // invisible after the transient re-auth banner cleared. Like rate-limit
@@ -6144,12 +6731,15 @@ function subagentChildParentId(segment: SubagentChildSegment): string | null {
  */
 function withToolCardParents(
   flat: ReadonlyArray<MessageSegment>,
+  parentKey: ParentKey,
 ): ReadonlyArray<MessageSegment> {
-  const ownerIds = new Set<string>();
+  const ownerIds = new Set<BlockKey>();
   for (const segment of flat) {
     if (!isSubagentChildSegment(segment)) continue;
     const parentId = subagentChildParentId(segment);
-    if (parentId !== null) ownerIds.add(parentId);
+    if (parentId === null) continue;
+    const owner = parentKey(segment.sourceMessageId, parentId);
+    if (owner !== undefined) ownerIds.add(owner);
   }
   if (ownerIds.size === 0) return flat;
   let promoted = false;
@@ -6159,7 +6749,7 @@ function withToolCardParents(
   const failures: MessageSegment[] = [];
   const out: MessageSegment[] = [];
   for (const segment of flat) {
-    if (segment.kind !== "tool" || !ownerIds.has(segment.id)) {
+    if (segment.kind !== "tool" || !ownerIds.has(segmentBlockKey(segment))) {
       out.push(segment);
       continue;
     }
@@ -6179,6 +6769,7 @@ function withToolCardParents(
  */
 function toolCardParent(tool: ToolSegment): SubagentSegment {
   return {
+    ...segmentSources(tool, []),
     id: tool.id,
     kind: "subagent",
     toolImageResults: tool.imageResults,
@@ -6204,6 +6795,9 @@ function toolCardFailure(tool: ToolSegment): MessageSegment | null {
     return null;
   }
   return {
+    ...(tool.sourceMessageId === undefined
+      ? {}
+      : { sourceMessageId: tool.sourceMessageId }),
     id: `${tool.id}:error`,
     kind: "error",
     message: tool.error,
@@ -6229,33 +6823,31 @@ function toolCardFailure(tool: ToolSegment): MessageSegment | null {
  */
 function nestSubagentChildren(
   input: ReadonlyArray<MessageSegment>,
+  parentKey: ParentKey,
 ): ReadonlyArray<MessageSegment> {
-  const flat = withToolCardParents(input);
-  const subagentSegmentsById = new Map(
-    flat.flatMap((segment) =>
-      segment.kind === "subagent" ? [[segment.id, segment] as const] : [],
-    ),
-  );
+  const flat = withToolCardParents(input, parentKey);
+  const subagentSegmentsById = new Map<BlockKey, SubagentSegment>();
+  for (const segment of flat) {
+    if (segment.kind === "subagent")
+      subagentSegmentsById.set(segmentBlockKey(segment), segment);
+  }
   if (subagentSegmentsById.size === 0) return flat;
 
-  const childrenByParent = new Map<string, SubagentChildSegment[]>();
+  const childrenByParent = new Map<BlockKey, SubagentChildSegment[]>();
   const topLevel: MessageSegment[] = [];
   for (const segment of flat) {
-    const parentId = isSubagentChildSegment(segment)
-      ? subagentChildParentId(segment)
-      : null;
-    if (
-      isSubagentChildSegment(segment) &&
-      parentId !== null &&
-      subagentSegmentsById.has(parentId)
-    ) {
-      const bucket = childrenByParent.get(parentId);
-      if (bucket === undefined) {
-        childrenByParent.set(parentId, [segment]);
-      } else {
-        bucket.push(segment);
+    if (isSubagentChildSegment(segment)) {
+      const parentId = subagentChildParentId(segment);
+      const key =
+        parentId === null
+          ? undefined
+          : parentKey(segment.sourceMessageId, parentId);
+      if (key !== undefined && subagentSegmentsById.has(key)) {
+        const bucket = childrenByParent.get(key);
+        if (bucket) bucket.push(segment);
+        else childrenByParent.set(key, [segment]);
+        continue;
       }
-      continue;
     }
     topLevel.push(segment);
   }
@@ -6268,16 +6860,16 @@ function nestSubagentChildren(
   // would otherwise vanish silently. Walk reachability from the real
   // top-level subagents first, then surface any subagent left unreached as
   // its own top-level fallback.
-  const reached = new Set<string>();
-  const markReached = (id: string): void => {
+  const reached = new Set<BlockKey>();
+  const markReached = (id: BlockKey): void => {
     if (reached.has(id)) return;
     reached.add(id);
     for (const child of childrenByParent.get(id) ?? []) {
-      if (child.kind === "subagent") markReached(child.id);
+      if (child.kind === "subagent") markReached(segmentBlockKey(child));
     }
   };
   for (const segment of topLevel) {
-    if (segment.kind === "subagent") markReached(segment.id);
+    if (segment.kind === "subagent") markReached(segmentBlockKey(segment));
   }
   const fallback = [...subagentSegmentsById.entries()].flatMap(
     ([id, segment]) => (reached.has(id) ? [] : [segment]),
@@ -6300,13 +6892,14 @@ function nestSubagentChildren(
  */
 function resolveSubagentChildren(
   segment: SubagentSegment,
-  childrenByParent: ReadonlyMap<string, ReadonlyArray<SubagentChildSegment>>,
-  ancestors: ReadonlySet<string>,
+  childrenByParent: ReadonlyMap<BlockKey, ReadonlyArray<SubagentChildSegment>>,
+  ancestors: ReadonlySet<BlockKey>,
 ): SubagentSegment {
-  if (ancestors.has(segment.id)) return segment;
-  const rawChildren = childrenByParent.get(segment.id);
+  const key = segmentBlockKey(segment);
+  if (ancestors.has(key)) return segment;
+  const rawChildren = childrenByParent.get(key);
   if (rawChildren === undefined) return segment;
-  const nextAncestors = new Set(ancestors).add(segment.id);
+  const nextAncestors = new Set(ancestors).add(key);
   const resolvedChildren = rawChildren.map((child) =>
     child.kind === "subagent"
       ? resolveSubagentChildren(child, childrenByParent, nextAncestors)
@@ -6388,10 +6981,10 @@ function coalesceSubagentActivityRun(
  */
 function rejectToolSegments<T extends MessageSegment>(
   segments: ReadonlyArray<T>,
-  shouldDrop: (toolSegmentId: string) => boolean,
+  shouldDrop: (tool: ToolSegment) => boolean,
 ): ReadonlyArray<T> {
   return segments.filter(
-    (segment) => segment.kind !== "tool" || !shouldDrop(segment.id),
+    (segment) => segment.kind !== "tool" || !shouldDrop(segment),
   );
 }
 
@@ -6417,11 +7010,13 @@ function suppressRedundantResumeMarkers(
   nested: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
   return nested.flatMap((segment, index): MessageSegment[] => {
-    if (segment.kind !== "autonomous_resume") return [segment];
-    const previousId = index > 0 ? (nested.at(index - 1)?.id ?? null) : null;
-    if (previousId === null) return [segment];
+    if (segment.kind !== "autonomous_resume" || index === 0) return [segment];
+    const previous = nested[index - 1];
+    const previousKey = segmentBlockKey(previous);
     const triggers = segment.triggers.filter(
-      (trigger) => trigger.kind === "wakeup" || trigger.blockId !== previousId,
+      (trigger) =>
+        trigger.kind === "wakeup" ||
+        blockKey(segment.sourceMessageId, trigger.blockId) !== previousKey,
     );
     if (triggers.length === segment.triggers.length) return [segment];
     if (triggers.length === 0) return [];
@@ -6440,13 +7035,18 @@ function suppressRedundantResumeMarkers(
 function suppressEditToolCalls<T extends MessageSegment>(
   flat: ReadonlyArray<T>,
 ): ReadonlyArray<T> {
-  const fileChangeIds = flat.flatMap((segment) =>
-    segment.kind === "file_change" ? [segment.id] : [],
-  );
-  if (fileChangeIds.length === 0) return flat;
-  return rejectToolSegments(flat, (toolId) =>
-    fileChangeIds.some((id) => id.startsWith(`${toolId}:`)),
-  );
+  const changes = flat.filter((segment) => segment.kind === "file_change");
+  if (changes.length === 0) return flat;
+  return rejectToolSegments(flat, (tool) => {
+    const edit = changes.find(
+      (change) =>
+        change.sourceMessageId === tool.sourceMessageId &&
+        change.id.startsWith(`${tool.id}:`),
+    );
+    if (!edit) return false;
+    Object.assign(edit, segmentSources(edit, [tool]));
+    return true;
+  });
 }
 
 /**
@@ -6468,17 +7068,19 @@ function suppressSubagentSpawnToolCalls(
 ): ReadonlyArray<MessageSegment> {
   const spawnToolCallIds = collectSpawnToolCallIds(flat);
   if (spawnToolCallIds.size === 0) return flat;
-  const shouldDrop = (toolId: string): boolean => spawnToolCallIds.has(toolId);
+  const shouldDrop = (tool: ToolSegment): boolean =>
+    spawnToolCallIds.has(segmentBlockKey(tool));
   return dropSpawnToolCallsRecursively(flat, shouldDrop);
 }
 
 function collectSpawnToolCallIds(
   segments: ReadonlyArray<MessageSegment>,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
+): ReadonlySet<BlockKey> {
+  const ids = new Set<BlockKey>();
   for (const segment of segments) {
     if (segment.kind !== "subagent") continue;
-    if (segment.spawnToolCallId !== null) ids.add(segment.spawnToolCallId);
+    if (segment.spawnToolCallId !== null)
+      ids.add(blockKey(segment.sourceMessageId, segment.spawnToolCallId));
     for (const id of collectSpawnToolCallIds(segment.children)) ids.add(id);
   }
   return ids;
@@ -6486,7 +7088,7 @@ function collectSpawnToolCallIds(
 
 function dropSpawnToolCallsRecursively<T extends MessageSegment>(
   flat: ReadonlyArray<T>,
-  shouldDrop: (toolSegmentId: string) => boolean,
+  shouldDrop: (tool: ToolSegment) => boolean,
 ): ReadonlyArray<T> {
   return rejectToolSegments(flat, shouldDrop).map((segment) =>
     segment.kind === "subagent" && segment.children.length > 0
@@ -6584,13 +7186,13 @@ function isParsedCheckpointManifest(
 
 function groupFileChangeRuns(
   flat: ReadonlyArray<MessageSegment>,
-  folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>,
+  folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>,
   checkpointView: CheckpointManifestView | null,
   turnComplete: boolean,
 ): ReadonlyArray<MessageSegment> {
   const files = flat
     .flatMap(fileChangesFromSegment)
-    .flatMap((file) => [file, ...(folded.get(file.id) ?? [])]);
+    .flatMap((file) => [file, ...(folded.get(segmentBlockKey(file)) ?? [])]);
   // Artifact rows come from the manifest's tagged entries (no inline
   // file_change segments exist for artifacts), so a turn that only touched
   // artifacts still gets a "Changes" group.
@@ -6665,6 +7267,7 @@ function mergeFileChangesByPath(
     }
     byPath.set(file.filePath, {
       ...file,
+      ...segmentSources(file, [existing]),
       id: `${existing.id}+${file.id}`,
       // The merged row spans the path's earliest before → latest after (the
       // `...file` spread already carries `afterHash`); keep the first snapshot's
@@ -6890,19 +7493,22 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  */
 function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   readonly rows: ReadonlyArray<MessageSegment>;
-  readonly folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>;
+  readonly folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>;
 } {
   // A block a request can stamp can reach the list from the saved record and
   // the live turn at once while the turn runs, with the stamp on one copy only;
   // it draws once, as its stamped copy, else as its later (live) one.
   // Keyed by kind too: a Codex approval can share its command's id.
   const chosen = new Map<string, MessageSegment>();
-  const keyOf = (segment: MessageSegment): string | null =>
-    segment.kind === "file_change" ||
-    segment.kind === "approval" ||
-    segment.kind === "tool"
-      ? `${segment.kind}:${segment.id}`
-      : null;
+  const keyOf = (segment: MessageSegment): string | null => {
+    if (
+      segment.kind === "tool" ||
+      segment.kind === "file_change" ||
+      segment.kind === "approval"
+    )
+      return `${segment.kind}:${segmentKey(segment)}`;
+    return null;
+  };
   const isStamped = (segment: MessageSegment): boolean =>
     (segment.kind === "file_change" ||
       segment.kind === "approval" ||
@@ -6922,8 +7528,8 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   });
   // The rows folded into each stamped row, by its approval's prefix and, for
   // the Changes group, by the stamped row's id.
-  const byPrefix = new Map<string, FileChangeSegment[]>();
-  const folded = new Map<string, ReadonlyArray<FileChangeSegment>>();
+  const byPrefix = new Map<BlockKey, FileChangeSegment[]>();
+  const folded = new Map<BlockKey, ReadonlyArray<FileChangeSegment>>();
   for (const segment of flat) {
     if (segment.kind !== "file_change" || segment.request === undefined) {
       continue;
@@ -6931,8 +7537,8 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     const prefix = fileEditApprovalPrefix(segment.id);
     if (prefix === null) continue;
     const into: FileChangeSegment[] = [];
-    byPrefix.set(prefix, into);
-    folded.set(segment.id, into);
+    byPrefix.set(blockKey(segment.sourceMessageId, prefix), into);
+    folded.set(segmentBlockKey(segment), into);
   }
   if (byPrefix.size === 0) return { rows: flat, folded };
   const kept = flat.filter((segment) => {
@@ -6940,7 +7546,10 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
       return true;
     }
     const prefix = fileEditApprovalPrefix(segment.id);
-    const into = prefix === null ? undefined : byPrefix.get(prefix);
+    const into =
+      prefix === null
+        ? undefined
+        : byPrefix.get(blockKey(segment.sourceMessageId, prefix));
     if (into === undefined) return true;
     into.push(segment);
     return false;
@@ -6949,11 +7558,12 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     if (segment.kind !== "file_change" || segment.request === undefined) {
       return segment;
     }
-    const rest = folded.get(segment.id) ?? [];
+    const rest = folded.get(segmentBlockKey(segment)) ?? [];
     return rest.length === 0
       ? segment
       : {
           ...segment,
+          ...segmentSources(segment, rest),
           request: {
             ...segment.request,
             paths: [

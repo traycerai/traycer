@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getCurrentScope, getIsolationScope, init } from "@sentry/browser";
-import { htmlTreeAsString } from "@sentry/core";
+import { htmlTreeAsString } from "@sentry/browser-utils";
 import { projectBreadcrumb, tapTargetOf } from "../src/report-egress";
 import { sentryInitOptions } from "../src/sentry";
 import { fieldOf, resetSentry } from "./sentry-test-support";

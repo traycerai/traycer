@@ -2126,6 +2126,19 @@ describe("a paragraph that reads like an empty marker keeps no marker space", ()
 // ---- K. an empty nested item keeps its list under every bullet marker
 
 describe("an empty nested bullet item under text comes back as a nested list", () => {
+  it.each([
+    "- parent\n\n  -\n  - &nbsp;",
+    "- [ ] parent\n\n  -",
+    "1. parent\n\n   -",
+    "- parent\n\n  -\n    -",
+    "- parent\n  - first\n  -",
+  ])("preserves empty items through editor Markdown for %j", (markdown) => {
+    const { markdownManager } = artifactDocumentBundle;
+    const doc = markdownManager.parse(markdown);
+    const written = markdownManager.serialize(doc);
+    expect(markdownManager.parse(written)).toEqual(doc);
+  });
+
   for (const bulletMarker of ["-", "*", "+"] as const) {
     it(`keeps the nested list written with ${bulletMarker}`, () => {
       const source = listDoc(

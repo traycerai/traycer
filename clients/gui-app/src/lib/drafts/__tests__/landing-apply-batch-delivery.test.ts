@@ -298,7 +298,7 @@ it("writes rows around a dirty merge and keeps local content with host placement
     content: localContent,
     lastTouchedAt: 1,
     adoption: { state: "adopted", hostId: "new-placement-host" },
-    hostRevision: 4,
+    hostRevision: document.revision,
   });
 });
 

@@ -37,6 +37,7 @@ export interface EnvironmentArmStreamSpec<Frame, End> {
    * it through the outage.
    */
   readonly onInterrupted: (isHeld: boolean) => void;
+  readonly onConnected?: () => void;
   readonly onEnded: (end: End, reason: StreamCloseReason | null) => void;
 }
 
@@ -60,6 +61,7 @@ export function createEnvironmentArmStream<Frame, End>(
 ): EnvironmentArmStream {
   interface Attempt {
     session: IStreamSession | null;
+    ended: boolean;
   }
   const connection = acquireHostConnection(spec.poolHostId);
   let disposed = false;
@@ -85,7 +87,7 @@ export function createEnvironmentArmStream<Frame, End>(
   function open(): void {
     if (disposed) return;
     close();
-    const attempt: Attempt = { session: null };
+    const attempt: Attempt = { session: null, ended: false };
     current = attempt;
     let session: IStreamSession;
     try {
@@ -111,7 +113,7 @@ export function createEnvironmentArmStream<Frame, End>(
     // session or a reopened one - starts the comparison over.
     let newestGeneration = -1;
     session.onServerFrame((envelope, binaryPayload) => {
-      if (current !== attempt) return;
+      if (current !== attempt || attempt.ended) return;
       const parsed =
         binaryPayload === null ? spec.parse(envelope, session) : null;
       if (parsed === null) {
@@ -125,9 +127,10 @@ export function createEnvironmentArmStream<Frame, End>(
       spec.onFrame(parsed.frame);
     });
     session.onStatusChange((status, reason, _retryCause, continuity) => {
-      if (current !== attempt) return;
+      if (current !== attempt || attempt.ended) return;
       if (status === "open") {
         if (continuity !== "continued") newestGeneration = -1;
+        spec.onConnected?.();
       } else if (status === "closed") {
         closed(attempt, reason);
       } else if (status === "reconnecting") {
@@ -137,6 +140,7 @@ export function createEnvironmentArmStream<Frame, End>(
   }
 
   function closed(attempt: Attempt, reason: StreamCloseReason | null): void {
+    attempt.ended = true;
     reopenFor = attempt;
     reopen.scheduleAfterClose(reason);
     const end = spec.endOf(reason);

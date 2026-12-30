@@ -33,7 +33,7 @@ export function drawRoomPictures(
         caller: "slack",
         opening,
         lit: true,
-        asleep: false,
+        work: "running",
       },
       MOMENT,
     );
