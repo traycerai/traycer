@@ -1,3 +1,4 @@
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,6 @@ import {
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostOptionsFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -56,9 +56,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
 registerSweepHarness("phone");
 afterEach(() => {
   cleanup();
-  const focus = useProvidersFocusStore.getState();
-  focus.clearFocusHarnessId();
-  focus.clearFocusTab();
 });
 
 describe("Sign in instead from a chat Traycer cloud serves", () => {
@@ -97,6 +94,7 @@ describe("Sign in instead from a chat Traycer cloud serves", () => {
         }),
       ),
     );
+    mocks.openSettings.mockImplementation(armSettingsOpenIntent);
     fireEvent.click(screen.getByRole("button", { name: "Sign in instead" }));
     expect(mocks.openSettings).toHaveBeenCalledWith(
       expect.objectContaining({ section: "providers" }),

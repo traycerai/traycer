@@ -129,7 +129,11 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
+import {
+  getSystemTabModalApi,
+  setSystemModalsAvailable,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { MovedComputerShell } from "./hosts-moved-computer-shell";
@@ -661,6 +665,24 @@ export function preparePersonalHosts(): void {
     JSON.stringify({
       state: { pick: { kind: "personal" }, host: null },
       version: 1,
+    }),
+  );
+}
+
+export function openProviderLink(
+  hostId: string | null,
+  provider: ProviderDestination,
+): void {
+  const api = getSystemTabModalApi();
+  if (!api) throw new Error("Settings has no opener");
+  act(() =>
+    api.openSettings({
+      section: "providers",
+      hostId,
+      provider,
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
     }),
   );
 }

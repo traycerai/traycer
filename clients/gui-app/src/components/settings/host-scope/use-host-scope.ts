@@ -340,7 +340,7 @@ export function useHostScope(): SettingsHostScope {
       : null;
   const liveHost = offeredHostReader(
     options,
-    unreadListed === null ? hosts : [...hosts, unreadListed],
+    unreadListed === null ? members : [...members, unreadListed],
     viewerGeneration,
   );
   const renderedConfiguration = formatSettingsPickerConfiguration(
@@ -382,7 +382,7 @@ export function useHostScope(): SettingsHostScope {
         // Forget only the pending entry this callback was drawn for.
         const store = useSettingsHostScopeStore.getState();
         if (pendingHostId !== null && store.pendingAct === pendingAct)
-          store.abandonHostEntry(pendingHostId);
+          store.forget(environmentPickValue(pick), pendingHostId);
       }
       return false;
     }

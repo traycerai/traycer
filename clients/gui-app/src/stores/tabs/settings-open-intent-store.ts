@@ -1,3 +1,4 @@
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
@@ -19,7 +20,6 @@ import type {
  * only form on a wider window) is not a route at all (its section lives in
  * `useSettingsSectionStore`). `openSettings` arms this before either
  * navigates, so whichever surface mounts the section reads the same intent.
- * It is the `useProvidersFocusStore` shape, one level up.
  *
  * ONE-SHOT, and that is the page's half of the contract: the page applies the
  * intent once (selects the tab, appends the draft) and calls
@@ -104,24 +104,29 @@ export const useSettingsOpenIntentStore = create<SettingsOpenIntentState>(
  */
 export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   const { section, tab, draft } = opts;
-  // An open names a computer or none. Traycer cloud is no computer: a tab it
-  // serves opens Settings on the page alone, never on a Local row for it.
   const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
-  if (
-    (section === "providers" || section === "shell") &&
-    (hostId !== null || tab === "host-entry")
-  ) {
-    useSettingsHostScopeStore.getState().requestEditor(hostId);
+  const scope = useSettingsHostScopeStore.getState();
+  if (section === "providers" || section === "shell") {
+    if (opts.placement && hostId !== null)
+      scope.editHost(opts.placement.scopeKey, {
+        hostId,
+        name: opts.placement.hostName,
+        destination: opts.provider,
+      });
+    else scope.requestEditor(hostId, opts.provider ?? null);
+    useSettingsScopeStore.getState().open(section);
     useSettingsOpenIntentStore.setState({ intent: null });
     return;
   }
+  if (hostId !== null && (section === "host" || section === "permissions"))
+    scope.requestHost(hostId);
+  else if (scope.providerRequest !== null) scope.editEnvironment();
   if (section === null || (tab === null && draft === null && hostId === null)) {
     useSettingsOpenIntentStore.setState({ intent: null });
     return;
   }
   const id = useSettingsOpenIntentStore.getState().lastId + 1;
-  if (hostId !== null && (section === "host" || section === "permissions"))
-    useSettingsHostScopeStore.getState().requestHost(hostId);
+
   const act = useSettingsEnvironmentPickStore.getState().acts;
   useSettingsOpenIntentStore.setState({
     intent: {

@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef } from "react";
-import { useProvidersFocusStore } from "./providers-focus-store";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -19,10 +18,10 @@ export interface ScopedProviderLocation {
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
   readonly location: {
-    readonly key: string | null;
+    readonly key: string;
     readonly provider: ScopedProviderLocation;
   } | null;
-  readonly save: (key: string | null, provider: ScopedProviderLocation) => void;
+  readonly save: (key: string, provider: ScopedProviderLocation) => void;
   readonly handoffPending: boolean;
   readonly opens: Readonly<Record<ScopedSettingsSection, number>>;
   readonly open: (section: ScopedSettingsSection) => void;
@@ -46,8 +45,6 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   endHandoff: () => set({ handoffPending: false }),
   reset: () => {
     useSettingsHostScopeStore.getState().editEnvironment();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
-    useProvidersFocusStore.getState().clearFocusTab();
     set({ location: null, handoffPending: false });
   },
 }));

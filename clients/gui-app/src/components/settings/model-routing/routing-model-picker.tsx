@@ -39,7 +39,6 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 export interface RoutingModelPickerProps {
@@ -389,22 +388,17 @@ function useOpenRoutingProviderSettings(
   const { openSettings } = useSystemTabModalActions();
   return (focusTab) => {
     onClose();
-    const focus = useProvidersFocusStore.getState();
-    if (focusTab === "general") focus.setFocusHarnessId(harnessId);
-    else
-      focus.setProfileFocus({
-        harnessId,
-        hostId,
-        profileId: "ambient",
-        startSignIn: false,
-      });
-    focus.setFocusTab(focusTab);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: focusTab === "general" ? hostId : null,
+      hostId,
+      provider: {
+        harnessId,
+        tab: focusTab,
+        ...(focusTab === "usage" ? { profileId: "ambient" } : {}),
+      },
     });
   };
 }

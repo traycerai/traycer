@@ -1,3 +1,4 @@
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import {
   QueryClient,
   QueryClientProvider,
@@ -15,7 +16,7 @@ import {
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -126,7 +127,7 @@ beforeEach(() => {
   fixture.reads = [];
   fixture.statusReads = 0;
   fixture.deferred = null;
-  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "remembered" },
@@ -155,11 +156,18 @@ it("blocks the remembered editor when a Team membership refusal repeats", async 
     .catch(() => undefined);
   const pending = Promise.withResolvers<never>();
   fixture.deferred = pending;
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "codex",
+  armSettingsOpenIntent({
+    section: "providers",
+    draft: null,
+    tab: null,
+    resetToGeneral: false,
     hostId: "host-a",
-    profileId: "work",
-    startSignIn: true,
+    provider: {
+      harnessId: "codex",
+
+      profileId: "work",
+      startSignIn: true,
+    },
   });
   render(
     <QueryClientProvider client={client}>
@@ -210,11 +218,18 @@ it("keeps a Local link when a disabled membership observer has a cached refusal"
       retry: false,
     }),
   );
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "codex",
+  armSettingsOpenIntent({
+    section: "providers",
+    draft: null,
+    tab: null,
+    resetToGeneral: false,
     hostId: "host-a",
-    profileId: "work",
-    startSignIn: true,
+    provider: {
+      harnessId: "codex",
+
+      profileId: "work",
+      startSignIn: true,
+    },
   });
   render(
     <QueryClientProvider client={client}>
@@ -257,11 +272,18 @@ it("keeps waiting for the current membership read when the binding changes", asy
   }
   const pending = Promise.withResolvers<never>();
   fixture.deferred = pending;
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "codex",
+  armSettingsOpenIntent({
+    section: "providers",
+    draft: null,
+    tab: null,
+    resetToGeneral: false,
     hostId: "host-a",
-    profileId: "work",
-    startSignIn: true,
+    provider: {
+      harnessId: "codex",
+
+      profileId: "work",
+      startSignIn: true,
+    },
   });
   const page = () => (
     <QueryClientProvider client={client}>

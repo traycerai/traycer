@@ -1,3 +1,5 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import {
   markInitialChatLanded,
   useInitialChatLanded,
@@ -19,7 +21,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -206,8 +208,8 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useWatchHostStore.setState({ scopedHostId: null });
     window.localStorage.clear();
     useAddHostDialogStore.getState().closeDialog();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
-    useProvidersFocusStore.getState().clearFocusTab();
+    useSettingsHostScopeStore.setState({ providerRequest: null });
+
     useConnectorLinkStore.getState().clear();
     useOnePlanMoveStore.getState().close();
     useMoveProgressDialogStore.getState().closeDialog();
@@ -864,16 +866,18 @@ describe("<EpicSessionLifecycleBridge />", () => {
   });
 
   it("drops a pending Providers deep-link intent on user-switch", () => {
-    // The most dangerous of the three module-level stores on this boundary:
-    // `focusTargetHostId` names account A's machine and `startSignIn` asks Providers
-    // to begin a sign-in the moment it consumes the intent. Left armed,
-    // account B's Providers could select A's host id and then run A's pending
-    // profile sign-in against whichever host B lands on.
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "claude",
+    armSettingsOpenIntent({
+      section: "providers",
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
       hostId: "host-owned-by-alice",
-      profileId: "profile-alice",
-      startSignIn: true,
+      provider: {
+        harnessId: "claude",
+
+        profileId: "profile-alice",
+        startSignIn: true,
+      },
     });
 
     render(
@@ -886,22 +890,25 @@ describe("<EpicSessionLifecycleBridge />", () => {
       resetAuth("signed-in", "bob@example.com", "user-bob");
     });
 
-    const focus = useProvidersFocusStore.getState();
-    expect(focus.focusTargetHostId).toBeNull();
-    expect(focus.focusProfileId).toBeNull();
-    expect(focus.focusHarnessId).toBeNull();
-    expect(focus.startSignIn).toBe(false);
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("leaves a pending Providers deep-link alone when the identity has not changed", () => {
     // The counterweight. A deep link is armed by a click and consumed on the
     // next Providers mount, so a bridge that cleared it on every render would
     // break the feature outright while still passing the case above.
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "claude",
+    armSettingsOpenIntent({
+      section: "providers",
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
       hostId: "host-a",
-      profileId: "profile-a",
-      startSignIn: true,
+      provider: {
+        harnessId: "claude",
+
+        profileId: "profile-a",
+        startSignIn: true,
+      },
     });
 
     render(
@@ -910,8 +917,12 @@ describe("<EpicSessionLifecycleBridge />", () => {
       </EpicSessionLifecycleBridge>,
     );
 
-    expect(useProvidersFocusStore.getState().focusTargetHostId).toBe("host-a");
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(true);
+    expect(useSettingsHostScopeStore.getState().providerRequest?.hostId).toBe(
+      "host-a",
+    );
+    expect(
+      useSettingsHostScopeStore.getState().providerRequest?.startSignIn,
+    ).toBe(true);
   });
 
   it("leaves an open Add-host dialog alone when the identity has not changed", () => {

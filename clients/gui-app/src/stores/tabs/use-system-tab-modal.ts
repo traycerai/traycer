@@ -94,7 +94,7 @@ function resolveSettingsTarget(
     return {
       ...opts,
       section: opts.tab === "providers" ? "providers" : "shell",
-      tab: "host-entry",
+      tab: null,
     };
   }
   const retired = RETIRED_SECTION_HOST_TABS[opts.section];
@@ -142,12 +142,6 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
-      // A fresh page link resets navigation, leaving the visit’s host choice intact.
-      if (
-        (opts.section === "providers" || opts.section === "shell") &&
-        opts.tab !== "host-entry"
-      )
-        useSettingsScopeStore.getState().open(opts.section);
       // The modal opens only on a window wider than a phone once the app is up
       // past the host-readiness gate (`systemModalsShowAsModals`). Otherwise
       // Settings is its routed page: the phone's drill-down, or the page a

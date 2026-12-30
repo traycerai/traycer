@@ -52,7 +52,6 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 let harnessClient: HostRequester<
@@ -362,7 +361,6 @@ describe("Antigravity GUI usage capability", () => {
     resetNegotiatedManifests();
     openSettings.mockReset();
     environmentBinding.current = "local";
-    useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
     useSettingsHostScopeStore.setState(
       useSettingsHostScopeStore.getInitialState(),
     );
@@ -479,17 +477,21 @@ describe("Antigravity GUI usage capability", () => {
     );
 
     expect(events).toEqual(["close", "settings"]);
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "antigravity",
-      focusTargetHostId: "host-a",
-      focusProfileId: "work",
-      focusTab: "usage",
-      startSignIn: true,
-    });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
-    expect(openSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ section: "providers" }),
-    );
+    expect(openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-a",
+          provider: {
+            harnessId: "antigravity",
+
+            profileId: "work",
+            tab: "usage",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   it.each([
@@ -590,7 +592,6 @@ describe("Antigravity GUI usage capability", () => {
     ).toBeNull();
     expect(within(card).queryByText("Sign in to see usage")).toBeNull();
     expect(openSettings).not.toHaveBeenCalled();
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
   });
 
   it.each([

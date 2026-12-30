@@ -1,12 +1,10 @@
 import { useRef, useLayoutEffect, type ReactNode } from "react";
 import { environmentPickValue } from "@/lib/settings-environment-pages";
 import { useSettingsHostEntry } from "../host-scope/use-settings-host-entry";
-import { useHostScope } from "../host-scope/use-host-scope";
 import { useConfigurationSource } from "./configuration-source";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
   PLACING_HOST,
-  SHOWN_HOST,
   useSettingsHostScopeStore,
 } from "@/stores/settings/settings-host-scope-store";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -22,7 +20,6 @@ export function HostSettingsEntry({
   const source = useConfigurationSource();
   const pick = useEnvironmentPick();
   if (pending !== null) return <NamedComputer />;
-  if (editing === SHOWN_HOST) return <ShownComputer />;
   if (
     editing === PLACING_HOST ||
     (source.kind === "host" &&
@@ -47,32 +44,6 @@ function NamedComputer(): ReactNode {
   const pending = entry.undecided && retry === null;
   return (
     <Placement pending={pending} retry={retry} unavailableRetry={entry.retry} />
-  );
-}
-
-function ShownComputer(): ReactNode {
-  const scope = useHostScope();
-  const pick = useEnvironmentPick();
-  const hostId = scope.hostId;
-  const pending = scope.isLoading && !scope.listsFailed;
-  useLayoutEffect(() => {
-    if (
-      hostId !== null &&
-      pick.kind !== "unresolved" &&
-      useSettingsHostScopeStore.getState().editing === SHOWN_HOST
-    )
-      useSettingsHostScopeStore
-        .getState()
-        .editHost(environmentPickValue(pick), {
-          hostId,
-          name: scope.host?.name ?? hostId,
-        });
-  }, [pick, hostId, scope.host?.name]);
-  return (
-    <Placement
-      pending={pending}
-      retry={scope.listsFailed ? scope.retryLists : null}
-    />
   );
 }
 

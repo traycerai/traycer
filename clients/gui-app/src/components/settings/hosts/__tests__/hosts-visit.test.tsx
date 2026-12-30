@@ -26,11 +26,15 @@ import {
 
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
 
 import { settingsOverlayModule } from "@/stores/tabs/overlays/settings";
 
-import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  configurationItem,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
 import type { ReactNode } from "react";
@@ -45,41 +49,70 @@ function PersistentVisit(props: {
   return props.children;
 }
 
+function stubVariableWrite(harness: TeamPageHarness, hostId: string): string {
+  harness.cloudResponses.set(`GET ${ITEMS_PATH}`, () =>
+    jsonEnvironmentAnswer({
+      items: [
+        configurationItem({
+          kind: "variable",
+          key: "VISIT_TEST",
+          os: "any",
+          value: { value: "before" },
+          revision: 1,
+        }),
+      ],
+    }),
+  );
+  const writePath = `/api/v3/environments/${PERSONAL_ENV}/host-overrides/${hostId}/variable`;
+  harness.cloudResponses.set(`PUT ${writePath}`, () =>
+    jsonEnvironmentAnswer({ items: [] }),
+  );
+  return writePath;
+}
+
+async function saveAndCheckWrite(
+  harness: TeamPageHarness,
+  writePath: string,
+): Promise<void> {
+  fireEvent.change(await screen.findByLabelText(/Value for VISIT_TEST/), {
+    target: { value: "after" },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /^Save for / }));
+  await waitFor(() =>
+    expect(
+      harness.cloudRequests
+        .filter((request) => request.method === "PUT")
+        .map((request) => new URL(request.url).pathname),
+    ).toEqual([writePath]),
+  );
+}
+
 describe("visiting host settings", () => {
   afterEach(() => cleanup());
 
   it("keeps the host picked across Overview, Providers, and Variables and writes the selected host's variable", async () => {
     const shell = mountShell(undefined);
     preparePersonalHosts();
-    shell.harness.cloudResponses.set(`GET ${ITEMS_PATH}`, () =>
-      jsonEnvironmentAnswer({
-        items: [
-          configurationItem({
-            kind: "variable",
-            key: "VISIT_TEST",
-            os: "any",
-            value: { value: "before" },
-            revision: 1,
-          }),
-        ],
-      }),
-    );
-    const writePath = `/api/v3/environments/${PERSONAL_ENV}/host-overrides/${AWAY_HOST_ID}/variable`;
-    shell.harness.cloudResponses.set(`PUT ${writePath}`, () =>
-      jsonEnvironmentAnswer({ items: [] }),
-    );
+    const writePath = stubVariableWrite(shell.harness, AWAY_HOST_ID);
     render(shell.tree());
 
     await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`);
     fireEvent.click(screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`));
     await findSettingsElement("host-settings-source");
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(WINDOW_HOST_ID);
     fireEvent.click(await findSettingsElement("host-settings-link-providers"));
     await findSettingsElement("settings-scope-host");
 
     const hostPicker = screen.getByTestId("settings-scope-host");
     await userEvent.click(hostPicker);
     fireEvent.click(await screen.findByRole("menuitem", { name: /D name/ }));
-    await waitFor(() => expect(hostPicker.textContent).toContain("D name"));
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+        "D name",
+      ),
+    );
 
     fireEvent.click(await findSettingsElement("settings-sidebar-item-host"));
     expect(
@@ -100,17 +133,7 @@ describe("visiting host settings", () => {
       AWAY_HOST_NAME,
     );
 
-    fireEvent.change(await screen.findByLabelText(/Value for VISIT_TEST/), {
-      target: { value: "after" },
-    });
-    fireEvent.click(await screen.findByRole("button", { name: /^Save for / }));
-    await waitFor(() =>
-      expect(
-        shell.harness.cloudRequests
-          .filter((request) => request.method === "PUT")
-          .map((request) => new URL(request.url).pathname),
-      ).toEqual([writePath]),
-    );
+    await saveAndCheckWrite(shell.harness, writePath);
   });
 
   it("clears a Hosts search before saving the existing variable to A", async () => {
@@ -122,23 +145,7 @@ describe("visiting host settings", () => {
       AWAY_HOST_ID,
       ...Array.from({ length: 9 }, (_, i) => `extra-${i}`),
     ]);
-    shell.harness.cloudResponses.set(`GET ${ITEMS_PATH}`, () =>
-      jsonEnvironmentAnswer({
-        items: [
-          configurationItem({
-            kind: "variable",
-            key: "VISIT_TEST",
-            os: "any",
-            value: { value: "before" },
-            revision: 1,
-          }),
-        ],
-      }),
-    );
-    const writePath = `/api/v3/environments/${PERSONAL_ENV}/host-overrides/${WINDOW_HOST_ID}/variable`;
-    shell.harness.cloudResponses.set(`PUT ${writePath}`, () =>
-      jsonEnvironmentAnswer({ items: [] }),
-    );
+    const writePath = stubVariableWrite(shell.harness, WINDOW_HOST_ID);
     render(shell.tree());
     fireEvent.click(
       await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
@@ -154,17 +161,7 @@ describe("visiting host settings", () => {
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
     await findSettingsElement("host-variables-tab");
-    fireEvent.change(await screen.findByLabelText(/Value for VISIT_TEST/), {
-      target: { value: "after" },
-    });
-    fireEvent.click(await screen.findByRole("button", { name: /^Save for / }));
-    await waitFor(() =>
-      expect(
-        shell.harness.cloudRequests
-          .filter((request) => request.method === "PUT")
-          .map((request) => new URL(request.url).pathname),
-      ).toEqual([writePath]),
-    );
+    await saveAndCheckWrite(shell.harness, writePath);
   });
 
   it("promotes a picked Overview into SettingsSurface and reopens Variables without inheriting a host", async () => {
@@ -187,6 +184,9 @@ describe("visiting host settings", () => {
       <PersistentVisit surface="tab">{shell.tabTree()}</PersistentVisit>,
     );
     await findSettingsElement("host-settings-source");
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(WINDOW_HOST_ID);
     view.rerender(<PersistentVisit surface={null}>{null}</PersistentVisit>);
     view.rerender(
       <PersistentVisit surface="modal">{shell.tree()}</PersistentVisit>,
@@ -245,6 +245,37 @@ describe("visiting host settings", () => {
         .getByRole("button", { name: "Environment" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
+  });
+
+  it("does not carry a missing B link into A's Variables save", async () => {
+    const shell = mountShell(undefined);
+    preparePersonalHosts();
+    const writePath = stubVariableWrite(shell.harness, WINDOW_HOST_ID);
+    render(shell.tree());
+    await findSettingsElement("host-settings-source");
+    const directory = world.options;
+    if (directory === null) throw new Error("Host directory did not load");
+    world.options = {
+      ...directory,
+      hosts: directory.hosts.filter((host) => host.hostId !== OTHER_HOST_ID),
+    };
+    act(() =>
+      getSystemTabModalApi()?.openSettings({
+        section: "host",
+        tab: "variables",
+        hostId: OTHER_HOST_ID,
+        draft: null,
+        resetToGeneral: false,
+      }),
+    );
+    expect(await screen.findByText(/This host isn’t available/)).toBeTruthy();
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-host"));
+    fireEvent.click(
+      await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
+    );
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
+    await findSettingsElement("host-variables-tab");
+    await saveAndCheckWrite(shell.harness, writePath);
   });
 
   it.each(["loading", "failed"])(

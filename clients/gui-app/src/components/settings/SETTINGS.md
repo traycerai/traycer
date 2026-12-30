@@ -2504,8 +2504,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       "an import is in flight" off the mutation cache (`useIsMutating` on
       `browserMutationKeys.importLogins()`), since the mutation is the
       flow's. The row also opens on a ONE-SHOT INTENT
-      (`stores/settings/browser-focus-store.ts`, the `providers-focus-store`
-      shape): the login-import announcement toast
+      (`stores/settings/browser-focus-store.ts`): the login-import announcement toast
       (`login-import-announcement-controller.tsx`, mounted beside the
       app-update toast) arms `openImportLogins` and navigates to General,
       the row derives `open` from its own state OR the intent, and closing
@@ -5067,11 +5066,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
         the provider's label. Two or more: "{A} and {B} conversations are
         checked by their own reviewers, not this judge."
       - Then one "Change in Providers ▸ {Provider}" link per provider. A link
-        sets the providers focus store's `focusHarnessId` to that provider and
-        its `focusTab` to `"permissions"`, then opens Providers with
-        `hostId: null`, since Settings is already scoped to this machine. The
-        Providers page consumes both once on mount, and has the Permissions
-        tab whenever this line can render.
+        opens that provider’s Permissions tab in the environment. The Settings
+        opener accepts the computer and provider destination together.
+        Providers consumes the request once, after placement and before
+        choosing the editor.
   - **Rules** (`rules-tab.tsx`) edits the ACCOUNT's Auto mode policy in place,
     over `autoPolicy.get` / `autoPolicy.set`. Its **Auto mode rules** heading
     carries the muted xs **Experimental** badge, including on direct navigation.

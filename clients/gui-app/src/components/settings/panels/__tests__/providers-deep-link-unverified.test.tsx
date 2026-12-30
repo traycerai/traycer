@@ -1,3 +1,4 @@
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HostSettingsEntry } from "../../environment/host-settings-entry";
@@ -12,7 +13,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -85,7 +86,7 @@ function TeamBMembers(): null {
 
 beforeEach(() => {
   binding.teamId = "team-a";
-  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "remembered" },
@@ -117,11 +118,18 @@ it("blocks the remembered editor when the computer moves to a refused Team witho
   });
   render(<TeamBMembers />, { wrapper: harness.Wrapper });
   await waitFor(() => expect(hostReads).toEqual(["team-b"]));
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "codex",
+  armSettingsOpenIntent({
+    section: "providers",
+    draft: null,
+    tab: null,
+    resetToGeneral: false,
     hostId: "host-a",
-    profileId: "work",
-    startSignIn: true,
+    provider: {
+      harnessId: "codex",
+
+      profileId: "work",
+      startSignIn: true,
+    },
   });
   const page = () => (
     <HostSettingsEntry>

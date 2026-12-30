@@ -245,7 +245,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     const row = timeout.closest("[data-settings-row]");
     expect(row).not.toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(row));
-    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts).toContain(row);
   });
 
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {

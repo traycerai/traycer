@@ -51,7 +51,6 @@ import {
   useBotServiceNeedsStore,
   type BotServiceNeed,
 } from "@/stores/task-bots/bot-service-needs-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 interface ServiceStop {
@@ -449,24 +448,20 @@ function AccountStopped({
         openActiveModelPickerForHarness(harnessId, null)
       )
         return;
-      const focus = useProvidersFocusStore.getState();
-      if (profileId === null) {
-        focus.setHostHarnessFocus({ harnessId, hostId });
-      } else {
-        focus.setProfileFocus({
-          harnessId,
-          hostId,
-          profileId,
-          startSignIn: stop === "signed_out",
-        });
-      }
     }
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId,
+      provider: provider.success
+        ? {
+            harnessId: providerIdToGuiHarnessId(provider.data),
+            profileId,
+            startSignIn: profileId !== null && stop === "signed_out",
+          }
+        : undefined,
     });
   };
   return (

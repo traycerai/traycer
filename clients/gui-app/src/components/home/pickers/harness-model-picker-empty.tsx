@@ -15,7 +15,6 @@ import type {
   CatalogModelsError,
   GuiHarnessCatalogEntry,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { ProviderSetupManualCommand } from "@/components/home/pickers/harness-model-picker-auth-line";
 import { ProviderSetupTerminalAction } from "@/components/home/pickers/provider-setup-terminal-action";
@@ -400,12 +399,6 @@ function unavailableProviderState(
             size="sm"
             variant="secondary"
             onClick={() => {
-              useProvidersFocusStore.getState().setFocusHarnessId(provider.id);
-              // CLI candidates live on General; Account is the default for
-              // providers that accept a key, including shared-binary aliases.
-              // The tab goes THROUGH the callback rather than into the store
-              // here: the callback ends by setting the focus tab itself, so a
-              // write made before calling it is overwritten and lost.
               onOpenProviderSettings("general");
             }}
           >
@@ -548,11 +541,6 @@ function ProviderApiKeyCta(props: {
         variant="secondary"
         className="mt-1"
         onClick={() => {
-          // Pre-select this provider in the settings panel so the user lands on
-          // its API-key field, not the first provider in the rail.
-          useProvidersFocusStore.getState().setFocusHarnessId(props.harnessId);
-          // The key field lives on Account; a page without it falls back to
-          // the provider's first tab.
           props.onOpenProviderSettings("account");
         }}
       >

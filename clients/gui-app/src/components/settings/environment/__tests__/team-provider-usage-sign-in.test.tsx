@@ -1,3 +1,6 @@
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import "./team-provider-profiles-test-support";
 import type { ReactNode } from "react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
@@ -19,7 +22,7 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import {
   admitCurrentUserToTeamWindow,
   mountTeamPageThroughBoundary,
@@ -87,7 +90,7 @@ const TEAM_RECORD = teamProfileRecord({
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   loginRequests.hostIds.length = 0;
   hostPersonNotice.current = null;
   hostProfileId.current = TEAM_PROFILE_ID;
@@ -287,11 +290,14 @@ function armUsageSignInFocus(profileId: string): void {
 }
 
 function armSignInFocus(hostId: string, profileId: string): void {
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "antigravity",
-    hostId,
-    profileId,
-    startSignIn: true,
+  useSettingsScopeStore.getState().open("providers");
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "antigravity",
+      hostId,
+      profileId,
+      startSignIn: true,
+    },
   });
 }
 
@@ -915,13 +921,20 @@ describe("team Providers usage sign-in", () => {
     expect(dialog).toBeTruthy();
     // The request is consumed, so a later visit does not reopen it.
     await waitFor(() => {
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });
   });
 
   it("opens the same sign-in from the team quota card's line for an editor", async () => {
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
@@ -970,7 +983,14 @@ describe("team Providers usage sign-in", () => {
         },
       ),
     };
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: "Antigravity profile: Recorded account",
@@ -1009,7 +1029,14 @@ describe("team Providers usage sign-in", () => {
   it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {
     hostPersonNotice.current = "waiting";
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await act(async () => {
@@ -1053,7 +1080,7 @@ describe("team Providers usage sign-in", () => {
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);
     // The request is consumed, not held for later.
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
 
     // The records answer again, now signed out: the consumed request must not
     // start anything.
@@ -1097,11 +1124,13 @@ describe("team Providers usage sign-in", () => {
       [reachableHost, other],
       {},
     );
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "antigravity",
-      hostId: other.hostId,
-      profileId: TEAM_PROFILE_ID,
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "antigravity",
+        hostId: other.hostId,
+        profileId: TEAM_PROFILE_ID,
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -1143,11 +1172,13 @@ describe("team Providers usage sign-in", () => {
       [reachableHost, offline],
       {},
     );
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "antigravity",
-      hostId: offline.hostId,
-      profileId: TEAM_PROFILE_ID,
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "antigravity",
+        hostId: offline.hostId,
+        profileId: TEAM_PROFILE_ID,
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -1264,11 +1295,13 @@ it("routes the named account after refreshing an older Team host list", async ()
     } satisfies EnvironmentHostListResponseV12,
     { updatedAt: Date.now() - 61_000 },
   );
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "antigravity",
-    hostId: target.hostId,
-    profileId: TEAM_PROFILE_ID,
-    startSignIn: true,
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "antigravity",
+      hostId: target.hostId,
+      profileId: TEAM_PROFILE_ID,
+      startSignIn: true,
+    },
   });
   // The parent has placed the link on this environment's Providers page.
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });

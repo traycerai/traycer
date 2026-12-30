@@ -243,7 +243,9 @@ describe("settings section is store-backed, not URL-backed", () => {
         );
         expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
         expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
-        expect(useSettingsHostScopeStore.getState().editing).not.toBeNull();
+        expect(useSettingsHostScopeStore.getState().editing === null).toBe(
+          hostId === null,
+        );
       });
       expect(modalProbe.current?.active).toMatchObject({
         kind: "settings",

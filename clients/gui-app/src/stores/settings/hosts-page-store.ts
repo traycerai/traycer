@@ -1,7 +1,7 @@
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
-  useSettingsScopeStore,
   type ScopedProviderLocation,
   type ScopedSettingsSection,
 } from "@/stores/settings/settings-scope-store";
@@ -137,14 +137,14 @@ export function openHostSettings(input: {
   readonly hostId: string;
   readonly hostField?: ScopedProviderLocation;
 }): void {
-  const scope = useSettingsHostScopeStore.getState();
-  scope.editHost(input.scopeKey, {
-    hostId: input.hostId,
-    name: input.hostName,
-  });
   const opts = {
     section: input.section,
-    hostId: null,
+    hostId: input.hostId,
+    placement: { scopeKey: input.scopeKey, hostName: input.hostName },
+    provider: input.hostField && {
+      harnessId: providerIdToGuiHarnessId(input.hostField.providerId),
+      field: input.hostField,
+    },
     tab: null,
     draft: null,
     resetToGeneral: false,
@@ -156,8 +156,6 @@ export function openHostSettings(input: {
     armSettingsOpenIntent(opts);
     useSettingsSectionStore.getState().setSection(input.section);
   }
-  if (input.hostField !== undefined)
-    useSettingsScopeStore.getState().save(null, input.hostField);
 }
 
 /** Opens Settings ▸ Hosts (section id "host") on this target. */

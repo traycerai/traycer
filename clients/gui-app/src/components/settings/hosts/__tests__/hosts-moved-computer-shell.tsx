@@ -1,3 +1,4 @@
+import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useLayoutEffect, type ReactNode } from "react";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -20,7 +21,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
-function SettingsShell(): ReactNode {
+function usePublishSettingsActions(): void {
   const actions = useSystemTabModalActions();
   useLayoutEffect(() => {
     setSystemTabModalApi({
@@ -30,6 +31,9 @@ function SettingsShell(): ReactNode {
     });
     return () => setSystemTabModalApi(null);
   }, [actions]);
+}
+function SettingsShell(): ReactNode {
+  usePublishSettingsActions();
   const section = useSettingsSectionStore((s) => s.section);
   return <SettingsModalContent section={section ?? "host"} />;
 }
@@ -45,18 +49,27 @@ function PersonalListProbe(): ReactNode {
 }
 
 function SettingsTab(): ReactNode {
+  usePublishSettingsActions();
   return <SettingsSurface lastPath={null} />;
 }
 
 function PromotedSettings(): ReactNode {
+  const path = useTabsStore(
+    (state) => state.systemTabs.settings?.lastPath ?? "/settings/host",
+  );
   const root = createRootRoute({ component: SettingsTab });
   const host = createRoute({
     getParentRoute: () => root,
     path: "/settings/host",
   });
   const router = createRouter({
-    routeTree: root.addChildren([host]),
-    history: createMemoryHistory({ initialEntries: ["/settings/host"] }),
+    routeTree: root.addChildren([
+      host,
+      createRoute({ getParentRoute: () => root, path: "/settings/providers" }),
+    ]),
+    history: createMemoryHistory({
+      initialEntries: [path],
+    }),
   });
   return <RouterProvider router={router} />;
 }

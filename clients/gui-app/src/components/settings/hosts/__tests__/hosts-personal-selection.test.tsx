@@ -690,7 +690,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     await waitFor(() => expect(screen.queryByText("Can't reach")).toBeNull());
   });
 
-  it.each([null, WINDOW_HOST_ID, "removed-host"])(
+  it.each([WINDOW_HOST_ID, "removed-host"])(
     "opens a legacy Variables link on %s without exposing shared controls",
     async (hostId) => {
       machine.place = { kind: "personal" };

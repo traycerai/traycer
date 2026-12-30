@@ -1,5 +1,5 @@
 import { useHostReadRefusal } from "../host-scope/use-host-read-refusal";
-import { Fragment, useLayoutEffect, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
@@ -18,8 +18,11 @@ import {
   useSettingsScopeStore,
   type ScopedProviderLocation,
 } from "@/stores/settings/settings-scope-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
+import type { ProviderRequest } from "@/stores/settings/settings-host-scope-store";
+import {
+  guiHarnessIdToProviderId,
+  providerIdToGuiHarnessId,
+} from "@/lib/provider-ordering";
 import { PROVIDER_TAB_ORDER } from "../panels/provider-settings-tabs";
 import { hostSegmentOfTab } from "@/stores/settings/settings-scope-store";
 import { OwnSandboxConfigurationSource } from "./own-sandbox-configuration-source";
@@ -127,6 +130,7 @@ export interface SharedScope {
 }
 
 interface Props {
+  readonly request?: ProviderRequest | null;
   readonly section: Section;
   readonly environmentId: string;
   readonly children: (scope: SharedScope) => ReactNode;
@@ -138,38 +142,17 @@ export function ConfigurationScopePanel(props: Props): ReactNode {
   return <ScopedPage key={scopeKey} scopeKey={scopeKey} {...props} />;
 }
 
-// Profile sign-in has its own authorization and host checks. A navigation
-// request is spent here, before either of the two provider rails mounts.
-function useProviderDestination(section: Section, key: string) {
-  const harness = useProvidersFocusStore((s) => s.focusHarnessId);
-  const tab = useProvidersFocusStore((s) => s.focusTab);
-  const login = useProvidersFocusStore((s) => s.startSignIn);
-  const stored = useSettingsScopeStore((s) => s.location);
-  const requested =
-    section === "providers" && !login && harness !== null
-      ? guiHarnessIdToProviderId(harness)
-      : null;
-  useLayoutEffect(() => {
-    const navigation = useSettingsScopeStore.getState();
-    if (requested !== null) {
-      const environmentTab =
-        PROVIDER_TAB_ORDER.find((value) => value === tab) ?? null;
-      navigation.save(key, {
-        providerId: requested,
-        environmentTab,
-        segment:
-          environmentTab === null ? null : hostSegmentOfTab(environmentTab),
-      });
-      const focus = useProvidersFocusStore.getState();
-      focus.clearFocusHarnessId();
-      focus.clearFocusTab();
-    } else if (stored?.key === null && section === "providers")
-      navigation.save(key, stored.provider);
-  }, [key, requested, section, stored, tab]);
+function providerLocation(request: ProviderRequest): ProviderLocation | null {
+  if (request.field) return request.field;
+  const providerId = guiHarnessIdToProviderId(request.harnessId);
+  if (providerId === null) return null;
+  const environmentTab = request.startSignIn
+    ? "usage"
+    : (PROVIDER_TAB_ORDER.find((value) => value === request.tab) ?? null);
   return {
-    waiting: requested !== null,
-    provider:
-      stored?.key === key || stored?.key === null ? stored.provider : null,
+    providerId,
+    environmentTab,
+    segment: environmentTab === null ? null : hostSegmentOfTab(environmentTab),
   };
 }
 
@@ -196,7 +179,9 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
   const { hosts } = hostList;
 
   const name = useConfigurationName();
-  const { waiting, provider } = useProviderDestination(section, scopeKey);
+  const stored = useSettingsScopeStore((s) => s.location);
+  const initial = props.request ? providerLocation(props.request) : null;
+  const provider = stored?.key === scopeKey ? stored.provider : initial;
   const opens = useSettingsScopeStore((state) => state.opens[section]);
   const editing = useSettingsHostScopeStore((s) => s.editing);
   const selected = useSettingsHostScopeStore((s) =>
@@ -210,11 +195,24 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
     location: ProviderLocation | null,
   ): void => {
     const store = useSettingsHostScopeStore.getState();
-    if (id === null) store.editEnvironment();
-    else store.editHost(hostList.scopeKey, selectionFor(id, hosts));
-    if (location !== null) setProvider(location);
+    if (id === null) {
+      store.editEnvironment();
+      if (location !== null) setProvider(location);
+      return;
+    }
+    store.editHost(hostList.scopeKey, {
+      ...selectionFor(id, hosts),
+      destination:
+        location === null
+          ? undefined
+          : {
+              harnessId: providerIdToGuiHarnessId(location.providerId),
+              field: location,
+            },
+    });
+    if (location !== null) useSettingsScopeStore.getState().open("providers");
   };
-  if (waiting) return null;
+
   // A missing target must never turn a one-host edit into an environment edit.
   // A listed host whose own status is unread is still loading, not missing.
   const targetState =
@@ -248,7 +246,7 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       targetState={targetState}
       unreadHostId={hostList.pendingHostId}
       provider={provider}
-      remembered={!provider?.focusKey && !provider?.environmentTab}
+      remembered={!props.request}
       onChooseHost={(id) => {
         choose(id, provider === null ? null : { ...provider, focusKey: null });
       }}

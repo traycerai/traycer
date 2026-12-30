@@ -220,7 +220,6 @@ import {
   runAfterPaneActivationFocusIntent,
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
@@ -1410,12 +1409,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetReadiness.hostId,
     ambientSignOutAt,
   );
-  // `focusTab` is the caller's, not this function's: a CTA that promises a
-  // specific destination ("Set up CLI" -> the CLI candidates on General) has to
-  // be able to name it. This used to end with an unconditional
-  // `setFocusTab("usage")`, which silently overwrote whatever the call site had
-  // just set - the CTA's own write landed first and lost. Required rather than
-  // defaulted so every site states where it sends the user.
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false, activePanelProfileId);
   }
@@ -1433,25 +1426,19 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     // sentinel; otherwise a remembered Settings scope could win instead.
     const focusHostId = runTargetReadiness.hostId ?? runTargetHostId;
     closeOnly();
-    const focus = useProvidersFocusStore.getState();
-    if (focusTab === "general")
-      focus.setFocusHarnessId(resolvedActiveProviderId);
-    else
-      focus.setProfileFocus({
-        harnessId: resolvedActiveProviderId,
-        hostId: focusHostId,
-        // Settings takes the wire id for the local sign-in, which the picker
-        // stores as a null profile selection.
-        profileId: profileId ?? "ambient",
-        startSignIn,
-      });
-    focus.setFocusTab(focusTab);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: focusTab === "general" ? focusHostId : null,
+      hostId: focusHostId,
+      provider: {
+        harnessId: resolvedActiveProviderId,
+        tab: focusTab,
+        ...(focusTab === "usage"
+          ? { profileId: profileId ?? "ambient", startSignIn }
+          : {}),
+      },
     });
   }
   function openHostUpdates(): void {

@@ -1,3 +1,5 @@
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type { ScopedProviderLocation } from "./settings-scope-store";
 import { create } from "zustand";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -8,7 +10,18 @@ import {
 // A named link selects pendingHostId immediately. Placement supplies only
 // the environment key. Every section must wait on the same selection.
 export const PLACING_HOST = "placing";
-export const SHOWN_HOST = "shown";
+
+export interface ProviderDestination {
+  readonly harnessId: GuiHarnessId;
+  readonly tab?: string;
+  readonly profileId?: string | null;
+  readonly startSignIn?: boolean;
+  readonly field?: ScopedProviderLocation;
+}
+
+export interface ProviderRequest extends ProviderDestination {
+  readonly hostId: string | null;
+}
 
 export interface SettingsHostSelection {
   readonly hostId: string;
@@ -21,7 +34,12 @@ interface SettingsHostScopeState {
    * even when upkeep has to switch the visible configuration. */
   readonly editing: string | null;
   readonly editEnvironment: () => void;
-  readonly editHost: (key: string, host: SettingsHostSelection) => void;
+  readonly editHost: (
+    key: string,
+    host: SettingsHostSelection & {
+      readonly destination?: ProviderDestination;
+    },
+  ) => void;
   readonly hostByEnvironment: Readonly<
     Record<string, SettingsHostSelection | undefined>
   >;
@@ -33,7 +51,11 @@ interface SettingsHostScopeState {
     pick: EnvironmentPick,
     host: SettingsHostSelection | null,
   ) => void;
-  readonly requestEditor: (hostId: string | null) => void;
+  readonly providerRequest: ProviderRequest | null;
+  readonly requestEditor: (
+    hostId: string | null,
+    destination: ProviderDestination | null,
+  ) => void;
   readonly forget: (key: string, hostId: string) => void;
   readonly requestHost: (hostId: string) => void;
   readonly completeHostEntry: (
@@ -57,10 +79,16 @@ function retireSupersededEntries(): void {
   if (retiresSupersededEntries) return;
   retiresSupersededEntries = true;
   useSettingsEnvironmentPickStore.subscribe((picks) => {
-    const { pendingHostId, pendingAct, abandonHostEntry } =
+    const { pendingHostId, pendingAct, providerRequest } =
       useSettingsHostScopeStore.getState();
-    if (pendingHostId !== null && picks.acts !== pendingAct) {
-      abandonHostEntry(pendingHostId);
+    if (
+      (pendingHostId !== null || providerRequest !== null) &&
+      picks.acts !== pendingAct
+    ) {
+      useSettingsHostScopeStore.setState({
+        pendingHostId: null,
+        providerRequest: null,
+      });
     }
   });
 }
@@ -68,10 +96,16 @@ function retireSupersededEntries(): void {
 export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
   (set, get) => ({
     editing: null,
-    editEnvironment: () => set({ editing: null, pendingHostId: null }),
-    editHost: (key, host) =>
+    providerRequest: null,
+    editEnvironment: () =>
+      set({ editing: null, pendingHostId: null, providerRequest: null }),
+    editHost: (key, { destination, ...host }) =>
       set((state) => ({
         editing: key,
+        providerRequest: destination
+          ? { ...destination, hostId: host.hostId }
+          : null,
+        pendingAct: useSettingsEnvironmentPickStore.getState().acts,
         hostByEnvironment: { ...state.hostByEnvironment, [key]: host },
         pendingHostId: null,
       })),
@@ -90,40 +124,63 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
           editing:
             state.editing !== null && host !== null ? key : state.editing,
           pendingHostId: null,
+          providerRequest: null,
         };
       }),
     forget: (key, id) =>
       set((state) => {
+        if (state.pendingHostId === id)
+          return { editing: null, pendingHostId: null, providerRequest: null };
         if (state.hostByEnvironment[key]?.hostId !== id) return state;
         const hostByEnvironment = { ...state.hostByEnvironment };
         delete hostByEnvironment[key];
         return {
           hostByEnvironment,
           editing: state.editing === key ? null : state.editing,
+          providerRequest: null,
         };
       }),
-    requestEditor: (id) => {
-      if (id !== null) {
-        beginPlacement(id, true);
+    requestEditor: (hostId, destination) => {
+      retireSupersededEntries();
+      const providerRequest = destination && { ...destination, hostId };
+      if (hostId === null) {
+        set({
+          editing: null,
+          pendingHostId: null,
+          providerRequest,
+          pendingAct: useSettingsEnvironmentPickStore.getState().acts,
+        });
         return;
       }
-      const picks = useSettingsEnvironmentPickStore.getState();
-      const pick = picks.pick ?? picks.defaultPick;
-      const key = environmentPickValue(pick);
-      const shown = get().hostByEnvironment[key];
-      if (pick.kind === "local")
-        get().editHost(key, { hostId: pick.hostId, name: pick.hostName });
-      else if (shown !== undefined) get().editHost(key, shown);
-      else set({ editing: SHOWN_HOST, pendingHostId: null });
+      const { pick } = useSettingsEnvironmentPickStore.getState();
+      if (
+        pick?.kind === "local" &&
+        pick.hostId === hostId &&
+        get().pendingHostId === null &&
+        destination !== null
+      ) {
+        get().editHost(environmentPickValue(pick), {
+          hostId,
+          name: pick.hostName,
+          destination,
+        });
+        return;
+      }
+      beginPlacement(hostId, true, providerRequest);
     },
-    requestHost: (id) => beginPlacement(id, get().editing !== null),
+    requestHost: (id) => beginPlacement(id, get().editing !== null, null),
     completeHostEntry: (host, pick) =>
       set((state) =>
         state.pendingHostId !== host.hostId
           ? state
           : {
               editing:
-                state.editing === null ? null : environmentPickValue(pick),
+                state.editing === null ||
+                Boolean(state.providerRequest?.profileId) ||
+                state.providerRequest?.tab === "account" ||
+                state.providerRequest?.tab === "usage"
+                  ? null
+                  : environmentPickValue(pick),
               hostByEnvironment: {
                 ...state.hostByEnvironment,
                 [environmentPickValue(pick)]: host,
@@ -133,10 +190,17 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
       ),
     abandonHostEntry: (hostId) =>
       set((state) =>
-        state.pendingHostId === hostId ? { pendingHostId: null } : state,
+        state.pendingHostId === hostId
+          ? { pendingHostId: null, providerRequest: null }
+          : state,
       ),
     reset: () =>
-      set({ editing: null, hostByEnvironment: {}, pendingHostId: null }),
+      set({
+        editing: null,
+        hostByEnvironment: {},
+        pendingHostId: null,
+        providerRequest: null,
+      }),
     adoptHostId: (previous, next) => {
       set((state) => ({
         editing:
@@ -149,6 +213,10 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
             host?.hostId === previous ? { ...host, hostId: next } : host,
           ]),
         ),
+        providerRequest:
+          state.providerRequest?.hostId === previous
+            ? { ...state.providerRequest, hostId: next }
+            : state.providerRequest,
         pendingHostId:
           state.pendingHostId === previous ? next : state.pendingHostId,
       }));
@@ -177,10 +245,15 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
   }),
 );
 
-function beginPlacement(hostId: string, edit: boolean): void {
+function beginPlacement(
+  hostId: string,
+  edit: boolean,
+  providerRequest: ProviderRequest | null,
+): void {
   retireSupersededEntries();
   const pendingAct = useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsHostScopeStore.setState({
+    providerRequest,
     pendingHostId: hostId,
     pendingAct,
     editing: edit ? PLACING_HOST : null,

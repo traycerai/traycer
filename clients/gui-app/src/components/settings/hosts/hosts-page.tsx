@@ -681,7 +681,8 @@ function useHostsSelectionAndDetailScope(input: {
       presentation.isFiltered ||
       inventory.isLocalPick ||
       activeStillLocalRow !== null ||
-      useSettingsHostScopeStore.getState().editing !== null
+      useSettingsHostScopeStore.getState().editing !== null ||
+      useSettingsHostScopeStore.getState().pendingHostId !== null
     )
       return;
     if (candidateRows.length === 0) return;
