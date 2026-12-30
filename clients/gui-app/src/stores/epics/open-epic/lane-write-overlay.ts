@@ -66,6 +66,8 @@ import type {
 import {
   drawnIndexArtifact,
   NO_INDEX_WRITES,
+  plainFolderPath,
+  type FolderChildChange,
   type HeldCreate,
   type HeldDelete,
   type IndexWrites,
@@ -138,6 +140,8 @@ interface LaneWrite {
   /** `null` while the baseline waits on the pin's first live answer. */
   mutation: LaneMutation | null;
   readonly baselinePublication: number | null;
+  /** The moved artifact's folder at the baseline, kept while its pin rereads. */
+  folderPath: string | null;
   /** Whether the queue's outcome is unknown, drawn as answered meanwhile. */
   unknownOutcome: boolean;
   timer: RuntimeTimer | null;
@@ -307,6 +311,7 @@ export interface LaneWriteOverlaySources {
   readonly destinationLags?: (
     parentId: string | null,
     committedSeq: number,
+    folderPath: string,
   ) => boolean;
   readonly scheduler: RuntimeScheduler;
   /** Called with {@link LaneWriteOverlay.writes} whenever it changes. */
@@ -585,7 +590,14 @@ export function createLaneWriteOverlay(
       move?.kind !== "reparent" ||
       ((move.baseline === null ||
         allCopiesCover(move.baseline, committedSeq)) &&
-        (move.parentId === null || allCopiesCover(move.parentId, committedSeq)))
+        (move.parentId === null ||
+          allCopiesCover(move.parentId, committedSeq)) &&
+        sources.destinationLags?.(
+          move.parentId,
+          committedSeq,
+          write.folderPath ??
+            plainFolderPath(movePin(write)?.artifact.relativePath ?? null),
+        ) !== true)
     );
   }
 
@@ -602,7 +614,10 @@ export function createLaneWriteOverlay(
       return;
     const identity = previous?.identity ?? lane.identity;
     const key = chainKeyOf(intent, authorityEpoch);
-    const baselinePublication = previous?.baselinePublication ?? null;
+    const { baselinePublication, folderPath } = previous ?? {
+      baselinePublication: null,
+      folderPath: null,
+    };
     const mutation = receiptMutation(
       key,
       previous?.mutation ?? receivedMutation(commandId, intent, lane.baseline),
@@ -615,6 +630,7 @@ export function createLaneWriteOverlay(
       identity,
       mutation: mutation === null ? null : { ...mutation, landed: true },
       baselinePublication,
+      folderPath,
       unknownOutcome: false,
       timer: null,
       committedSeq,
@@ -736,6 +752,8 @@ export function createLaneWriteOverlay(
     if (write.identity !== null && !sameLaneIdentity(write.identity, identity))
       return false;
     write.identity = identity;
+    if (write.intent.kind === "reparent-artifact")
+      write.folderPath = plainFolderPath(row.relativePath);
     write.mutation = laneMutation(
       commandId,
       write.intent,
@@ -1047,43 +1065,115 @@ export function createLaneWriteOverlay(
     return [...moves.values()];
   }
 
+  function countRow(id: string): EpicIndexArtifact | null {
+    return (
+      records.listedArtifact(id) ??
+      records.laggingCopies?.(id)?.[0] ??
+      records.pinnedRow(id)?.artifact ??
+      records.drawnPin?.(id)?.artifact ??
+      null
+    );
+  }
+
+  function noteFolderChildChange(
+    changes: FolderChildChange[],
+    placement: Pick<HeldDelete, "parentId"> & {
+      readonly relativePath: string | null;
+    },
+    sequence: number | null,
+    delta: -1 | 1,
+  ): void {
+    const { parentId, relativePath } = placement;
+    const path = plainFolderPath(relativePath);
+    if (parentId === null || path === "" || records.folderCountAt === undefined)
+      return;
+    const parent = countRow(parentId);
+    const publication =
+      parent === null ? null : artifactCopyPublication(parent);
+    if (
+      publication === null ||
+      (sequence !== null && artifactPublicationCovers(publication, sequence))
+    )
+      return;
+
+    const [folder, ...nested] = path.split("/");
+    const before = records.folderCountAt(parentId, folder, publication);
+    if (before === null) return;
+    // A nested artifact empties its top folder only when each folder in its
+    // path has a single child at the counted publication.
+    if (delta === -1 && nested.length > 0) {
+      if (before !== 1) return;
+      let prefix = folder;
+      for (const part of nested) {
+        prefix += `/${part}`;
+        if (records.folderCountAt(parentId, prefix, publication) !== 1) return;
+      }
+    }
+    changes.push([parentId, folder, before, publication, sequence, delta]);
+  }
+
   /**
-   * How far each parent's `childCount` moves for the moves no source shows
-   * yet, answered or not, of each artifact the id still holds: from the
-   * parent its row shows (the pin's, else while the pin is silent a current
-   * level's, else its first move's baseline) to its last move's target, until
-   * the pin or a current level shows that artifact there. Once that row shows
-   * another artifact under the id, the moves made on the one it replaced
-   * count nowhere, and once it shows a peer's parent, as readers then draw
-   * it, neither do its own.
+   * The move from the current row or last held placement, until the lane
+   * already shows its target or a peer changes its placement.
    */
-  function childDeltas(): Map<string, number> {
+  function pendingChildMove({
+    identity,
+    moves,
+    committedParent,
+  }: ArtifactMoves): {
+    readonly from: string | null;
+    readonly to: string | null;
+    readonly relativePath: string | null;
+  } | null {
+    const first = moves.at(0)?.mutation;
+    const last = moves.at(-1)?.mutation;
+    if (first === undefined || last === undefined) return null;
+    const holder =
+      records.pinnedRow(first.nodeId)?.artifact ??
+      records.listedArtifact(first.nodeId);
+    const row = holder ?? countRow(first.nodeId);
+    if (row === null || !sameLaneIdentity(identityOf(row), identity))
+      return null;
+    const rawParent = holder === null ? first.baseline : holder.parentId;
+    const from = committedParent === undefined ? rawParent : committedParent;
+    if (
+      from === last.parentId ||
+      (committedParent === undefined &&
+        (judgeValue(moves, "reparent", first.nodeId, from) === "peer" ||
+          records.listedUnder(first.nodeId, last.parentId, identity)))
+    )
+      return null;
+    return { from, to: last.parentId, relativePath: row.relativePath };
+  }
+
+  function childDeltas(
+    folderChanges: FolderChildChange[],
+  ): Map<string, number> {
     const deltas = new Map<string, number>();
     const add = (id: string | null, by: number): void => {
       if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
     };
-    for (const { identity, moves, committedParent } of drawnMoves()) {
-      const first = moves.at(0)?.mutation;
-      const last = moves.at(-1)?.mutation;
-      if (first === undefined || last === undefined) continue;
-      const holder =
-        records.pinnedRow(first.nodeId)?.artifact ??
-        records.listedArtifact(first.nodeId);
-      if (holder !== null && !sameLaneIdentity(identityOf(holder), identity)) {
-        continue;
+    for (const moves of drawnMoves()) {
+      const move = pendingChildMove(moves);
+      if (move === null) continue;
+      const { from, to, relativePath } = move;
+      if (plainFolderPath(relativePath) === "") {
+        add(from, -1);
+        add(to, 1);
+      } else {
+        noteFolderChildChange(
+          folderChanges,
+          { parentId: from, relativePath },
+          null,
+          -1,
+        );
+        noteFolderChildChange(
+          folderChanges,
+          { parentId: to, relativePath },
+          null,
+          1,
+        );
       }
-      const rawParent = holder === null ? first.baseline : holder.parentId;
-      const shown = committedParent === undefined ? rawParent : committedParent;
-      if (
-        shown === last.parentId ||
-        (committedParent === undefined &&
-          (judgeValue(moves, "reparent", first.nodeId, shown) === "peer" ||
-            records.listedUnder(first.nodeId, last.parentId, identity)))
-      ) {
-        continue;
-      }
-      add(shown, -1);
-      add(last.parentId, 1);
     }
     return deltas;
   }
@@ -1162,8 +1252,69 @@ export function createLaneWriteOverlay(
     return (
       records.listedArtifact(id) !== null ||
       (artifactPublicationCovers(publishedSequence, receipt.committedSeq) &&
-        sources.destinationLags?.(receipt.parentId, receipt.committedSeq) !==
-          true)
+        sources.destinationLags?.(
+          receipt.parentId,
+          receipt.committedSeq,
+          "",
+        ) !== true)
+    );
+  }
+
+  function receivedFolderChanges(): FolderChildChange[] {
+    const changes: FolderChildChange[] = [];
+    for (const { parentId, relativePath, committedSeq } of deletes.values()) {
+      if (relativePath !== undefined)
+        noteFolderChildChange(
+          changes,
+          { parentId, relativePath },
+          committedSeq,
+          -1,
+        );
+    }
+    // Create replies name the artifact, and only a row answer gives its path.
+    for (const [id, { parentId, committedSeq }] of creates) {
+      const created = records.pinnedRow(id)?.artifact;
+      if (
+        created !== undefined &&
+        created.parentId === parentId &&
+        artifactPublicationCovers(
+          artifactCopyPublication(created),
+          committedSeq,
+        )
+      )
+        noteFolderChildChange(changes, created, committedSeq, 1);
+    }
+    return changes;
+  }
+
+  function noteMoveChildChanges(
+    write: LaneWrite,
+    row: EpicIndexArtifact | null,
+    movePaths: Map<string, string | null>,
+    changes: FolderChildChange[],
+  ): void {
+    const { mutation, committedSeq, identity } = write;
+    if (
+      mutation?.kind !== "reparent" ||
+      committedSeq === null ||
+      row === null ||
+      identity === null ||
+      !sameLaneIdentity(identityOf(row), identity)
+    )
+      return;
+    const { relativePath } = row;
+    movePaths.set(mutation.requestId, relativePath);
+    noteFolderChildChange(
+      changes,
+      { parentId: mutation.baseline, relativePath },
+      committedSeq,
+      -1,
+    );
+    noteFolderChildChange(
+      changes,
+      { parentId: mutation.parentId, relativePath },
+      committedSeq,
+      1,
     );
   }
 
@@ -1174,6 +1325,8 @@ export function createLaneWriteOverlay(
     const pinnedRows = new Map<string, EpicIndexPinnedRow>();
     const current = records.authorityEpoch();
     const awaitingPublication = new Map<string, number>();
+    const movePaths = new Map<string, string | null>();
+    const folderChildChanges = receivedFolderChanges();
     const deletedIds = hiddenDeletes();
     for (const [commandId, write] of orderedWrites()) {
       // Drawn from its baseline on, which names its artifact, and only under
@@ -1192,19 +1345,29 @@ export function createLaneWriteOverlay(
       identities.set(commandId, write.identity);
       const pinned = movePin(write);
       if (pinned !== null) pinnedRows.set(write.intent.artifactId, pinned);
+      if (write.mutation.kind === "reparent" && write.committedSeq !== null)
+        noteMoveChildChanges(
+          write,
+          pinned?.artifact ?? countRow(write.intent.artifactId),
+          movePaths,
+          folderChildChanges,
+        );
     }
     if (overlay.size === 0 && deletedIds.size === 0 && creates.size === 0)
       return NO_INDEX_WRITES;
+    const deltas = childDeltas(folderChildChanges);
     return {
       overlay,
       awaitingPublication,
+      movePaths,
+      folderChildChanges,
       deletedIds,
       deletedFrom: new Map(deletes),
       created: new Map(creates),
       confirmed,
       identities,
       pinnedRows,
-      childDeltas: childDeltas(),
+      childDeltas: deltas,
     };
   }
 
@@ -1216,6 +1379,14 @@ export function createLaneWriteOverlay(
       sameEntries(next.awaitingPublication, published.awaitingPublication) &&
       sameEntries(next.deletedIds, published.deletedIds) &&
       sameEntries(next.deletedFrom, published.deletedFrom) &&
+      sameEntries(next.movePaths, published.movePaths) &&
+      next.folderChildChanges.length === published.folderChildChanges.length &&
+      next.folderChildChanges.every((change, index) =>
+        change.every(
+          (value, field) =>
+            value === published.folderChildChanges[index][field],
+        ),
+      ) &&
       sameEntries(next.created, published.created) &&
       sameEntries(next.confirmed, published.confirmed) &&
       sameEntries(next.identities, published.identities) &&
@@ -1345,6 +1516,10 @@ export function createLaneWriteOverlay(
             authorityEpoch,
             identity: gathered.identity,
             baselinePublication,
+            folderPath:
+              intent.kind === "reparent-artifact" && sourceRow !== null
+                ? plainFolderPath(sourceRow.relativePath)
+                : null,
             mutation:
               baseline === null
                 ? null
@@ -1397,6 +1572,7 @@ export function createLaneWriteOverlay(
         authorityEpoch,
         identity: lane.identity,
         baselinePublication: null,
+        folderPath: null,
         mutation: laneMutation(commandId, intent, lane.baseline.value),
         unknownOutcome: false,
         timer: null,
@@ -1484,7 +1660,12 @@ export function createLaneWriteOverlay(
             existing === undefined
               ? (effectiveParents().get(id) ?? null)
               : existing.parentId,
+          relativePath:
+            existing === undefined
+              ? countRow(id)?.relativePath
+              : existing.relativePath,
         };
+        creates.delete(id);
         deletes.set(id, receipt);
         if (deleteIsCovered(id, receipt, hiddenDeletes())) deletes.delete(id);
       } else if (isLaneWriteIntent(intent)) {
