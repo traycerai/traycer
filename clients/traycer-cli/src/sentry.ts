@@ -8,6 +8,7 @@ import {
 import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryEventInPlace,
+  clientSentryPrivacy,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
@@ -62,12 +63,9 @@ if (dsn) {
     // that address ahead of the transport: a dial of its own.
     spotlight: sandbox ? false : undefined,
     tracesSampleRate: samplingRate,
-    profilesSampleRate: samplingRate,
     attachStacktrace: true,
-    // Left on, this has Node start a thread for the hook, 10 to 15 MB for as
-    // long as the process lives. The hook's file is not in a packaged CLI, so
-    // the load fails there and only the thread stays.
-    registerEsmLoaderHooks: false,
+    ...clientSentryPrivacy,
+    enableRuntimeChannelInjection: false,
     // The client scrubber every other Traycer client runs. The CLI's frames
     // and the SDK's child-process breadcrumbs name absolute paths under the
     // person's home folder, and an error message carries whatever it quotes.
@@ -85,11 +83,14 @@ if (dsn) {
       scrubSentryTransactionInPlace(event);
       return event;
     },
-    beforeSendSpan: (span) => {
+    beforeSendSpan: Sentry.withStaticSpan((span) => {
       scrubSentrySpanInPlace(span);
       return span;
-    },
-    integrations: [
+    }),
+    integrations: (defaults) => [
+      // Modules searches for a package.json above the user's working
+      // directory. Dedupe drops independent reports with the same stack.
+      ...defaults.filter(({ name }) => name !== "Modules" && name !== "Dedupe"),
       Sentry.onUncaughtExceptionIntegration({
         exitEvenIfOtherHandlersAreRegistered: false,
       }),
