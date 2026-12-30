@@ -355,6 +355,28 @@ describe("refreshOnceAbortable", () => {
     },
   );
 
+  it("distinguishes an explicit needs_reauth verdict from a bare 401", async () => {
+    installMockFetch([
+      {
+        status: 401,
+        body: { statusCode: 401, error: "Expired", reason: "needs_reauth" },
+      },
+    ]);
+    const result = await refreshOnceAbortable({
+      authnBaseUrl: AUTHN_BASE_URL,
+      token: "stale-bearer",
+      refreshToken: "dead-refresh",
+      rotationCode: null,
+      clientKind: null,
+      signal: null,
+    });
+    expect(result).toEqual({
+      kind: "rejected",
+      needsReauth: true,
+      rejection: { kind: "credential", revocation: null },
+    });
+  });
+
   it("maps a 401 to rejected (dead refresh credential) in a single attempt", async () => {
     installMockFetch([{ status: 401, body: { error: "Unauthorized" } }]);
 
@@ -369,7 +391,7 @@ describe("refreshOnceAbortable", () => {
 
     // 401 classifies CREDENTIAL-scoped, with no `revocation_scope` on the
     // body - so `revocation` is null, which is the same value an
-    // unrecognised scope would produce. See `readRefreshRejectionScope`.
+    // unrecognised scope would produce. See `readRefreshRejection`.
     expect(result).toEqual({
       kind: "rejected",
       rejection: { kind: "credential", revocation: null },
