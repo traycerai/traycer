@@ -43,6 +43,7 @@ import {
 } from "../canvas-selection-store";
 import {
   BOARD_PATH,
+  besideTheSend,
   disposeBridges,
   pendingSaves,
   canvasElement,
@@ -79,6 +80,9 @@ vi.mock("idb-keyval", () => idbKeyvalMock);
 
 vi.mock("../use-artboard-edit", async () =>
   (await import("./canvas-edit-test-support")).artboardEditModule(),
+);
+vi.mock("@/components/task-bots/use-send-to-menu-closed", async () =>
+  (await import("./canvas-edit-test-support")).sendToMenuClosedModule(),
 );
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
@@ -275,6 +279,7 @@ beforeEach(() => {
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
   frameWidth = 640;
+  besideTheSend.onPickerClosed = () => undefined;
   // The desktop's bridge, where a test gives the window one.
   vi.stubGlobal("runnerHost", {
     platform: {
@@ -919,6 +924,44 @@ describe("attaching a selected range to a chat", () => {
       height: 64,
       edges: "inside",
     });
+  });
+
+  it("measures the board before what else waited for the list's close can move it", async () => {
+    // The frame ends where the element does: a wider one takes in more round it.
+    frameWidth = 240;
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));
+    outside.capture.current = { captureRegion };
+    const exitAnimation = holdListExitAnimation();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    // Asked for its own two frames once the send has asked for its.
+    besideTheSend.onPickerClosed = () => {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          frameWidth = 640;
+        }),
+      );
+    };
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    exitAnimation.finish(fading);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 220,
+      height: 64,
+      edges: "inside",
+    });
+    // The other waiter did widen it.
+    expect(frameWidth).toBe(640);
   });
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {

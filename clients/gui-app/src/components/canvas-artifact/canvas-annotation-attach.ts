@@ -207,7 +207,7 @@ export function pictureLimit(): AbortSignal | null {
  * Places the card with its picture. With a `limit`, a picture that cannot be
  * kept, or not by then, is left out and the card goes without.
  */
-export async function placeCanvasAnnotationPicture<Placed>({
+export function placeCanvasAnnotationPicture<Placed>({
   record,
   crop,
   limit,
@@ -222,20 +222,16 @@ export async function placeCanvasAnnotationPicture<Placed>({
 }): Promise<Placed | null> {
   if (limit === null)
     return placeCanvasAnnotationCrop(record, crop, place, isCurrent);
-  try {
-    return await untilAborted(
-      placeCanvasAnnotationCrop(
-        record,
-        crop,
-        place,
-        // One that is done later places no second card.
-        () => isCurrent() && !limit.aborted,
-      ),
-      limit,
-    );
-  } catch {
-    return isCurrent() ? place(record) : null;
-  }
+  return untilAborted(
+    placeCanvasAnnotationCrop(
+      record,
+      crop,
+      place,
+      // One that is done later places no second card.
+      () => isCurrent() && !limit.aborted,
+    ),
+    limit,
+  ).catch(() => (isCurrent() ? place(record) : null));
 }
 
 /**

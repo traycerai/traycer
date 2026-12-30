@@ -90,8 +90,12 @@ export async function captureCanvasAnnotationCrop(
   // rectangle itself is measured again right before the capture.
   if (bridge === null || capture.captureRect() === null) return drawing;
   await capture.awaitPickerClosed();
-  const drawn = await drawing;
-  if (drawn !== null) return drawn;
+  // Not awaited where there is none: that gives up the turn too, and the board
+  // could move before its place is measured.
+  if (drawing !== null) {
+    const drawn = await drawing;
+    if (drawn !== null) return drawn;
+  }
   const crop = await captureCanvasRegionWithoutChrome(
     bridge,
     capture.captureRect,

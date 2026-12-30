@@ -7,6 +7,7 @@ import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { SendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
@@ -307,6 +308,32 @@ export function mountedTestBoard(bridge: SandboxBridgeHost): MountedTestBoard {
     bridge,
     sha256: SCRIPT_MADE.servedSha256,
     draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
+  };
+}
+
+/** What a test has waiting on the close of the Send to list, beside the send. */
+export const besideTheSend = { onPickerClosed: (): void => undefined };
+
+/** The real wait for the list's close, with the test told of it after the send. */
+export async function sendToMenuClosedModule() {
+  const { useSendToMenuClosed } = await vi.importActual<
+    typeof import("@/components/task-bots/use-send-to-menu-closed")
+  >("@/components/task-bots/use-send-to-menu-closed");
+  return {
+    useSendToMenuClosed: (): SendToMenuClosed => {
+      const picker = useSendToMenuClosed();
+      return {
+        ...picker,
+        awaitClosed: () => {
+          const closed = picker.awaitClosed();
+          // Registered once the send waits on `closed` itself: told after it.
+          queueMicrotask(
+            () => void closed.then(() => besideTheSend.onPickerClosed()),
+          );
+          return closed;
+        },
+      };
+    },
   };
 }
 

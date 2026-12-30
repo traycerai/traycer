@@ -55,6 +55,7 @@ import type { AnchoredDraftSendToChatSurface } from "@/components/comments/ancho
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
   BOARD_PATH,
+  besideTheSend,
   disposeBridges,
   pendingSaves,
   quotedSelection,
@@ -100,6 +101,11 @@ vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
     await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")
   ).artboardEditModule(),
+);
+vi.mock("@/components/task-bots/use-send-to-menu-closed", async () =>
+  (
+    await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")
+  ).sendToMenuClosedModule(),
 );
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => <span data-testid="spinner" />,
@@ -409,6 +415,7 @@ beforeEach(() => {
     .mockImplementation((input) => Promise.resolve(input.record));
   reveal.mockReset();
   onClosed.mockReset();
+  besideTheSend.onPickerClosed = () => undefined;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
   useLastFocusedChatStore.setState(
@@ -753,6 +760,8 @@ describe("the comment draft box's Send to, where the window can be photographed"
     readonly drawing: PromiseWithResolvers<string | null>;
     /** Where the board's left edge is in the window, and at what zoom. */
     readonly showAt: (x: number, scale: number) => void;
+    readonly resize: (width: number) => void;
+    readonly laterBoard: HTMLElement;
     readonly surface: AnchoredDraftSendToChatSurface;
   }
 
@@ -776,10 +785,11 @@ describe("the comment draft box's Send to, where the window can be photographed"
     document.body.append(canvas);
     onTestFinished(() => canvas.remove());
     let shown = { x: 0, scale: 1 };
-    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    let width = 640;
+    Object.defineProperty(frame, "clientWidth", { get: () => width });
     Object.defineProperty(frame, "clientHeight", { value: 360 });
     frame.getBoundingClientRect = () =>
-      new DOMRect(shown.x, 0, 640 * shown.scale, 360 * shown.scale);
+      new DOMRect(shown.x, 0, width * shown.scale, 360 * shown.scale);
     const captureRegion = vi.fn(() =>
       Promise.resolve(pngBytesWithHeader(10, 10, 64).buffer),
     );
@@ -798,6 +808,10 @@ describe("the comment draft box's Send to, where the window can be photographed"
       showAt: (x, scale) => {
         shown = { x, scale };
       },
+      resize: (to) => {
+        width = to;
+      },
+      laterBoard: later,
       surface: {
         scope: SCOPE,
         frameFor: (path) => registry.get(path).frame,
@@ -845,6 +859,38 @@ describe("the comment draft box's Send to, where the window can be photographed"
       height: 32,
       edges: "inside",
     });
+  });
+
+  it("measures the board before what else waited for the list's close can move it", async () => {
+    const desk = desktop();
+    // Nothing over the element, and the frame ends where it does.
+    desk.laterBoard.getBoundingClientRect = () => new DOMRect();
+    desk.resize(240);
+    storeDraft({});
+    renderPopover(desk.surface, null);
+    openList();
+    const row = await screen.findByRole("menuitem", { name: /Chat one/ });
+    // Asked for its own two frames once the send has asked for its.
+    const widened = vi.fn(() => desk.resize(640));
+    besideTheSend.onPickerClosed = () => {
+      requestAnimationFrame(() => requestAnimationFrame(widened));
+    };
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    pickRow(row);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    expect(desk.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 220,
+      height: 64,
+      edges: "inside",
+    });
+    expect(widened).toHaveBeenCalledOnce();
   });
 });
 
