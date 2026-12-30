@@ -79,6 +79,7 @@ function ChatDraftWithAttachHarness(props: {
   readonly takesMention?: boolean;
   /** The host of the tab: a draft another host owns forks at its first edit. */
   readonly tabHostId?: string;
+  readonly onEditorHandle?: (handle: ComposerPromptEditorHandle | null) => void;
 }) {
   const { chatId, put, takesMention, tabHostId } = props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
@@ -115,6 +116,7 @@ function ChatDraftWithAttachHarness(props: {
       <ComposerPromptEditor
         ref={(instance) => {
           editorRef.current = instance;
+          props.onEditorHandle?.(instance);
         }}
         initialContent={draft.initialContent}
         initialSelection={draft.initialSelection}
@@ -1707,6 +1709,8 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
     setDraftLocalEditListener((draftId) => {
       edits.push(draftId);
     });
+    requestComposerMention(address, chatMention("worker-1"));
+    let editorHandle: ComposerPromptEditorHandle | null = null;
     try {
       render(
         <ChatDraftWithAttachHarness
@@ -1714,15 +1718,12 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
           put={okPut()}
           takesMention
           tabHostId="host-2"
+          onEditorHandle={(handle) => {
+            editorHandle = handle;
+          }}
         />,
       );
       await screen.findByRole("textbox", { name: "test" });
-      expect(readComposerDraftSnapshot(address).draftId).toBe(original.draftId);
-
-      act(() => {
-        requestComposerMention(address, chatMention("worker-1"));
-      });
-
       await waitFor(() => {
         expect(readComposerDraftSnapshot(address).draftId).not.toBe(
           original.draftId,
@@ -1730,6 +1731,14 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
       });
       const forked = readComposerDraftSnapshot(address);
       expect(forked.supersedes).toBe(original.draftId);
+      await waitFor(() => {
+        expect(editorHandle).not.toBeNull();
+        expect(
+          readDisplayedComposerDraftId(
+            editorHandle?.getEditorIncarnation() ?? null,
+          ),
+        ).toBe(forked.draftId);
+      });
       // Saved under the fresh id only: the fork and the chip's content each say so.
       expect(edits.length).toBeGreaterThan(0);
       expect(new Set(edits)).toEqual(new Set([forked.draftId]));

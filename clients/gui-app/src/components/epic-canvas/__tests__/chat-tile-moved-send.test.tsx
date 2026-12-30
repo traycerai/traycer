@@ -2,9 +2,10 @@ import {
   installDesktopFixture,
   flushDesktop,
   trackedDrafts,
+  putText,
 } from "./chat-tile-reconnect-send-desktop-controls";
 import { afterEach, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -25,6 +26,7 @@ import {
   TEAM_CREATOR_CHAT_SOURCE,
   clickSend,
   mountListedTile,
+  mountOnItsHost,
   openStream,
   openStreamInTurn,
   CHAT_ADDRESS,
@@ -40,6 +42,9 @@ import {
 import { composerBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import { useChatComposerDraft } from "@/components/chat/composer/use-chat-composer-draft";
+import { chatMention } from "@/components/chat/composer/__tests__/chat-mention-fixture";
+import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 
 installDesktopFixture();
 const oldHost = "old-computer";
@@ -80,11 +85,15 @@ async function typeAndErase(hostId: string) {
     });
   expect(editorOf(editor).getText()).toBe("");
   await flushDesktop();
-  const cleared = readComposerDraftSnapshot(CHAT_ADDRESS);
-  if (!cleared.draftId) throw new Error("missing empty draft");
-  const id = cleared.draftId;
+  return rememberDraftOn(hostId);
+}
+
+async function rememberDraftOn(hostId: string) {
+  const row = readComposerDraftSnapshot(CHAT_ADDRESS);
+  if (!row.draftId) throw new Error("Missing draft");
+  const id = row.draftId;
   act(() =>
-    composerDraftRememberSynced(id, 1, cleared.generation, {
+    composerDraftRememberSynced(id, 1, row.generation, {
       ownerHostId: hostId,
     }),
   );
@@ -169,11 +178,16 @@ it("sends from the replaced tab after typing and erasing on both computers", asy
   expect(current).not.toBe(previous);
   typeInto(screen.getByTestId("composer-editor"), FIRST_TEXT);
   await flushDesktop();
+  await expectOneSend(1, current);
+  expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+});
+
+async function expectOneSend(index: number, current: string) {
   clickSend();
   await waitFor(
     () =>
       expect(
-        sendFramesOf(streams[1]).length ||
+        sendFramesOf(streams[index]).length ||
           screen.queryByText("Not sent. Try again."),
       ).toBeTruthy(),
     { timeout: 3500 },
@@ -181,6 +195,58 @@ it("sends from the replaced tab after typing and erasing on both computers", asy
   expect(
     trackedDrafts().map((row) => row.send.drafts[0]?.source?.draftId),
   ).toEqual([current]);
-  expect(sendFramesOf(streams[1])).toHaveLength(1);
-  expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
-});
+  expect(sendFramesOf(streams[index])).toHaveLength(1);
+}
+
+it.each(["sibling closed", "mention queued"])(
+  "sends the fork of a foreign draft once (%s)",
+  async (scenario) => {
+    putText(FIRST_TEXT);
+    await flushDesktop();
+    const original = await rememberDraftOn(oldHost);
+    if (scenario === "mention queued") {
+      const mention = chatMention("worker-1");
+      if (mention.contextType !== "chat")
+        throw new Error("Expected a chat mention");
+      requestComposerMention(CHAT_ADDRESS, { ...mention, epicId: EPIC_ID });
+    }
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    if (scenario === "sibling closed") {
+      expect(composerBoundHostId(CHAT_ADDRESS)).toBe(HOST_ID);
+      const sibling = renderHook(() =>
+        useChatComposerDraft({
+          address: CHAT_ADDRESS,
+          hostId: HOST_ID,
+          followsStoredDraft: true,
+          editorReadyTick: 0,
+          editorRef: { current: null },
+          chatTitle: null,
+          epicTitle: null,
+        }),
+      );
+      sibling.unmount();
+      expect(composerBoundHostId(CHAT_ADDRESS)).toBeNull();
+      typeInto(editor, "!");
+    } else {
+      await waitFor(() =>
+        expect(JSON.stringify(editorOf(editor).getJSON())).toContain(
+          "worker-1",
+        ),
+      );
+    }
+    await flushDesktop();
+    const fork = readComposerDraftSnapshot(CHAT_ADDRESS);
+    expect(fork.supersedes).toBe(original);
+    if (!fork.draftId) throw new Error("Expected a fork");
+    await expectOneSend(0, fork.draftId);
+    const sent = sendFramesOf(streams[0])[0].content;
+    expect(textInContent(sent)).toContain(FIRST_TEXT);
+    if (scenario === "mention queued")
+      expect(JSON.stringify(sent)).toContain("worker-1");
+    else expect(textInContent(sent)).toContain("!");
+  },
+);

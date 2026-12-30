@@ -46,7 +46,6 @@ import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
-  composerBoundHostId,
   unbindComposerDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
@@ -187,7 +186,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
         if (!draftOwnerLifetimeCurrent(ownerLifetime)) return;
         followEditedFork(fork, incarnation, {
           address: storedAddress,
-          hostId,
           editorRef: args.editorRef,
         });
       }
@@ -213,7 +211,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     [
       args.address,
       args.editorRef,
-      hostId,
       noteEdit,
       storedAddress,
       awaitingRestoredChat,
@@ -498,13 +495,12 @@ function useDraftContentFact(
 function followEditedFork(
   fork: ComposerDraftFork,
   incarnation: ComposerEditorIncarnation,
-  input: Pick<UseChatComposerDraftArgs, "address" | "hostId" | "editorRef">,
+  input: Pick<UseChatComposerDraftArgs, "address" | "editorRef">,
 ): void {
-  const { address, hostId, editorRef } = input;
+  const { address, editorRef } = input;
   if (
     readyEditor(editorRef)?.getEditorIncarnation() !== incarnation ||
     readDisplayedComposerDraftId(incarnation) !== fork.previousId ||
-    composerBoundHostId(address) !== hostId ||
     heldComposerDraft(address) !== null
   )
     return;
