@@ -290,7 +290,9 @@ describe("focused streaming and outside activity projection", () => {
     expect(lineFor(driver.result.current.folded, "second")).toBe(
       lineFor(before, "second"),
     );
-    expect(lineFor(driver.result.current.folded, "third").answered).toBe(1);
+    expect(driver.result.current.folded.targets.get("post-third")?.line).toBe(
+      lineFor(before, "third").id,
+    );
   });
 
   it("keeps worker tail and middle updates local across source replacement and new wrappers", () => {

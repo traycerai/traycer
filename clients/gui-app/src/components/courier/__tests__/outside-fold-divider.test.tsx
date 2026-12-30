@@ -77,6 +77,28 @@ function openedItem(messages: ReadonlyArray<Message>): {
 }
 
 describe("opened outside activity cards", () => {
+  it("counts only messages on the line when the bot has posted a reply", () => {
+    const { drawn } = openedItem([
+      outsideRow(priya("question", DAY_ONE)),
+      turn("later", DAY_ONE + 1, [posted("post", DAY_ONE + 1, "question")]),
+    ]);
+    const head = drawn.rows.find(
+      (row) => row.kind === "hydrated" && row.activity?.content.kind === "head",
+    );
+    if (head?.kind !== "hydrated" || !head.activity)
+      throw new Error("Missing activity header");
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={head.activity} message={head.model}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    const button = screen.getByRole("button");
+    expect(button.textContent).not.toMatch(/answered/i);
+    expect(button.getAttribute("aria-label")).toBe("#eng · 1 message");
+  });
+
   it("hides the per-row Held label at phone width", () => {
     const { drawn, item } = openedItem([outsideRow(priya("queued", DAY_ONE))]);
     if (item.content.kind !== "preview") throw new Error("expected a preview");

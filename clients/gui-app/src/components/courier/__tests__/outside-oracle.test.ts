@@ -580,7 +580,7 @@ const attempts: readonly Attempt[][] = [
   ["checking", "confirmed"],
 ];
 it.each([false, true])(
-  "updates draft visibility and confirmed counts (later turn: %s)",
+  "updates draft visibility as delivery changes (later turn: %s)",
   (later) => {
     for (const sequence of attempts) {
       const store = new RowFoldStore("chat");
@@ -623,10 +623,7 @@ it.each([false, true])(
         hook.rerender(
           renderedInput(input.messages, { events, activeTurn: null }),
         );
-        const focused = compare(skeleton, hook.result.current, true, i);
-        expect(focused.lines[0].answered, status).toBe(
-          status === "confirmed" || status === "posted" ? 1 : 0,
-        );
+        compare(skeleton, hook.result.current, true, i);
         compare(skeleton, hook.result.current, false, i);
       }
       hook.unmount();
