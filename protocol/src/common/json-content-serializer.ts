@@ -1,3 +1,4 @@
+import { protectMarkEdges } from "./mark-edges";
 import type { JsonContent } from "./registry";
 import { fileAttachmentAttrsSchema } from "./file-attachment";
 import { isDefaultGithubMentionHost } from "./github-mention-host";
@@ -798,9 +799,12 @@ function serializeTextRunWith(
   const artifact =
     escaping === artifactTextEscaping || escaping === artifactTableCellEscaping;
   let open: RenderableMark[] = [];
+  const indices: number[] = [];
+  const ends = new Map<number, number>();
 
   const closeDownTo = (depth: number): void => {
     for (let i = open.length - 1; i >= depth; i--) {
+      if (artifact) ends.set(indices[i], parts.length);
       parts.push(escaping.delimiter(open[i].close));
     }
     open = open.slice(0, depth);
@@ -835,12 +839,7 @@ function serializeTextRunWith(
     ];
     for (const ordinary of ordered) {
       const mark = delimitedFor(ordinary, segment.text, escaping);
-      // A literal bang immediately before an opening link would make an image.
-      if (artifact && mark.type === "link") {
-        const previous = parts.at(-1);
-        if (previous?.endsWith("!"))
-          parts[parts.length - 1] = previous.slice(0, -1) + "\\!";
-      }
+      if (artifact) indices[open.length] = parts.length;
       parts.push(escaping.delimiter(mark.open));
       open.push(mark);
     }
@@ -848,6 +847,7 @@ function serializeTextRunWith(
   });
 
   closeDownTo(0);
+  if (ends.size) protectMarkEdges(parts, ends, false);
   return parts.join("");
 }
 
@@ -2537,28 +2537,33 @@ function markdownSerializer(
     const delimiters = marks.map((mark) =>
       delimitedFor(mark, text, artifactTextEscaping),
     );
-    const open = delimiters.map((mark) => mark.open).join("");
-    const close = delimiters
-      .reverse()
-      .map((mark) => mark.close)
-      .join("");
+    const parts = delimiters.map((mark) => mark.open);
+    const middle = parts.length;
+    parts.push(text);
+    const ends = new Map<number, number>();
+    for (let i = middle - 1; i >= 0; i--) {
+      ends.set(i, parts.length);
+      parts.push(delimiters[i].close);
+    }
+    const spaces = protectMarkEdges(parts, ends, true);
+    const open = parts.slice(0, middle).join("");
+    const close = parts.slice(middle + 1).join("");
     if (marks.some((mark) => mark.type === "code")) {
       if (started) pending += 2;
-      const parts = [open, text, close];
       literalParts(parts.length, (i) => parts[i]);
       return;
     }
     const link = marks.some((mark) => mark.type === "link");
-    let at = 0;
+    let at = spaces.first ? 1 : 0;
     if (!open && INDENTED_CODE_START.test(text))
       while (isSpaceOrTab(text[at])) at++;
     const first = at;
     if (!open) while (text[at] === "\n") at++;
-    let last = text.length;
+    let last = text.length - (spaces.last ? 1 : 0);
     if (!close) while (last > at && text[last - 1] === "\n") last--;
-    if (at >= last) return;
+    if (at >= last && !spaces.first && !spaces.last) return;
     if (started) pending += 2;
-    append(open);
+    append(open + spaces.first);
     while (at < last) {
       const newline = text.indexOf("\n", at);
       const end = newline < 0 ? last : Math.min(last, newline);
@@ -2598,7 +2603,7 @@ function markdownSerializer(
       while (at < last && text[at] === "\n") at++;
       if (started) pending += Math.min(at - end, 2);
     }
-    append(close);
+    append(spaces.last + close);
   }
 
   // Keep only offsets for a pending span of whitespace. The next non-space
