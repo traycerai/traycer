@@ -1,3 +1,4 @@
+import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import {
   blockKey,
   segmentBlockKey,
@@ -316,7 +317,7 @@ function buildChatActivityTimelineImpl(
       flushRun();
       out.push({
         kind: "promoted_subagent",
-        id: derivePromotedSubagentRenderId(segmentKey(segment)),
+        id: derivePromotedSubagentRenderId(subagentOpenId(segment)),
         segment,
       });
       continue;

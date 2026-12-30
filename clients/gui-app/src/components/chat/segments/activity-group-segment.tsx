@@ -1,3 +1,4 @@
+import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
@@ -530,7 +531,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
     case "subagent":
       return (
         <SubagentSegment
-          id={segmentKey(segment)}
+          id={subagentOpenId(segment)}
           cardId={segmentKey(segment)}
           toolImageResults={segment.toolImageResults}
           name={segment.name}

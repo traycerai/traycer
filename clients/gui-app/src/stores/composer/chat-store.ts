@@ -431,6 +431,7 @@ export interface CommandSegment {
 }
 
 export interface SubagentSegment extends SegmentSource {
+  readonly sharedBlockId?: boolean;
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own

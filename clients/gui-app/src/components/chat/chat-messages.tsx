@@ -1,3 +1,4 @@
+import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
@@ -455,7 +456,6 @@ import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   segmentHasAddress,
-  segmentKey,
   segmentContainsBlockId,
 } from "@/stores/chats/segment-block-ids";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -2272,7 +2272,7 @@ function containersInTimeline(
     return [
       // A turn draws its subagent under the item's id; a subagent's own
       // conversation draws a nested one under its block id.
-      { kind: "subagent", id: inSubagent ? segmentKey(segment) : item.id },
+      { kind: "subagent", id: inSubagent ? subagentOpenId(segment) : item.id },
       ...containersInTimeline(
         buildChatActivityTimeline(segment.children, {
           turnState: segment.isStreaming ? "active" : "complete",
