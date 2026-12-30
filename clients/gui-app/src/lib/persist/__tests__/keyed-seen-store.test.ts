@@ -15,7 +15,7 @@ import {
 
 // The store writes through the preference storage, which takes routed keys
 // only; `beforeEach` empties it, so each test starts from no record.
-const STORAGE_KEY = "traycer-gui-app:claim-notices-told";
+const STORAGE_KEY = "traycer-gui-app:task-moves-told";
 
 /**
  * Writes another window's mark straight into storage, in the shape the store

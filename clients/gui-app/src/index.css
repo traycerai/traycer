@@ -592,18 +592,15 @@
   inset-inline: 1rem;
 }
 
-/* A bubble's actions show in a capsule at its right
-   (`courier-bubble-actions.tsx`), beside the reading column where the bubble
-   reaches its edge, and out of its row. A row of a bot's conversation and the
-   list's item around it contain their paint; their clip reaches 9rem past
-   their box, growing with the text as the capsule does, so the capsule is
-   drawn whole while every row stays contained. The item of the
+/* A row and its list item contain their paint. The clip reaches past the
+   bubble by enough for actions on either edge, or by the width of the
+   actions beside it (set by CourierActionRoom). The item of the
    row the pointer, a key's focus or an open menu is in stands over the rows
    around it, so a capsule taller than its bubble draws over them; it steps
    back only once the capsule's 100ms fade-out is over. */
 [data-courier-row-box] > [data-row-key],
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
-  overflow-clip-margin: 9rem;
+  overflow-clip-margin: var(--courier-action-clip, 1.5rem);
 }
 
 [data-chat-transcript] div:has(> [data-courier-row-box]) {

@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { groupOf } from "./support/courier-bubble-line.ts";
 
 test.setTimeout(15_000);
@@ -11,12 +16,13 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=${scene}&width=${String(width)}&font=16`,
+    `${fixture("courier-bubble-line-room")}?scene=${scene}&width=${String(width)}&font=16&messageButtons=beside`,
     { waitUntil: "commit" },
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
 }
 
@@ -260,18 +266,19 @@ test("reaction, thread, and Send now messages reserve the same right inset", asy
   }
 });
 
-test("a short own message's date lies inside its bubble in a very narrow split at text size 20", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  for (const width of [240, 250]) {
+for (const width of [240, 250]) {
+  test(`a short own message's date lies inside its bubble at ${String(width)}px and text size 20`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=side&width=${String(width)}&font=20`,
+      `${fixture("courier-bubble-line-room")}?scene=side&width=${String(width)}&font=20&messageButtons=beside`,
       { waitUntil: "commit" },
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     await page.addStyleTag({ content: "html{font-size:20px!important}" });
     expect(
       await page.evaluate(
@@ -286,6 +293,12 @@ test("a short own message's date lies inside its bubble in a very narrow split a
       .locator("[data-courier-bubble-box]")
       .filter({ hasText: "Hello" });
     await expect(bubble).toHaveCount(1);
+    const group = groupOf(page, "Hello");
+    const dots = group.getByRole("button", { name: "Message actions" });
+    await expect(dots).toBeVisible();
+    const button = await boxOf(dots);
+    const frame = await boxOf(bubble);
+    expect(button.x).toBeGreaterThanOrEqual(frame.x + frame.width);
     const time = bubble.locator("time");
     await expect(time).toHaveText(/\d+ at \d/u);
     const geometry = await time.evaluate((element) => {
@@ -316,5 +329,5 @@ test("a short own message's date lies inside its bubble in a very narrow split a
       expect(rect.left).toBeGreaterThanOrEqual(rect.bubbleLeft - 0.5);
       expect(rect.right).toBeLessThanOrEqual(rect.bubbleRight + 0.5);
     }
-  }
-});
+  });
+}

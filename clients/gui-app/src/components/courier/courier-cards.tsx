@@ -95,7 +95,7 @@ export function CourierBotBubble(props: {
         "@max-xs/thread:max-w-full",
         !inConversation && COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
-        // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
+        // `SHOWN_WHILE_POINTED` in courier-capsule.tsx decides.
         focusable &&
           !inConversation &&
           cn(

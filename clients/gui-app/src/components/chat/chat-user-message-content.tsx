@@ -38,6 +38,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { TaskIcon } from "@/components/epics/task-icon";
 import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
@@ -280,7 +281,15 @@ function ChatMentionChipIcon(props: {
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={NODE_MENTION_ICON_CLASS}
       mascotSize={14}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={NODE_MENTION_ICON_CLASS}
+          mascotSize={14}
+          fallback={glyph}
+        />
+      }
     />
   );
 }
