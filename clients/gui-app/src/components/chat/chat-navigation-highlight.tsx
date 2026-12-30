@@ -1,6 +1,4 @@
 /* oxlint-disable react/only-export-components -- store, hooks, and the anchor share one module */
-import { blockTargets } from "@/stores/chats/segment-block-ids";
-import type { MessageSegment } from "@/stores/composer/chat-store";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   createContext,
@@ -152,19 +150,11 @@ export function useRowNavigationHighlightGeneration(
   });
 }
 
-function useNavigationHighlightedBlockGeneration(
-  blockId: string,
-  targets: readonly string[] | undefined,
-): number {
+function useNavigationHighlightedBlockGeneration(blockId: string): number {
   const store = use(NavigationHighlightStoreContext);
   return useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
-    if (
-      snapshot === null ||
-      (snapshot.blockId !== blockId &&
-        (snapshot.blockId === null || !targets?.includes(snapshot.blockId)))
-    )
-      return 0;
+    if (snapshot === null || snapshot.blockId !== blockId) return 0;
     return Math.max(1, snapshot.generation ?? 1);
   });
 }
@@ -420,20 +410,13 @@ export function useChatNavigationBlockReveal(args: {
  * renders (no provider) never flash.
  */
 export function ChatBlockNavigationAnchor(props: {
-  readonly segment?: MessageSegment;
   readonly blockId: string;
   readonly className?: string;
   readonly children: ReactNode;
 }): ReactElement {
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const targets =
-    props.segment?.sourceMessageId === undefined
-      ? undefined
-      : blockTargets(props.segment);
-  const localId = targets?.[1];
   const highlightGeneration = useNavigationHighlightedBlockGeneration(
     props.blockId,
-    targets,
   );
   const highlighted = highlightGeneration > 0;
   useReplayNavigationHighlight(highlightGeneration, anchorRef);
@@ -445,10 +428,6 @@ export function ChatBlockNavigationAnchor(props: {
     <div
       ref={anchorRef}
       data-block-id={props.blockId}
-      data-block-aliases={
-        targets && targets.length > 2 ? JSON.stringify(targets) : undefined
-      }
-      data-local-block-id={localId === props.blockId ? undefined : localId}
       data-current-request={currentRequest ? "" : undefined}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(

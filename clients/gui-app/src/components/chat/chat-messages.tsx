@@ -63,7 +63,6 @@ import {
   resolveReaderAnchorNode,
   foldTookReading,
   placeChatReaderAnchor,
-  publishedReadingRecord,
   placeInActivityLine,
   placeInDrawnPart,
   placeInOtherView,
@@ -108,9 +107,6 @@ import {
 } from "@/components/chat/chat-messages-scroll-helpers";
 import {
   isUnplacedRowKey,
-  publishedRowGaps,
-  type PublishedGaps,
-  includeWaitingRows,
   omitsReactionPlaceholder,
   transcriptListRows,
   transcriptRowsForView,
@@ -456,11 +452,7 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
-import {
-  segmentHasAddress,
-  segmentKey,
-  segmentContainsBlockId,
-} from "@/stores/chats/segment-block-ids";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
@@ -2270,14 +2262,12 @@ function containersInTimeline(
     }
     if (item.kind !== "promoted_subagent") continue;
     const { segment } = item;
-    if (segmentHasAddress(segment, blockId)) return [];
+    if (segment.id === blockId) return [];
     if (!segmentContainsBlockId(segment, blockId)) continue;
     return [
-      // Only the turn's own worker has a promoted render id.
-      {
-        kind: "subagent",
-        id: inSubagent ? segmentKey(segment) : item.renderId,
-      },
+      // A turn draws its subagent under the item's id; a subagent's own
+      // conversation draws a nested one under its block id.
+      { kind: "subagent", id: inSubagent ? segment.id : item.id },
       ...containersInTimeline(
         buildChatActivityTimeline(segment.children, {
           turnState: segment.isStreaming ? "active" : "complete",
@@ -3999,16 +3989,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       currentFollowOmittedOrdinals(transcriptWindow, rowView?.withheldRowIds),
     [rowView, transcriptWindow],
   );
-  const [lastGaps, setLastGaps] = useState<PublishedGaps | null>(null);
-  const gaps = publishedRowGaps(transcriptWindow, lastGaps);
-  if (gaps !== lastGaps) setLastGaps(gaps);
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
   const unfoldedChatRows = useMemo(
     () =>
       transcriptRowsForView(
         transcriptListRows({
-          gaps,
           window: transcriptWindow,
           rendered: renderedMessages,
           projected: messages,
@@ -4021,7 +4007,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowView,
       ),
     [
-      gaps,
       messages,
       oldHistoryCutNow,
       oldHistoryOpen,
@@ -4059,7 +4044,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
   );
   const {
-    rows: incomingRows,
+    rows: projectedRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
     pieces: activityPieces,
@@ -4098,7 +4083,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     key: string;
   } | null>(null);
   const movingInPicture = useRef(false);
-  const picture = useMemo(() => {
+  const savedPresentation = useMemo(() => {
     // An ordinary picture would append the first folded arrivals as bubbles.
     if (activityLines.size && !screenFor(screenOwner, identity)?.hasActivity)
       return null;
@@ -4107,7 +4092,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       movedReader,
       identity,
       window: transcriptWindow,
-      rows: incomingRows,
+      rows: projectedRows,
       rendered: renderedMessages,
       height: window.innerHeight,
     });
@@ -4116,14 +4101,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     screenOwner,
     identity,
     transcriptWindow,
-    incomingRows,
+    projectedRows,
     renderedMessages,
     movedReader,
   ]);
-  // A manifest repair retains only affected models. Continue reporting
-  // ordinary scroll demand and keep pending sends live on the same list.
-  const projectedRows = picture?.published ? picture.rows : incomingRows;
-  const savedPresentation = picture?.published ? null : picture;
   const openedActivity = useRetainActivity(
     activityGroupOpenStore,
     activityLines,
@@ -4663,26 +4644,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () =>
       readerSession?.store.subscribe((next, previous) => {
-        const layout = next.transcriptWindow.turnLayout;
-        if (
-          layout &&
-          layout.rows !== previous.transcriptWindow.turnLayout?.rows
-        ) {
-          const visible = new Set(
-            layout.rows.filter((row) => !row.hidden).map((row) => row.rowId),
-          );
-          followLatchRef.current?.captureBeforeTurnPublication(
-            (id) => visible.has(id),
-            (rowId, blockId, head) =>
-              publishedReadingRecord(
-                previous.transcriptWindow,
-                rowId,
-                blockId,
-                head,
-              ),
-          );
-          return;
-        }
         if (
           next.history !== previous.history ||
           next.chatRole !== previous.chatRole ||
@@ -10574,17 +10535,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const canRememberScreen =
     visible &&
-    transcriptWindow !== null &&
-    (transcriptWindow.turns !== undefined || transcriptWindow.rowCount > 0) &&
     (activityLines.size === 0 ||
-      (transcriptWindow.skeletonComplete && !transcriptWindow.invalidated));
-  const preservePartialScreen =
-    transcriptWindow &&
-    !transcriptWindow.turns &&
-    (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated);
+      (transcriptWindow?.skeletonComplete && !transcriptWindow.invalidated));
   const rememberScreen = useCallback(() => {
-    if (!canRememberScreen || chatRows !== projectedRows) return;
-    if (preservePartialScreen && screenFor(screenOwner, identity)) return;
+    if (
+      !canRememberScreen ||
+      !transcriptWindow?.rowCount ||
+      chatRows !== projectedRows
+    )
+      return;
+    if (
+      (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated) &&
+      screenFor(screenOwner, identity)
+    )
+      return;
     const state = chatTimelineRef.current?.getState();
     if (
       !state ||
@@ -10596,7 +10560,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     const tail = chatRows.at(-1);
     rememberDrawnScreen({
-      window: transcriptWindow,
       rowStart: rowStartRef.current,
       owner: screenOwner,
       pinned: fullscreenPinnedRowKeysRef.current,
@@ -10615,7 +10578,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     listRows,
     canRememberScreen,
-    preservePartialScreen,
     screenOwner,
     transcriptWindow,
     chatRows,
@@ -10640,8 +10602,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowView !== null &&
     rowView.withheldRowIds.size > 0;
   const fill = useCallback(
-    (visibleRange: OrdinalRange | null): ViewportRange | null => {
-      const range = includeWaitingRows(visibleRange, gaps);
+    (range: OrdinalRange | null): ViewportRange | null => {
       if (canFill && !visible) return null;
       if (
         !range ||
@@ -10667,7 +10628,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : pageAboveSilentTail(range, transcriptWindow, oldHistoryCutNow, end);
     },
     [
-      gaps,
       canFill,
       visible,
       rowView,
@@ -10756,7 +10716,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const usedDrawnScreen = useRef(false);
   const mayExtendRange =
-    !!gaps?.waiting.size ||
     activityTargets.size > 0 ||
     dependentOmittedRowIds.size > 0 ||
     lineEnds.size > 0;

@@ -1,4 +1,3 @@
-import { segmentKey, setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { describe, expect, it } from "vitest";
 import {
   bubbleRow,
@@ -134,40 +133,6 @@ describe("joinFailuresAcrossRows", () => {
     },
   ])("does not join across $name", ({ rows, adjacent }) => {
     expect(joinFailuresAcrossRows(rows, adjacent)).toBe(rows);
-  });
-
-  it("takes a bare failure id to its own folded row across repeated ids", () => {
-    const rows = rateLimitedRows(1, [0, 1, 2, 3]).map((row, i) => {
-      const error = {
-        ...rateLimit(i % 2),
-        hostTimestamp: row.completedAt ?? null,
-      };
-      setSegmentSource(error, "record-" + row.id);
-      return {
-        ...row,
-        segments: [error],
-        manualRungAnchorId: segmentKey(error),
-      };
-    });
-    const joined = joinFailuresAcrossRows(
-      rows,
-      (_, later) => later !== rows[2],
-    );
-    expect(joined).toHaveLength(2);
-    for (const i of [1, 3]) {
-      const [error] = rows[i].segments;
-      const messageId = rows[i].id;
-      const owner = rows[i - 1];
-      expect(drawnChatBlock(joined, { messageId, blockId: error.id })).toEqual({
-        messageId: owner.id,
-        blockId: owner.manualRungAnchorId,
-      });
-      const blockId = segmentKey(error);
-      expect(drawnChatBlock(joined, { messageId, blockId })).toEqual({
-        messageId: owner.id,
-        blockId,
-      });
-    }
   });
 
   it.each([

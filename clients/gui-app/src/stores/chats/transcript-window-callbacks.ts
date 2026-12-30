@@ -1,6 +1,4 @@
-import type { ProductionChatStream } from "./chat-session-store";
-
-type ChatStreamCallbacks = ProductionChatStream["callbacks"];
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 
 const ignored = (): void => undefined;
 
@@ -16,30 +14,22 @@ const ignored = (): void => undefined;
 export function transcriptWindowCallbacks(
   callbacks: ChatStreamCallbacks,
 ): ChatStreamCallbacks {
-  const onWindowedSnapshot: ChatStreamCallbacks["onWindowedSnapshot"] = (
-    frame,
-  ) =>
-    callbacks.onWindowedSnapshot({
-      ...frame,
-      snapshot: {
-        ...frame.snapshot,
-        queue: { status: "idle", items: [] },
-        pendingApprovals: [],
-        pendingFileEditApprovals: [],
-        pendingRequests: [],
-        // Its chunks are ignored below, so a count here would read as a list
-        // that never finishes arriving.
-        accumulatedFileChangeCount: 0,
-      },
-    });
   return {
     ...callbacks,
-    onWindowedSnapshot,
-    onRecordFrame: (frame) => {
-      if (frame.kind === "snapshot") onWindowedSnapshot(frame);
-      else if (frame.kind !== "openingTranscript")
-        callbacks.onRecordFrame(frame);
-    },
+    onWindowedSnapshot: (frame) =>
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          queue: { status: "idle", items: [] },
+          pendingApprovals: [],
+          pendingFileEditApprovals: [],
+          pendingRequests: [],
+          // Its chunks are ignored below, so a count here would read as a list
+          // that never finishes arriving.
+          accumulatedFileChangeCount: 0,
+        },
+      }),
     onActionAck: ignored,
     onMessageDeliveryChanged: ignored,
     onQueueChanged: ignored,

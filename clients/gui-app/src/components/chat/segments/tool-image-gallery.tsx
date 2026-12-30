@@ -10,7 +10,6 @@ import {
 
 export function ToolImageGallery(props: {
   readonly id: string;
-  readonly sourceMessageId?: string;
   readonly imageResults: ReadonlyArray<ImageGenerationResult>;
 }): ReactNode {
   if (props.imageResults.length === 0) return null;
@@ -19,11 +18,7 @@ export function ToolImageGallery(props: {
       data-chat-find-unit={chatFindToolImageGalleryUnitId(props.id)}
       className="flex w-full min-w-0 flex-col gap-2"
     >
-      <ToolPictures
-        id={props.id}
-        sourceMessageId={props.sourceMessageId}
-        results={props.imageResults}
-      >
+      <ToolPictures id={props.id} results={props.imageResults}>
         {(result, index) => {
           const caption = genericToolImageCaption(result, index);
           return (

@@ -142,36 +142,6 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
     );
   }
 
-  it("never uses the result array to borrow a cover from a different tagged owner", () => {
-    const fallback = vi.fn(() => "a");
-    const shared = [imageResult({ attachmentHash: "shared" })];
-    function picture(sourceMessageId: string, results: typeof shared) {
-      return (
-        <ChatAttachmentScopeContext value={scope}>
-          <ChatRowSendRecordContext value={fallback}>
-            <ToolPictures
-              id="tool"
-              sourceMessageId={sourceMessageId}
-              results={results}
-            >
-              {({ attachmentHash }) => (
-                <img alt={attachmentHash} src={"blob:" + attachmentHash} />
-              )}
-            </ToolPictures>
-          </ChatRowSendRecordContext>
-        </ChatAttachmentScopeContext>
-      );
-    }
-    const view = render(picture("a", shared));
-    fireEvent.load(screen.getByAltText("shared"));
-    const next = [imageResult({ attachmentHash: "new" })];
-    view.rerender(picture("a", next));
-    expect(screen.getByAltText("shared")).toBeTruthy();
-    view.rerender(picture("b", next));
-    expect(screen.queryByAltText("shared")).toBeNull();
-    expect(fallback).not.toHaveBeenCalled();
-  });
-
   it("does not move a removed picture over a failed neighbour", () => {
     const view = render(pictures("a", "b"));
     fireEvent.load(screen.getByAltText("a"));

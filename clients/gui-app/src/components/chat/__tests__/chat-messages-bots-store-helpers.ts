@@ -2,11 +2,7 @@ import {
   localSendHiddenPromptIds,
   splitWaitingPersonSends,
 } from "../chat-queue-utils";
-import {
-  transcriptQueue,
-  transcriptPendingRows,
-  transcriptSendSource,
-} from "../transcript-queue";
+import { transcriptQueue } from "../transcript-queue";
 import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
@@ -35,7 +31,6 @@ import {
   type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import {
-  recordProjection,
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
 } from "@/stores/chats/rendered-messages";
@@ -380,15 +375,7 @@ export function skeletonChunk(
 
 /** A chat view over the store: the list reports to it and is fed from it. */
 export function mountOverStore(
-  opened: Pick<Opened, "pending"> & {
-    readonly primary?: Pick<ChatSessionStoreHandle["store"], "getState">;
-    readonly handle: {
-      readonly store: Pick<
-        ChatSessionStoreHandle["store"],
-        "getState" | "subscribe"
-      >;
-    };
-  },
+  opened: Opened,
   botView: boolean,
 ): () => Promise<void> {
   const store = opened.handle.store;
@@ -397,13 +384,7 @@ export function mountOverStore(
     const { messages, events, rowContext } = hydratedRecords(
       state.transcriptWindow,
     );
-    const primary = opened.primary?.getState() ?? state;
-    const sends = transcriptSendSource(
-      primary,
-      state,
-      !!state.transcriptWindow.turns,
-    );
-    const queue = transcriptQueue(sends, sends.messages);
+    const queue = transcriptQueue(state, messages);
     return renderHook(() =>
       useRenderedMessages(
         {
@@ -414,12 +395,9 @@ export function mountOverStore(
           messages,
           events,
           rowContext,
-          ...recordProjection(state.transcriptWindow, botView),
           skeleton: state.transcriptWindow.skeleton,
-          pendingUserMessages: state.transcriptWindow.turns
-            ? transcriptPendingRows(sends)
-            : opened.pending,
-          queuedPromptMessageIds: localSendHiddenPromptIds(sends),
+          pendingUserMessages: opened.pending,
+          queuedPromptMessageIds: localSendHiddenPromptIds(state),
           queueItems: queue.items,
           waitingPersonSends: splitWaitingPersonSends(queue, botView).waiting,
           withdrawnMessageId: null,

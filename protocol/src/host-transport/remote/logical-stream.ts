@@ -228,13 +228,6 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.port.requestSessionReconnect("caller-requested-reconnect");
   }
 
-  requestFreshSubscription(): void {
-    if (this.disposed) return;
-    if (this.port.reopenAfterHandlerFailure)
-      this.port.reopenAfterHandlerFailure(this.streamId);
-    else this.requestReconnect();
-  }
-
   close(): void {
     if (this.disposed) {
       return;
@@ -363,8 +356,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     }
     try {
       handler(envelope, binaryPayload);
-      // The handler itself can request a new baseline on a different wire id.
-      return wireId === this.streamId;
+      return true;
     } catch (error) {
       this.logHandlerFailure(error);
       if (!this.disposed) this.port.reopenAfterHandlerFailure?.(wireId);

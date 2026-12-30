@@ -1,4 +1,3 @@
-import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
@@ -117,7 +116,7 @@ function chatEvent(
   eventId: string,
   actor: Record<string, unknown>,
   withSelection: boolean,
-) {
+): Record<string, unknown> {
   return {
     eventId,
     // Present in every line's event-type enum, `chat.imported` is not.
@@ -178,24 +177,14 @@ const WINDOWED_DERIVED = {
   setupCardWindows: [],
 };
 
-type Events = readonly { readonly eventId: string }[];
-
-function eventTags(events: Events) {
-  return {
-    messages: {},
-    events: Object.fromEntries(events.map(({ eventId }) => [eventId, "tag"])),
-  };
-}
+type Events = readonly Record<string, unknown>[];
 
 type Carrier = {
   readonly name: string;
   /** Where the carrier's events sit on a frame; a single event for `eventAppended`. */
   readonly path: readonly string[];
   readonly single: boolean;
-  readonly build: (
-    events: Events,
-    minor: number,
-  ) => ProjectedChatSubscribeServerFrame;
+  readonly build: (events: Events) => ProjectedChatSubscribeServerFrame;
   /** Whether the line at `minor` can deliver a chat event this way at all. */
   readonly availableAt: (minor: number) => boolean;
 };
@@ -224,11 +213,7 @@ function legacySnapshot(events: Events): ProjectedChatSubscribeServerFrame {
   };
 }
 
-function windowedSnapshot(
-  events: Events,
-  minor: number,
-): ProjectedChatSubscribeServerFrame {
-  const records = minor >= CHAT_SUBSCRIBE_RECORDS_MINOR;
+function windowedSnapshot(events: Events): ProjectedChatSubscribeServerFrame {
   return {
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -251,33 +236,7 @@ function windowedSnapshot(
       transcriptEpoch: 0,
       rowCount: 0,
       indexRevision: null,
-      tail: {
-        fromOrdinal: 0,
-        messages: [],
-        events,
-        ...(records && { recordTags: eventTags(events) }),
-      },
-      ...(records && {
-        recordIndexRevision: 1,
-        liveTurnIds: [],
-        turns: [
-          {
-            turnId: "t/turn-1",
-            state: "present",
-            terminal: true,
-            order: events.map(({ eventId }) => ({
-              kind: "event",
-              id: eventId,
-              tag: "tag",
-            })),
-            placement: {
-              epoch: 0,
-              indexRevision: 1,
-              rows: [],
-            },
-          },
-        ],
-      }),
+      tail: { fromOrdinal: 0, messages: [], events },
       derived: WINDOWED_DERIVED,
     },
   };
@@ -314,7 +273,7 @@ const CARRIERS: readonly Carrier[] = [
     name: "a range response's events",
     path: ["range", "events"],
     single: false,
-    build: (events, minor) => ({
+    build: (events) => ({
       kind: "range",
       hasBinaryPayload: false,
       ...IDS,
@@ -325,9 +284,6 @@ const CARRIERS: readonly Carrier[] = [
         rowIds: [],
         messages: [],
         events,
-        ...(minor >= CHAT_SUBSCRIBE_RECORDS_MINOR && {
-          recordTags: eventTags(events),
-        }),
         reachedStart: true,
         reachedEnd: true,
       },
@@ -387,13 +343,13 @@ describe.each(OLD_CASES)(
           const plain = parsedOk(
             parse(
               frames,
-              carrier.build([chatEvent("event-1", actor.value, false)], minor),
+              carrier.build([chatEvent("event-1", actor.value, false)]),
             ),
           );
           const keyed = parsedOk(
             parse(
               frames,
-              carrier.build([chatEvent("event-1", actor.value, true)], minor),
+              carrier.build([chatEvent("event-1", actor.value, true)]),
             ),
           );
 
@@ -408,20 +364,14 @@ describe.each(OLD_CASES)(
 
     describe.each(carriers)("projecting $name", (carrier) => {
       it("strips providerSelection from every event, leaves metadata and the caller's frame, and yields a frame the line decodes", () => {
-        const keyed = carrier.build(
-          [
-            chatEvent("event-1", ACTORS[0].value, true),
-            chatEvent("event-2", ACTORS[1].value, true),
-          ],
-          minor,
-        );
-        const plain = carrier.build(
-          [
-            chatEvent("event-1", ACTORS[0].value, false),
-            chatEvent("event-2", ACTORS[1].value, false),
-          ],
-          minor,
-        );
+        const keyed = carrier.build([
+          chatEvent("event-1", ACTORS[0].value, true),
+          chatEvent("event-2", ACTORS[1].value, true),
+        ]);
+        const plain = carrier.build([
+          chatEvent("event-1", ACTORS[0].value, false),
+          chatEvent("event-2", ACTORS[1].value, false),
+        ]);
         const before = structuredClone(keyed);
 
         const projected = projectChatServerFrameForVersion(
@@ -461,7 +411,7 @@ describe.each(NEW_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
           parsedOk(
             parse(
               frames,
-              carrier.build([chatEvent("event-1", actor.value, true)], minor),
+              carrier.build([chatEvent("event-1", actor.value, true)]),
             ),
           ),
           carrier,
@@ -470,7 +420,7 @@ describe.each(NEW_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
           parsedOk(
             parse(
               frames,
-              carrier.build([chatEvent("event-1", actor.value, false)], minor),
+              carrier.build([chatEvent("event-1", actor.value, false)]),
             ),
           ),
           carrier,
@@ -485,10 +435,9 @@ describe.each(NEW_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
     );
 
     it("leaves a keyed frame unchanged when projected to the line", () => {
-      const keyed = carrier.build(
-        [chatEvent("event-1", ACTORS[0].value, true)],
-        minor,
-      );
+      const keyed = carrier.build([
+        chatEvent("event-1", ACTORS[0].value, true),
+      ]);
 
       expect(projectChatServerFrameForVersion(keyed, version(minor))).toEqual(
         keyed,

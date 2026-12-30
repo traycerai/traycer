@@ -206,7 +206,7 @@ export const RANGE_REQUEST_ID_MAX_CHARS = 128;
 export const RANGE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** A `requestId` bounded in bytes, not just in code units. */
-export const rangeRequestIdSchema = lazySchema(() =>
+const rangeRequestIdSchema = lazySchema(() =>
   z
     .string()
     .min(1)

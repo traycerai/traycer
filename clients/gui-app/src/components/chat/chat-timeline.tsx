@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
@@ -1656,7 +1655,7 @@ function CourierRowContent(props: {
   return (
     <>
       {leading.map((segment) => (
-        <CourierLine key={segmentKey(segment)} item={segment} />
+        <CourierLine key={segment.id} item={segment} />
       ))}
       {received === null ? null : (
         <CourierBotExchangeLine

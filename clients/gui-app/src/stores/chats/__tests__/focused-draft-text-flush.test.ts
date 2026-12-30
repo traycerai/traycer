@@ -29,7 +29,6 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { assistantWithBlocks, runningTurn } from "./windowed-session-fixtures";
-import { parseRecordFixture } from "./parse-record-fixture";
 
 const handles: ChatSessionStoreHandle[] = [];
 let ts = 10;
@@ -156,72 +155,6 @@ const BROWSER = {
   profile: "primary",
 } as const;
 
-function openRecordFocused() {
-  const created = openStore(true);
-  const deliver = created.callbacks.onRecordFrame;
-  if (!deliver) throw new Error("Expected record stream");
-  const turnId = "t/turn-1";
-  const base = focusedFrame(oneRow("u-1", 1));
-  const opening = parseRecordFixture({
-    ...base,
-    snapshot: {
-      ...base.snapshot,
-      recordIndexRevision: 1,
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-      runStatus: "running",
-      activeTurn: runningTurn("turn-1"),
-      turns: [
-        {
-          turnId,
-          state: "present",
-          order: [{ kind: "message", id: "a-live", tag: "0" }],
-          placement: {
-            epoch: 1,
-            indexRevision: 1,
-            rows: [
-              {
-                rowId: "assistant:turn-1",
-                ordinal: 0,
-                hidden: false,
-                context: {},
-              },
-            ],
-          },
-          terminal: false,
-        },
-      ],
-      liveTurnIds: [turnId],
-      tail: {
-        ...base.snapshot.tail,
-        fromOrdinal: 0,
-        messages: [assistantWithBlocks("a-live", 5, "turn-1", [])],
-        recordTags: { messages: { "a-live": "0" }, events: {} },
-      },
-    },
-  });
-  deliver(opening);
-  let tag = 0;
-  const send = (event: OpenRuntimeEvent) => {
-    const from = String(tag);
-    tag += 1;
-    deliver({
-      kind: "record",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      turnId,
-      recordKind: "message",
-      id: "a-live",
-      from,
-      to: String(tag),
-      change: { op: "delta", event },
-    });
-  };
-  return { ...created, send };
-}
-
 describe("focused chat draft-text flush", () => {
   beforeEach(() => {
     ts = 10;
@@ -232,108 +165,97 @@ describe("focused chat draft-text flush", () => {
     vi.useRealTimers();
   });
 
-  it.each(["records", "block deltas"])(
-    "draws stamped text on the next frame and batches only continuing Focused drafts with %s",
-    (path) => {
-      const { handle, state, send } =
-        path === "records" ? openRecordFocused() : openSeatedFocused();
-      expect(state().transcriptWindow.focused).not.toBeNull();
-      expect(state().liveAssistantMessage).toBeNull();
-      const tracker = trackRedraws(handle.store, "transcript");
+  it("draws stamped text on the next frame and batches only continuing Focused drafts with block deltas", () => {
+    const { handle, state, send } = openSeatedFocused();
+    expect(state().transcriptWindow.focused).not.toBeNull();
+    expect(state().liveAssistantMessage).toBeNull();
+    const tracker = trackRedraws(handle.store, "transcript");
 
-      let shown = "";
-      for (const delta of ["first", "-next", "-last"]) {
-        step(() =>
-          send({
-            type: "text.delta",
-            blockId: "shown",
-            timestamp: ts++,
-            delta,
-            ...(shown === "" ? { browserSession: BROWSER } : {}),
-          }),
-        );
-        shown += delta;
-        expect(blockText(state(), "shown", "text")).toBe(shown);
-      }
-
-      for (const kind of ["reasoning", "text"] as const) {
-        const id = kind === "reasoning" ? "r-1" : "t-1";
-        vi.advanceTimersByTime(VISIBLE_FLUSH_MIN_INTERVAL_MS);
-        tracker.reset();
-        send({
-          type: `${kind}.delta`,
-          blockId: id,
-          timestamp: ts++,
-          delta: "0",
-        });
-        expect(tracker.count()).toBe(0);
-        frame();
-        expect(tracker.count()).toBe(1);
-        expect(blockText(state(), id, kind)).toBe("0");
-
-        tracker.reset();
-        const start = tracker.lastAt();
-        let expected = "0";
-        for (const chunk of ["-1", "-2", "-3"]) {
-          expected += chunk;
-          step(() =>
-            send({
-              type: `${kind}.delta`,
-              blockId: id,
-              timestamp: ts++,
-              delta: chunk,
-            }),
-          );
-          expect(tracker.count()).toBe(0);
-        }
-        vi.advanceTimersByTime(
-          start + HIDDEN_FLUSH_INTERVAL_MS - performance.now() - 1,
-        );
-        expect(tracker.count()).toBe(0);
-        vi.advanceTimersByTime(1);
-        expect(tracker.count()).toBe(1);
-        expect(blockText(state(), id, kind)).toBe(expected);
-      }
-      expect(
-        state().transcriptWindow.records.messages.get("a-live")?.record,
-      ).toEqual(state().messages.find((m) => m.messageId === "a-live"));
-    },
-  );
-
-  it.each(["records", "block deltas"])(
-    "keeps new blocks and browser text on the next frame when plain text follows in the same batch with %s",
-    (path) => {
-      const { handle, state, send } =
-        path === "records" ? openRecordFocused() : openSeatedFocused();
-      const tracker = trackRedraws(handle.store, "transcript");
-      const piece = (
-        delta: string,
-        stamp: { browserSession?: typeof BROWSER },
-      ) =>
+    let shown = "";
+    for (const delta of ["first", "-next", "-last"]) {
+      step(() =>
         send({
           type: "text.delta",
-          blockId: "b",
+          blockId: "shown",
           timestamp: ts++,
           delta,
-          ...stamp,
-        });
+          ...(shown === "" ? { browserSession: BROWSER } : {}),
+        }),
+      );
+      shown += delta;
+      expect(blockText(state(), "shown", "text")).toBe(shown);
+    }
 
-      step(() => {
-        piece("0", {});
-        piece("1", {});
+    for (const kind of ["reasoning", "text"] as const) {
+      const id = kind === "reasoning" ? "r-1" : "t-1";
+      vi.advanceTimersByTime(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+      tracker.reset();
+      send({
+        type: `${kind}.delta`,
+        blockId: id,
+        timestamp: ts++,
+        delta: "0",
       });
+      expect(tracker.count()).toBe(0);
+      frame();
       expect(tracker.count()).toBe(1);
+      expect(blockText(state(), id, kind)).toBe("0");
 
-      step(() => {
-        piece("2", { browserSession: BROWSER });
-        piece("3", {});
+      tracker.reset();
+      const start = tracker.lastAt();
+      let expected = "0";
+      for (const chunk of ["-1", "-2", "-3"]) {
+        expected += chunk;
+        step(() =>
+          send({
+            type: `${kind}.delta`,
+            blockId: id,
+            timestamp: ts++,
+            delta: chunk,
+          }),
+        );
+        expect(tracker.count()).toBe(0);
+      }
+      vi.advanceTimersByTime(
+        start + HIDDEN_FLUSH_INTERVAL_MS - performance.now() - 1,
+      );
+      expect(tracker.count()).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(tracker.count()).toBe(1);
+      expect(blockText(state(), id, kind)).toBe(expected);
+    }
+    expect(
+      state().transcriptWindow.records.messages.get("a-live")?.record,
+    ).toEqual(state().messages.find((m) => m.messageId === "a-live"));
+  });
+
+  it("keeps new blocks and browser text on the next frame when plain text follows in the same batch with block deltas", () => {
+    const { handle, state, send } = openSeatedFocused();
+    const tracker = trackRedraws(handle.store, "transcript");
+    const piece = (delta: string, stamp: { browserSession?: typeof BROWSER }) =>
+      send({
+        type: "text.delta",
+        blockId: "b",
+        timestamp: ts++,
+        delta,
+        ...stamp,
       });
-      expect(tracker.count()).toBe(2);
 
-      step(() => piece("4", {}));
-      expect(blockText(state(), "b", "text")).toBe("01234");
-    },
-  );
+    step(() => {
+      piece("0", {});
+      piece("1", {});
+    });
+    expect(tracker.count()).toBe(1);
+
+    step(() => {
+      piece("2", { browserSession: BROWSER });
+      piece("3", {});
+    });
+    expect(tracker.count()).toBe(2);
+
+    step(() => piece("4", {}));
+    expect(blockText(state(), "b", "text")).toBe("01234");
+  });
 
   it("drains waiting draft text immediately in order on tool_call.started and text.completed", () => {
     const { callbacks, state } = openSeatedFocused();

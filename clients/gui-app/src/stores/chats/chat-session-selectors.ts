@@ -42,7 +42,7 @@ export type { RestorableSetupInterruption };
 export function selectRestorableSetupInterruption(
   state: Pick<
     ChatSessionState,
-    "events" | "transcriptDerived" | "transcriptWindow" | "setupFacts"
+    "events" | "transcriptDerived" | "transcriptWindow"
   >,
 ): RestorableSetupInterruption | null {
   // On the windowed line the host has ALREADY answered this over the whole
@@ -51,15 +51,29 @@ export function selectRestorableSetupInterruption(
   // ordinal - can never ask for it. Anything the client has not been PUSHED it
   // will never obtain.
   //
-  // Only post-snapshot appends can advance the host's answer. A hydrated
-  // historical failure may have a clearing successor outside this window.
-  // Tagged subscriptions keep that evidence outside the transcript.
+  // But the host's answer is a snapshot, not a subscription. The event does
+  // reach `state.events` when it is appended live - `onEventAppended` ->
+  // `takeLiveRecords` -> `appendLiveRecords` seats a record with no ordinal in
+  // `window.liveEvents`, and `hydratedRecords` publishes it - so a failure that
+  // happens mid-session is visible to this client and simply absent from a
+  // derived value computed before it existed. Hence a FOLD: the host's answer
+  // is the baseline, and the live appends since are applied over it.
+  //
+  // Folded over `window.liveEvents` and deliberately NOT over `state.events`.
+  // On this line that array also holds HYDRATED events, whose clearing
+  // successors may never have been fetched - so scanning it would resurrect an
+  // interruption the host already knows a retry cleared, and restore a draft
+  // the user never lost. The live-append list is post-snapshot by construction.
+  //
+  // Not a `??` chain either: `restorableSetupInterruption: null` INSIDE a
+  // derived payload is a real answer - "nothing to restore", the ordinary case
+  // - not a missing one. Falling through to the whole-array scan on it would
+  // re-run, on every ordinary chat, precisely the scan that cannot see the
+  // event.
   if (isWindowedTranscript(state)) {
     return foldRestorableSetupInterruption({
       baseline: state.transcriptDerived.restorableSetupInterruption,
-      laterEvents: state.transcriptWindow.turns
-        ? (state.setupFacts ?? [])
-        : state.transcriptWindow.liveEvents,
+      laterEvents: state.transcriptWindow.liveEvents,
     });
   }
   return protocolSelectRestorableSetupInterruption(state.events);

@@ -1,4 +1,3 @@
-import { blockTargets } from "@/stores/chats/segment-block-ids";
 import {
   endsSandboxGroup,
   isSandboxCreatedSegment,
@@ -80,8 +79,7 @@ export function joinSandboxesAcrossRows(
           row,
           segmentsOf(row).filter((held) => held !== segment),
         );
-        const move = { fromRowId: row.id, toRowId: line.row.id };
-        for (const target of blockTargets(segment)) moved.set(target, move);
+        moved.set(segment.id, { fromRowId: row.id, toRowId: line.row.id });
       }
       line = { ...line, last: segment };
     }

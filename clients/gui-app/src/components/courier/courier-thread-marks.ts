@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import {
   isReplyBubble,
   isUnreadReply,
@@ -272,9 +271,7 @@ function isRequestItem(segment: MessageSegment): boolean {
  * its error's card says, whichever of the two the host wrote last.
  */
 function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
-  return (
-    isCourierLine(segment) || segmentKey(segment) === row.routingSettledNoticeId
-  );
+  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
 }
 
 /** Whether the row is a post's line alone, with no bubble to hold a time. */

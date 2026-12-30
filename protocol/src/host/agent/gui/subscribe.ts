@@ -1,14 +1,4 @@
 import {
-  closedRecordFrames,
-  openRecordFrames,
-  readTurnSchema,
-  releaseTurnSchema,
-  exactTags,
-  completeRoster,
-  turnBatchFields,
-  recordIndexFields,
-} from "./subscribe-records";
-import {
   compactIndexSuffixSchema,
   type CompactIndexSuffix,
 } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
@@ -40,7 +30,6 @@ import {
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
-  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -277,7 +266,6 @@ import {
   chatIndexChangeSchemaV176,
   chatLoadRangeRequestSchema,
   chatLoadRangeRequestSchemaV178,
-  transcriptRecordTagsSchema,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -12524,125 +12512,3 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );
-
-// Only replace the frames carrying record bodies or index parts.
-function controlFrame<T extends { shape: { kind: { value: string } } }>(
-  frame: T,
-): frame is Exclude<
-  T,
-  {
-    shape: {
-      kind: {
-        value: "snapshot" | "range" | "openingTranscript" | "skeletonChunk";
-      };
-    };
-  }
-> {
-  const kind = frame.shape.kind.value;
-  return (
-    kind !== "snapshot" &&
-    kind !== "range" &&
-    kind !== "openingTranscript" &&
-    kind !== "skeletonChunk"
-  );
-}
-const recordSkeletonFrame = lazySchema(() =>
-  chatSubscribeSkeletonChunkServerFrameSchemaV176.extend({
-    chunk: chatSkeletonChunkSchemaV176.extend(recordIndexFields),
-  }),
-);
-const taggedFields = { recordTags: transcriptRecordTagsSchema };
-// A held turn proves neither the owner set nor the projected tags for record subscriptions.
-const recordRangeFields = {
-  ...taggedFields,
-  heldTurn: lazySchema(() => z.never().optional()),
-};
-export const openChatSubscribeWindowedServerFrameSchemaV183 = lazySchema(() => {
-  const tail = openChatTranscriptWindowSchema
-    .extend(taggedFields)
-    .refine(exactTags);
-  const snapshot = relayedRequestFrames.options[0].shape.snapshot
-    .safeExtend({
-      ...turnBatchFields,
-      tail,
-      openingRows: z
-        .array(tail)
-        .min(1)
-        .max(MAX_OPENING_ROWS)
-        .refine(orderedOpeningRows)
-        .optional(),
-    })
-    .refine(completeRoster);
-  return z.discriminatedUnion("kind", [
-    relayedRequestFrames.options[0].extend({ snapshot }),
-    openOpeningTranscriptWithUsage.extend({ tail }),
-    chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-      range: openChatRangeResponseSchema
-        .safeExtend(recordRangeFields)
-        .refine(exactTags),
-    }),
-    recordSkeletonFrame,
-    ...openRecordFrames.options,
-    ...chatSubscribeV182.serverFrameSchema.options.filter(controlFrame),
-  ]);
-});
-export const chatSubscribeWindowedServerFrameSchemaV183 = lazySchema(() => {
-  const tail = chatTranscriptWindowSchema
-    .extend(taggedFields)
-    .refine(exactTags);
-  return z.discriminatedUnion("kind", [
-    chatSubscribeWindowedSnapshotServerFrameSchema.extend({
-      snapshot: chatWindowedSnapshotSchema
-        .safeExtend({
-          ...turnBatchFields,
-          tail,
-          openingRows: z
-            .array(tail)
-            .min(1)
-            .max(MAX_OPENING_ROWS)
-            .refine(orderedOpeningRows)
-            .optional(),
-        })
-        .refine(completeRoster),
-    }),
-    chatSubscribeOpeningTranscriptServerFrameSchema.extend({ tail }),
-    chatSubscribeRangeServerFrameSchema.extend({
-      range: chatRangeResponseSchema
-        .safeExtend(recordRangeFields)
-        .refine(exactTags),
-    }),
-    recordSkeletonFrame,
-    ...closedRecordFrames.options,
-    ...chatSubscribeWindowedServerFrameSchema.options.filter(controlFrame),
-  ]);
-});
-export type OpenChatSubscribeWindowedServerFrameV183 = z.infer<
-  typeof openChatSubscribeWindowedServerFrameSchemaV183
->;
-export type ChatSubscribeWindowedServerFrameV183 = z.infer<
-  typeof chatSubscribeWindowedServerFrameSchemaV183
->;
-
-export const chatSubscribeV183 = defineStreamRpcContract({
-  method: "chat.subscribe",
-  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR },
-  openRequestSchema: chatSubscribeV182.openRequestSchema,
-  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV183,
-  clientFrameSchema: lazySchema(() =>
-    z.discriminatedUnion("kind", [
-      ...chatSubscribeClientFrameSchemaOptionsV171,
-      loadRangeClientFrameSchema.extend({
-        request: chatLoadRangeRequestSchemaV178.extend({
-          heldTurn: z.never().optional(),
-        }),
-      }),
-      resnapshotClientFrameSchema,
-      chatCheckSendSchema,
-      readTurnSchema,
-      releaseTurnSchema,
-    ]),
-  ),
-});
-export type ChatSubscribeWindowedClientFrameV183 = z.infer<
-  typeof chatSubscribeV183.clientFrameSchema
->;

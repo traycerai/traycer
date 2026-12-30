@@ -833,15 +833,10 @@ export function CourierPersonReactionLines(props: {
  * list, and these redraw only when the chat's reactions do.
  */
 export const CourierSendReactions = memo(function CourierSendReactions(props: {
-  readonly sourceMessageId?: string;
   readonly blockId: string;
 }): ReactNode {
   const { blockId } = props;
-  const { own, ownPending, others, pick } = useCourierSendReactions(
-    props.sourceMessageId === undefined
-      ? blockId
-      : { blockId, sourceMessageId: props.sourceMessageId },
-  );
+  const { own, ownPending, others, pick } = useCourierSendReactions(blockId);
   return (
     <CourierPersonReactionMarks
       own={own}
@@ -868,14 +863,9 @@ export const CourierSendReactions = memo(function CourierSendReactions(props: {
  */
 export const CourierSendReactPicker = memo(
   function CourierSendReactPicker(props: {
-    readonly sourceMessageId?: string;
     readonly blockId: string;
   }): ReactNode {
-    const { own, pick } = useCourierSendReactions(
-      props.sourceMessageId === undefined
-        ? props.blockId
-        : { blockId: props.blockId, sourceMessageId: props.sourceMessageId },
-    );
+    const { own, pick } = useCourierSendReactions(props.blockId);
     if (pick === null) return null;
     return (
       <CourierReactionPicker

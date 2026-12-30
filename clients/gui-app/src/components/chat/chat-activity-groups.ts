@@ -1,9 +1,4 @@
 import {
-  blockKey,
-  segmentBlockKey,
-  segmentKey,
-} from "@/stores/chats/segment-block-ids";
-import {
   isWorkerSkillSegment,
   type WorkerSkillSegment,
 } from "@/components/chat/segments/worker-skills";
@@ -127,9 +122,7 @@ export type ChatActivityTimelineItem =
     }
   | {
       readonly kind: "promoted_subagent";
-      /** Bare tab preference and record-local expansion, respectively. */
       readonly id: string;
-      readonly renderId: string;
       readonly segment: SubagentSegment;
     };
 
@@ -218,15 +211,11 @@ function buildChatActivityTimelineImpl(
   const deniedAttempts = deniedCommandAttemptIds(
     segments.map(commandAttemptEntryOf),
   );
-  const questionRecords = new Set(
-    segments
-      .filter(
-        (segment) =>
-          segment.kind === "interview" &&
-          segment.toolName !== null &&
-          isKnownInterviewDisplayToolName(segment.toolName),
-      )
-      .map((segment) => segment.sourceMessageId),
+  const hasQuestionInterview = segments.some(
+    (segment) =>
+      segment.kind === "interview" &&
+      segment.toolName !== null &&
+      isKnownInterviewDisplayToolName(segment.toolName),
   );
   const out: ChatActivityTimelineItem[] = [];
   let run: ActivityGroupDetailSegment[] = [];
@@ -268,10 +257,7 @@ function buildChatActivityTimelineImpl(
   };
 
   for (const segment of segments) {
-    if (
-      deniedAttempts.has(segmentKey(segment)) ||
-      isRepeatWaitingOnRequest(segment)
-    ) {
+    if (deniedAttempts.has(segment.id) || isRepeatWaitingOnRequest(segment)) {
       continue;
     }
     if (shouldSuppressInlineSegment(segment)) {
@@ -282,7 +268,7 @@ function buildChatActivityTimelineImpl(
       isSuppressedQuestionTool(
         segment,
         matchedQuestionToolIds,
-        questionRecords.has(segment.sourceMessageId),
+        hasQuestionInterview,
       )
     ) {
       continue;
@@ -319,7 +305,6 @@ function buildChatActivityTimelineImpl(
       out.push({
         kind: "promoted_subagent",
         id: derivePromotedSubagentRenderId(segment.id),
-        renderId: derivePromotedSubagentRenderId(segmentKey(segment)),
         segment,
       });
       continue;
@@ -782,7 +767,7 @@ function isActivitySegment(
 }
 
 function commandAttemptEntryOf(segment: MessageSegment): CommandAttemptEntry {
-  const id = segmentKey(segment);
+  const { id } = segment;
   if (segment.kind === "approval" && segment.decision?.approved === false) {
     const { toolName, inputSummary } = segment;
     return { id, kind: "deniedApproval", toolName, inputSummary };
@@ -822,7 +807,7 @@ function buildMatchedQuestionToolIds(
     const toolUseId = toolUseIdFromInterviewBlockId(segment.id);
     if (toolUseId === null) continue;
     if (ids === null) ids = new Set();
-    ids.add(blockKey(segment.sourceMessageId, toolUseId));
+    ids.add(toolUseId);
   }
   return ids ?? EMPTY_QUESTION_TOOL_IDS;
 }
@@ -835,8 +820,7 @@ function isSuppressedQuestionTool(
   return (
     segment.kind === "tool" &&
     isKnownInterviewDisplayToolName(segment.toolName) &&
-    (matchedQuestionToolIds.has(segmentBlockKey(segment)) ||
-      hasQuestionInterview)
+    (matchedQuestionToolIds.has(segment.id) || hasQuestionInterview)
   );
 }
 
