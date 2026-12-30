@@ -78,6 +78,7 @@ test("a Personal review keeps provider lines together, below the provider on a p
     shared.getByTestId("move-group-cursor").getByRole("listitem"),
   ).toHaveText("Turned on");
   const claude = stay.getByTestId("move-group-claude");
+  await expect(claude.locator(":scope > span > svg")).toBeVisible();
   await expect(claude.getByRole("listitem")).toHaveText([
     "Uses the Claude Code installed on this Mac",
     "ANTHROPIC_API_KEY stays cleared",
@@ -113,36 +114,123 @@ test("each provider expands and folds its own connectors", async ({ page }) => {
   await page.goto(`${fixture("one-plan-move")}?connectors=1`);
   const dialog = page.getByRole("dialog");
   const stay = dialog.getByTestId("one-plan-move-section-stay");
-  for (const [provider, label] of [
+  const names = [
+    "animate",
+    "animation-vocabulary",
+    "apple-design",
+    "better-accessibility",
+    "better-colors",
+    "better-interface",
+    "better-layout",
+    "better-typography",
+    "better-ui",
+    "better-writing",
+    "break",
+    "break-ui",
+    "design-engineering",
+    "explain-interface",
+    "find-animation-opportunities",
+    "improve-animations",
+    "incident-review",
+    "interface-review",
+    "mobile-native",
+    "pick-ui-library",
+    "prototype",
+    "query-planner",
+    "release-notes",
+    "rex",
+    "review-animations",
+    "sentry-cli",
+    "test-audit",
+    "thermo-nuclear-code-quality-review",
+    "variant",
+    "write-changelog",
+  ].sort();
+  const providers = [
     ["claude", "Claude Code"],
     ["codex", "Codex"],
     ["copilot", "Copilot"],
     ["cursor", "Cursor"],
     ["opencode", "OpenCode"],
-  ] as const) {
+  ] as const;
+  for (const [provider, label] of providers) {
     const group = stay.getByTestId(`move-group-${provider}`);
-    await expect(group.getByText(label, { exact: true })).toBeVisible();
+    await expect(group.locator(":scope > span:not([aria-hidden])")).toHaveText(
+      label,
+    );
     await expect(group.getByText(/and 25 more$/u)).toBeVisible();
-    await expect(
-      group.getByText("write-changelog", { exact: true }),
-    ).toHaveCount(0);
-
-    const folded = await boxOf(stay);
-    await group.getByRole("button", { name: "Show all" }).click();
+    const listName = `${label} · Connectors · Stays the same on this Mac`;
+    const show = group.getByRole("button", {
+      name: `Show all · ${listName}`,
+      exact: true,
+    });
     const last = group.getByText("write-changelog", { exact: true });
-    await expect(last).toHaveCount(1);
-    await last.scrollIntoViewIfNeeded();
-    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(last).toHaveCount(0);
+    await expect(show).toBeVisible();
+    const folded = await boxOf(stay);
+    await show.focus();
+    await page.keyboard.press("Enter");
+    const list = group.getByRole("list", { name: listName, exact: true });
+    await expect(list).toBeFocused();
+    await expect(list.getByRole("listitem")).toHaveText(names);
     await expect(
-      group.getByRole("button", { name: "Show less" }),
-    ).toBeVisible();
+      stay.getByRole("list", { name: /· Connectors ·/u }),
+    ).toHaveCount(1);
+    await expect(stay.getByRole("button", { expanded: false })).toHaveCount(
+      providers.length - 1,
+    );
+    const less = group.getByRole("button", {
+      name: `Show less · ${listName}`,
+      exact: true,
+      expanded: true,
+    });
+    await expect(less).toHaveAttribute(
+      "aria-controls",
+      await list.evaluate((node) => node.id),
+    );
     expect((await boxOf(stay)).height - folded.height).toBeLessThan(270);
+    await page.keyboard.press("End");
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press("Tab");
+    await expect(less).toBeFocused();
     await expect(
       dialog.getByRole("button", { name: "Move to Personal" }),
     ).toBeInViewport({ ratio: 1 });
-    await group.getByRole("button", { name: "Show less" }).click();
+    await page.keyboard.press("Enter");
+    await expect(show).toBeFocused();
     await expect(last).toHaveCount(0);
   }
+});
+
+test("phone move keeps its footer above the bottom inset with square lower corners", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${fixture("one-plan-move")}?screen=18`);
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-bottom",
+      "44px",
+    );
+  });
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "Move to Personal" });
+  await expect(confirm).toBeVisible();
+  await waitForFiniteAnimations(page);
+  const footer = dialog.locator('[data-slot="dialog-footer"]');
+  await expect(footer).toHaveCSS("border-bottom-left-radius", "0px");
+  await expect(footer).toHaveCSS("border-bottom-right-radius", "0px");
+  // A square footer must also paint through the sheet's rounded clip.
+  expect(
+    await footer.evaluate((el) =>
+      [1, window.innerWidth - 1].map((x) =>
+        el.contains(document.elementFromPoint(x, window.innerHeight - 1)),
+      ),
+    ),
+  ).toEqual([true, true]);
+  const bounds = await boxOf(confirm);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(800);
 });
 
 test("choice variables are named radio groups and respond to keyboard input", async ({
@@ -153,23 +241,54 @@ test("choice variables are named radio groups and respond to keyboard input", as
   const dialog = page.getByRole("dialog", {
     name: "Move Work-MacBook to Personal",
   });
-  const nodeOptions = dialog.getByRole("radiogroup", { name: "NODE_OPTIONS" });
   const ghHost = dialog.getByRole("radiogroup", { name: "GH_HOST" });
+  const nodeOptions = dialog.getByRole("radiogroup", { name: "NODE_OPTIONS" });
+  await expect(
+    dialog
+      .getByTestId("move-group-shared:variable")
+      .locator(":scope > span > svg"),
+  ).toBeVisible();
   await expect(nodeOptions).toBeVisible();
   await expect(ghHost).toBeVisible();
-  const personal = nodeOptions.getByRole("radio", { name: /Use Personal's/u });
-  const keep = nodeOptions.getByRole("radio", { name: /Keep this Mac's/u });
+  const personal = ghHost.getByRole("radio", { name: /Use Personal's/u });
+  const keep = ghHost.getByRole("radio", { name: /Keep this Mac's/u });
   await personal.focus();
   await expect(personal).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(keep).toBeChecked();
   await page.keyboard.press("Tab");
-  const next = ghHost.getByRole("radio", { name: /Use Personal's/u });
+  const next = nodeOptions.getByRole("radio", { name: /Use Personal's/u });
   await expect(next).toBeFocused();
   await expect(next).toBeChecked();
   await page.keyboard.press("ArrowDown");
   await expect(
-    ghHost.getByRole("radio", { name: /Keep this Mac's/u }),
+    nodeOptions.getByRole("radio", { name: /Keep this Mac's/u }),
   ).toBeChecked();
   await expect(keep).toBeChecked();
+  const label = "Variables · Shared with your computers in Personal";
+  const variables = dialog.getByTestId("move-group-shared:variable");
+  await expect(
+    variables.getByText("AWS_REGION, BROWSER, DEBUG and 9 more", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await variables
+    .getByRole("button", { name: `Show all · ${label}`, exact: true })
+    .click();
+  await expect(
+    variables.getByRole("list", { name: label }).getByRole("listitem"),
+  ).toHaveText([
+    "AWS_REGION",
+    "BROWSER",
+    "DEBUG",
+    "EDITOR",
+    "GIT_EDITOR",
+    "LANG",
+    "LC_ALL",
+    "PAGER",
+    "PS1",
+    "TERM",
+    "TZ",
+    "VISUAL",
+  ]);
 });

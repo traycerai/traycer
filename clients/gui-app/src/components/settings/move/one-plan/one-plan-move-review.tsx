@@ -1,4 +1,10 @@
-import { useId, useState, type ReactNode } from "react";
+import {
+  useId,
+  useRef,
+  useState,
+  useLayoutEffect,
+  type ReactNode,
+} from "react";
 import {
   PLAN_CHANGED_NOTICE,
   type MoveReview,
@@ -6,6 +12,8 @@ import {
   type MoveReviewReplacedRow,
   type MoveReviewSection,
 } from "./move-review-model";
+import { Plug, Sparkles, TerminalSquare } from "lucide-react";
+import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -30,7 +38,7 @@ export function OnePlanMoveDialogFrame(props: {
     >
       <DialogContent
         layout="banded"
-        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))] has-data-move-review:max-h-[min(92dvh,var(--spacing-safe-dvh))] has-data-move-review:w-full has-data-move-review:sm:max-w-[min(37.5rem,var(--safe-area-width))] max-[28rem]:has-data-move-review:top-auto max-[28rem]:has-data-move-review:bottom-0 max-[28rem]:has-data-move-review:max-w-[var(--safe-area-width)] max-[28rem]:has-data-move-review:translate-y-0"
+        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))] has-data-move-review:max-h-[min(92dvh,var(--spacing-safe-dvh))] has-data-move-review:w-full has-data-move-review:sm:max-w-[min(37.5rem,var(--safe-area-width))] max-[28rem]:has-data-move-review:top-auto max-[28rem]:has-data-move-review:bottom-0 max-[28rem]:has-data-move-review:overflow-visible max-[28rem]:has-data-move-review:max-w-[var(--safe-area-width)] max-[28rem]:has-data-move-review:translate-y-0"
         data-testid="one-plan-move-dialog"
       >
         {props.children}
@@ -134,61 +142,64 @@ export function OnePlanMoveReviewView(props: {
           </p>
         ) : null}
       </div>
-      <DialogFooter className="flex-col sm:items-center sm:justify-between max-[28rem]:rounded-b-none max-[28rem]:pb-safe-bottom-gutter">
-        {/* One line, once: it describes the dialog when no subtitle does. */}
-        {review.subtitle === null && review.intro.length === 0 ? (
-          <DialogDescription
-            className="sm:mr-auto"
-            data-testid="one-plan-move-footer-note"
-          >
-            {footerWarning}
-            {review.footer}
-          </DialogDescription>
-        ) : (
-          <span
-            className="text-ui-xs text-muted-foreground sm:mr-auto"
-            data-testid="one-plan-move-footer-note"
-          >
-            {footerWarning}
-            {review.footer}
-          </span>
-        )}
-        <div className="flex min-w-0 items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="default-touch"
-            className="min-w-0 max-sm:flex-1"
-            disabled={confirmPending}
-            data-testid={
-              onBack !== null ? "one-plan-move-back" : "one-plan-move-cancel"
-            }
-            onClick={onBack ?? onClose}
-          >
-            {onBack !== null ? "Back" : "Not now"}
-          </Button>
-          <Button
-            type="button"
-            size="default-touch"
-            className="min-w-0 max-sm:flex-1"
-            disabled={cannotConfirm}
-            data-testid="one-plan-move-confirm"
-            onClick={() => {
-              if (cannotConfirm) return;
-              onConfirm();
-            }}
-          >
-            {confirmPending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId="one-plan-move-confirm-spinner"
-                variant={undefined}
-              />
-            ) : null}
-            <span className="truncate">{review.confirmLabel}</span>
-          </Button>
-        </div>
-      </DialogFooter>
+      {/* The phone footer paints through the bottom corners of the sheet. */}
+      <div className="contents max-[28rem]:block max-[28rem]:shrink-0 max-[28rem]:bg-popover">
+        <DialogFooter className="flex-col sm:items-center sm:justify-between max-[28rem]:rounded-b-none">
+          {/* One line, once: it describes the dialog when no subtitle does. */}
+          {review.subtitle === null && review.intro.length === 0 ? (
+            <DialogDescription
+              className="sm:mr-auto"
+              data-testid="one-plan-move-footer-note"
+            >
+              {footerWarning}
+              {review.footer}
+            </DialogDescription>
+          ) : (
+            <span
+              className="text-ui-xs text-muted-foreground sm:mr-auto"
+              data-testid="one-plan-move-footer-note"
+            >
+              {footerWarning}
+              {review.footer}
+            </span>
+          )}
+          <div className="flex min-w-0 items-center justify-end gap-2 max-[28rem]:pb-safe-bottom">
+            <Button
+              type="button"
+              variant="outline"
+              size="default-touch"
+              className="min-w-0 max-sm:flex-1"
+              disabled={confirmPending}
+              data-testid={
+                onBack !== null ? "one-plan-move-back" : "one-plan-move-cancel"
+              }
+              onClick={onBack ?? onClose}
+            >
+              {onBack !== null ? "Back" : "Not now"}
+            </Button>
+            <Button
+              type="button"
+              size="default-touch"
+              className="min-w-0 max-sm:flex-1"
+              disabled={cannotConfirm}
+              data-testid="one-plan-move-confirm"
+              onClick={() => {
+                if (cannotConfirm) return;
+                onConfirm();
+              }}
+            >
+              {confirmPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="one-plan-move-confirm-spinner"
+                  variant={undefined}
+                />
+              ) : null}
+              <span className="truncate">{review.confirmLabel}</span>
+            </Button>
+          </div>
+        </DialogFooter>
+      </div>
     </>
   );
 }
@@ -287,7 +298,15 @@ function ReviewSectionCard(props: {
       return (
         <Card kind={section.kind} title={section.title}>
           <div className="px-3.5 py-3">
-            <NameList names={section.names} limit={5} />
+            <NameList
+              names={section.names}
+              limit={5}
+              label={
+                section.kind === "lost_skills"
+                  ? section.title
+                  : `Skills · ${section.title}`
+              }
+            />
           </div>
         </Card>
       );
@@ -303,7 +322,11 @@ function ReviewSectionCard(props: {
             </p>
           )}
           {section.groups.map((group) => (
-            <ReviewGroupRow key={group.id} group={group} />
+            <ReviewGroupRow
+              key={group.id}
+              group={group}
+              section={section.heading}
+            />
           ))}
         </Card>
       );
@@ -365,43 +388,86 @@ function VariableChoice(props: {
 function NameList({
   names,
   limit,
+  label,
 }: {
   names: readonly string[];
   limit: number;
+  label: string;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (expanded) list.current?.focus();
+  }, [expanded]);
   if (names.length <= limit) return names.join(", ");
+  const action = expanded ? "Show less" : "Show all";
   return (
     <>
-      {expanded ? (
-        <span className="grid max-h-[min(30dvh,14rem)] grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto py-1">
-          {names.map((name, index) => (
-            <span key={`${String(index)}:${name}`}>{name}</span>
-          ))}
-        </span>
-      ) : (
+      {!expanded && (
         <span>
           {names.slice(0, limit).join(", ")} and {names.length - limit} more
         </span>
-      )}{" "}
+      )}
+      <ul
+        id={id}
+        hidden={!expanded}
+        aria-label={label}
+        // Keep the scroll area reachable on Shift+Tab from Show less.
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
+        ref={list}
+        className={cn(
+          "max-h-[min(30dvh,14rem)] grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          expanded && "grid",
+        )}
+      >
+        {expanded
+          ? names.map((name, index) => (
+              <li key={`${String(index)}:${name}`}>{name}</li>
+            ))
+          : null}
+      </ul>{" "}
       <Button
         type="button"
         variant="link"
         size="inline"
         aria-expanded={expanded}
+        aria-controls={id}
+        aria-label={`${action} · ${label}`}
         onClick={() => setExpanded(!expanded)}
       >
-        {expanded ? "Show less" : "Show all"}
+        {action}
       </Button>
     </>
   );
 }
 
-function ReviewGroupRow({ group }: { group: MoveReviewGroup }): ReactNode {
-  let mark = group.title.slice(0, 1);
-  if (group.id === "codex") mark = "Cx";
-  if (group.id === "cursor") mark = "Cu";
-  if (group.id === "shared:variable") mark = "$";
+function GroupIcon({ id }: { id: string }): ReactNode {
+  switch (id) {
+    case "shared:variable":
+    case "shared:shell":
+      return <TerminalSquare className="size-4" />;
+    case "shared:connector":
+      return <Plug className="size-4" />;
+    case "shared:skill":
+      return <Sparkles className="size-4" />;
+    default:
+      return <HarnessIcon harnessId={id} />;
+  }
+}
+
+function ReviewGroupRow({
+  group,
+  section,
+}: {
+  group: MoveReviewGroup;
+  section: string;
+}): ReactNode {
+  const listLabel = (list: string) =>
+    group.title === list
+      ? `${list} · ${section}`
+      : `${group.title} · ${list} · ${section}`;
   return (
     <div
       data-testid={`move-group-${group.id}`}
@@ -411,7 +477,7 @@ function ReviewGroupRow({ group }: { group: MoveReviewGroup }): ReactNode {
         aria-hidden
         className="grid size-6 place-items-center rounded-md border bg-foreground/5 text-ui-xs font-bold"
       >
-        {mark}
+        <GroupIcon id={group.id} />
       </span>
       <span className="font-semibold">{group.title}</span>
       <ul className="col-start-2 flex flex-col gap-0.5 text-muted-foreground sm:col-start-3">
@@ -420,13 +486,21 @@ function ReviewGroupRow({ group }: { group: MoveReviewGroup }): ReactNode {
         ))}
         {group.variables.length > 0 ? (
           <li>
-            <NameList names={group.variables} limit={3} />
+            <NameList
+              names={group.variables}
+              limit={3}
+              label={listLabel("Variables")}
+            />
           </li>
         ) : null}
         {group.connectors.length > 0 ? (
           <li>
             {group.title === "Connectors" ? null : "Connectors: "}
-            <NameList names={group.connectors} limit={5} />
+            <NameList
+              names={group.connectors}
+              limit={5}
+              label={listLabel("Connectors")}
+            />
           </li>
         ) : null}
         {group.models.map((model, index) => (

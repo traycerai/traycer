@@ -1111,11 +1111,19 @@ describe("Move review", () => {
       ),
     ).toBeTruthy();
     await userEvent.click(
-      within(card).getByRole("button", { name: "Show all" }),
+      within(card).getByRole("button", {
+        name: "Show all · Skills not in Acme",
+      }),
     );
-    for (const name of names) expect(card.textContent).toContain(name);
     expect(
-      within(card).getByRole("button", { name: "Show less" }),
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(names);
+    expect(
+      within(card).getByRole("button", {
+        name: "Show less · Skills not in Acme",
+      }),
     ).toBeTruthy();
   });
 
@@ -1439,15 +1447,15 @@ describe("Move review", () => {
     expect(lines("claude")).toEqual([
       "Account: Work",
       "TOKEN",
-      "Connectors: shared-all-off (off), shared-codex-off, shared-all-on, shared-mcp",
+      "Connectors: shared-codex-off, shared-all-on, shared-mcp, shared-all-off (off)",
     ]);
     expect(lines("codex")).toEqual([
       "Account: Work",
       "TOKEN",
-      "Connectors: shared-all-off (off), shared-codex-off (off), shared-all-on, shared-mcp",
+      "Connectors: shared-all-on, shared-mcp, shared-all-off (off), shared-codex-off (off)",
     ]);
     expect(lines("opencode")).toEqual([
-      "Connectors: shared-all-off (off), shared-codex-off, shared-all-on",
+      "Connectors: shared-codex-off, shared-all-on, shared-all-off (off)",
     ]);
     expect(lines("shared:variable")).toEqual(["API_KEY, API_KEY, SAME_VAR"]);
     expect(
@@ -1523,7 +1531,7 @@ describe("Move review", () => {
     ]);
   });
 
-  it("dedupes machine connectors within each provider and keeps shared connector rows separate", async () => {
+  it("keeps each provider copy, including duplicates, separate from the shared connectors", async () => {
     const baseSummary = {
       replacedCount: 0,
       gainCount: 0,
@@ -1551,7 +1559,6 @@ describe("Move review", () => {
         overrideRevision: "1",
         sharingGeneration: 1,
         rows: [
-          // Same-provider duplicate copies: counts once per provider, off only if every copy there is off
           makeMoveRow({
             id: "dup-both-off-1",
             category: "keep",
@@ -1677,12 +1684,15 @@ describe("Move review", () => {
     if (keep?.kind !== "keep") throw new Error("Expected keep section");
     const byId = new Map(keep.groups.map((group) => [group.id, group]));
     expect(byId.get("claude")?.connectors).toEqual([
-      "dup-both-off (off)",
-      "dup-all-off (off)",
       "dup-one-on",
       "review",
-      "lint (off)",
       "docs",
+      "dup-both-off (off)",
+      "dup-both-off (off)",
+      "dup-all-off (off)",
+      "dup-all-off (off)",
+      "dup-one-on (off)",
+      "lint (off)",
     ]);
     expect(byId.get("codex")?.connectors).toEqual([
       "dup-both-off",
@@ -1718,12 +1728,16 @@ describe("Move review", () => {
     const claude = within(keepEl).getByTestId("move-group-claude");
     expect(claude.textContent).toContain("dup-one-on");
     await userEvent.click(
-      within(claude).getByRole("button", { name: "Show all" }),
+      within(claude).getByRole("button", {
+        name: "Show all · Claude Code · Connectors · Kept on this computer",
+      }),
     );
     expect(claude.textContent).toContain("dup-both-off (off)");
     expect(claude.textContent).toContain("docs");
     expect(
-      within(claude).getByRole("button", { name: "Show less" }),
+      within(claude).getByRole("button", {
+        name: "Show less · Claude Code · Connectors · Kept on this computer",
+      }),
     ).toBeTruthy();
   });
 });

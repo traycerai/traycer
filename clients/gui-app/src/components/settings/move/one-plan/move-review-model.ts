@@ -1,11 +1,16 @@
 import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
-import type { MoveRow } from "@traycer/protocol/environment/move-plan";
+import {
+  MOVE_UNSET_TEXT,
+  moveNotInDestinationText,
+  type MoveRow,
+} from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { packIdForHarness } from "@traycer/protocol/host/provider-pack-map";
 import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
 import type { OnePlanMovePlan } from "@traycer-clients/shared/environment/one-plan-move";
 import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
+import { DEFAULT_ENABLED_HARNESS_IDS } from "@/hooks/environment/use-provider-environment-items";
 
 export const PLAN_CHANGED_NOTICE =
   "Settings changed while this review was open — review the updated plan before confirming.";
@@ -134,6 +139,7 @@ function clearedOnHost(
 function comparison(
   row: MoveRow,
   snapshot: HostEffectiveSettingsSnapshot | null,
+  absence: string | null,
 ): MoveReviewReplacedRow {
   const shown = (value: string | null) => {
     if (value === null) return "";
@@ -145,14 +151,16 @@ function comparison(
   return {
     id: row.id,
     label: row.label,
-    before: clearedOnHost(row, snapshot) ? "Unset" : shown(row.before),
-    after: shown(row.after),
+    before: clearedOnHost(row, snapshot) ? MOVE_UNSET_TEXT : shown(row.before),
+    after:
+      absence !== null && row.after === absence ? absence : shown(row.after),
     beforeDetail: row.beforeDetail,
     afterDetail: row.afterDetail,
   };
 }
 
 interface ReviewContext {
+  readonly changingVariables: readonly MoveRow[];
   readonly snapshot: HostEffectiveSettingsSnapshot | null;
   readonly computer: string;
 }
@@ -184,6 +192,23 @@ function cliLine(
   return value === null ? row.label : `Uses ${value}`;
 }
 
+// The snapshot names the source of a connection, but not the name of the
+// variable. Only claim continuity when the move preserves that source.
+function keepsEnvironmentConnection(
+  harnessId: string,
+  model: string,
+  context: ReviewContext,
+): boolean {
+  const local = context.snapshot?.declarative.providerEnvOverrides[harnessId];
+  return !context.changingVariables.some((change) => {
+    if (change.harnessId !== null && change.harnessId !== harnessId)
+      return false;
+    const name = variableName(change);
+    if (model === "openai" && name !== "OPENAI_API_KEY") return false;
+    return change.harnessId !== null || local?.[name] === undefined;
+  });
+}
+
 function modelLine(
   row: MoveRow,
   label: string,
@@ -201,7 +226,8 @@ function modelLine(
   // Configuration alone is not evidence of a connection.
   return source.sourceKind === "oauth" ||
     source.sourceKind === "api_key" ||
-    source.sourceKind === "env"
+    (source.sourceKind === "env" &&
+      keepsEnvironmentConnection(source.harnessId, model, context))
     ? `Connected to ${name}`
     : name;
 }
@@ -220,7 +246,7 @@ function accountAndStatus(
       (enabled.after ?? enabled.before) === "Off" ? "Turned off" : "Turned on",
     );
   else if (
-    lines.length === 0 &&
+    !DEFAULT_ENABLED_HARNESS_IDS.has(id) &&
     rows.some((row) => row.category === "keep") &&
     context.snapshot?.declarative.providerEnabled[id] === true
   )
@@ -244,6 +270,11 @@ function settingLine(
     : `Permissions · ${value}`;
 }
 
+function providerSettingLabel(title: string, label: string): string {
+  const prefix = `${title} · `;
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+}
+
 function providerGroup(
   id: string,
   rows: readonly MoveRow[],
@@ -253,12 +284,11 @@ function providerGroup(
   const lines = accountAndStatus(id, rows, context);
   const cleared: string[] = [];
   const variables: string[] = [];
-  const connectors = new Map<string, boolean>();
+  const connectors: string[] = [];
+  const disabled: string[] = [];
   const models: string[] = [];
   for (const row of rows) {
-    const label = row.label.startsWith(`${title} · `)
-      ? row.label.slice(title.length + 3)
-      : row.label;
+    const label = providerSettingLabel(title, row.label);
     switch (row.settingKind) {
       case "provider_account":
       case "provider_enabled":
@@ -278,7 +308,9 @@ function providerGroup(
       }
       case "connector":
       case "machine_connector":
-        addConnector(connectors, row, label);
+        if ((row.after ?? row.before) === "Off")
+          disabled.push(connectorName(row, label));
+        else connectors.push(connectorName(row, label));
         break;
       case "machine_model_provider":
       case "model_provider":
@@ -293,38 +325,29 @@ function providerGroup(
     title,
     lines: [...lines, ...cleared],
     variables,
-    connectors: [...connectors].map(([name, enabled]) =>
-      enabled ? name : `${name} (off)`,
-    ),
+    connectors: [...connectors, ...disabled],
     models,
   };
 }
 
 function staysCleared(row: MoveRow, context: ReviewContext): boolean {
   return (
-    (row.category === "stay" && row.after === "Unset") ||
+    (row.category === "stay" && row.after === MOVE_UNSET_TEXT) ||
     (row.category === "keep" && clearedOnHost(row, context.snapshot))
   );
 }
 
-// Copies are independent across providers. Within one provider a connector
-// remains on while any copy is enabled.
-function addConnector(
-  connectors: Map<string, boolean>,
-  row: MoveRow,
-  label: string,
-): void {
-  const off = (row.after ?? row.before) === "Off";
+function connectorName(row: MoveRow, label: string): string {
+  const state = row.after ?? row.before;
   const display = row.category === "depart" ? label : row.label;
-  const name =
-    off && row.category !== "depart"
-      ? display.replace(/ · Off$/u, "")
-      : display;
-  connectors.set(name, !off || connectors.get(name) === true);
-}
-
-function connectorName(label: string, value: string | null): string {
-  return value === "Off" ? `${label.replace(/ · Off$/u, "")} (off)` : label;
+  if (!state?.startsWith("Off")) return display;
+  // The planner appends the state to shared move/keep labels and to
+  // disabled machine connectors, but gain and same carry only the name.
+  const suffix = ` · ${state}`;
+  const name = display.endsWith(suffix)
+    ? display.slice(0, -suffix.length)
+    : display;
+  return `${name} (off${state.slice(3)})`;
 }
 
 function groupsOf(
@@ -368,9 +391,7 @@ function groupsOf(
       groups.push({
         ...base,
         title: "Connectors",
-        connectors: entries.map((row) =>
-          connectorName(row.label, row.after ?? row.before),
-        ),
+        connectors: entries.map((row) => connectorName(row, row.label)),
       });
     else if (kind === "skill")
       groups.push({ ...base, title: "Skills", lines: names });
@@ -393,6 +414,7 @@ export function buildMoveReview(input: {
   readonly sourceLabel: string;
   readonly destination: MoveReviewDestination;
   readonly snapshot?: HostEffectiveSettingsSnapshot | null;
+  readonly keptRowIds?: ReadonlySet<string>;
 }): MoveReview {
   const { plan, hostName, sourceLabel, destination, snapshot = null } = input;
   const dn = destinationLabel(destination);
@@ -416,7 +438,7 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "choices",
       computer,
-      rows: choices.map((row) => comparison(row, snapshot)),
+      rows: choices.map((row) => comparison(row, snapshot, null)),
     });
   const choiceIds = new Set(choices.map((row) => row.id));
   const changes = rowsIn("replaced").filter(
@@ -426,7 +448,9 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "replaced",
       heading: `Changes to ${dn}'s settings`,
-      rows: changes.map((row) => comparison(row, snapshot)),
+      rows: changes.map((row) =>
+        comparison(row, snapshot, moveNotInDestinationText(dn)),
+      ),
     });
 
   const skills = (category: MoveRow["category"]) =>
@@ -444,12 +468,19 @@ export function buildMoveReview(input: {
       names: lost,
     });
 
+  const changingVariables = plan.rows.filter(
+    (row) =>
+      isVariable(row) &&
+      (row.category === "gain" ||
+        row.category === "depart" ||
+        (row.category === "replaced" && !input.keptRowIds?.has(row.id))),
+  );
   const list = (
     kind: "stay" | "move" | "keep" | "depart" | "received",
     heading: string,
     rows: MoveRow[],
   ) => {
-    const groups = groupsOf(rows, { snapshot, computer });
+    const groups = groupsOf(rows, { snapshot, computer, changingVariables });
     const note =
       kind === "depart" && plan.summary.offlineWipePending
         ? `Cleared when ${hostName} is next online`
@@ -479,10 +510,13 @@ export function buildMoveReview(input: {
     rowsIn("gain").filter((row) => row.settingKind !== "skill"),
   );
   list("move", "Shared with your computers in Personal", rowsIn("move"));
-  list("stay", `Stays the same on ${computer}`, [
-    ...rowsIn("stay"),
-    ...rowsIn("same"),
-  ]);
+  list(
+    "stay",
+    `Stays the same on ${computer}`,
+    plan.rows.filter(
+      (row) => row.category === "stay" || row.category === "same",
+    ),
+  );
   list("keep", `Kept on ${computer}`, rowsIn("keep"));
 
   let subtitle = null;

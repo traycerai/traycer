@@ -1,14 +1,23 @@
 import { useState } from "react";
-import type { OnePlanMovePlan } from "@traycer-clients/shared/environment/one-plan-move";
+import type {
+  HostEffectiveMcpServer,
+  HostEffectiveDeclarativeSettings,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
   makeEffectiveSnapshot,
+  makeCloudSnapshot,
+  buildServerMovePlanResponse,
+  TEST_PERSONAL_ENV_ID,
+  TEST_TEAM_A_ID,
+  TEST_TEAM_A_ENV_ID,
   TEST_HOST_ID,
 } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import { createRoot } from "react-dom/client";
 import type {
-  MoveRow,
-  MoveRowSettingKind,
+  MoveDirection,
+  MoveCloudEnvironmentSnapshot,
+  MoveEnvironmentItem,
 } from "@traycer/protocol/environment/move-plan";
 import {
   buildMoveReview,
@@ -61,206 +70,118 @@ const CONNECTOR_NAMES = [
 ];
 const CONNECTOR_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
 
-function planRow(
-  row: Pick<MoveRow, "category" | "label" | "harnessId"> & {
-    readonly settingKind: MoveRowSettingKind;
-    readonly before: string;
-    readonly after: string;
-  },
-): MoveRow {
-  const key = `${row.settingKind}:${row.harnessId ?? ""}:${row.label}`;
-  return {
-    ...row,
-    id: key,
-    key,
-    keys: [key],
-    os: null,
-    beforeDetail: null,
-    afterDetail: null,
-  };
-}
-
-function fixturePlan(
-  direction: OnePlanMovePlan["direction"],
-  rows: MoveRow[],
-  footerNote: string,
-): OnePlanMovePlan {
-  let target: string | null = "personal";
-  if (direction === "personal_to_local") target = null;
-  if (direction === "personal_to_team") target = "team";
-  const count = (category: MoveRow["category"]) =>
-    rows.filter((row) => row.category === category).length;
-  return {
-    planId: "11111111-1111-4111-8111-111111111111",
-    planHash: "a".repeat(64),
-    direction,
-    targetEnvironmentId: target,
-    targetTeamId: null,
-    firstMoveToPersonal: false,
-    rows,
-    summary: {
-      replacedCount: count("replaced"),
-      gainCount: count("gain"),
-      stayCount: count("stay"),
-      moveCount: count("move"),
-      keepCount: count("keep"),
-      departCount: count("depart"),
-      sameCount: count("same"),
-      hasRemoteAccessChange: count("remote_access") > 0,
-      offlineWipePending: false,
-      requiresExecutableWrite: false,
-      footerNote,
-    },
-    destRevision: "1",
-    overrideRevision: "0",
-    sharingGeneration: 0,
-    sourceSnapshotHash: null,
-  };
-}
-
-function manyConnectorsPlan(): OnePlanMovePlan {
-  const stay = (
-    settingKind: MoveRowSettingKind,
-    label: string,
-    harnessId: string | null,
-  ): MoveRow =>
-    planRow({
-      category: "stay",
-      settingKind,
-      label,
-      harnessId,
-      before: "On",
-      after: "On",
-    });
-  return fixturePlan(
-    "local_to_personal",
-    [
-      planRow({
-        category: "replaced",
-        settingKind: "provider_enabled",
-        label: "OpenRouter",
-        harnessId: "openrouter",
-        before: "Off",
-        after: "On",
-      }),
-      ...[
-        "Codex · build@example.com, personal plus, pg, team@example.com",
-        "Cursor · API key",
-        "OpenRouter · API key",
-      ].map((label) =>
-        planRow({
-          category: "gain",
-          settingKind: "provider_account",
-          label,
-          harnessId: null,
-          before: "",
-          after: "On",
-        }),
-      ),
-      ...["openai", "opencode-go", "openrouter"].map((name) =>
-        stay("machine_model_provider", name, "opencode"),
-      ),
-      ...CONNECTOR_HOLDERS.flatMap((holder) =>
-        CONNECTOR_NAMES.map((name) => stay("machine_connector", name, holder)),
-      ),
-    ],
-    `You can move ${HOST_NAME} back to local later.`,
-  );
-}
-
-const longReview: MoveReview = {
-  title: "Move Studio to Personal",
-  subtitle: null,
-  intro: [],
-  sections: [
-    {
-      kind: "replaced",
-      heading: "Changes to Personal's settings",
-      rows: Array.from({ length: 24 }, (_, index) => ({
-        id: String(index),
-        label: `Tool ${String(index + 1)}`,
-        before: `/opt/company/custom-toolchains/nested/directory/bin/tool-${String(index + 1)}`,
-        beforeDetail: "1.4.2",
-        after: "Managed",
-        afterDetail: null,
-      })),
-    },
-  ],
-  footer: "Studio will restart once.",
-  confirmLabel: "Move to Personal",
-};
-
 const query = new URLSearchParams(window.location.search);
 const screen = query.get("screen");
 const team = screen === "15";
 const local = screen === "16";
-const choice = screen === "4";
 
-function exampleRoute() {
-  if (team)
-    return {
-      direction: "personal_to_team",
-      destination: { kind: "team", label: "Acme" },
-      footer: "You can move it out of Acme later.",
-    } as const;
-  if (local)
-    return {
-      direction: "personal_to_local",
-      destination: { kind: "local" },
-      footer: "You can move it back later.",
-    } as const;
+function machineConnector(
+  harnessId: string,
+  name: string,
+): HostEffectiveMcpServer {
   return {
-    direction: "local_to_personal",
-    destination: { kind: "personal" },
-    footer: "You can move it back to local later.",
-  } as const;
+    scope: "machine_only",
+    harnessId,
+    name,
+    command: "example",
+    transport: "stdio",
+    enabled: name !== "computer-use",
+    sourceLabel: "native_config",
+  };
 }
 
-function exampleRows(): MoveRow[] {
-  const rows: MoveRow[] = [];
-  const unchanged = (
-    category: MoveRow["category"],
-    harnessId: string | null,
-    settingKind: MoveRowSettingKind,
-    setting: { label: string; value: string },
-  ) => {
-    const { label, value } = setting;
-    rows.push(
-      planRow({
-        category,
-        harnessId,
-        settingKind,
-        label,
-        before: value,
-        after: value,
+function example(
+  hostName: string,
+  declarative: Partial<HostEffectiveDeclarativeSettings>,
+  destSnapshot: MoveCloudEnvironmentSnapshot | null,
+): MoveReview {
+  const bindingKind = local || team ? "personal" : "local";
+  const sourceSnapshot = makeEffectiveSnapshot({
+    hostId: TEST_HOST_ID,
+    hostOs: "macos",
+    bindingKind,
+    environmentId: bindingKind === "personal" ? TEST_PERSONAL_ENV_ID : null,
+    teamId: null,
+    declarative,
+    detectedPathVersions: {},
+  });
+  let direction: MoveDirection = "local_to_personal";
+  if (local) direction = "personal_to_local";
+  if (team) direction = "personal_to_team";
+  const { response: plan } = buildServerMovePlanResponse({
+    planIndex: 1,
+    hostId: TEST_HOST_ID,
+    hostName,
+    sourceHostOs: sourceSnapshot.hostOs,
+    direction,
+    sourceEnvironmentId: sourceSnapshot.environmentId,
+    sourceEnvironmentLabel: bindingKind === "personal" ? "Personal" : null,
+    sourceTeamId: null,
+    sourceSnapshot,
+    destSnapshot,
+    storedSourceTeamSnapshot: null,
+    isThisHost: true,
+    sourceOnline: true,
+    skills: { before: [], after: [] },
+  });
+  return buildMoveReview({
+    plan,
+    hostName,
+    sourceLabel: "Personal",
+    snapshot: sourceSnapshot,
+    destination: destSnapshot === null ? { kind: "local" } : destSnapshot,
+  });
+}
+
+function variableItems(
+  variables: Record<string, string>,
+): MoveEnvironmentItem[] {
+  return Object.entries(variables).map(([key, value]) => ({
+    kind: "variable",
+    key,
+    os: "any",
+    value: { value },
+  }));
+}
+
+function fixtureReview(): MoveReview {
+  if (query.has("connectors")) {
+    return example(
+      HOST_NAME,
+      {
+        providerEnabled: Object.fromEntries(
+          CONNECTOR_HOLDERS.map((id) => [id, true]),
+        ),
+        mcpServers: CONNECTOR_HOLDERS.flatMap((holder) =>
+          CONNECTOR_NAMES.map((name) => machineConnector(holder, name)),
+        ),
+      },
+      makeCloudSnapshot({ hostCount: 1 }),
+    );
+  }
+  if (screen === null) {
+    const keys = Array.from(
+      { length: 24 },
+      (_, index) => `Tool ${String(index + 1).padStart(2, "0")}`,
+    );
+    const variables = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        `/opt/company/custom-toolchains/nested/directory/bin/${key}`,
+      ]),
+    );
+    return example(
+      "Studio",
+      { variables },
+      makeCloudSnapshot({
+        items: variableItems(
+          Object.fromEntries(keys.map((key) => [key, "Managed"])),
+        ),
       }),
     );
-  };
-  const category = local ? "keep" : "stay";
-  if (choice) {
-    rows.push(
-      planRow({
-        category: "replaced",
-        settingKind: "variable",
-        harnessId: null,
-        label: "NODE_OPTIONS",
-        before: "--max-old-space-size=4096",
-        after: "--max-old-space-size=8192",
-      }),
-      planRow({
-        category: "replaced",
-        settingKind: "variable",
-        harnessId: null,
-        label: "GH_HOST",
-        before: "github.example.com",
-        after: "github.com",
-      }),
-    );
-    unchanged("move", "claude", "provider_account", {
-      label: "Claude Code · work@example.com",
-      value: "work@example.com",
-    });
-    for (const name of [
+  }
+  if (screen === "4") {
+    const names = [
       "EDITOR",
       "AWS_REGION",
       "LANG",
@@ -273,140 +194,98 @@ function exampleRows(): MoveRow[] {
       "VISUAL",
       "PS1",
       "TERM",
-    ])
-      unchanged("move", null, "variable", { label: name, value: "value" });
-    unchanged("stay", "codex", "cli", {
-      label: "Codex CLI · /opt/homebrew/bin/codex",
-      value: "/opt/homebrew/bin/codex",
-    });
-  } else {
-    if (team) {
-      rows.push(
-        planRow({
-          category: "remote_access",
-          settingKind: "remote_access",
-          harnessId: null,
-          label: "Remote access",
-          before: "Your devices",
-          after: "Members of Acme",
-        }),
-        planRow({
-          category: "replaced",
-          settingKind: "variable",
-          harnessId: null,
-          label: "NODE_OPTIONS",
-          before: "…=4096",
-          after: "…=8192",
-        }),
-      );
-    } else {
-      for (const harness of ["opencode", "cursor"]) {
-        if (!local)
-          unchanged("move", harness, "provider_enabled", {
-            label: harness,
-            value: "On",
-          });
-        unchanged(local ? "keep" : "same", harness, "provider_auto_judge", {
-          label: "Permissions",
-          value: "Traycer's judge",
-        });
-      }
-      unchanged(local ? "keep" : "same", "opencode", "cli", {
-        label: "OpenCode CLI",
-        value: "Managed",
-      });
-      const cleared = planRow({
-        category,
-        settingKind: "provider_env",
-        harnessId: "claude",
-        label: "Claude Code · ANTHROPIC_API_KEY · Unset",
-        before: "Unset",
-        after: "Unset",
-      });
-      rows.push({ ...cleared, key: "penv:claude::ANTHROPIC_API_KEY" });
-    }
-    for (const harness of ["claude", "codex"]) {
-      if (local)
-        unchanged("keep", harness, "provider_account", {
-          label: harness,
-          value: "[account]",
-        });
-      unchanged(category, harness, "cli", { label: harness, value: "PATH" });
-    }
-    if (local)
-      unchanged("keep", "codex", "machine_connector", {
-        label: "GitHub",
-        value: "On",
-      });
-    unchanged(category, "codex", "machine_connector", {
-      label: "node_repl",
-      value: "On",
-    });
-    unchanged(category, "codex", "machine_connector", {
-      label: "computer-use · Off",
-      value: "Off",
-    });
-    unchanged(category, "opencode", "machine_model_provider", {
-      label: "openai",
-      value: "Shown",
-    });
-  }
-  return rows;
-}
-
-function exampleReview(): MoveReview {
-  const hostName = choice ? "Work-MacBook" : "Studio-MacBook-Pro";
-  const rows = exampleRows();
-  const route = exampleRoute();
-  const base = fixturePlan(route.direction, rows, route.footer);
-  return buildMoveReview({
-    hostName,
-    sourceLabel: "Personal",
-    destination: route.destination,
-    snapshot: makeEffectiveSnapshot({
-      hostId: TEST_HOST_ID,
-      hostOs: "macos",
-      bindingKind: local || team ? "personal" : "local",
-      environmentId: local || team ? "personal" : null,
-      teamId: null,
-      declarative: {
-        providerEnabled: {
-          claude: true,
-          codex: true,
-          opencode: true,
-          cursor: true,
+    ];
+    return example(
+      "Work-MacBook",
+      {
+        variables: {
+          ...Object.fromEntries(names.map((key) => [key, "example"])),
+          NODE_OPTIONS: "--max-old-space-size=4096",
+          GH_HOST: "github.example.com",
         },
-        providerEnvOverrides: { claude: { ANTHROPIC_API_KEY: null } },
-        modelProviders: [
+        providerAccounts: [
           {
-            harnessId: "opencode",
-            modelProviderId: "openai",
-            hidden: false,
-            origin: "local_native",
-            sourceKind: "oauth",
+            harnessId: "claude",
+            label: "work@example.com",
+            profileId: "work",
+            shared: false,
           },
         ],
+        cliSelections: {
+          codex: {
+            selection: "custom",
+            path: "/opt/homebrew/bin/codex",
+            pinnedVersion: null,
+          },
+        },
       },
-      detectedPathVersions: {},
-    }),
-    plan: {
-      ...base,
-      choosableRowIds: choice
-        ? rows.filter((row) => row.category === "replaced").map((row) => row.id)
-        : [],
+      makeCloudSnapshot({
+        hostCount: 1,
+        items: variableItems({
+          NODE_OPTIONS: "--max-old-space-size=8192",
+          GH_HOST: "github.com",
+        }),
+      }),
+    );
+  }
+  const installed = {
+    selection: "path",
+    path: null,
+    pinnedVersion: null,
+  } as const;
+  const connectors = ["computer-use", "node_repl"];
+  if (local) connectors.push("GitHub");
+  const settings: Partial<HostEffectiveDeclarativeSettings> = {
+    providerEnabled: {
+      claude: true,
+      codex: true,
+      antigravity: true,
+      opencode: true,
+      cursor: true,
     },
-  });
-}
-
-function fixtureReview(): MoveReview {
-  if (query.has("connectors"))
-    return buildMoveReview({
-      hostName: HOST_NAME,
-      sourceLabel: "Personal",
-      destination: { kind: "personal" },
-      plan: manyConnectorsPlan(),
-    });
-  return screen === null ? longReview : exampleReview();
+    cliSelections: {
+      claude: installed,
+      codex: installed,
+      cursor: installed,
+      opencode: { selection: "bundled", path: null, pinnedVersion: null },
+    },
+    autoJudge: {
+      claude: "traycer",
+      codex: "traycer",
+      opencode: "traycer",
+      cursor: "traycer",
+    },
+    providerEnvOverrides: team ? {} : { claude: { ANTHROPIC_API_KEY: null } },
+    variables: team ? { NODE_OPTIONS: "…=4096" } : {},
+    providerAccounts: local
+      ? ["claude", "codex"].map((harnessId) => ({
+          harnessId,
+          label: "[account]",
+          shared: true,
+        }))
+      : [],
+    mcpServers: connectors.map((name) => machineConnector("codex", name)),
+    modelProviders: [
+      {
+        harnessId: "opencode",
+        modelProviderId: "openai",
+        hidden: false,
+        origin: "local_native",
+        sourceKind: "oauth",
+      },
+    ],
+  };
+  if (local) return example("Studio-MacBook-Pro", settings, null);
+  const target = team
+    ? makeCloudSnapshot({
+        kind: "team",
+        label: "Acme",
+        teamId: TEST_TEAM_A_ID,
+        environmentId: TEST_TEAM_A_ENV_ID,
+        items: variableItems({ NODE_OPTIONS: "…=8192" }),
+      })
+    : makeCloudSnapshot({});
+  return example("Studio-MacBook-Pro", settings, target);
 }
 
 const review = fixtureReview();

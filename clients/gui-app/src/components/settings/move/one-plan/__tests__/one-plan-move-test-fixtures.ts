@@ -243,6 +243,7 @@ export function buildServerMovePlanResponse(input: {
       targetTeamId: computed.targetTeamId,
       firstMoveToPersonal: computed.firstMoveToPersonal,
       rows: computed.rows,
+      choosableRowIds: computed.choosableRowIds,
       summary: computed.summary,
       destRevision: input.destSnapshot?.revision ?? null,
       overrideRevision: input.sourceSnapshot?.overrideRevision ?? "1",

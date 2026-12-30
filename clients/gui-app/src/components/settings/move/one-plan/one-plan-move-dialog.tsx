@@ -1112,6 +1112,7 @@ function PlannedRouteSession(props: {
       review: buildMoveReview({
         plan: planQuery.data.plan,
         snapshot: planQuery.data.target.sourceSnapshot,
+        keptRowIds: choices.ids,
         hostName,
         // A Local computer uses its owner's Personal skills.
         sourceLabel:
@@ -1124,6 +1125,7 @@ function PlannedRouteSession(props: {
       }),
     };
   }, [
+    choices.ids,
     currentEnvironmentId,
     envList.data,
     hostName,
