@@ -1,3 +1,5 @@
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   outsideRow,
   priya,
@@ -180,6 +182,8 @@ function coldChat(
       }),
     ).result;
   return {
+    chat,
+    stream,
     draw,
     openingTail: () =>
       emitOpeningText(
@@ -1114,6 +1118,185 @@ function indexRows(skeleton: TranscriptWindow["skeleton"]) {
   );
 }
 
+function taggedReplyPage(
+  messages: readonly OpenMessage[],
+  entries: readonly RowSkeletonEntry[],
+  from: number,
+) {
+  const turns = messages.map((message, i) => ({
+    turnId:
+      message.role === "assistant"
+        ? "t/" + message.turnId
+        : "m/" + message.messageId,
+    terminal: true,
+    state: "present",
+    order: [
+      { kind: "message", id: message.messageId, tag: "tag" + (from + i) },
+    ],
+    placement: {
+      epoch: 1,
+      indexRevision: 1,
+      rows: [
+        {
+          rowId: entries[from + i].rowId,
+          ordinal: from + i,
+          hidden: false,
+          context: {},
+        },
+      ],
+    },
+  }));
+  const recordTags = {
+    messages: Object.fromEntries(
+      messages.map((m, i) => [m.messageId, "tag" + (from + i)]),
+    ),
+    events: {},
+  };
+  return { turns, recordTags };
+}
+
+function replySearch(minor: number) {
+  const chat = coldChat("focused", "bot", minor, "posts");
+  const { callbacks } = chat.stream;
+  const entries = chat.chat.entries;
+  const emit = (payload: unknown) => {
+    const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse(payload);
+    if (
+      !callbacks.onRecordFrame ||
+      (frame.kind !== "range" &&
+        frame.kind !== "turn" &&
+        frame.kind !== "snapshot")
+    )
+      throw new Error("Expected tagged reply search frame");
+    callbacks.onRecordFrame(frame);
+  };
+  if (minor === 83) {
+    const snapshot = inIndex("focused", snapshotOf(chat.chat, 60));
+    const { tail } = snapshot.snapshot;
+    const { turns, recordTags } = taggedReplyPage(
+      tail.messages,
+      entries,
+      tail.fromOrdinal,
+    );
+    emit({
+      ...snapshot,
+      snapshot: {
+        ...snapshot.snapshot,
+        chatRole: { kind: "bot" },
+        chatKind: "bot",
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        indexRevision: null,
+        recordIndexRevision: 1,
+        indexSuffix: { base: null, indexRevision: 1, fromOrdinal: 0, entries },
+        liveTurnIds: [],
+        turns,
+        tail: { ...tail, recordTags },
+      },
+    });
+    const part = hostSkeleton(chat.chat, 1, { fromOrdinal: 0, toOrdinal: 80 });
+    const chunk = { ...part.chunk, recordIndexRevision: 1 };
+    callbacks.onSkeletonChunk({ ...part, chunk });
+  } else {
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+  }
+  function answer(short: boolean, stale: boolean) {
+    const request = askAt(chat.stream, -1);
+    const response = hostAnswer(
+      chat.chat,
+      short ? { ...request, maxBytes: 1 } : request,
+      request.epoch,
+    );
+    if (minor === 82) return callbacks.onRange(response);
+    const { range, ...base } = response;
+    const { turns, recordTags } = taggedReplyPage(
+      range.messages,
+      entries,
+      range.fromOrdinal,
+    );
+    emit({
+      ...base,
+      kind: "turn",
+      turns,
+      bodies: {
+        messages: [],
+        events: [],
+        recordTags: { messages: {}, events: {} },
+      },
+      answer: null,
+    });
+    if (range.fromOrdinal === 2)
+      expect(chat.state().transcriptWindow.activityReplies).toBeUndefined();
+    if (stale)
+      for (const id of Object.keys(recordTags.messages))
+        recordTags.messages[id] = "old";
+    emit({ ...base, range: { ...range, recordTags } });
+  }
+  return { chat, answer };
+}
+
+it("does not credit an older tag offered for the same reply", () => {
+  const { chat, answer } = replySearch(83);
+  const stop = chat.state().watchActivityReplies(0, ["u-0", "u-1"]);
+  vi.advanceTimersByTime(100);
+  answer(false, true);
+  expect(chat.state().transcriptWindow.activityReplies).toBeUndefined();
+  expect(isOrdinalSeated(chat.state().transcriptWindow, 2)).toBe(false);
+  stop();
+});
+
+it.each(
+  [82, 83].flatMap((minor) =>
+    [true, false].flatMap((promoted) =>
+      [true, false].map((short) => ({ minor, promoted, short })),
+    ),
+  ),
+)(
+  "keeps posted reply credit after eviction on 1.$minor (promoted $promoted, cut $short)",
+  ({ minor, promoted, short }) => {
+    const { chat, answer } = replySearch(minor);
+    const release = chat.state().watchActivityReplies(0, ["u-0", "u-1"]);
+    vi.advanceTimersByTime(100);
+    expect(chat.asked()).toEqual([[2, 3]]);
+    const drop = promoted ? chat.state().holdTranscriptOrdinal(3) : null;
+    answer(short, false);
+    if (short) {
+      vi.advanceTimersByTime(100);
+      expect(chat.asked()).toEqual([
+        [2, 3],
+        [3, 3],
+      ]);
+      answer(false, false);
+    }
+    drop?.();
+    const seated = () =>
+      [2, 3].map((i) => isOrdinalSeated(chat.state().transcriptWindow, i));
+    if (minor === 83) expect(seated()).toEqual([true, true]);
+    chat.store.setState(({ transcriptWindow }) => ({
+      transcriptWindow: evictTranscriptWindowToBudget(
+        transcriptWindow,
+        0,
+        null,
+        [],
+      ),
+    }));
+    expect(seated()).toEqual([false, false]);
+    vi.advanceTimersByTime(100);
+    const { skeleton, activityReplies } = chat.state().transcriptWindow;
+    const project = createActivityProjection();
+    const [line] = project({
+      skeleton,
+      activityReplies,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set(),
+    }).lines.values();
+    release();
+    expect(line.answered).toBe(2);
+    expect(chat.asked()).toHaveLength(short ? 2 : 1);
+  },
+);
 const answerCases = [false, true].flatMap((raised) =>
   ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
     ["mounted", "unmounted", "evicted", "kept"].flatMap((mount) =>

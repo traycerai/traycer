@@ -12677,24 +12677,32 @@ function buildChatSessionStore(
       }
     });
 
+    // Promotion changes the need for a body, never the original search.
+    // Both lines account for a cut and its credits once, after validation.
+    function creditReplySearch(
+      window: TranscriptWindow,
+      mark: HydrationRequestMark | undefined,
+      current: OpenChatRangeResponse,
+    ): TranscriptWindow {
+      if (!mark || mark.answerSearchEnd === null) return window;
+      return replyReads.accept(
+        window,
+        current,
+        options.chatId,
+        mark.answerSearchEnd,
+      );
+    }
+
     // A promoted read follows normal seating and eviction. An idle search
     // needs only the answer facts, never a second cache of transcript bodies.
     const takeBackgroundAnswer = (
       mark: HydrationRequestMark | undefined,
       current: OpenChatRangeResponse,
     ): boolean => {
-      // Promotion changes who needs the body, not the search that asked
-      // for it. Keep its credits even when normal eviction drops the page.
-      if (!mark || mark.answerSearchEnd === null) return false;
       const previous = get().transcriptWindow;
-      const transcriptWindow = replyReads.accept(
-        previous,
-        current,
-        options.chatId,
-        mark.answerSearchEnd,
-      );
+      const transcriptWindow = creditReplySearch(previous, mark, current);
       if (transcriptWindow !== previous) set({ transcriptWindow });
-      if (!mark.backgroundAnswer) return false;
+      if (!mark?.backgroundAnswer) return false;
       retireObservedTurnWrites();
       settleRangeRecordCache(
         rangeRecordCache.settle(get().transcriptWindow.records),
@@ -17676,7 +17684,19 @@ function buildChatSessionStore(
       frame: Parameters<ChatStreamCallbacks["onRange"]>[0],
     ) {
       if (takeOpeningRange(frame) || offWindowedLine(frame)) return null;
-      return session ? frame.range : admitRangeAnswer(frame.range);
+      if (!session) return admitRangeAnswer(frame.range);
+      // The reducer checks the original wire offer and its pins. Restore
+      // the complete page for the row-by-row verdict and search only.
+      const { range } = frame;
+      if (!range.omitted?.length) return range;
+      const declaration = recovery.range(range.requestId)?.declaration;
+      return (
+        validateRangeAnswer(
+          range,
+          declaration ?? null,
+          declaration?.line ?? null,
+        ) ?? range
+      );
     }
 
     // A range can still offer exact tagged bodies after an index rewrite.
@@ -17698,10 +17718,51 @@ function buildChatSessionStore(
       };
     }
 
+    function acceptedRecordRange(
+      window: TranscriptWindow,
+      current: OpenChatRangeResponse,
+      answered: RecoveryRangeEntry,
+      mark: HydrationRequestMark | undefined,
+    ): TranscriptWindow {
+      // A late offer may have lost to a different tag. Only the selected
+      // records may count as replies or change an outstanding decision.
+      const messages = current.messages.filter(({ messageId }) => {
+        const entry = window.records.messages.get(messageId);
+        return entry && entry.tag === current.recordTags?.messages[messageId];
+      });
+      const selected = { ...current, messages };
+      const credited = creditReplySearch(window, mark, selected);
+      if (mark?.backgroundAnswer) return credited;
+      waitingTriggers.observe(messages, false);
+      setObservedInterviewEpoch(window.epoch);
+      // The record reducer's clock is independent of the window clock.
+      // Selection by exact tag is the evidence of currency here.
+      rememberSeatedInterviewProgress(selected, window, 0, undefined);
+      if (current.fromOrdinal !== answered.range.fromOrdinal) {
+        reconsiderPassiveRead(answered);
+        return credited;
+      }
+      settlePassiveFollowReply({
+        request: answered,
+        response: current,
+        window,
+        sentUnderMark: mark?.body,
+        unconfirmedInterviewRows: new Set(),
+      });
+      return credited;
+    }
+
     function offerTurnRange(
       records: TurnSession,
       range: OpenChatRangeResponse,
       answered: RecoveryRangeEntry | undefined,
+      {
+        current,
+        sentUnderMark,
+      }: {
+        current: OpenChatRangeResponse | null;
+        sentUnderMark: HydrationRequestMark | undefined;
+      },
     ) {
       // A range is only an offer. Its proof covers the original request,
       // never a sliced response or a remapped ordinal in another epoch.
@@ -17718,16 +17779,17 @@ function buildChatSessionStore(
           answered.declaration ?? null,
         );
         if (!next) return recheckRecords();
-        rememberRangePrefix(range, next);
-        settlePassiveFollowReply({
-          request: answered,
-          response: range,
-          window: next,
-          sentUnderMark: undefined,
-          unconfirmedInterviewRows: new Set(),
-        });
-        publishSeatedRange(evictAroundReader(next));
-      } else reconsiderPassiveRead(answered);
+        const credited = current
+          ? acceptedRecordRange(next, current, answered, sentUnderMark)
+          : next;
+        if (!current) reconsiderPassiveRead(answered);
+        rememberRangePrefix(range, credited);
+        publishSeatedRange(evictAroundReader(credited));
+      } else {
+        reconsiderPassiveRead(answered);
+        tellRefusedOlderPage(range.requestId);
+      }
+      retireObservedTurnWrites();
       requestPlannedHydration();
     }
 
@@ -18539,7 +18601,6 @@ function buildChatSessionStore(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (session) return offerTurnRange(session, frame.range, answered);
           if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
@@ -18548,6 +18609,11 @@ function buildChatSessionStore(
               sentUnderMark,
             );
           }
+          if (session)
+            return offerTurnRange(session, incoming.range, answered, {
+              current,
+              sentUnderMark,
+            });
           if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
