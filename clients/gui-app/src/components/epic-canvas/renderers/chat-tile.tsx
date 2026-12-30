@@ -1341,6 +1341,7 @@ function editorBinding(
   const waitForLocal = missingLocal && ownerPoolState === "legacy";
   return {
     keepOwner,
+    missingLocal,
     // The same team's local row can still look remote when the deadline
     // expires. Let the pool start, but keep the shown editor through the swap.
     deferRelay: holdRelay,
@@ -1409,13 +1410,16 @@ function mayProbeOwner(deferRelay: boolean, state: ChatPeerState) {
 }
 
 function computerAway(
-  keepOwner: boolean,
+  owner: { readonly keepOwner: boolean; readonly missingLocal: boolean },
   route: ChatPeerState,
   handle: ChatSessionStoreHandle | null,
   opensForDropped: boolean,
 ) {
+  // An editor held through a restart can be routed as connecting even when
+  // the personal computer is absent. Sending stays paused during that gap.
+  if (owner.missingLocal) return true;
   return (
-    !keepOwner &&
+    !owner.keepOwner &&
     (route === "offline" ||
       (handle?.servingHostId === POOL_HOST_ID && !opensForDropped))
   );
@@ -1440,8 +1444,13 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, route, canAcquire, keepShown, deferRelay } =
-    useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
+  const owner = useReturningChatOwner(
+    servingKey,
+    previous,
+    ownerPoolState,
+    tile.parked,
+  );
+  const { keepOwner, route, canAcquire, keepShown, deferRelay } = owner;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
   const enabled = useChatAcquisitionEnabled(
@@ -1521,12 +1530,7 @@ function useChatTileTranscript(
     ownerHandle,
     snapshotLoaded: shown.snapshotLoaded,
     keepOwner,
-    computerAway: computerAway(
-      keepOwner,
-      routedPoolState,
-      handle,
-      opensForDropped,
-    ),
+    computerAway: computerAway(owner, routedPoolState, handle, opensForDropped),
     keptAutoLate: shown.keptAutoLate,
     address,
     servingHostId,

@@ -57,6 +57,7 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("An earlier message")).toBeTruthy();
+    expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
     expect(screen.queryByText(/Waiting for the host to start/)).toBeNull();
     expect(
       screen.queryByText(/Couldn't load this task from the host/),
@@ -94,5 +95,6 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("An earlier message")).toBeTruthy();
+    expect(screen.queryByTestId("chat-composer-offline")).toBeNull();
   },
 );
