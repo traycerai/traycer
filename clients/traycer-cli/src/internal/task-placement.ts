@@ -156,16 +156,11 @@ async function readTaskHostsWithin(
       send: (token) => {
         sentBearer = token;
         return signal === null
-          ? fetchRegisteredHostsUnpinned(
-              cloud.authnBaseUrl,
-              token,
-              "cli-placement:user-action",
-            )
+          ? fetchRegisteredHostsUnpinned(cloud.authnBaseUrl, token)
           : fetchRegisteredHostsUnpinnedWithSignal(
               cloud.authnBaseUrl,
               token,
               signal,
-              "cli-placement:user-action",
             );
       },
       isUnauthorized: (result) =>

@@ -1,5 +1,5 @@
 /**
- * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
+ * The verifyHostKey handler over the real durable pin store: whose changed key
  * it will take to the confirmation prompt. Only Electron and the registry read
  * are faked.
  */
@@ -8,10 +8,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  LIST_CHECK_HEADER,
-  listAnswerDigest,
-} from "@traycer/protocol/common/list-check";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
@@ -134,214 +130,6 @@ afterEach(() => {
   rmSync(electronState.userDataPath, { recursive: true, force: true });
 });
 
-function verifiedBridge() {
-  const bridge = new RunnerIpcBridge({
-    host: new IdleHost(),
-    hostController: new FakeHostController(),
-    authnBaseUrl: "http://localhost:5005",
-    authRedirectUri: null,
-    tray: null,
-    zoomController: undefined,
-    authTokenStore: undefined,
-    window,
-  });
-  registerAuthIpc(bridge);
-  const verify = (token: string) =>
-    bridge.authSession.setVerified(
-      {
-        status: "signed-in",
-        token,
-        profile: {
-          userId: "user-a",
-          userName: "user-a",
-          email: "user-a@example.com",
-        },
-        credentialVersion: 0,
-      },
-      bridge.authSession.beginSet(),
-    );
-
-  verify("token-1");
-  return { rotate: verify, bridge };
-}
-
-it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
-  const { rotate } = verifiedBridge();
-  const handler = electronState.handlers.get(
-    RunnerHostInvoke.listRegisteredHosts,
-  );
-  if (!handler) throw new Error("handler not registered");
-  const data = { hosts: [PINNED] };
-  const digest = listAnswerDigest(
-    "hosts",
-    { include: "sandboxState,owner,pqKey" },
-    data,
-  );
-  const fetcher = vi.fn<typeof fetch>(async (_input, init) =>
-    init?.method === "POST"
-      ? Response.json({ rev: 1, kind: "unchanged", base: digest, digest })
-      : Response.json(data, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
-  );
-  vi.stubGlobal("fetch", fetcher);
-  const read = (token: string) =>
-    handler(RENDERER, token, "registry-query:timer");
-  const first = await read("token-1");
-  expect(first).toMatchObject({ kind: "ok", response: data });
-  expect(await read("token-1")).toStrictEqual(first);
-  rotate("token-2");
-  expect(await read("token-2")).toStrictEqual(first);
-  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
-    "GET",
-    "POST",
-    "GET",
-  ]);
-  expect(first).not.toHaveProperty("candidate");
-});
-
-describe("overlapping window registry checks", () => {
-  const seed = { hosts: [PINNED] };
-  const updated = { hosts: [{ ...PINNED, displayName: "Updated" }] };
-  const query = { include: "sandboxState,owner,pqKey" };
-  const base = listAnswerDigest("hosts", query, seed);
-  const digest = listAnswerDigest("hosts", query, updated);
-
-  async function pendingCheck() {
-    const { rotate, bridge } = verifiedBridge();
-    vi.spyOn(
-      bridge.windowRegistry,
-      "getRecordByWebContentsId",
-    ).mockImplementation((id) => ({
-      windowId: String(id),
-      webContentsId: id,
-      window: { ...window },
-      initialRoute: null,
-    }));
-    const handler = electronState.handlers.get(
-      RunnerHostInvoke.listRegisteredHosts,
-    );
-    if (!handler) throw new Error("handler not registered");
-    const sent = Promise.withResolvers<void>();
-    const reply = Promise.withResolvers<Response>();
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json(seed, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
-      )
-      .mockImplementationOnce(() => {
-        sent.resolve();
-        return reply.promise;
-      });
-    vi.stubGlobal("fetch", fetcher);
-    const read = (id: number) =>
-      handler(
-        { ...RENDERER, sender: { id } },
-        "token-1",
-        "registry-directory:ring",
-      );
-    await read(0);
-    const older = read(0);
-    await sent.promise;
-    async function finishNewerFallback(id: number) {
-      fetcher
-        .mockResolvedValueOnce(Response.json({}, { status: 404 }))
-        .mockResolvedValueOnce(Response.json(updated));
-      const newer = await read(id);
-      expect(newer).toMatchObject({ kind: "ok", response: updated });
-      return newer;
-    }
-    return { rotate, fetcher, read, older, reply, finishNewerFallback };
-  }
-
-  it.each([1, 0])(
-    "recovers a late 404 after renderer %i has finished its own fallback",
-    async (id) => {
-      const { fetcher, finishNewerFallback, older, reply } =
-        await pendingCheck();
-      const newer = await finishNewerFallback(id);
-      fetcher.mockResolvedValueOnce(Response.json(updated));
-      reply.resolve(Response.json({}, { status: 404 }));
-      expect(await older).toStrictEqual(newer);
-      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
-        "GET",
-        "POST",
-        "POST",
-        "GET",
-        "GET",
-      ]);
-    },
-  );
-
-  it.each(["before", "during"])(
-    "rejects a late fallback when the credential rotates %s recovery",
-    async (when) => {
-      const { rotate, fetcher, finishNewerFallback, older, reply } =
-        await pendingCheck();
-      await finishNewerFallback(1);
-      const recovery = Promise.withResolvers<Response>();
-      const started = Promise.withResolvers<void>();
-      fetcher.mockImplementationOnce(() => {
-        started.resolve();
-        return recovery.promise;
-      });
-      if (when === "before") rotate("token-2");
-      reply.resolve(Response.json({}, { status: 404 }));
-      if (when === "during") {
-        await started.promise;
-        rotate("token-2");
-      }
-      recovery.resolve(Response.json(updated));
-      expect(await older).toMatchObject({ kind: "network-error" });
-      expect(fetcher).toHaveBeenCalledTimes(when === "before" ? 4 : 5);
-    },
-  );
-
-  it("checks pins on the late caller's recovery without installing its hint", async () => {
-    const { fetcher, read, finishNewerFallback, older, reply } =
-      await pendingCheck();
-    await finishNewerFallback(1);
-    const changed = { ...PINNED, publicKey: staticKeyHex("replacement") };
-    fetcher
-      .mockResolvedValueOnce(
-        Response.json(
-          { hosts: [changed] },
-          { headers: { [LIST_CHECK_HEADER]: "hosts/1" } },
-        ),
-      )
-      .mockResolvedValueOnce(Response.json(updated));
-    reply.resolve(Response.json({}, { status: 404 }));
-    expect(await older).toMatchObject({
-      kind: "ok",
-      response: { hosts: [], blockedHosts: [{ hostId: PINNED.hostId }] },
-    });
-    await read(1);
-    expect(fetcher.mock.calls[5][1]?.method).toBe("GET");
-  });
-
-  it.each(["patch", "whole"])(
-    "delivers a late valid %s without a recovery GET",
-    async (kind) => {
-      const { fetcher, read, older, reply } = await pendingCheck();
-      const answer = {
-        rev: 1,
-        kind,
-        base,
-        digest,
-        ...(kind === "patch" ? { order: updated.hosts } : { data: updated }),
-      };
-      fetcher.mockResolvedValueOnce(Response.json(answer));
-      const newer = await read(1);
-      expect(newer).toMatchObject({ kind: "ok", response: updated });
-      reply.resolve(Response.json(answer));
-      expect(await older).toStrictEqual(newer);
-      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
-        "GET",
-        "POST",
-        "POST",
-      ]);
-    },
-  );
-});
-
 describe("the verifyHostKey handler", () => {
   it.each([
     {
@@ -363,7 +151,30 @@ describe("the verifyHostKey handler", () => {
   ])(
     "answers $verified for a changed key on $owned sandbox",
     async ({ owner, verified }) => {
-      verifiedBridge();
+      const bridge = new RunnerIpcBridge({
+        host: new IdleHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window,
+      });
+      registerAuthIpc(bridge);
+      bridge.authSession.setVerified(
+        {
+          status: "signed-in",
+          token: "token-1",
+          profile: {
+            userId: "user-a",
+            userName: "user-a",
+            email: "user-a@example.com",
+          },
+          credentialVersion: 0,
+        },
+        bridge.authSession.beginSet(),
+      );
       await applyHostKeyPins([{ ...PINNED, owner }]);
       const changed = {
         ...PINNED,

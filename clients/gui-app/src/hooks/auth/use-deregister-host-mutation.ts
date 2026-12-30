@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
@@ -112,7 +111,7 @@ export function useDeregisterHostFromAccount(
       if (context.auth === null) {
         return;
       }
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
       });
     },

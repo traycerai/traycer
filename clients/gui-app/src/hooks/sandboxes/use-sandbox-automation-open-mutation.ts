@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -102,7 +101,7 @@ export function useSandboxAutomationOpen(
         });
       if (readsHostLists) return;
       void context.binding?.directory.refresh();
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },
