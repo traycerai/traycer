@@ -1,22 +1,87 @@
 ---
 title: "Updating from 1.x"
-description: "Update the app and hosts on all your devices before you continue a chat in Traycer 2.0."
+description: "Update every device to Traycer 2.0, see what happens to your chats, and find where things moved."
+keywords: ['update', 'upgrade', 'migration', '2.0', '1.x', 'terminal agents', 'agents panel', 'downgrade', 'linux update', 'macos 13']
 ---
 
+Your Tasks, chats and history come with you. Update every device you use, because a 1.x app can't open what 2.0 has converted.
+
 <Warning>
-  A chat file written by Traycer 2.0 can't be opened by an older version. Don't downgrade to 1.x once you've used 2.0. Reinstalling the old app won't convert your chats back.
+  You can't go back. Once a chat is on 2.0, 1.x can't open it, and reinstalling the old app doesn't convert it back.
 </Warning>
+
+## Before You Update
+
+- **Finish running work.** Save your files and let agents and commands finish.
+- **Check macOS.** Traycer Desktop needs macOS 13 or later. On macOS 12, upgrade macOS first.
+- **Plan for all your computers.** Update remote computers and WSL along with this one.
 
 ## Update Every Device
 
-1. **Computers.** Save your work and let running commands finish. Choose **Check for Updates** on each computer where you use Traycer Desktop.
-2. **Hosts.** Each host updates separately. In **Settings**, open **Hosts** (or **Host** for a Local computer), select the computer and check **Updates**. Include remote computers and any [hosts you run in WSL](/concepts/hosts).
-3. **Phone and tablet.** Update the [mobile app](/account/mobile-app#get-the-app) through the App Store or Google Play.
+<Steps>
+  <Step title="Update the desktop app">
+    Choose **Check for Updates** on each computer. On Linux, see [Update on Linux](#update-on-linux).
+  </Step>
+  <Step title="Update each host">
+    Open **Settings › Hosts**, select each computer and check its **Updates** tab. Include remote computers and hosts in WSL. A computer that isn't in Personal or a team is under **Settings › Host**, with that computer picked.
+  </Step>
+  <Step title="Update your phone and tablet">
+    Get the new version from the [App Store or Google Play](/account/mobile-app#get-the-app).
+  </Step>
+  <Step title="Update the CLI, if you installed it yourself">
+    Use [the tool you installed it with](/install#updates).
+  </Step>
+</Steps>
 
-If you installed the CLI separately, [update it with the tool you used to install it](/install#updates).
+### Update on Linux
 
-## Keep Your Setup or Share It
+If you installed 1.5.4 from the `.deb` or `.rpm` on x86-64, install 2.0 yourself instead of updating in the app. Quit Traycer, download the package from [Install](/install), then run:
 
-Your existing computers keep their own settings until you move them. You can keep working that way. To use the same provider accounts and settings on several computers, [move each one to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+<CodeGroup>
+```bash Debian / Ubuntu
+sudo apt install ./traycer-desktop-linux-amd64.deb
+```
 
-Starting a new Task in a [sandbox](/sandboxes-and-cloud/sandboxes) lets it keep working while your laptop is closed. Updating the app doesn't move work that's already running.
+```bash Fedora / RHEL
+sudo dnf install ./traycer-desktop-linux-x86_64.rpm
+```
+</CodeGroup>
+
+## Your Chats
+
+The first time you open an old Task, Traycer converts it. This usually takes under a minute, and you can work in other Tasks meanwhile. Your chats keep their history and stay on the same computers.
+
+| In 1.x | In 2.0 |
+|---|---|
+| A chat you started | A [bot](/bots/chat), with its own row in the sidebar. |
+| A chat another agent started | A worker, listed under the bot it works for. |
+| A terminal agent | A chat with its history. New ones can't be created. Your coding agent's terminal interface still runs in a normal [terminal](/panels/terminals). |
+
+To see how your own Task was converted, read **What changed in this task**, which opens after it. If you want a worker as a bot of its own, use **Change to…** on its row there.
+
+## Where Things Moved
+
+| In 1.x | In 2.0 |
+|---|---|
+| **Agents** panel | **Bots** panel |
+| **Supervised** and **Auto-accept edits** | **Auto**. See [Permissions](/settings/permissions). |
+| MCP servers | **Settings › Connectors**. On a **Local** computer, still in each provider's [MCP tab](/settings/providers/mcp-servers). |
+| A provider's **Skills** tab | [**Settings › Skills**](/bots/skills) |
+| Layout settings | **Settings › Appearance** |
+| Notification and sound settings | **Settings › Alerts** |
+| **Home** tab | The start page |
+| The setting that archived idle agents | Removed |
+| **Host** group in Settings | **Environment** group. Pick **Personal**, a team, or a **Local** computer at the top. |
+| **Settings › Diagnostics** for a host | The **Diagnostics** tab of each host in **Settings › Hosts** |
+| `traycer agent create --surface` | Removed. `traycer agent create` always creates a chat. |
+| `traycer agent inbox` | Removed. Messages arrive in the agent's chat. |
+
+If your scripts use the last two, remove them. See the [CLI reference](/cli/commands#agent-commands).
+
+## Set Up What's New
+
+Nothing here is required. Each computer keeps its own settings until you change them.
+
+- **Share one setup.** [Move each computer to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal) to use the same accounts, connectors and skills everywhere.
+- **Work in the cloud.** Start a Task, or only its tests, in a [sandbox](/sandboxes-and-cloud/sandboxes).
+- **Take the tour again.** Open **Settings › Getting started**.

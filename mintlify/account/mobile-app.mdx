@@ -1,72 +1,79 @@
 ---
 title: "Mobile App"
-description: "Follow and steer your Tasks from your phone with the Traycer mobile app."
-keywords: ['mobile', 'mobile app', 'iphone', 'ipad', 'ios', 'app store', 'android', 'phone', 'tablet', 'link mobile app', 'link-phone', 'qr code', 'push notifications', 'delete account', 'relay']
+description: "Follow and steer your Tasks from your phone or tablet, wherever the bots are running."
+keywords: ['mobile', 'mobile app', 'iphone', 'iphone duo', 'ipad', 'ios', 'app store', 'android', 'phone', 'tablet', 'link mobile app', 'link-phone', 'qr code', 'push notifications', 'delete account', 'browser', 'minimap']
 ---
 
-The Traycer mobile app runs the same interface as Traycer Desktop on your phone. Your phone has no host of its own. It reaches connected computers through Traycer's relay. Agents run on those computers. In Traycer 2.0, agents can also run in a [sandbox](/sandboxes-and-cloud/sandboxes), and you can open synced Tasks through [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud) when your computers are offline.
+The mobile app is Traycer on your phone: the same Tasks and conversations, with the bots running on your computers or in a [sandbox](/sandboxes-and-cloud/sandboxes). When your computers are offline, you can still open synced Tasks through [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud).
 
-The mobile app is included on every plan, including Free. If you're [updating from 1.x](/sandboxes-and-cloud/updating-from-1-x), update your phone or tablet as well as your computers.
+It's included on every plan.
 
 ## Get the App
 
-- **iPhone and iPad:** [download it on the App Store](https://apps.apple.com/app/traycer/id6800259174).
-- **Android phones and tablets:** [get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android).
-
-On an iPad or an Android tablet, the app uses the same phone layout, in portrait.
-
-The same links are on the [download page](https://traycer.ai/download) and on the [Mobile App](https://traycer.ai/_/mobile-app) page of the web dashboard.
+- **iPhone and iPad:** [App Store](https://apps.apple.com/app/traycer/id6800259174).
+- **Android phones and tablets:** [Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android).
 
 ## Sign In
 
-The quickest way in is to link the phone from Traycer Desktop:
+Link the phone from Traycer Desktop:
 
 <Steps>
   <Step title="Show a code on the desktop">
-    On your computer, open **Settings → Link mobile app**. It shows a QR code and a code you can type.
+    On your computer, open **Settings › Link mobile app**.
   </Step>
-  <Step title="Scan or type it on the phone">
-    In the mobile app, tap **Scan QR code** and scan the code. If you can't use the camera, tap **Enter code manually**, type the code shown under the QR code, and tap **Sign in**. The phone then shows **Your code:** with a two-digit number and waits for your approval.
+  <Step title="Scan it on the phone">
+    In the mobile app, tap **Scan QR code**. If you can't use the camera, tap **Enter code manually** and type the code shown under the QR code. The phone then shows a two-digit number.
   </Step>
   <Step title="Approve on the desktop">
-    The desktop asks "Does your phone show NN?" with the same two digits. If they match and you just scanned the code yourself, click **Approve**. Otherwise click **Reject**.
+    The desktop asks "Does your phone show NN?". If the digits match and you just scanned the code yourself, click **Approve**. Otherwise click **Reject**.
   </Step>
 </Steps>
 
-Scanning alone signs nothing in. Each code signs in one phone, expires after about a minute, and works only once you approve it. See [Link Mobile App](/settings/account#link-mobile-app) for the rest of the desktop side.
+Each code signs in one phone and expires after about a minute. See [Link Mobile App](/settings/account#link-mobile-app).
 
-You can also tap **Sign in** to sign in with your account directly, as on the desktop. See [Sign In](/account/sign-in).
+You can also tap **Sign in** and use your account directly. See [Sign In](/account/sign-in).
 
 ### Link From a Terminal
 
-On a machine where the CLI is signed in, run `traycer link-phone`. It prints a QR code and a code to type, then asks you in the terminal to approve the phone that scanned it. Use `traycer link-phone --no-qr` if your terminal garbles the QR code. See [CLI commands](/cli/commands#auth-commands).
+On a computer where the CLI is signed in, run `traycer link-phone`, scan the QR code and approve the phone in the terminal. If the QR code looks garbled, use `traycer link-phone --no-qr` and type the code. See [CLI commands](/cli/commands#auth-commands).
 
 <a id="tasks-and-chats" />
 
 ## Tasks and Agents
 
-To refresh the navigation drawer’s task list, scroll to the top, pull down, and release.
+- **Switch Tasks.** Open the menu, or swipe from the left edge.
+- **Refresh the Task list.** Scroll to the top, pull down and release.
+- **Jump to a message.** In a conversation, tap the minimap button in the bar at the top. It lists your messages; tap one to go there.
+- **Go to the top.** On iPhone and iPad, tap the status bar.
 
-To start work in a task, you need edit access to it. Bots and threads start agents as they work; while an agent works, it shows in the chips above the message box.
+To send messages in a shared Task, you need edit access to it.
 
-On iPhone and iPad, tap the status bar at the top of the screen to scroll the current content back to the top. If a dialog or sheet is open, the gesture applies to its content.
+## Tablets and iPhone Duo
+
+On an iPad, an Android tablet or an open iPhone Duo, the sidebar can stay docked beside the conversation. Swipe from the left edge or tap the sidebar button to dock it, and drag its edge to change its width. When there isn't room, it slides over the conversation instead.
+
+## Browser Tabs
+
+You can use a Task's [browser tabs](/panels/browsers) from your phone, including ones an agent is working in. Tap, type, scroll and pinch to zoom as on any page. To type in a page, tap a field.
+
+If one of your tabs is open in the desktop app, tap **Continue on phone** to take it over. On the computer, **Continue here** takes it back. If an agent is in the middle of something, wait a moment and try again.
 
 ## Push Notifications
 
-The mobile app can notify your phone of a host's notifications. In the mobile app, open **Settings → Alerts** and tap **Enable** on the **Push notifications** row. If you turned notifications off for Traycer in the phone's settings, the row offers **Open Settings** instead. A **Push** switch for each severity chooses which kinds reach this phone. See [Alerts](/settings/alerts#push) and [Notifications](/concepts/notifications#push-notifications-on-your-phone).
+Open **Settings › Alerts** and tap **Enable** on the **Push notifications** row. If you turned notifications off for Traycer in the phone's settings, tap **Open Settings** instead. A **Push** switch on each kind chooses what reaches this phone. See [Alerts](/settings/alerts#push).
 
 ## Delete Your Account
 
 <Steps>
   <Step title="Request the deletion">
-    In the mobile app, open **Settings → Delete account** and tap **Request account deletion**. Confirm with **Continue**.
+    Open **Settings › Delete account**, tap **Request account deletion**, then **Continue**.
   </Step>
-  <Step title="Fill in the form">
-    A short form opens in your browser, filled in with your account's email address. Submit it to confirm the request.
+  <Step title="Submit the form">
+    A form opens in your browser with your email address filled in. Submit it to confirm.
   </Step>
   <Step title="Wait for the confirmation email">
-    The Traycer team completes the deletion within 30 days and emails a confirmation to your account's address. Your account stays active until then.
+    The Traycer team deletes the account within 30 days and emails you. It stays active until then.
   </Step>
 </Steps>
 
-Deleting your account removes your profile, sessions, tasks, agents and generated documents from Traycer's active services. It can't be undone. Some data can remain in backups or archives, or be kept where the law requires it or for the other reasons the [Privacy Policy](https://traycer.ai/privacy-policy) lists.
+This removes your profile, sessions, Tasks, agents and artifacts from Traycer's active services and can't be undone. The [Privacy Policy](https://traycer.ai/privacy-policy) lists what may be kept in backups or where the law requires it.

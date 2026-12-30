@@ -1,44 +1,43 @@
 ---
 title: "Profile sync"
-description: "Use a provider account on multiple computers and sandboxes, or keep a sign-in on one computer."
+description: "Use the same provider accounts and settings on several computers and sandboxes, or keep a sign-in on one computer."
+keywords: ['profile sync', 'personal', 'move to personal', 'provider account', 'local sign-in']
 ---
 
-Signing in to Traycer lets you open your Tasks on other devices. To use the same coding agent account and settings on another computer, have both computers run **Personal**.
+Your Tasks follow you to any device where you sign in to Traycer. To share your coding agent accounts and settings too, have each computer run **Personal**.
 
 ## Move a Computer to Personal
 
 <Steps>
   <Step title="Find the computer">
-    On the computer you want to add, open **Settings → Environments**. Find its **Local** entry and click **Move to Personal…**.
+    On that computer, open **Settings › Environments**. Find its **Local** entry and click **Move to Personal…**.
   </Step>
   <Step title="Review the changes">
-    Check which settings will move, which will be replaced and which stay on this computer. Settings that move to Personal also reach the other computers and sandboxes running Personal.
+    Check what will move, what will be replaced and what stays on this computer. What you move reaches every computer and sandbox that runs Personal.
   </Step>
-  <Step title="Confirm the move">
-    When the move finishes, select **Personal** in Settings. Open **Providers** and check which accounts are listed.
+  <Step title="Confirm">
+    When the move finishes, select **Personal** in Settings and open **Providers** to check your accounts.
   </Step>
 </Steps>
 
-If you prefer different settings on this computer, leave it on **Local**.
+To keep separate settings on a computer, leave it on **Local**.
 
 ## Use a Provider Account Elsewhere
 
-In **Settings**, select **Personal** and open **Providers**. The steps depend on the provider.
+In **Settings**, select **Personal**, open **Providers** and choose the provider.
 
-- For a provider that supports profiles, such as **Codex**, open **Profiles & Limits**, choose **Add a profile** and follow the sign-in instructions.
-- For a provider that uses an API key, open its **Account** tab if available and enter the key there.
+- If it has a **Profiles & Limits** tab, choose **Add a profile** and sign in.
+- If it uses an API key, enter the key on its **Account** tab.
 
-If a sign-in says **Available on this computer**, it belongs to that computer. When offered, **Sign in to use everywhere** starts a new sign-in for the environment. You can keep using the original local sign-in.
-
-To see a computer's local account, open **Profiles & Limits**, click **Choose host** and look under **Local sign-in**. Check the profile picker in the composer to see which account you've selected for the bot.
+A sign-in marked **Available on this computer** works only there. **Sign in to use everywhere**, when offered, adds it to the environment. To see a computer's own account, open **Profiles & Limits**, click **Choose host** and look under **Local sign-in**.
 
 ## What Follows You?
 
 | Item | Where it's available |
 |---|---|
-| A profile added to Personal | Computers and sandboxes running Personal. A team's profiles belong to its own environment. |
-| Connectors, skills and plain variables set in Personal | Other hosts running Personal. Check [Environments](/sandboxes-and-cloud/environments#secrets) separately for secret access. |
-| A computer's local sign-in and tools installed on its disk | That computer. |
-| Project folders, uncommitted changes and running terminals | The computer or sandbox where you opened them. |
+| Profiles, connectors, skills and variables in Personal | Every computer and sandbox running Personal. For secrets, see [Environments](/sandboxes-and-cloud/environments#secrets). |
+| A team's profiles and settings | That team's computers and sandboxes. |
+| A local sign-in, and tools installed on a computer | That computer. |
+| Project folders, uncommitted changes and terminals | The computer or sandbox where you opened them. |
 
-If a bot can read your messages but can't find a project file, check its computer and [workspace folder](/concepts/tasks-and-workspace-folders#workspace-folder). Syncing a profile doesn't copy the repository.
+If a bot can read your messages but can't find a file, check which computer and [workspace folder](/concepts/tasks-and-workspace-folders#workspace-folder) it uses.

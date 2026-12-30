@@ -1,28 +1,38 @@
 ---
 title: "Work items and the dashboard"
-description: "Find a Task's delivered work, open the result, and review revisions and reported problems."
+description: "Find what a Task delivered, open the result, and see what was revised or reported as broken."
 ---
 
-A **work item** is a result an agent records for the Task. It can be a pull request, a review, an artifact, or an answer. A progress message like “I'm running the tests” doesn't count as a delivery.
-
-If a bot delivers a review and then revises it twice, the dashboard counts one delivered review. Open that item to follow the revisions.
+A **work item** is a result an agent records for the Task: a pull request, a review, an artifact or an answer. Progress messages don't count. If a bot delivers a review and revises it twice, that is one work item with two revisions.
 
 ## Find a Result
 
 <Steps>
   <Step title="Open the dashboard">
-    Click **More** (…) beside the Task title and choose **Dashboard**. If you've pinned **Dashboard**, click it beside the title.
+    Click **More** (…) beside the Task title and choose **Dashboard**.
   </Step>
   <Step title="Find the work">
-    Open **Work** and check the time period. If **Recent work** has more results than it shows, click **Show all** to open **All work**. There, use **Search work** to find a title, or the **All agents** menu to narrow the list to a bot or thread, including its workers' results.
+    Open **Work** and check the time period. Click **Show all** under **Recent work** to open **All work**, where you can use **Search work** or filter by agent.
   </Step>
-  <Step title="Open the result or its history">
-    Click a work item to expand its history. Use the action for the result, such as **Open pull request**, **Open review**, or **Open artifact**, to go to the work itself.
+  <Step title="Open it">
+    Click an item to see its history. Use its action, such as **Open pull request** or **Open artifact**, to go to the work itself.
   </Step>
 </Steps>
 
+If you see **Nothing delivered yet**, open the [bot or worker](/bots/threads-and-workers) to check its progress. A draft pull request counts once it's ready for review.
+
 ## See What Changed
 
-On **Overview**, if the revised or open defects count is above zero, click it to see those results in **All work**. There, **Revised** shows results the agents have updated. **Open defects** shows confirmed problems that still need a fix, including older ones. **Fixed defects** shows items first delivered in the selected period that have at least one resolved defect and no confirmed defects still open.
+In **All work**, use these filters:
 
-If you see **Nothing delivered yet**, open the [bot or worker](/bots/threads-and-workers) to check its progress. A draft pull request counts as delivered when it's ready for review.
+| Filter | What it shows |
+| --- | --- |
+| **Revised** | Results that were updated after delivery. |
+| **Open defects** | Confirmed problems that still need a fix, including older ones. |
+| **Fixed defects** | Work from this period whose confirmed defects are all resolved. |
+
+## Change the Dashboard
+
+Choose **Change dashboard** and describe what you want to see. An agent makes a preview, and nothing is saved until you choose **Keep**. Agent usage applies.
+
+To use the same layout elsewhere, open the dashboard's menu and choose **Copy layout to other tasks**.

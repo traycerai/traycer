@@ -1,92 +1,78 @@
 ---
 title: "Appearance"
-description: "Pick light and dark themes, create and import themes, and set the layout, start page, fonts, terminal and other display choices."
+description: "Pick and create themes, and set fonts, layout, the start page, the terminal and the diff viewer."
 ---
 
-**Appearance** changes how Traycer looks and how its controls are arranged on this device. It sits in the **Application** group of [Settings](/settings), so it doesn't change with the host you are viewing, and it never changes Task content or shared artifacts.
+**Appearance** changes how Traycer looks on this device. It has three tabs: **Look**, **Layout** and **Start page & tools**.
 
 ## Look
 
 ### Theme
 
-**Theme mode** chooses when the app is light or dark:
+**Theme mode** is **Follow device** (the default), **Light** or **Dark**. **Light theme** and **Dark theme** pick the theme for each mode. There are 17 built-in themes, and both modes start on **Traycer Green**.
 
-| Option | What it does |
-| --- | --- |
-| **Follow device** | Switches between your light theme and your dark theme with your device's appearance. This is the default. |
-| **Light** | Always uses your light theme. |
-| **Dark** | Always uses your dark theme. |
+- **Create theme** opens an editor on a copy of the active theme. Changes preview immediately; **Save theme** keeps them.
+- **Import theme** takes community themes from the Open VSX registry (**Browse themes**), or `.json`, `.jsonc` and `.vsix` files (**Import files**). Traycer and VS Code themes both work.
+- **Manage themes** lists your saved themes, to edit, duplicate, export or delete.
 
-**Light theme** and **Dark theme** each pick the theme for one mode. The one in use right now reads "Active". Each tile shows your layout in that theme; click its picture to open or close the theme list without changing the mode. Open a picker to search your own themes and the 17 built-in ones: Neutral, Traycer Green, Amoled, Dracula, Catppuccin, GitHub, Gruvbox, Tokyo Night, Nord, Ayu, Everforest, Rose, Blue, Violet, Green, Orange and Pink. Both modes start on **Traycer Green**. The pencil button next to a picker edits that theme.
+**Text and border contrast** goes from 70% to 130%. 100% uses the theme's original colors.
 
-Below the pickers:
+### Text And Size
 
-- **Create theme** opens the theme editor on a copy of the active theme. Changes preview immediately. **Save theme** keeps and selects your changes; **Cancel** restores your previous theme.
-- **Import theme** opens **Import themes**:
-  - **Browse themes** searches community color themes on the Open VSX extension registry.
-  - **Import files** takes `.json`, `.jsonc` or `.vsix` files, Traycer and VS Code themes alike, including whole extension packs. Drop them in, click **Choose files**, or paste theme JSON.
-- **Manage themes** lists your saved themes and imported packs. Each theme's menu has **Edit theme**, **Duplicate theme**, **Export theme** and **Delete theme**. Deleting a theme that a mode is using switches that mode back to a built-in theme.
+| Setting | Default | Range |
+| --- | --- | --- |
+| **Zoom** | 100% | 67–300%. Scales the whole app. Desktop only. |
+| **Interface font** | Figtree, 15 px | 10–20 px |
+| **Code font** | System default, 12 px | 10–24 px |
+| **Prompt font** | Same as interface, 14 px | 10–24 px |
+| **Use font ligatures** | On | Joins characters such as `!=` when the font supports it. |
 
-**Text and border contrast** starts at 100%. Adjust it from 70% to 130% to make text and borders stand out more or less.
-
-### Text and size
+### Motion And Pointer
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Zoom** | 100% | Scales the whole app, from 67% to 300%. **Reset** returns to 100%. You can also press <kbd>Cmd</kbd> + <kbd>=</kbd>, <kbd>Cmd</kbd> + <kbd>-</kbd> and <kbd>Cmd</kbd> + <kbd>0</kbd> (<kbd>Ctrl</kbd> on Windows and Linux). Desktop app only. |
+| **Panel animations** | On | Animates sidebars, menus and dialogs. |
+| **Animation duration** | 100 ms | 0 ms (instant) to 500 ms. |
+| **Show a hand cursor over clickable controls** | On | Uses a hand cursor over buttons and links. |
 
-Zoom scales everything; the font sizes below change only text.
+### Icon Colors
 
-#### Fonts and text
-
-Each font picker lists the fonts installed on this computer and has its own reset.
-
-| Setting | Default | Sizes | What it sets |
-| --- | --- | --- | --- |
-| **Interface font** | Figtree, 15 px | 10–20 px | Text across the Traycer interface. |
-| **Code font** | System default monospace, 12 px | 10–24 px | Code blocks and diffs. |
-| **Prompt font** | Same as the interface font, 14 px | 10–24 px | Where you write prompts. |
-| **Use font ligatures** | On | — | Joins characters such as `!=` into one symbol in prompts and code, when the font supports it. The text itself doesn't change. |
-
-### Motion and pointer
-
-| Setting | Default | What it does |
-| --- | --- | --- |
-| **Panel animations** | On | Animates sidebars, menus and dialogs as they open and close. |
-| **Animation duration** | 100 ms | From 0 ms (instant) to 500 ms. Applies while panel animations are on. |
-| **Show a hand cursor over clickable controls** | On | Uses a hand cursor over buttons, links and other clickable controls. |
-
-### Icon colors
-
-**Color icons by type** gives each kind of item its own icon color. It is on by default. Pick a color for each type, or click **Reset** to restore the defaults. Turn it off to use neutral icons.
+**Color icons by type** gives agents, terminals and artifacts their own icon colors, which you can change. Turn it off for neutral icons.
 
 ## Layout
 
+Click **Customize layout** to change the layout by pointing at it in a sample workspace, or use the areas below. They change the same settings.
+
 <a id="presets" />
 
-### Layout presets
+### Layout Presets
 
-Choose **Default**, **Compact** or **Detailed** to change how much detail shows. Applying a preset replaces display and style choices, while keeping panels and their arrangement. **View changes** lists your changes and lets you revert them individually.
+**Default**, **Compact** and **Detailed** change how much detail shows. Applying one keeps your panels where they are.
 
-**Reset layout** asks for confirmation, then restores the shipped layout, including panel order and placement. Themes and fonts stay as they are.
+**Reset layout** restores the layout Traycer shipped with. Themes and fonts stay.
 
 <a id="tabs" />
 
-### Task tabs
+### Task Tabs
 
-Right-click a task tab and open **Tabs Placement** to choose **Top**, **Left** or **Right**. Choose **Customize Layout** in the same menu to edit the whole layout.
-
-**Placement** puts task tabs at the top, left or right; new installs start on the left. With tabs at the top, **Tab overflow** chooses **Scroll** or **Shrink to fit**.
+- **Placement**: **Top**, **Left** (new installs) or **Right**. You can also right-click a task tab and choose **Tabs Placement**.
+- **Tab overflow**, for tabs at the top: **Scroll** or **Shrink to fit**.
+- **Side tab view**, for tabs at the side: **Tabs only**, or **Tabs, bots and threads** to list each open task's active bots and threads under its tab.
 
 ### Sidebar
 
-Choose the sidebar's **Side** (new installs start on the right), whether it starts collapsed in new tasks, and whether to show **Readings on agent rows**. **Buttons by the task title** puts **Dashboard**, **Office** and **Clean up worktrees** next to the task's **…** menu; you can also pin them from that menu. A narrow sidebar shows fewer buttons, and the menu always lists them all. Arrange, group, show or hide **Panels** here or on the panel rail. See [Panels](/panels).
+- **Side**: right on new installs.
+- **Collapsed in new tasks**: new task tabs open with the sidebar collapsed to its icons.
+- **Buttons by the task title**: show **Dashboard**, **Workers**, **Office** and **Clean up worktrees** next to the **…** menu.
+- **Readings on agent rows**: show resource use on each row.
+- Reorder, show or hide the [panels](/panels).
 
 <a id="chat" />
 
 ### Conversation
 
-Choose **Reading width** for messages and artifacts, and where the **Minimap** appears. **Context usage** controls its indicator and the optional pinned breakdown. You can also adjust the display of tool activity, thinking and timestamps.
+- **Reading width**: **Comfortable** (the default) or **Wide**, for messages and artifacts.
+- Show or hide the minimap, context usage, thinking and timestamps, and choose how much tool activity shows.
 
 ### Agent
 
@@ -94,49 +80,42 @@ Choose **Reading width** for messages and artifacts, and where the **Minimap** a
 
 ### Composer
 
-Choose the **Toolbar style** and arrange the controls and panels around the composer. Rows such as **Changed files**, **Workers** and **Background tasks** can be shown as full rows or chips; Default and Compact use chips. **Microphone** and **Attach** can be hidden; the dictation shortcut and pasting or dropping an image still work. The model row controls how reasoning effort is displayed and selected.
+Choose the **Toolbar style**, which buttons show, and whether rows such as changed files, workers and background tasks appear as full rows or chips. Hiding the mic button keeps the dictation shortcut.
 
-### Usage and resources
+### Usage And Resources
 
-**Usage limits** and **Resource monitor** can each be shown or hidden and placed in the tab strip or status bar. Expand a row to choose its location and detail. Usage limits start with the used amount, a mini bar and reset time; the resource monitor starts with CPU and Processes. Choose the providers and profiles to show under **Usage limits**, and choose metrics under **Resource monitor**. On small screens, **Status bar on small screens** is off by default; readings appear as header icons instead.
+Show or hide **Usage limits** and the **Resource monitor**, place them in the tab strip or the status bar, and choose what each one shows.
 
-## Start page & tools
+## Start Page & Tools
 
-### Start page
-
-These settings change the start page, where you begin a new Task.
+### Start Page
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Wallpaper** | None | **Choose image…** sets your own PNG, JPEG or WebP image. **Remove** clears it. |
-| **Traycer team curated wallpapers** | — | Pick a wallpaper from the curated gallery, or open the full catalog. Each one downloads when you apply it. |
-| **Wallpaper effect** | Dot pattern | **Photo** keeps the original, **Dot pattern** redraws it as dots, and **Film grain** adds grain. Shown once a wallpaper is set. |
-| **Effect strength** | 60% | How strongly the effect changes the photo, from Subtle to Strong. Shown once a wallpaper is set. |
-| **Tint wallpaper with theme accent color** | On | Paints the dot pattern in your theme's accent color. Shown for **Dot pattern** only. |
-| **Show greeting** | On | Shows a greeting on the start page. |
-| **Show tasks on the start page** | On | Lists your tasks on the start page. |
+| **Wallpaper** | None | Your own image, or one from **Traycer team curated wallpapers**. |
+| **Wallpaper effect** | | **Photo**, **Dot pattern** or **Film grain**. Shown once a wallpaper is set, with **Effect strength**. |
+| **Show greeting** | On | Shows a greeting. |
+| **Show tasks on the start page** | On | Lists your tasks. |
 
 ### Terminal
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| **Terminal font** | Same as the code font | Font and size (10–24 px) in terminals. Follows the **Code font** and its size until you set them. |
-| **Terminal cursor** | Block | The cursor shape: **Bar**, **Block** or **Underline**. |
-| **Blink cursor** | On | Blinks the cursor while the terminal is focused. |
+| Setting | Default |
+| --- | --- |
+| **Terminal font** | Follows the code font. 10–24 px. |
+| **Terminal cursor** | **Block**. Also **Bar** or **Underline**. |
+| **Blink cursor** | On |
 
-A preview beside these rows shows the terminal font, cursor and the current theme's terminal colors.
-
-### Diff viewer
+### Diff Viewer
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Diff layout** | Split | Shows changes side by side or in a unified view. |
+| **Diff layout** | Split | Side by side, or in one column. File edits in messages always use one column. |
 | **Line numbers** | On | Shows line numbers. |
 | **Backgrounds** | On | Tints added and removed lines. |
-| **Gutter marks** | Bars | Marks changed lines with bars, plus and minus signs, or no marks. |
+| **Gutter marks** | Bars | How each changed line is marked at its edge. |
 | **Word wrap** | Off | Wraps long lines. |
-| **Ignore whitespace** | Off | Omits changes that only affect whitespace. |
+| **Ignore whitespace** | Off | Skips changes that only touch spaces and indentation. |
 
 ### Office
 
-**Office default view** is the view the [Office](/concepts/agent-to-agent) opens in for Tasks where you haven't picked one: **Auto** (the default) or another available view.
+**Office default view** is the view the [Office](/concepts/agent-to-agent) opens in for tasks where you haven't picked one: **Floor** (the default), **Building**, **Mission control** or **Campus**.

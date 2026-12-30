@@ -1,99 +1,110 @@
 ---
 title: "Settings overview"
-description: "Open Settings as a dialog or a tab, search it, and find every section in the Guide, Application, Account and Host groups, including how the host picker scopes the Host group."
+description: "Open and search Settings, find every section, and choose whose environment settings you change."
 ---
-
-Settings is where you change how Traycer behaves: for this app, for your account, and for each machine that runs a host. This page explains how Settings is organized and links to a page for every section.
 
 ## Open Settings
 
 Press <kbd>Cmd</kbd> + <kbd>,</kbd> / <kbd>Ctrl</kbd> + <kbd>,</kbd>, choose **Settings...** from the app menu, or run **Open settings** from the command palette.
 
-- **As a dialog.** Settings opens over the app. Press <kbd>Esc</kbd> or click the close button to return to your work.
-- **As a tab.** Click the arrow button in the dialog's title bar (**Open Settings as a tab**) to move Settings into a tab. A **Settings** row appears at the top of the task list while the tab is open; close it like any other tab.
-- **In a narrow window.** When the window is narrower than 768 px, Settings opens as a full page instead: a list of sections first, then the section you tap, with a back button to return to the list.
+Settings opens as a dialog. Click the arrow button in its title bar to keep it open as a tab instead. In a narrow window, and in the mobile app, it opens as a full page: a list of sections, then the section you tap.
 
-## Search Settings
-
-The **Search settings** box sits at the top of the Settings sidebar.
-
-- While you type, the results replace the section list. Each result names the section it belongs to.
-- Pick a result to open its section. Settings scrolls to the matching row and highlights it.
-- Use the arrow keys to move through the results.
-- The first <kbd>Esc</kbd> clears the search. The next one closes Settings.
+To find a setting, type in **Search settings** at the top of the sidebar and pick a result.
 
 ## Groups And Sections
 
-The sidebar has four groups. The group tells you whose setting it is:
+The group tells you what a setting applies to:
 
-| Group | Whose settings | Applies to |
+| Group | Applies to |
+| --- | --- |
+| **Application** | This app on this device. |
+| **Account** | Your Traycer account, on every device. |
+| **Environment** | Your agents and the hosts they run on, in the [environment](#environments) you pick. |
+
+**[Getting started](/first-run)**, at the top of the sidebar, lists the first things to do.
+
+### Application
+
+| Section | What it covers |
+| --- | --- |
+| [General](/settings/general) | Composer behavior, sleep, what happens when you quit, the worktree branch prefix, and resetting local app state. |
+| [Appearance](/settings/appearance) | Themes, fonts, layout, the start page, the terminal and the diff viewer. |
+| [Browser](/settings/browser) | The in-app browser's search engine, tab placement and saved website sessions. |
+| [Opening behavior](/settings/opening-behavior) | Where links and new tiles open. |
+| [Alerts](/settings/alerts) | Which notifications interrupt you, and how each one sounds. |
+| [Keybindings](/settings/keybindings) | Every keyboard shortcut, and how to change it. |
+| [Diagnostics](/settings/diagnostics) | The app's log level, memory capture and recent logs. |
+
+### Account
+
+| Section | What it covers |
+| --- | --- |
+| [Sessions](/settings/account#sessions) | Where your account is signed in. |
+| [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
+| [Usage](/settings/account#usage) | Token, cost and sandbox usage. |
+| [Credits](/account/pricing) | Your credit balance, and adding more. |
+
+### Environment
+
+| Section | What it covers |
+| --- | --- |
+| [Hosts](/settings/host) | Each computer's and sandbox's status, updates, ports, data and logs. |
+| [Worktrees](/settings/worktrees) | The worktrees Traycer created on a host, and automatic cleanup. |
+| [Providers](/settings/providers) | Coding agents, their accounts, models and plugins. |
+| [Connectors](/connectors/overview) | The services your agents can use. |
+| [Skills](/bots/skills) | Skills your agents can use. |
+| [Permissions](/settings/permissions) | What agents may do without asking. |
+| [Message review](#message-review) | Messages other environments send to your team's bots. Team admins only. |
+| [Agents](/settings/agents) | The guide agents follow to pick a coding agent, model and effort. |
+| [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or provider problem interrupts an agent. |
+| [Variables & shells](/settings/shell) | The variables agents start with, and the shell they run in. |
+| [Secrets](/sandboxes-and-cloud/environments#secrets) | Values and logins your agents use. |
+| [Sandboxes](/sandboxes-and-cloud/sandboxes) | Your sandboxes, what they cost, and how new ones are set up. |
+| [Storage](#storage) | What your hosts keep on disk. |
+| [Members](/account/teams) | Who is in the team, and their roles. Teams only. |
+
+## Environments
+
+The picker at the top of the **Environment** group shows whose settings you are looking at. Click it to switch:
+
+| Environment | Whose settings you see |
+| --- | --- |
+| **Personal** | Yours, for every computer and sandbox running Personal. |
+| **A team** | The team's. **View only** means you can't change them. |
+| **A local computer** | That computer's own. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage** section. |
+
+Switching changes what Settings shows. It doesn't move a computer to that environment. To see every environment or move a computer, click **Manage**. See [Environments](/sandboxes-and-cloud/environments).
+
+## Message Review
+
+**Message review** controls messages sent to your team's bots from other environments. Only the team's admins see it.
+
+| Mode | What happens |
+| --- | --- |
+| **Human review** | An admin approves or rejects each message before the bot sees it. |
+| **Auto** | Traycer checks each message, which counts toward your team's AI usage. Admins review any message it flags, is unsure about or can't check. |
+
+**Judge instructions** are optional. Auto follows them on top of its own rules. They can be up to 16 KB.
+
+## Storage
+
+**Storage** sets what the environment's hosts keep on disk. It applies to every host in the environment.
+
+| Setting | Default | What it does |
 | --- | --- | --- |
-| **Guide** | Your setup checklist. | This app. |
-| **Application** | The app itself. | This app on this device, whichever host you are looking at. |
-| **Account** | Your Traycer account. | Every device you sign in on. |
-| **Host** | One machine running a Traycer host. | The host chosen in the [host picker](#host-picker). |
+| **Tasks you haven't used lately › Agents** | On | Keeps the agents of unused tasks in the cloud instead of on disk. |
+| **Tasks you haven't used lately › When** | When the disk is getting full | When to clean up a task nobody has used. You can choose 7, 14, 30 or 90 days instead. |
+| **Archived agents › When** | After 4 hours | When to clean up archived bots and threads, counted from their last activity: 4 hours, 1, 7 or 30 days, or **Never**. An archived agent returns when it receives a message. |
+| **File edit snapshots › When** | After 7 days | When to delete the copies used for Undo and diffs: 7, 30 or 90 days after the conversation's last activity, or **Never**. Older edits may lose Undo and diffs. |
 
-Every section, in sidebar order:
-
-| Group | Section | What it covers |
-| --- | --- | --- |
-| Guide | [Getting started](/settings/getting-started) | The initial tour and the setup guides. |
-| Application | [General](/settings/general) | Composer behavior, sleep while agents run, the branch prefix, experimental features, and resetting local app state. |
-| Application | [Appearance](/settings/appearance) | Themes, fonts, layout, the start page, terminal, and other display choices. |
-| Application | [Browser](/settings/browser) | The in-app browser: search engine, saved website sessions, and where browser tabs open. |
-| Application | [Opening behavior](/settings/opening-behavior) | Where links and new tiles open. |
-| Application | [Alerts](/settings/alerts) | Which kinds of notification interrupt you, the chime for each, OS notifications, and push notifications on your phone. |
-| Application | [Keybindings](/settings/keybindings) | Every keyboard shortcut, and how to rebind it. |
-| Application | [Diagnostics](/settings/diagnostics) | The app's own log level, memory capture, and recent logs. |
-| Account | [Sessions](/settings/account#sessions) | Where your account is signed in. |
-| Account | [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
-| Account | [Usage](/settings/account#usage) | Token and cost usage across your agents, and sandbox charges. |
-| Host | [Overview](/settings/host) | The host's status, updates, ports, data, and installation. |
-| Host | [Providers](/settings/providers) | Coding agents, their accounts, models, and extensions. |
-| Host | [Worktrees](/settings/worktrees) | Traycer-created worktrees on the host, and automatic cleanup. |
-| Host | [Permissions](/settings/permissions) | The default permission mode, the Auto mode judge, rules, and recent decisions. |
-| Host | [Agent selection](/settings/agents) | How Traycer picks a coding agent, model, and reasoning effort for the Traycer agents it creates. |
-| Host | [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or another provider problem interrupts an agent. |
-| Host | [Shell](/settings/shell) | The shell and environment the host uses for terminals and providers. |
-| Host | [Diagnostics](/settings/host-diagnostics) | The host's and CLI's log levels, and the host's recent logs. |
-
-There are two **Diagnostics** sections. The one under **Application** is about this app; the one under **Host** is about the selected host.
-
-## Host Picker
-
-Choose a [host](/concepts/hosts) at the top of the **Host** group to view or change its settings.
-
-- **Add host…** at the end of the list adds a new host.
-- **Permissions › Modes** is the one exception. The mode new conversations start in doesn't depend on the host you pick. The other Permissions tabs do.
-
-Application and Account sections don't change with the picker.
+To see or clear the snapshots on one host, use its [Data tab](/settings/host#data).
 
 ## Section Numbers
 
-While Settings is open, hold <kbd>Opt</kbd> / <kbd>Alt</kbd> and press a digit to jump to a section. Holding the key shows each section's number in the sidebar.
-
-Only the first ten sidebar entries have a number:
-
-| Key | Section |
-| --- | --- |
-| 1 | Getting started |
-| 2 | General |
-| 3 | Appearance |
-| 4 | Browser |
-| 5 | Opening behavior |
-| 6 | Alerts |
-| 7 | Keybindings |
-| 8 | Diagnostics (Application) |
-| 9 | Sessions |
-| 0 | Link mobile app |
-
-The remaining Account sections and the Host sections have no number. In builds that offer Sounds, it comes before Alerts and shifts the following digits by one. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
+While Settings is open, hold <kbd>Opt</kbd> / <kbd>Alt</kbd> to see a number beside each of the first ten sections, and press a digit to jump there. 0 is the tenth.
 
 ## In The Mobile App
 
-Settings in the [mobile app](/account/mobile-app) has the same groups, with a few differences:
-
-- There is no **Keybindings** or **Link mobile app** section.
-- **Account** adds **Delete account**, which permanently deletes your Traycer account and its data.
-- Rows that need the desktop app are hidden, such as **Prevent sleep while running** in General and **Zoom** in Appearance.
-- Settings opens as a full page: a list of sections, then the section you tap.
+- There is no **Keybindings**, **Diagnostics** or **Link mobile app** section.
+- **Account** adds **Delete account**. See [Delete Your Account](/account/mobile-app#delete-your-account).
+- Settings that need the desktop app are hidden, such as **Prevent sleep while running** and **Zoom**.

@@ -1,0 +1,52 @@
+---
+title: "Factories"
+description: "Set up a Task whose bots start work on their own when something happens."
+keywords: ["factory", "automation", "triggers", "recurring work"]
+---
+
+A factory is a Task that keeps running the same kind of work. You give a bot one job and choose what starts it, such as a new pull request, a Sentry issue or a webhook. The bot then works each time that happens, without you sending a message.
+
+A factory is made of the same parts as any other Task: bots, triggers, skills and permissions.
+
+## Start a Factory
+
+<Steps>
+  <Step title="Open a new Task">
+    Choose the computer and folders the work needs. The bot runs there, so pick a computer that stays on, or a [sandbox](/sandboxes-and-cloud/sandboxes).
+  </Step>
+  <Step title="Press Start a factory">
+    **Start a factory** is above the empty message box. It puts a starting message in the box. Nothing is sent yet.
+  </Step>
+  <Step title="Describe the job and send">
+    Name the job, what starts it, and where the result should go.
+
+    > Build a factory for reviewing pull requests. When someone opens one in our checkout repository on GitHub, look for missing tests. Send the findings here and wait for me before posting a review.
+  </Step>
+  <Step title="Check the trigger">
+    When the bot proposes a [trigger](/bots/triggers-and-schedules), check the account, event and scope, then choose **Allow**. To set one up yourself, use **Edit bot** › **Triggers**.
+  </Step>
+</Steps>
+
+Start with one job. Add another bot when you have a second job with different instructions.
+
+## Decide What It Can Do Alone
+
+- **Permissions.** A bot that has to ask waits until someone answers. Set what it may do without asking in [Permissions](/settings/permissions), and keep approval on for anything you want to check first.
+- **Skills.** Put the procedure in a [skill](/bots/skills) so every run follows the same steps. Under **Who gets it**, choose **Only some tasks and bots** to give it to this factory alone.
+- **Cost.** Every event that starts the bot uses your coding agent's plan or credits. Narrow the trigger's filters if it starts too often.
+
+## See What It Did
+
+Open **More** (…) beside the Task title and choose **Dashboard**. It shows what the Task delivered, what was revised, open defects and usage. See [Work items and the dashboard](/bots/work-items).
+
+To change what the dashboard shows, choose **Change dashboard** and describe it. An agent makes a preview, and nothing is saved until you choose **Keep**.
+
+## List Factories Separately
+
+Right-click a Task in the task list and choose **Type** › **Factory**. The Task gets a factory badge. To list factories apart from other Tasks, open **View options** above the list and, under **Group by**, choose **Task / Factory**.
+
+The type only changes how the Task is listed. It doesn't add triggers or start work.
+
+## Pause a Factory
+
+Turn off its triggers in **Edit bot** › **Triggers**. See [Pause, archive, or delete](/bots/manage).

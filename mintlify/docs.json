@@ -14,12 +14,17 @@
   "navigation": {
     "tabs": [
       {
-        "tab": "Desktop",
+        "tab": "Docs",
         "pages": [
-          "index",
           {
             "group": "Get Started",
-            "pages": ["install", "first-run", "quickstart"]
+            "pages": [
+              "index",
+              "install",
+              "quickstart",
+              "first-run",
+              "sandboxes-and-cloud/updating-from-1-x"
+            ]
           },
           {
             "group": "Guides",
@@ -31,11 +36,59 @@
             ]
           },
           {
-            "group": "Concepts",
+            "group": "Bots",
+            "pages": [
+              "bots/overview",
+              "bots/create",
+              {
+                "group": "Chat",
+                "pages": [
+                  "bots/chat",
+                  "bots/composer",
+                  "bots/message-queue",
+                  "bots/approvals-and-questions",
+                  "bots/undo-a-turn"
+                ]
+              },
+              "bots/threads-and-workers",
+              "bots/calls",
+              "bots/triggers-and-schedules",
+              "bots/factories",
+              "bots/skills",
+              "bots/work-items",
+              "bots/tracy",
+              "concepts/agent-to-agent",
+              "bots/manage"
+            ]
+          },
+          {
+            "group": "Tasks",
             "pages": [
               "concepts/tasks-and-workspace-folders",
+              "panels/index",
+              "concepts/history",
+              "concepts/search-and-navigation",
+              "concepts/notifications",
+              "panels/sharing",
+              "account/move-a-task"
+            ]
+          },
+          {
+            "group": "Artifacts",
+            "pages": [
+              "panels/artifacts",
               "concepts/artifact-workflow",
-              "concepts/agent-to-agent",
+              "panels/artifacts/editing",
+              "panels/artifacts/html",
+              "panels/artifacts/canvases",
+              "panels/artifacts/files-and-export",
+              "panels/artifacts/version-history",
+              "panels/comments"
+            ]
+          },
+          {
+            "group": "Code and Tools",
+            "pages": [
               {
                 "group": "Worktrees",
                 "pages": [
@@ -44,167 +97,39 @@
                   "concepts/sweep"
                 ]
               },
-              {
-                "group": "Hosts",
-                "pages": [
-                  "concepts/hosts",
-                  "concepts/hosts/remote-hosts",
-                  "concepts/hosts/port-forwarding",
-                  "concepts/hosts/resource-monitor"
-                ]
-              },
-              "concepts/history",
-              "concepts/sync-and-offline",
-              "concepts/notifications",
-              "concepts/search-and-navigation"
-            ]
-          },
-          {
-            "group": "Bots",
-            "pages": [
-              "bots/overview",
-              "bots/create",
-              "bots/threads-and-workers",
-              "bots/triggers-and-schedules",
-              "bots/approvals-and-questions",
-              "bots/work-items",
-              "bots/skills",
-              "bots/manage"
-            ]
-          },
-          {
-            "group": "Panels",
-            "pages": [
-              "panels/index",
-              {
-                "group": "Agents",
-                "pages": [
-                  "panels/agents",
-                  "panels/agents/composer",
-                  "panels/agents/message-queue",
-                  "panels/agents/agent-questions",
-                  "panels/agents/undo-a-turn"
-                ]
-              },
-              "panels/terminals",
-              "panels/browsers",
-              "panels/simulators",
-              {
-                "group": "Artifacts",
-                "pages": [
-                  "panels/artifacts",
-                  "panels/artifacts/editing",
-                  "panels/artifacts/diagrams",
-                  "panels/artifacts/wireframes",
-                  "panels/artifacts/html",
-                  "panels/artifacts/canvases",
-                  "panels/artifacts/file-artifacts",
-                  "panels/artifacts/version-history",
-                  "panels/artifacts/export"
-                ]
-              },
               "panels/git-diff",
               "panels/pull-requests",
               "panels/file-tree",
-              "panels/sharing",
-              "panels/comments"
+              "panels/terminals",
+              "panels/browsers",
+              "panels/simulators"
             ]
           },
           {
-            "group": "Connectors",
+            "group": "Computers and Cloud",
             "pages": [
-              "connectors/overview",
-              "connectors/slack",
-              "connectors/teams",
-              "connectors/discord",
-              "connectors/telegram",
-              "connectors/github",
-              "connectors/gitlab",
-              "connectors/linear",
-              "connectors/jira",
-              "connectors/pagerduty",
-              "connectors/sentry",
-              "connectors/webhook",
-              "connectors/custom",
+              "concepts/hosts",
+              "concepts/hosts/remote-hosts",
               {
-                "group": "Development Tools",
+                "group": "Sandboxes",
                 "pages": [
-                  "connectors/buildkite",
-                  "connectors/cloudflare",
-                  "connectors/context7",
-                  "connectors/expo",
-                  "connectors/hugging-face",
-                  "connectors/netlify",
-                  "connectors/render"
+                  "sandboxes-and-cloud/sandboxes",
+                  "sandboxes-and-cloud/setup"
                 ]
               },
-              {
-                "group": "Productivity Tools",
-                "pages": [
-                  "connectors/airtable",
-                  "connectors/asana",
-                  "connectors/box",
-                  "connectors/canva",
-                  "connectors/clickup",
-                  "connectors/granola",
-                  "connectors/monday",
-                  "connectors/notion",
-                  "connectors/plain"
-                ]
-              },
-              {
-                "group": "Observability Tools",
-                "pages": [
-                  "connectors/datadog",
-                  "connectors/grafana-cloud",
-                  "connectors/honeycomb",
-                  "connectors/jam"
-                ]
-              },
-              {
-                "group": "Data Tools",
-                "pages": [
-                  "connectors/amplitude",
-                  "connectors/mixpanel",
-                  "connectors/neon",
-                  "connectors/planetscale",
-                  "connectors/posthog",
-                  "connectors/prisma-postgres",
-                  "connectors/statsig",
-                  "connectors/supabase"
-                ]
-              },
-              {
-                "group": "Business Tools",
-                "pages": [
-                  "connectors/hubspot",
-                  "connectors/launchdarkly",
-                  "connectors/paypal",
-                  "connectors/square",
-                  "connectors/stripe",
-                  "connectors/webflow",
-                  "connectors/zapier"
-                ]
-              }
+              "sandboxes-and-cloud/environments",
+              "sandboxes-and-cloud/profile-sync",
+              "sandboxes-and-cloud/traycer-cloud",
+              "concepts/sync-and-offline",
+              "concepts/hosts/port-forwarding",
+              "concepts/hosts/resource-monitor"
             ]
           },
           {
-            "group": "Agents & Models",
+            "group": "Agents and Models",
             "pages": [
               "agents-and-models/coding-agents",
-              "agents-and-models/usage-limits-and-routing",
-              "agents-and-models/slack-admins"
-            ]
-          },
-          {
-            "group": "Sandboxes and cloud",
-            "pages": [
-              "sandboxes-and-cloud/sandboxes",
-              "sandboxes-and-cloud/setup",
-              "sandboxes-and-cloud/environments",
-              "sandboxes-and-cloud/traycer-cloud",
-              "sandboxes-and-cloud/profile-sync",
-              "sandboxes-and-cloud/updating-from-1-x"
+              "agents-and-models/usage-limits-and-routing"
             ]
           },
           {
@@ -213,108 +138,112 @@
               "account/sign-in",
               "account/pricing",
               "account/teams",
-              "account/move-a-task",
               "account/mobile-app"
             ]
-          },
-          {
-            "group": "CLI",
-            "pages": ["cli/commands"]
-          },
-          {
-            "group": "Reference",
-            "pages": [
-              {
-                "group": "Settings",
-                "pages": [
-                  "settings/index",
-                  "settings/getting-started",
-                  {
-                    "group": "Application",
-                    "pages": [
-                      "settings/general",
-                      "settings/appearance",
-                      "settings/browser",
-                      "settings/opening-behavior",
-                      "settings/alerts",
-                      "settings/keybindings",
-                      "settings/diagnostics"
-                    ]
-                  },
-                  {
-                    "group": "Account",
-                    "pages": ["settings/account"]
-                  },
-                  {
-                    "group": "Host",
-                    "pages": [
-                      "settings/host",
-                      {
-                        "group": "Providers",
-                        "pages": [
-                          "settings/providers",
-                          "settings/providers/mcp-servers",
-                          "settings/providers/skills"
-                        ]
-                      },
-                      "settings/worktrees",
-                      "settings/permissions",
-                      "settings/agents",
-                      "settings/model-routing",
-                      "settings/shell",
-                      "settings/host-diagnostics"
-                    ]
-                  }
-                ]
-              },
-              "reference/troubleshooting"
-            ]
-          },
-          {
-            "group": "Changelog",
-            "pages": ["changelog", "host/changelog", "cli/changelog"]
           }
         ]
       },
       {
-        "tab": "Extension",
+        "tab": "Connectors",
         "pages": [
-          "extension/index",
+          "connectors/overview",
           {
-            "group": "Tasks",
+            "group": "Chat",
             "pages": [
-              "extension/tasks/index",
+              "connectors/slack",
+              "connectors/slack-admins",
+              "connectors/teams",
+              "connectors/discord",
+              "connectors/telegram"
+            ]
+          },
+          {
+            "group": "Code and Issues",
+            "pages": [
+              "connectors/github",
+              "connectors/gitlab",
+              "connectors/linear",
+              "connectors/jira"
+            ]
+          },
+          {
+            "group": "Incidents and Alerts",
+            "pages": [
+              "connectors/pagerduty",
+              "connectors/sentry"
+            ]
+          },
+          {
+            "group": "More Services",
+            "pages": [
+              "connectors/tools",
+              "connectors/webhook",
+              "connectors/custom"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "pages": [
+          {
+            "group": "Settings",
+            "pages": [
+              "settings/index",
               {
-                "group": "Task Modes",
-                "expanded": true,
+                "group": "Application",
                 "pages": [
-                  "extension/tasks/phases",
-                  "extension/tasks/plan",
-                  "extension/tasks/review",
-                  "extension/tasks/epic"
+                  "settings/general",
+                  "settings/appearance",
+                  "settings/browser",
+                  "settings/opening-behavior",
+                  "settings/alerts",
+                  "settings/keybindings",
+                  "settings/diagnostics"
                 ]
               },
-              "extension/tasks/collaboration",
-              "extension/tasks/workflows",
-              "extension/tasks/yolo-mode",
-              "extension/tasks/mermaid",
-              "extension/tasks/verification",
-              "extension/tasks/history",
-              "extension/tasks/agents-md",
-              "extension/tasks/models"
+              "settings/account",
+              {
+                "group": "Environment",
+                "pages": [
+                  "settings/host",
+                  "settings/worktrees",
+                  "settings/providers",
+                  "settings/providers/mcp-servers",
+                  "settings/permissions",
+                  "settings/agents",
+                  "settings/model-routing",
+                  "settings/shell"
+                ]
+              }
             ]
           },
           {
-            "group": "Integrations",
+            "group": "CLI",
             "pages": [
-              "extension/integrations/agents",
-              "extension/integrations/custom-cli-agents",
-              "extension/integrations/templates",
-              "extension/integrations/mcp"
+              "cli/commands"
             ]
           },
-          "extension/pricing",
-          "extension/changelog"
+          {
+            "group": "Help",
+            "pages": [
+              "reference/troubleshooting",
+              "extension"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Changelog",
+        "pages": [
+          {
+            "group": "Changelog",
+            "pages": [
+              "changelog",
+              "host/changelog",
+              "cli/changelog"
+            ]
+          }
         ]
       }
     ]
@@ -337,12 +266,204 @@
       "destination": "/settings/alerts"
     },
     {
-      "source": "/panels/chats",
-      "destination": "/panels/agents"
-    },
-    {
       "source": "/account/organizations",
       "destination": "/account/teams"
+    },
+    {
+      "source": "/panels/chats",
+      "destination": "/bots/chat"
+    },
+    {
+      "source": "/panels/agents",
+      "destination": "/bots/chat"
+    },
+    {
+      "source": "/panels/agents/composer",
+      "destination": "/bots/composer"
+    },
+    {
+      "source": "/panels/agents/message-queue",
+      "destination": "/bots/message-queue"
+    },
+    {
+      "source": "/panels/agents/undo-a-turn",
+      "destination": "/bots/undo-a-turn"
+    },
+    {
+      "source": "/agents-and-models/slack-admins",
+      "destination": "/connectors/slack-admins"
+    },
+    {
+      "source": "/panels/agents/agent-questions",
+      "destination": "/bots/approvals-and-questions#answer-a-question"
+    },
+    {
+      "source": "/settings/host-diagnostics",
+      "destination": "/settings/host#diagnostics"
+    },
+    {
+      "source": "/panels/artifacts/diagrams",
+      "destination": "/panels/artifacts/editing#diagrams"
+    },
+    {
+      "source": "/panels/artifacts/wireframes",
+      "destination": "/panels/artifacts/editing#wireframes"
+    },
+    {
+      "source": "/panels/artifacts/file-artifacts",
+      "destination": "/panels/artifacts/files-and-export"
+    },
+    {
+      "source": "/panels/artifacts/export",
+      "destination": "/panels/artifacts/files-and-export#export-artifacts"
+    },
+    {
+      "source": "/settings/getting-started",
+      "destination": "/first-run"
+    },
+    {
+      "source": "/settings/providers/skills",
+      "destination": "/bots/skills"
+    },
+    {
+      "source": "/connectors/buildkite",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/cloudflare",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/context7",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/expo",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/hugging-face",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/netlify",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/render",
+      "destination": "/connectors/tools#development"
+    },
+    {
+      "source": "/connectors/airtable",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/asana",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/box",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/clickup",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/granola",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/monday",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/notion",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/plain",
+      "destination": "/connectors/tools#productivity"
+    },
+    {
+      "source": "/connectors/datadog",
+      "destination": "/connectors/tools#observability"
+    },
+    {
+      "source": "/connectors/grafana-cloud",
+      "destination": "/connectors/tools#observability"
+    },
+    {
+      "source": "/connectors/honeycomb",
+      "destination": "/connectors/tools#observability"
+    },
+    {
+      "source": "/connectors/jam",
+      "destination": "/connectors/tools#observability"
+    },
+    {
+      "source": "/connectors/amplitude",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/mixpanel",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/neon",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/planetscale",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/posthog",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/prisma-postgres",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/statsig",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/supabase",
+      "destination": "/connectors/tools#data"
+    },
+    {
+      "source": "/connectors/hubspot",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/launchdarkly",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/paypal",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/square",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/stripe",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/webflow",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/zapier",
+      "destination": "/connectors/tools#business"
+    },
+    {
+      "source": "/connectors/canva",
+      "destination": "/connectors/tools"
     },
     {
       "source": "/legacy",
@@ -350,15 +471,35 @@
     },
     {
       "source": "/changelog-extension",
-      "destination": "/extension/changelog"
+      "destination": "/extension"
     },
     {
       "source": "/tasks/:slug*",
-      "destination": "/extension/tasks/:slug*"
+      "destination": "/extension"
     },
     {
       "source": "/integrations/:slug*",
-      "destination": "/extension/integrations/:slug*"
+      "destination": "/extension"
+    },
+    {
+      "source": "/extension/tasks/:slug*",
+      "destination": "/extension"
+    },
+    {
+      "source": "/extension/integrations/:slug*",
+      "destination": "/extension"
+    },
+    {
+      "source": "/extension/pricing",
+      "destination": "/extension"
+    },
+    {
+      "source": "/extension/changelog",
+      "destination": "/extension"
+    },
+    {
+      "source": "/extension/index",
+      "destination": "/extension"
     }
   ],
   "logo": {
@@ -383,7 +524,12 @@
     }
   },
   "contextual": {
-    "options": ["copy", "view", "chatgpt", "claude"]
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude"
+    ]
   },
   "footer": {
     "socials": {
@@ -401,8 +547,8 @@
   "seo": {
     "indexing": "all",
     "metatags": {
-      "description": "Traycer docs for Tasks, agents, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
-      "keywords": "Traycer AI, Traycer, agents, coding agents, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
+      "description": "Traycer docs: bots, Tasks, connectors, sandboxes, coding agents, artifacts and settings.",
+      "keywords": "Traycer AI, Traycer, bots, coding agents, Codex, Claude Code, OpenCode, Cursor, connectors, sandboxes, artifacts, specs, tickets, reviews",
       "author": "Traycer AI",
       "og:site_name": "Traycer AI Documentation",
       "og:url": "https://docs.traycer.ai",

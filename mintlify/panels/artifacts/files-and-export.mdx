@@ -1,0 +1,46 @@
+---
+title: "Files and export"
+description: "Preview files saved in a Task, and save any artifact outside Traycer."
+keywords: ["file artifact", "pdf", "docx", "pptx", "export", "download", "markdown", "zip"]
+---
+
+## File Artifacts
+
+A file artifact is a finished file saved in the Task, such as a PDF, Word document, slide deck, or image. Ask an agent for one:
+
+> Create a PDF summary and save it as a Task artifact so everyone can download it.
+
+Click it in the [Artifacts](/panels/artifacts) panel to open it. PDFs, Word documents, PowerPoint files, images, and text files have a preview. Download other formats to open them. A long text file may show only its beginning.
+
+You can't edit a file in the preview. To change it, type **@** in the composer, pick it under **Artifacts**, and tell the agent what to change.
+
+These files are part of the Task, not your repository. Everyone with access to the Task can open them.
+
+### Size Limits
+
+A larger file isn't synced to your other computers or collaborators.
+
+| File                     | Limit   |
+| ------------------------ | ------- |
+| Markdown                 | 8 MB    |
+| Other text               | 16 MB   |
+| Audio and video          | 250 MB  |
+| Everything else          | 15 MB   |
+
+## Export Artifacts
+
+| Artifact                    | How to save it                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------------- |
+| Spec, ticket, story, review | **Export as Markdown** or **Export as PDF** in the row's **⋯** menu.                               |
+| HTML                        | **Download ZIP** in the open page's **More actions** menu. It saves the version you're viewing, up to 64 MB of files. |
+| File                        | **Download** in the open file.                                                                     |
+
+If a document has documents nested under it, its row menu also has **Export with nested artifacts as Markdown ZIP** and **Export with nested artifacts as PDF ZIP**.
+
+To export several documents at once:
+
+1. Choose **Select artifacts** in the panel's **⋯** menu, or ⌘-click / Ctrl-click the rows.
+2. Click the export button in the panel header.
+3. Choose **Export as Markdown ZIP** or **Export as PDF ZIP**.
+
+Exports leave out comments. In a PDF, [diagrams](/panels/artifacts/editing#diagrams) and [wireframes](/panels/artifacts/editing#wireframes) appear as source, not as images.

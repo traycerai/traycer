@@ -1,7 +1,7 @@
 ---
 title: "We've Retired the IDE Extension"
 description: "The Traycer IDE extension was retired on October 31, 2026, and Traycer now focuses fully on Traycer Desktop. Your existing work and paid plan continue on Desktop."
-sidebarTitle: "Retirement Notice"
+sidebarTitle: "IDE Extension (Retired)"
 keywords:
   [
     "traycer extension",
@@ -35,7 +35,7 @@ So Traycer has evolved into a full desktop app. We retired the extension and shi
 
 ## Traycer Desktop in Short
 
-Traycer Desktop is a workspace for working with coding agents. You organize work into **Tasks**. Inside a Task, you run agents right next to the files, terminals, git diff, and artifacts (specs, tickets, stories, and reviews) that belong to that work.
+Traycer Desktop is a workspace for working with coding agents. You organize work into **Tasks**. Inside a Task, [bots](/bots/overview) work right next to the files, terminals, git diff, and artifacts (specs, tickets, stories, and reviews) that belong to that work.
 
 **Free with the AI subscriptions you already have.** Connect your existing subscriptions, such as Claude Code, Codex, or Cursor, directly to Traycer Desktop and use it for free. Don't have one? You can use Traycer credits instead. See [Agents & Models](/agents-and-models/coding-agents) for the supported agents.
 
@@ -45,28 +45,9 @@ Traycer Desktop is a workspace for working with coding agents. You organize work
 
 **Planning.** Agents now create plan documents as artifacts inside your Task. For larger features, use the [planning skills](/concepts/artifact-workflow#built-in-skills), such as `traycer-epic-brief`, `traycer-tech-plan`, and `traycer-ticket-breakdown`. Pick a skill with `$` in the composer, or type `/` and the skill name.
 
-**Phase breakdown.** You no longer need to break work into phases by hand. Traycer automatically splits the work into multiple steps, or launches multiple [sub-agents](/concepts/agent-to-agent) that work on different sub-tasks in parallel wherever needed. You can also ask it to create a phase-by-phase artifact directly, which agents always refer to as they work.
+**Phase breakdown.** You no longer need to break work into phases by hand. Traycer automatically splits the work into multiple steps, or starts [workers](/bots/threads-and-workers) that take on parts of it in parallel. You can also ask it to create a phase-by-phase artifact directly, which agents always refer to as they work.
 
 **Review.** Ask an agent to review your changes with the `traycer-review` skill, and inspect every change yourself in the [Git Diff](/panels/git-diff) panel.
-
-And a few things the extension could never do:
-
-<Columns cols={2}>
-  <Card title="Agent-to-Agent" icon="diagram-project" href="/concepts/agent-to-agent">
-    Agents delegate work, create child agents, and share results inside the
-    same Task.
-  </Card>
-  <Card title="Worktrees" icon="code-branch" href="/concepts/worktrees">
-    Run agent work in an isolated git worktree without touching your main
-    folder.
-  </Card>
-  <Card title="Terminals" icon="terminal" href="/panels/terminals">
-    Run terminals right inside the Task.
-  </Card>
-  <Card title="Remote Hosts" icon="server" href="/concepts/hosts">
-    Connect Desktop to a workspace on another machine.
-  </Card>
-</Columns>
 
 ## Moving to Desktop
 
@@ -158,18 +139,5 @@ We're happy to help you move over.
   </Card>
   <Card title="Email" icon="at" href="mailto:support@traycer.ai">
     support@traycer.ai
-  </Card>
-</CardGroup>
-
-## Extension Docs
-
-The extension's docs are still available here for reference.
-
-<CardGroup cols={2}>
-  <Card title="Task workflows" icon="list-check" href="/extension/tasks/index">
-    Plan, Phases, Review, Epic, verification, history, and extension workflows.
-  </Card>
-  <Card title="Integrations" icon="plug" href="/extension/integrations/agents">
-    Extension agent handoff, templates, MCP, and custom CLI agent docs.
   </Card>
 </CardGroup>

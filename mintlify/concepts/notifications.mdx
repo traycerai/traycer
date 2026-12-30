@@ -1,81 +1,57 @@
 ---
 title: "Notifications"
-description: "How Traycer tells you an agent needs you, failed, or finished: the notification center, tab indicators, OS and phone notifications, and sounds."
+description: "How Traycer tells you a bot needs you, failed or finished, and how to choose what interrupts you."
+keywords: ['notifications', 'alerts', 'bell', 'mute', 'push', 'sound', 'chime', 'needs attention']
 ---
 
-Traycer notifies you when an agent needs your approval or an answer, when something fails, and when work finishes. The same notification can show up in several places:
+Traycer notifies you when a bot needs you, when something fails, and when work finishes.
 
-| Where | What you get |
+| Kind | Covers |
 |---|---|
-| [Notification center](#notification-center) | The full list, opened from the bell in the app header. |
-| [Tab indicators](#tab-indicators) | A status icon on the Task and agent that the notification is about. |
-| [OS notifications](#os-notifications) | A system notification when no Traycer window has focus. |
-| [Phone](#push-notifications-on-your-phone) | A push notification from the mobile app, for the kinds turned on for that phone. |
-| [Sounds](#sounds) | A chime for each kind of notification. |
+| **Needs action** | Approvals, questions, task invitations, and browser steps only you can complete. |
+| **Failure** | Errors, stalls, crashes and rate limits. |
+| **Done** | Completed or stopped turns. |
+| **Info** | Everything else, such as comment mentions. |
 
-## Kinds Of Notification
+## Choose What Interrupts You
 
-Each notification has a severity:
+Open [Settings › Alerts](/settings/alerts) and turn each kind on or off for this computer or phone. **Info** is off by default on a computer. You can also pick a chime for each kind there.
 
-| Severity | Covers |
-|---|---|
-| **Needs action** | Approvals, interviews, task invitations, and browser steps only you can complete. |
-| **Failure** | Errored turns, stalls, crashes, and rate limits. |
-| **Done** | Completed or intentionally stopped turns. |
-| **Info** | Updates that need nothing from you. Comment mentions and replies can interrupt you; the rest only appear in the notification center. |
+A kind you turn off still appears in the notification center.
 
-Each host creates its own notifications, of every severity. Which ones interrupt you is chosen on each computer and phone in [Settings › Alerts](/settings/alerts). On a computer, **Info** is off by default and the others are on; on a phone, all four are on. A kind switched off there still appears in the notification center, unread until you read it.
+### Mute A Task
+
+Click **More** (…) beside the Task's title, open **Notifications**, and choose **Automatic**, **Watch**, **Mentions only** or **Mute**.
 
 ## Notification Center
 
-Click the bell in the app header, or press ⌘⇧B / Ctrl+Shift+B, to open the notification center. Press the shortcut again to close it, and use the Up and Down arrow keys to move between notifications.
+Click the bell, or press **⌘⇧B / Ctrl+Shift+B**. The bell shows a number when something needs you or failed, and a dot when you have other unread notifications.
 
-The bell shows a count when something needs your attention, and a dot when there are unread notifications. Kinds switched off in [Settings › Alerts](/settings/alerts) on this computer or phone add to neither, except from a host on an older version of Traycer.
+- **Needs attention** lists what is waiting for you, and failures you haven't read.
+- **Recent activity** lists the rest.
 
-The center has two sections:
+Click a notification to open what it's about. To answer an approval or a question, open it. Dismissing the notification or marking it as read doesn't answer it.
 
-- **Needs attention**: approvals, questions and browser steps waiting for you, and failures you haven't read.
-- **Recent activity**: everything else, newest first.
+Use the buttons at the top to filter the list, mark everything as read, or clear it.
 
-Click a notification to open the Task or agent it's about. An unread notification has a **Mark as read** button. Marking an approval or question as read doesn't answer it.
+## Status On Tasks And Bots
 
-The buttons at the top of the center:
+A Task and its bots also show an icon in lists and tabs:
 
-| Control | What it does |
+| Icon says | Means |
 |---|---|
-| **Filter** | Filters notifications by **Unread only**, by kind (**Needs action**, **Failure**, **Done**, **Info**), and by category (**Task activity**, **Collaboration**, **System issues**). |
-| **Mark all as read** | Marks every notification as read. |
-| **Clear notifications** | Asks to confirm, then clears the list. Cleared notifications don't come back. |
-| **Notification settings** | Opens [Settings › Alerts](/settings/alerts). |
+| **Task waiting for you** | A bot needs an approval. |
+| **Task waiting for your interview response** | A bot asked a question. |
+| **Browser needs you** | A browser tab needs you to finish a step, such as a sign-in. |
+| **Task needs attention** | Something failed. |
+| **Task completed** | Work finished and you haven't looked at it yet. |
 
-While Traycer's cloud feed is connected, the center shows notifications from all of your hosts. If it can't reach the feed, it says so and shows the notifications already on this device until it reconnects.
+## Desktop Notifications
 
-## Tab Indicators
+You get a system notification only when no Traycer window has focus. While you're in Traycer, the notification appears inside the app instead.
 
-A notification also marks the Task and agent it's about, so you can spot them without opening the center. The icon appears on Task tabs, on agent tabs inside a Task, and in Task lists. A parent agent also shows the status of the agents under it.
-
-| Indicator | Means |
-|---|---|
-| Task waiting for your approval | An agent is waiting for you to approve an action. |
-| Task waiting for your interview response | An agent asked you a question. |
-| Browser needs you | An agent's browser tab needs you to finish a step, such as a sign-in. |
-| Task needs attention | Something failed. |
-| Task completed | Work finished and you haven't looked at it yet. |
-
-An approval, question or browser indicator stays until you respond. A failure or completed indicator clears when you open that agent.
-
-## OS Notifications
-
-The desktop app shows a system notification only when **every** Traycer window is unfocused. While you're working in a Traycer window, a new notification appears as a message inside the app instead. Either way, only the kinds turned on under **Notify** in [Settings › Alerts](/settings/alerts) do.
-
-Click a system notification to open what it's about. A newer notification about the same Task or agent replaces the earlier one rather than stacking.
-
-Banners, badges and sounds for system notifications are managed in your operating system's notification settings. To get there, click **Open Settings** next to **OS notifications** in [Settings › Alerts](/settings/alerts).
+To change banners and badges, open [Settings › Alerts](/settings/alerts) and click **Open Settings** next to **OS notifications**.
 
 ## Push Notifications On Your Phone
 
-The [mobile app](/account/mobile-app) can notify your phone of a host's notifications. In the mobile app, open **Settings › Alerts** and turn on **Push notifications** with **Enable**. If you turned notifications off for Traycer in the phone's settings, the row says so and offers **Open Settings**. A **Push** switch for each severity chooses which kinds reach this phone, and which show a message inside the app while it is open; see [Alerts](/settings/alerts#push).
-
-## Sounds
-
-The app plays a chime for each severity while a Traycer window has focus, for the kinds that interrupt you. Choose the chimes, or turn them off, in [Settings › Alerts](/settings/alerts#chime). Chimes apply to every host.
+In the [mobile app](/account/mobile-app), open **Settings › Alerts** and tap **Enable** next to **Push notifications**. Then choose which kinds reach this phone.

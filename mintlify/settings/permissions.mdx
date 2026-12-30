@@ -1,98 +1,79 @@
 ---
 title: "Permissions"
-description: "Choose the default permission mode, pick the judge that reviews commands in Auto mode, write Auto mode rules, and review recent decisions."
+description: "Choose the default permission mode, pick the judge that reviews commands in Auto mode, write its rules, and review what it decided."
 ---
 
-**Permissions** settings control how much an agent may do on its own, and who reviews the rest. The page has four tabs: **Modes**, **Judge**, **Rules**, and **Activity**.
+**Permissions** controls what an agent may do without asking you. For how the modes work in a conversation, see [Permissions](/bots/chat#permissions).
 
-Permissions is in the Host group of Settings. **Judge** and **Activity** apply to the host selected in the [host picker](/settings#host-picker). **Modes** is the exception: the host picker doesn't change anything on that tab.
+The tabs you see depend on the [environment you pick](/settings#environments):
 
-For what each mode does in a conversation, see [Permissions](/panels/agents#permissions) on the Agents page.
+| Environment | Tabs |
+| --- | --- |
+| **Personal** | **Modes** and **Browser**. The others appear when this computer runs Personal. |
+| **A team** | **Modes**, **Rules** and **Browser**. The others appear when this computer runs that team. |
+| **A local computer** | All six. |
 
 ## Modes
 
-**New conversations start in** sets the default mode for new conversations. It is marked **All machines** because it applies whichever host a conversation runs on. The default is **Full access**.
+**New conversations start in** sets the default mode for conversations you start from this app. The default is **Full access**.
 
-A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits were removed; use **Auto** instead.
+| Mode | Runs without asking |
+| --- | --- |
+| **Full access** | Everything, unreviewed. |
+| **Auto** (experimental) | Reads, searches, edits, and commands the judge approves. Risky ones still ask you. |
 
-| Mode                  | Runs without asking                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| **Auto**              | Reads, searches, edits, and the commands the judge approves. Risky commands still ask you.                          |
-| **Full access**       | Everything, unreviewed.                                                                                             |
+In Auto, edits to files that decide what runs later also ask you, such as git hooks, CI workflows, `package.json`, `.vscode/tasks.json` and SSH configuration.
 
-**Auto is experimental.** We’re still improving its reliability and speed. It appears last in the permission picker, and it carries an **Experimental** label in the picker, on its mode card, and on the **Judge** tab.
-
-In **Auto** mode, edits to files that define what runs later still ask you, because the judge can't see what such an edit changes. These include git internals and hooks, CI workflows, project manifests and build or test configuration (such as `package.json`, `Makefile` or `pyproject.toml`), editor and agent settings (such as `.vscode/tasks.json` or `.claude/settings.json`), SSH configuration, and the repository's `.traycer/auto-policy.md` and `.traycer/environment.json`.
-
-You can change the mode for any conversation from the composer. A new composer starts from the settings you last ran with on that host (for a new conversation in a Task, the ones you last used in that Task), mode included. **New conversations start in** applies when there are none.
-
-This default applies only to conversations you start in the app. Agents created from the [CLI](/cli/commands) or by another agent start in **Full access** unless their creator passes `--permission-mode`.
+You can change any conversation's mode from the composer. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`.
 
 ## Judge
 
-The judge is the model that reviews commands when a conversation runs in Auto mode. This choice is stored on the host you are editing.
+The judge is the model that reviews commands in Auto mode. The choice is stored per computer.
 
-| Option               | What reviews commands                                                                                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Automatic**        | Traycer's hosted model when Traycer inference is available and uses Traycer credits. If it isn't available, the conversation's own provider reviews, billed to your account there. |
-| **A specific model** | The **Provider**, **Account**, and **Model** you choose. It is billed to that provider's account, on top of the conversation itself.                             |
+| Option | What reviews commands |
+| --- | --- |
+| **Automatic** | Traycer's recommended model, which uses Traycer credits. If it can't answer, the conversation's own provider reviews, billed to your account there. |
+| **A specific model** | Always the model you choose, billed to that provider. If it can't answer, Auto asks you. |
 
 <Note>
-  When GitHub Copilot does the reviewing, either because you chose it or because **Automatic** falls back to a Copilot conversation's own provider, the judge uses Copilot premium requests: about 60–350 per hour of Auto mode, billed on top of the conversation.
+  When GitHub Copilot does the reviewing, it uses about 60–350 premium requests per hour of Auto mode, on top of the conversation.
 </Note>
-
-This tab is where you see which judge is active and how it is billed. The Auto option in the composer picker shows only a short description, without the judge or its billing. If no judge can run on the host, the option shows **No judge available on this machine · asks you instead**, and commands go to you for approval.
 
 ### Providers With A Built-In Reviewer
 
-Some providers can review their own commands. Claude Code can use its own classifier instead of Traycer's judge. It is faster and costs nothing extra, but your [rules](#rules) do not apply to it. For that provider's conversations, the built-in reviewer takes the place of the judge above.
-
-Choose **Traycer's judge** or the provider's classifier for each provider here, or on that provider's **Permissions** tab in [Providers](/settings/providers). If the provider's own auto mode is unavailable, for example because an administrator turned it off, Traycer's judge reviews that turn and you’ll see a notice in the conversation.
+Claude Code can review its own commands with its own classifier. That is faster and free, but your [rules](#rules) don't apply to it. Choose between it and **Traycer's judge** here, or on the provider's **Permissions** tab in [Providers](/settings/providers).
 
 ## Rules
 
-Rules tell the judge what to trust and what to bring to you. Your rules add to Traycer's built-in ones, which you can expand under **Built-in** to read. They are saved to your account and apply on every machine.
+Rules tell the judge what to trust and what to bring to you. They add to Traycer's built-in rules and apply to your account on every host. With a team picked, this tab holds the team's **Approval policy**, which covers agents on every host running the team.
 
-| Section          | Use it for                                                                                                    |
-| ---------------- | ------------------------------------------------------------------------------------------------------------- |
-| **Environment**  | What the judge should trust: your repos, hosts, buckets, and internal services, in plain words.               |
-| **Always allow** | Actions to approve without asking.                                                                             |
-| **Ask first**    | Actions to send to you, unless you asked for exactly that action.                                             |
-| **Never allow**  | Security boundaries. These always come to you, whatever the conversation says. You can still approve them on the card; the judge never will. |
-| **Notes**        | Anything else the judge should read.                                                                           |
+| Section | Use it for |
+| --- | --- |
+| **Trusted context** | What the judge should trust: your repos, hosts, buckets and internal services, in plain words. |
+| **Always allow** | Routine actions to approve without asking. |
+| **Ask first** | Actions to send to you, unless you asked for exactly that. |
+| **Never allow** | Security boundaries. These always come to you. You can still approve them; the judge never will. |
 
-Click **Save rules** to apply your changes, or **Discard** to drop them.
+Click **Save rules** to apply your changes.
 
 ### Allow From Now On
 
-When the judge sends you an action only because you didn't ask for that exact action, the approval card says "Sent to you because you didn't ask for this exact action." and offers **Allow from now on…**. The same link appears on those decisions in [Activity](#activity).
-
-**Allow from now on…** opens the **Rules** tab with a drafted **Always allow** rule that names the judge's rule and the exact action. When Traycer knows where the conversation runs, the draft is narrowed to that repository and worktree branch. Edit the draft if you want it broader or narrower, then click **Save rules**. Nothing changes until you save.
+When the judge sends you something only because you didn't ask for that exact action, the approval card offers **Allow from now on…**. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save.
 
 ### Repository Rules
 
-A repository can add its own rules in a committed file:
-
-```text
-<repo>/.traycer/auto-policy.md
-```
-
-Repository rules can only add restrictions. Only their **Ask first** and **Never allow** sections apply; a repository cannot allow something your rules would send to you.
+A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Only its **Ask first** and **Never allow** sections apply. A repository can't allow something your rules would send to you.
 
 ## Activity
 
-**Recent decisions** lists what the judge decided on this host: when, in which conversation, which action, the outcome, and why. The host keeps the last 200 decisions. Filter by **All**, **Allowed**, **Asked you**, **Refused**, or **Couldn't decide**.
+**Recent decisions** lists what the judge decided on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
 
-Commands the judge approves run without a card in the conversation, so this is where to check them. Decisions stay on the host and are not synced.
+For a provider's built-in classifier, the list shows only what it allowed. What it refused reaches you as an ordinary approval.
 
-For a conversation reviewed by a provider's built-in classifier, Activity shows what the classifier allowed. What it refused reaches you as an ordinary approval and isn't listed here.
+## Allowed
 
-<Note>
-  If a host predates Auto mode, the Auto option says **Needs a newer
-  Traycer on this machine**, and these tabs ask you to update the host. See
-  [Overview](/settings/host).
-</Note>
+**Allowed** lists what agents may do on this computer without asking: each **Allow in this chat** that still applies, and your saved **Always allow** rules. Click **Remove** to take one back.
 
 ## Browser
 
-Control agent access to the in-app browser under **Settings → Browser → Agents**. See [Browser settings](/settings/browser#agents).
+**Let agents use the in-app browser** decides whether agents get Traycer's browser. When it is off, they use their own browser tools. See [Browser settings](/settings/browser#agents).

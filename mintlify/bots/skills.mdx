@@ -1,32 +1,69 @@
 ---
-title: "Bot skills"
-description: "Turn a repeated instruction into a skill, see which skills a bot uses, and review changes."
+title: "Skills"
+description: "Add skills, choose which agents get them, use them in a message, and approve changes."
+keywords: ["skills", "SKILL.md", "slash command", "import skills", "approve changes"]
 ---
 
-Use the bot's [description](/bots/create) for its job. Use a skill for a procedure you want it to repeat.
+A skill is a folder with a `SKILL.md` file: a name, a description of when to use it, and instructions. An agent uses a skill on its own when the work matches, or you can call it by name in a message.
 
-For example, once you've worked out a good review process, ask the bot to save it.
+Use the bot's [description](/bots/create) for its job. Use a skill for a procedure you want repeated.
+
+## Use a Skill in a Message
+
+Type `/` or `$` in the message box and pick a skill. A skill named `release-notes` is `/release-notes`. You can use several skills in one message, anywhere in the text. The coding agent's own commands are in the same list, but they work only at the start of a message.
+
+## Ask an Agent to Write One
 
 > Save our checkout review checklist as a skill. Include how to run the tests, how to tell a flaky failure from a regression, and the format we use for findings.
 
-## See What the Bot Uses
+The new skill may need approval before agents can use it. Check **Needs approval** in **Settings › Skills**.
 
-In **Bots**, open the bot's **…** menu and choose **Skills**. This opens **Settings** › **Skills** for that bot. You can also open **Edit bot** and click **Browse** next to **Skills**.
+## Add a Skill Yourself
 
-Open a skill to read its instructions. Check **Who gets it** to see where it applies. The skill's setting determines when edits take effect.
+Open **Settings › Skills** for Personal or a team, and click **Add skill**.
 
-| Setting | What happens to edits |
+- **From your files.** Drop a skill folder, a `.zip` or a `SKILL.md`, or use **Choose file** or **Choose folder**. Set **Who gets it** and the mode, then click **Add**.
+- **From GitHub.** Under **From a repository**, enter `owner/repo` or a GitHub link and click **Find skills**. Then choose how to take them:
+
+| Choice | What happens |
 | --- | --- |
-| **Supervised** | An agent's proposed change waits for approval. |
-| **Self-evolving** | Agents can put their edits to use immediately. |
-| **Frozen** | The skill stays as it is. You can't edit it while it's frozen. |
+| **Follow** | GitHub stays the source. Updates and new skills arrive by themselves. |
+| **Import** | You get copies to change in Traycer, and can still take GitHub's updates. |
 
-Skills that follow a GitHub repository can have different options. For example, **Auto-update, agents open PRs** lets agents suggest changes through pull requests in the repository.
+In a team, a member who isn't an admin sees **Ask to add**, and an admin decides.
 
-## Review a Change
+## Choose Who Gets It
 
-1. In **Settings** › **Skills**, open **Needs approval**.
-2. Open the proposed change and compare it with the instructions you want the bot to follow. If you want help checking it, choose **Review with an agent** when available.
-3. For an ordinary edit, choose **Approve** or **Decline**. If the change needs a team admin, you can read it while it waits.
+Open a skill and use **Who gets it**:
 
-A request to save a skill can leave a proposal waiting here. Check its status before relying on the new instructions in another chat.
+- **All your agents** in Personal, or all of a team's agents.
+- **A team and everyone's Personal**, which also reaches each member's own agents.
+- **Only some tasks and bots**, to pick whole Tasks or single bots.
+
+To see one bot's skills, open its **…** menu in **Bots** and choose **Skills**.
+
+## Choose Who Can Change It
+
+| Mode | What it does |
+| --- | --- |
+| **Supervised** | Changes wait for approval. |
+| **Self-evolving** | Agents edit it at once. |
+| **Frozen** | Nobody can edit it. |
+| **Auto-update** | Follows GitHub. For an imported skill, changes made in Traycer wait for approval. |
+| **Auto-update, agents open PRs** | Follows GitHub. Agents suggest changes as pull requests. |
+
+The last one is only for repositories you follow where Traycer can open pull requests.
+
+To stop agents from adding or editing any skills, open **Sources** and turn off **Agents can add and edit skills**. Agents can still use them.
+
+## Approve a Change
+
+1. In **Settings › Skills**, open **Needs approval**.
+2. Open the change and read it. **Review with an agent** opens a chat about it.
+3. Choose **Approve** or **Decline**. In a team, an admin decides.
+
+If two changes to one skill are waiting, approving one drops the other. Use **Merge with an agent** to combine them.
+
+## Skills Already on Your Computer
+
+**Installed** lists the skills your coding agents have on a computer, with the folder each one is in. To share one with your other computers or your team, add its folder with **Add skill**.

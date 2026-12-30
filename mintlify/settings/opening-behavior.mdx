@@ -3,60 +3,35 @@ title: "Opening behavior"
 description: "Choose whether links open in Traycer or your default browser, and whether new tiles open in the current pane or a new split."
 ---
 
-**Opening behavior** decides where links and new tiles land when you open them. It sits in the **Application** group of [Settings](/settings).
-
 ## Links
-
-In the installed mobile app, web links always open in the phone's own browser. The **Links** group is hidden there; the choices below apply outside the installed mobile app.
 
 **Open links** sets where a link opens when you click it:
 
 | Option | What it does |
 | --- | --- |
-| **In Traycer** | Opens the link in Traycer's [in-app browser](/panels/browsers). This is the default. |
-| **In default browser** | Opens the link in your computer's default browser. |
-| **Per link type** | Shows one row per kind of link, each set to **In Traycer** or **In default browser**. |
+| **In Traycer** | Opens it in the [in-app browser](/panels/browsers). This is the default. |
+| **In default browser** | Opens it in your computer's default browser. |
+| **Per link type** | Lets you choose for each kind: **Markdown** (messages, artifacts and previews), **Terminal**, **GitHub** (pull requests and commits) and **Images**. |
 
-With **Per link type**, the rows are:
+In the mobile app, web links always open in the phone's browser.
 
-| Link type | Covers |
-| --- | --- |
-| **Markdown** | Links in messages, artifacts, the communication graph and Markdown previews. |
-| **Terminal** | URLs and hyperlinks a terminal prints. |
-| **GitHub** | Pull request rows and headers, commits, and worktree pull request chips. |
-| **Images** | Images opened from the image viewer. |
-
-### Choose Where One Link Opens
-
-Right-click a web link in a message or other rendered Markdown to choose **Open in Browser** (Traycer's in-app browser), **Open in External Browser**, or **Copy Link**. These choices leave your **Open links** setting unchanged. **Open in Browser** is only offered where the link can open a browser tile.
-
-If a text selection extends beyond the link, the native menu stays available so you can copy the selected text. Touch devices keep their native long-press menu. File and email links also keep their native menu.
+To choose for one link, right-click it.
 
 ## Tile Placement
 
-**Open new tiles** sets where a newly opened tile goes:
+**Open new tiles** sets where a new tile goes: **In this pane**, **In a new split**, or **Per tile type** (the default), which has a row for each kind:
 
-| Option | What it does |
+| Tile type | Default |
 | --- | --- |
-| **Per tile type** | Shows one row per kind of tile, each set to **In this pane** or **In a new split**. This is the default. |
-| **In this pane** | Opens every new tile as a tab in the current pane. |
-| **In a new split** | Opens every new tile in a new pane beside the current one. |
+| **Files, diffs & artifacts** (also pull requests, command output and the communication graph) | In this pane |
+| **Agents & terminals** | In this pane |
+| **Side conversations** (started with `/btw` or `/side`) | In a new split |
 
-With **Per tile type**, the rows and their defaults are:
-
-| Tile type | Covers | Default |
-| --- | --- | --- |
-| **Files, diffs & artifacts** | Files, diffs, pull requests, artifacts, command output and the communication graph. | In this pane |
-| **Agents & terminals** | Agents and terminal sessions. | In this pane |
-| **Side conversations** | Asides started with `/btw` or `/side`, placed next to the original conversation. | In a new split |
-
-Browser tabs have their own placement, **Open browser tabs**, on the [Browser](/settings/browser#browser-placement) settings page.
-
-Windows too narrow to show more than one tile open everything in the current pane, whatever these settings say.
+Browser tabs have [their own placement](/settings/browser#browser-placement). Narrow windows open everything in the current pane.
 
 ## Modifier Clicks
 
-Outside the installed mobile app, modifier keys override these settings for one click:
+These override the settings for one click:
 
 | Click | What it does |
 | --- | --- |

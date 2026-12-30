@@ -1,0 +1,96 @@
+---
+title: "Tool connectors"
+description: "Connect Notion, Datadog, Stripe, Supabase and other services so a bot can look things up and act in them when you ask."
+keywords: ["buildkite", "cloudflare", "context7 (library docs)", "expo", "hugging face", "netlify", "render", "airtable", "asana", "box", "clickup", "granola", "monday.com", "notion", "plain", "datadog", "grafana cloud", "honeycomb", "jam", "amplitude", "mixpanel", "neon", "planetscale", "posthog", "prisma postgres", "statsig", "supabase", "hubspot", "launchdarkly", "paypal", "square", "stripe", "webflow", "zapier", "mcp"]
+---
+
+A tool connector gives your bots a service's tools to use when you ask. It doesn't start a bot when something changes in that service. For that, use a connector with [triggers](/connectors/overview#set-up-a-trigger) or a [webhook](/connectors/webhook).
+
+## Connect a Service
+
+<Steps>
+  <Step title="Pick the service">
+    In **Settings › Connectors**, check the environment you're in, then choose the service under **Add a connector**.
+  </Step>
+  <Step title="Sign in">
+    Follow the browser prompts and check the account before you approve access. A few services work differently. See [Services With Their Own Sign-In](#services-with-their-own-sign-in).
+  </Step>
+  <Step title="Check the tools">
+    Under **Your connectors**, open the **…** menu beside the service and choose **Tools**. Make sure your agent has the ones your request needs.
+  </Step>
+</Steps>
+
+If your service isn't listed, [add it as a custom connector](/connectors/custom).
+
+## Services With Their Own Sign-In
+
+| Service | What's different |
+| --- | --- |
+| **Context7** and **Hugging Face** | No sign-in. Traycer adds them right away. |
+| **Render** and **Square** | Enter the service's key in **API key**, or choose **Use a saved secret**. Keep the key out of chat. |
+| **Asana** | Follow the instructions shown for your account. If Traycer asks for an API key, enter it in the connector form. |
+| **HubSpot** | Only eligible accounts can connect. Ask your HubSpot admin whether yours can install Traycer. |
+| **Box** | Browser sign-in isn't available, so you can't add a new connection. One you already have keeps working. |
+
+## What to Ask
+
+Name the exact item, such as a link, ID, project or date range. If you only want an answer, say so: "make no changes".
+
+### Development
+
+| Service | Example request |
+| --- | --- |
+| **Buildkite** | Find the first failing job in this build. Did that job pass in the previous build on this branch? |
+| **Cloudflare** | Which DNS records apply to the docs subdomain? Explain what they point to without changing them. |
+| **Context7 (library docs)** | Look up the routing guide for the Next.js version in this project. Show the relevant example and link the source. |
+| **Expo** | Find the first failed step in this Android build and compare it with the last successful build for the same profile. |
+| **Hugging Face** | Compare the model cards for these two public models. What do they say about supported languages and intended use? |
+| **Netlify** | Look at the failed deploy preview for this branch and find the first build error. |
+| **Render** | For this service, compare the failed deploy with the last successful one and summarize the first error. |
+
+### Productivity
+
+| Service | Example request |
+| --- | --- |
+| **Airtable** | In the Launch base, check the Review view of the Assets table. Which items lack an owner? |
+| **Asana** | In the launch project, list incomplete tasks due this week and group them by assignee. |
+| **Box** | Compare the two release briefs in this folder. Which launch dates or requirements changed? |
+| **ClickUp** | In Engineering’s Bugs list, summarize the high-priority tasks that are still open. |
+| **Granola** | Summarize the decisions in Tuesday’s planning meeting. Separate assigned actions from suggestions. |
+| **monday.com** | On the release board, which items in This week are marked Blocked? Include the owner of each. |
+| **Notion** | Find the launch checklist under Product and list the open questions. Link each one to its source. |
+| **Plain** | Summarize this thread and draft a response that addresses the unanswered questions. Leave it here for review. |
+
+### Observability
+
+| Service | Example request |
+| --- | --- |
+| **Datadog** | For checkout in production, compare errors in the 30 minutes before and after 14:00 UTC today. |
+| **Grafana Cloud** | Which query supplies the request latency panel on this dashboard? Explain its filters and units. |
+| **Honeycomb** | For this trace, identify the longest span and explain which calls account for most of the delay. |
+| **Jam** | Turn this recording into reproduction steps. Separate what you observed from possible causes. |
+
+### Data
+
+| Service | Example request |
+| --- | --- |
+| **Amplitude** | Compare weekly active users on web and mobile over the last four complete weeks. Which events define activity? |
+| **Mixpanel** | For last week’s signups, how many people created their first project within a day? |
+| **Neon** | Compare the columns of the orders table on the preview and development branches. List differences only. |
+| **PlanetScale** | Which indexes are present on the orders table in the review branch? Compare them with the main branch. |
+| **PostHog** | In the web project, compare the number of people who started signup with those who finished it last week. |
+| **Prisma Postgres** | Compare the columns in the test database with the User model in this workspace. Flag mismatches without applying changes. |
+| **Statsig** | Summarize the latest results for this experiment. Separate the primary metric from the guardrail metrics. |
+| **Supabase** | In the test project, which columns link orders to customers? Show the relationships only. |
+
+### Business
+
+| Service | Example request |
+| --- | --- |
+| **HubSpot** | In the renewals pipeline, count deals by stage and highlight any stage with no activity this month. |
+| **LaunchDarkly** | Compare this flag’s targeting rules in development and production. Explain the differences without editing them. |
+| **PayPal** | Explain the status of this test transaction and list the recorded changes in order. Do not issue a refund. |
+| **Square** | Check the status of this test order at the selected location. Leave out customer details and make no changes. |
+| **Stripe** | For this test invoice, explain its current status and the sequence of payment attempts. Make no changes. |
+| **Webflow** | In the Articles collection, list drafts without a summary. Suggest copy here without publishing anything. |
+| **Zapier** | Which available actions could add a row to the release tracker? Tell me what information each requires without running it. |
