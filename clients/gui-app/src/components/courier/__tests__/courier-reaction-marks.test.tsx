@@ -705,7 +705,7 @@ describe("CourierReactionPicker", () => {
     expect(onPick).toHaveBeenCalledExactlyOnceWith(null);
   });
 
-  it.each(["picker", "Layout"])(
+  it.each(["picker", "Layout", "composer"] as const)(
     "keeps focus with %s when the message buttons move",
     async (from) => {
       vi.useFakeTimers();
@@ -713,6 +713,7 @@ describe("CourierReactionPicker", () => {
         const draw = (position: "above" | "below") => (
           <TooltipProvider>
             <button type="button">Layout</button>
+            <textarea aria-label="Message" />
             <CourierActionPlacementContext value={position}>
               <CourierReactionPicker
                 blockId="block-1"
@@ -733,14 +734,15 @@ describe("CourierReactionPicker", () => {
           expect(row.isConnected).toBe(true);
           view.rerender(draw("below"));
         });
+        const composer = screen.getByRole("textbox", { name: "Message" });
+        if (from === "composer") composer.focus();
         // Radix returns focus on a timer after the popup unmounts.
         await act(async () => {
           await vi.runOnlyPendingTimersAsync();
         });
         expect(row.isConnected).toBe(false);
-        expect(document.activeElement).toBe(
-          from === "picker" ? trigger : layout,
-        );
+        const expected = { picker: trigger, Layout: layout, composer };
+        expect(document.activeElement).toBe(expected[from]);
       } finally {
         vi.useRealTimers();
       }

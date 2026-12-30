@@ -566,113 +566,134 @@ for (const [view, writer, question] of [
   ["delivery", "Omar Farouk", "Does the export include archived projects?"],
   ["activity", "Mia Chen", "Can you invite me to the channel?"],
 ] as const) {
-  test(`a narrow desktop column keeps the ${view} preview and message readable`, async ({
-    page,
-  }) => {
-    // Three columns between the sidebars leave 250px each, with desktop bubbles.
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(fixture("bot-chat-outside") + "?view=" + view);
-    await page.addStyleTag({
-      content: "html { font-size: 15px; } #root { width: 250px; }",
-    });
-    if (view === "delivery")
-      await page.getByTestId("outside-fold").getByRole("button").click();
-    const row = page.getByRole("button", { name: new RegExp(writer) });
-    await expect(row).toBeVisible();
-    await page.evaluate(() => document.fonts.ready);
-    const sender = await boxOf(row.getByText(writer, { exact: true }));
-    const preview = await boxOf(row.getByText(question, { exact: true }));
-    expect(preview.y).toBeGreaterThanOrEqual(sender.y + sender.height);
-    expect(preview.width).toBeGreaterThan((await boxOf(row)).width * 0.65);
-    await row.click();
-    const bubble = page
-      .locator('[data-courier-highlight-surface="person"]')
-      .filter({ hasText: question });
-    await expect(bubble).toBeVisible();
-    await bubble.hover();
-    const messageColumn = bubble.locator(
-      "xpath=ancestor::*[@data-courier-bubble-group][1]",
-    );
-    const actions = messageColumn.locator(
-      '[data-testid="courier-bubble-line"]',
-    );
-    await expect(actions).toBeVisible();
-    const layout = await bubble.evaluate((element, activity) => {
-      const bubbleBox = element.getBoundingClientRect();
-      const messageColumn = element.closest<HTMLElement>(
-        "[data-courier-bubble-group]",
+  for (const position of ["above", "beside"] as const) {
+    test(`a narrow desktop column keeps the ${view} preview and message readable with buttons ${position}`, async ({
+      page,
+    }) => {
+      // Three columns between the sidebars leave 250px each, with desktop bubbles.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(
+        `${fixture("bot-chat-outside")}?view=${view}&messageButtons=${position}`,
       );
-      if (messageColumn === null) throw new Error("message column is missing");
-      const line = messageColumn.querySelector<HTMLElement>(
+      await page.addStyleTag({
+        content: "html { font-size: 15px; } #root { width: 250px; }",
+      });
+      if (view === "delivery")
+        await page.getByTestId("outside-fold").getByRole("button").click();
+      const row = page.getByRole("button", { name: new RegExp(writer) });
+      await expect(row).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const sender = await boxOf(row.getByText(writer, { exact: true }));
+      const preview = await boxOf(row.getByText(question, { exact: true }));
+      expect(preview.y).toBeGreaterThanOrEqual(sender.y + sender.height);
+      expect(preview.width).toBeGreaterThan((await boxOf(row)).width * 0.65);
+      await row.click();
+      const bubble = page
+        .locator('[data-courier-highlight-surface="person"]')
+        .filter({ hasText: question });
+      await expect(bubble).toBeVisible();
+      await bubble.hover();
+      const messageColumn = bubble.locator(
+        "xpath=ancestor::*[@data-courier-bubble-group][1]",
+      );
+      const actions = messageColumn.locator(
         '[data-testid="courier-bubble-line"]',
       );
-      if (line === null) throw new Error("message action line is missing");
-      const dots = messageColumn.querySelector<HTMLElement>(
-        "[data-courier-action-dots]",
-      );
-      if (dots === null) throw new Error("message action dots are missing");
-      const marks =
-        element
-          .closest<HTMLElement>("[data-chat-transcript]")
-          ?.querySelector<HTMLElement>(
-            '[data-testid="chat-turn-minimap-hit-strip"]',
-          ) ?? null;
-      const style = getComputedStyle(element);
-      const inset = activity
-        ? 2.375 *
-          Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
-        : Number.parseFloat(style.getPropertyValue("--courier-dots-inset"));
-      const clock = element.querySelector("time");
-      const clockBox = clock?.getBoundingClientRect() ?? null;
-      return {
-        bubbleWidth: bubbleBox.width,
-        messageColumnWidth: messageColumn.getBoundingClientRect().width,
-        inset,
-        bubbleLeft: bubbleBox.left,
-        bubbleRight: bubbleBox.right,
-        lineRight: line.getBoundingClientRect().right,
-        dotsLeft: dots.getBoundingClientRect().left,
-        dotsRight: dots.getBoundingClientRect().right,
-        marksLeft: marks?.getBoundingClientRect().left ?? null,
-        clockLeft: clockBox?.left ?? null,
-        clockRight: clockBox?.right ?? null,
-      };
-    }, view === "activity");
-    expect(layout.inset).toBeGreaterThan(0);
-    const listRight = await bubble.evaluate((element) => {
-      for (
-        let ancestor = element.parentElement;
-        ancestor !== null;
-        ancestor = ancestor.parentElement
-      ) {
-        const overflow = getComputedStyle(ancestor);
-        if (
-          /auto|scroll/u.test(`${overflow.overflowX} ${overflow.overflowY}`)
-        ) {
-          const bounds = ancestor.getBoundingClientRect();
-          return bounds.left + ancestor.clientLeft + ancestor.clientWidth;
-        }
+      await expect(actions).toBeVisible();
+      const frame = await boxOf(bubble);
+      // Only the delivery has a time inside this person's bubble.
+      if (view === "delivery") {
+        const label = await boxOf(bubble.locator("time"));
+        expect(label.x).toBeGreaterThanOrEqual(frame.x);
+        expect(label.x + label.width).toBeLessThanOrEqual(
+          frame.x + frame.width,
+        );
       }
-      throw new Error("chat list is missing");
-    });
-    const freeRoomRight = layout.marksLeft ?? listRight;
-    expect(Math.abs(layout.lineRight - freeRoomRight)).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(layout.bubbleWidth - (layout.messageColumnWidth - layout.inset)),
-    ).toBeLessThanOrEqual(1);
-    expect(layout.dotsLeft).toBeGreaterThanOrEqual(layout.bubbleRight - 0.5);
-    expect(layout.dotsRight).toBeLessThanOrEqual(listRight + 0.5);
-    if (view === "delivery") {
-      expect(layout.clockLeft).not.toBeNull();
-      expect(layout.clockRight).not.toBeNull();
+      if (position === "above") {
+        await expect(actions.locator("[data-courier-action-dots]")).toHaveCount(
+          0,
+        );
+        await expect(
+          actions.getByRole("button", { name: "Copy text" }),
+        ).toBeVisible();
+        expect(
+          await bubble.evaluate((el) =>
+            getComputedStyle(el).getPropertyValue("--courier-dots-inset"),
+          ),
+        ).toBe("");
+        expect(frame.width).toBeGreaterThan((await boxOf(row)).width * 0.75);
+        expect(
+          Math.abs(frame.width - (await boxOf(messageColumn)).width),
+        ).toBeLessThanOrEqual(1);
+        return;
+      }
+      const layout = await bubble.evaluate((element, activity) => {
+        const bubbleBox = element.getBoundingClientRect();
+        const messageColumn = element.closest<HTMLElement>(
+          "[data-courier-bubble-group]",
+        );
+        if (messageColumn === null)
+          throw new Error("message column is missing");
+        const line = messageColumn.querySelector<HTMLElement>(
+          '[data-testid="courier-bubble-line"]',
+        );
+        if (line === null) throw new Error("message action line is missing");
+        const dots = messageColumn.querySelector<HTMLElement>(
+          "[data-courier-action-dots]",
+        );
+        if (dots === null) throw new Error("message action dots are missing");
+        const marks =
+          element
+            .closest<HTMLElement>("[data-chat-transcript]")
+            ?.querySelector<HTMLElement>(
+              '[data-testid="chat-turn-minimap-hit-strip"]',
+            ) ?? null;
+        const style = getComputedStyle(element);
+        const inset = activity
+          ? 2.375 *
+            Number.parseFloat(
+              getComputedStyle(document.documentElement).fontSize,
+            )
+          : Number.parseFloat(style.getPropertyValue("--courier-dots-inset"));
+        return {
+          bubbleWidth: bubbleBox.width,
+          messageColumnWidth: messageColumn.getBoundingClientRect().width,
+          inset,
+          bubbleRight: bubbleBox.right,
+          lineRight: line.getBoundingClientRect().right,
+          dotsLeft: dots.getBoundingClientRect().left,
+          dotsRight: dots.getBoundingClientRect().right,
+          marksLeft: marks?.getBoundingClientRect().left ?? null,
+        };
+      }, view === "activity");
+      expect(layout.inset).toBeGreaterThan(0);
+      const listRight = await bubble.evaluate((element) => {
+        for (
+          let ancestor = element.parentElement;
+          ancestor !== null;
+          ancestor = ancestor.parentElement
+        ) {
+          const overflow = getComputedStyle(ancestor);
+          if (
+            /auto|scroll/u.test(`${overflow.overflowX} ${overflow.overflowY}`)
+          ) {
+            const bounds = ancestor.getBoundingClientRect();
+            return bounds.left + ancestor.clientLeft + ancestor.clientWidth;
+          }
+        }
+        throw new Error("chat list is missing");
+      });
+      const freeRoomRight = layout.marksLeft ?? listRight;
+      expect(Math.abs(layout.lineRight - freeRoomRight)).toBeLessThanOrEqual(1);
       expect(
-        layout.clockLeft ?? Number.POSITIVE_INFINITY,
-      ).toBeGreaterThanOrEqual(layout.bubbleLeft);
-      expect(layout.clockRight ?? Number.NEGATIVE_INFINITY).toBeLessThanOrEqual(
-        layout.bubbleRight,
-      );
-    }
-  });
+        Math.abs(
+          layout.bubbleWidth - (layout.messageColumnWidth - layout.inset),
+        ),
+      ).toBeLessThanOrEqual(1);
+      expect(layout.dotsLeft).toBeGreaterThanOrEqual(layout.bubbleRight - 0.5);
+      expect(layout.dotsRight).toBeLessThanOrEqual(listRight + 0.5);
+    });
+  }
 }
 
 test("web addresses read left to right in outside messages and replies", async ({

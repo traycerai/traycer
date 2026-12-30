@@ -110,7 +110,7 @@ for (const width of [390, 260]) {
   });
 }
 
-test("the foot stays clear of the last text line, time, reactions and the extended Send now target", async ({
+test("the foot stays clear of the last text line and time", async ({
   page,
 }) => {
   await open(page, "scene=action-edges&width=670");
@@ -126,8 +126,26 @@ test("the foot stays clear of the last text line, time, reactions and the extend
   expect(under.textBoxes).toBeGreaterThan(0);
   expect(under.timeBoxes).toBeGreaterThan(0);
   expect(under.hits).toEqual([]);
+});
+
+test("the reaction picture stays clear of the actions in a narrow column", async ({
+  page,
+}) => {
+  await open(page, "scene=action-edges&width=260");
+  const group = groupOf(page, "Own message with a reaction");
+  await group.locator("[data-courier-bubble-box]").hover();
+  const line = capsuleOf(group);
+  await expectActionsShown(line);
+  const pill = await boxOf(line);
   const picture = group.locator("[data-courier-reaction-picture]").first();
   expectClear(pill, await boxOf(picture));
+  await clickAt(picture, await centreOf(picture));
+});
+
+test("the extended Send now target stays clear in a narrow column", async ({
+  page,
+}) => {
+  await open(page, "scene=action-edges&width=210");
   const waiting = groupOf(page, "Own message waiting to send now");
   const send = waiting.getByRole("button", { name: "Waiting. Send now" });
   await waiting.locator("[data-courier-bubble-box]").hover();
@@ -180,8 +198,16 @@ test("a tall message keeps its buttons above the composer beside the arrow, then
   await page.mouse.move(point.x, point.y);
   await held(0);
   await scrollFootTo(list.bottom - 137);
+  // Start at the preferred corner again. Keeping the clear corner from
+  // the last scroll would miss a collision when the composer grows.
+  await page.mouse.move(2, 2);
+  await expect(line).not.toHaveAttribute("data-courier-pointed");
+  await page.mouse.move(point.x, point.y);
   await expectActionsShown(line);
   const foot = await boxOf(line);
+  const arrowBox = await boxOf(arrow);
+  expect(foot.left).toBeLessThan(arrowBox.left);
+  expect(foot.right).toBeGreaterThan(arrowBox.right);
   expect((await boxOf(bubble)).bottom - foot.top).toBeCloseTo(12, 0);
   expect((await contentUnder(group, foot)).hits).toEqual([]);
   // No fresh hover. Only the inset changes while the list and pointer stay put.
@@ -194,9 +220,23 @@ test("a tall message keeps its buttons above the composer beside the arrow, then
   await page.evaluate(() =>
     window.__courierBubbleLineRoom?.setComposerInset(0),
   );
-  await expect.poll(async () => (await boxOf(line)).top).toBe(foot.top);
+  await expect.poll(() => boxOf(line)).toEqual(foot);
   expect((await contentUnder(group, await boxOf(line))).hits).toEqual([]);
   await expectActionsShown(line);
+  // The inline time can extend one pixel below its wrapper. Hold the
+  // capsule just inside that pixel without moving the pointer.
+  const inset = list.bottom - foot.bottom + 0.75;
+  await page.evaluate(
+    (px) => window.__courierBubbleLineRoom?.setComposerInset(px),
+    inset,
+  );
+  await expect(scroller).toHaveCSS(
+    "--transcript-end-inset",
+    String(inset) + "px",
+  );
+  await nextFrames(page, 2);
+  await expectActionsShown(line);
+  expectClear(await boxOf(line), await boxOf(bubble.locator("time")));
 });
 
 test("Show more keeps its click with actions on the lower edge", async ({

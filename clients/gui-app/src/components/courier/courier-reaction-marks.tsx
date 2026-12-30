@@ -324,7 +324,7 @@ export function CourierReactionPicker(props: {
  * Shift+Tab (`"previous"`), and nowhere after anything else (a scroll of the
  * list, a click elsewhere, the message or React going away).
  */
-type RowClose = "back" | "next" | "previous" | null;
+type RowClose = "back" | "moved" | "next" | "previous" | null;
 
 /**
  * A row of the six reactions over React, the one the person gave pressed. One
@@ -349,8 +349,11 @@ function CourierReactionRow(props: {
   // A position change closes the picker without a dismissal event. Check
   // focus before the row leaves the DOM, while Layout may already hold it.
   useLayoutEffect(() => {
-    if (rowRef.current?.contains(document.activeElement))
-      closing.current = "back";
+    if (
+      closing.current === null &&
+      rowRef.current?.contains(document.activeElement)
+    )
+      closing.current = "moved";
   }, [placement]);
   // The part of the conversation the row stays inside, found as it opens:
   // the list, so it flips under the button rather than covering the pane's
@@ -453,7 +456,13 @@ function CourierReactionRow(props: {
           picked.current = false;
           const trigger = buttonRef.current;
           if (trigger === null || how === null) return;
-          if (how === "back") {
+          if (how === "moved") {
+            // A click during the exit animation may already have put focus
+            // in the composer or another control.
+            const active = document.activeElement;
+            if (active !== document.body && active?.isConnected) return;
+          }
+          if (how === "back" || how === "moved") {
             // Keep the label shut and the list where it is.
             returnFocusInPlace(trigger);
             return;
