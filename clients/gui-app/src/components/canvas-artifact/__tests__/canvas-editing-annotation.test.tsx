@@ -182,8 +182,8 @@ function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
 }
 
-function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
-  const task = warmSendToTask(SCOPE.epicId, chats);
+/** A board's page, as far as what is drawn over it asks. */
+function pageBridge(): SandboxBridgeHost {
   const bridge = realBridge();
   vi.spyOn(bridge, "elementBox").mockResolvedValue({
     x: 40,
@@ -200,9 +200,14 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
       useCanvasSelectionStore.getState().selection?.element ?? null,
     ),
   );
-  registry = registryServing(bridge, SHA);
-  // The overlay measures the frame it sits over, and the action bar portals
-  // into the pane around it, so the frame must live in one.
+  return bridge;
+}
+
+/**
+ * The frame of a board in its pane: the overlay measures the frame it sits over,
+ * and the action bar portals into the pane around it.
+ */
+function frameInPane(): HTMLIFrameElement {
   stage = document.createElement("div");
   stage.className = "react-flow";
   document.body.append(stage);
@@ -212,8 +217,15 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
   Object.defineProperty(frame, "clientHeight", { value: 360 });
   // jsdom lays nothing out; the capture rect is the frame's box on screen.
   frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+  return frame;
+}
+
+function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
+  const task = warmSendToTask(SCOPE.epicId, chats);
+  const bridge = pageBridge();
+  registry = registryServing(bridge, SHA);
   registry.update(BOARD_PATH, {
-    frame,
+    frame: frameInPane(),
     source: {
       kind: "artifact",
       canvas: true,
@@ -301,6 +313,42 @@ afterEach(() => {
   useCanvasSelectionStore.getState().clear();
 });
 
+/**
+ * The board as its view's own provider draws it, over the open task: a pick
+ * there is that view's, which lets go of it as the board goes off show.
+ */
+function mountViewOver(chats: ReadonlyArray<ChatProjection>): {
+  readonly events: CanvasFrameEvents;
+  readonly bridge: SandboxBridgeHost;
+} {
+  const task = warmSendToTask(SCOPE.epicId, chats);
+  const view: { events: CanvasFrameEvents | null } = { events: null };
+  function Board() {
+    view.events = use(CanvasFrameEventsContext);
+    return view.events?.renderOverlay?.(BOARD_PATH, true) ?? null;
+  }
+  render(
+    <EpicSessionContext.Provider value={task}>
+      <QueryClientProvider client={new QueryClient()}>
+        <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-1">
+          <Board />
+        </CanvasSelectionProvider>
+      </QueryClientProvider>
+    </EpicSessionContext.Provider>,
+  );
+  const { events } = view;
+  if (events === null) throw new Error("the view gave no events");
+  const bridge = pageBridge();
+  vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
+  vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
+  act(() => {
+    events.onFrame?.(BOARD_PATH, frameInPane());
+    events.onBridge(BOARD_PATH, bridge);
+    events.onServedSource?.(BOARD_PATH, SHA);
+  });
+  return { events, bridge };
+}
+
 /** The same canvas in another pane: its provider, and its page of the board. */
 function mountAnotherView(): {
   readonly events: CanvasFrameEvents;
@@ -381,7 +429,8 @@ const MEANWHILE: ReadonlyArray<{
   readonly happens: () => void | Promise<void>;
 }> = [
   {
-    meanwhile: "the board goes off show and comes back",
+    meanwhile:
+      "the board goes off show and comes back under an element no view picked, as an attached comment's",
     happens: () => {
       act(() => registry.setView(viewOfPage("second")));
       act(() => registry.setView(viewOfPage("first")));
@@ -873,6 +922,35 @@ describe("attaching a selected range to a chat", () => {
     ];
     expect(cardsIn("chat-1")).toMatchObject(cardOf("big"));
     expect(cardsIn("chat-2")).toMatchObject(cardOf("dog"));
+  });
+
+  // A pick is its view's, and that view lets go of it as its board goes off
+  // show: the bar that knew where the card went goes with it.
+  it("leaves the sent card in its chat and makes another for the next, once a picked element's board has gone off show and come back", async () => {
+    attachIntoDrafts();
+    const { events, bridge } = mountViewOver([CHAT_ONE, CHAT_TWO]);
+    vi.spyOn(bridge, "hitTest").mockResolvedValue(LITERAL.element);
+    const pick = () =>
+      act(async () => {
+        events.onEditPointer(BOARD_PATH, { x: 40, y: 100 });
+        await Promise.resolve();
+      });
+    await pick();
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+
+    act(() => events.onCanvasView?.(viewOfPage("second")));
+    act(() => events.onCanvasView?.(viewOfPage("first")));
+
+    expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    expect(screen.queryByRole("button", CHOOSE_WHO)).toBeNull();
+
+    await pick();
+    await screen.findByRole("button", CHOOSE_WHO);
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(1);
+    expect(cardsIn("chat-2")).toHaveLength(1);
   });
 
   // The list is opened over the old selection, shown until the page answers, and

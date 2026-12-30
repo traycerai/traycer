@@ -113,6 +113,26 @@ export async function waitForHeldAnswer(page: Page): Promise<void> {
   await page.waitForFunction(() => (window.__answerHold?.held.length ?? 0) > 0);
 }
 
+/**
+ * With a board's `element` answers held, lets the one for a press through and
+ * holds the next from that board: its description of what was pressed, which a
+ * new comment waits for.
+ */
+export async function holdDescriptionAfterHit(
+  page: Page,
+  board: string,
+): Promise<void> {
+  await waitForHeldAnswer(page);
+  await page.evaluate((title) => {
+    const hold = window.__answerHold;
+    if (hold === undefined) return;
+    hold.release();
+    hold.key = "element";
+    hold.from = title;
+  }, board);
+  await waitForHeldAnswer(page);
+}
+
 /** Lets the held answers arrive, and holds no more. */
 export async function releaseAnswers(page: Page): Promise<void> {
   await page.evaluate(() => window.__answerHold?.release());

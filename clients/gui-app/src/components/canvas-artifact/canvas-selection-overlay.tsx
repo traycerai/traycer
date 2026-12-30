@@ -494,9 +494,10 @@ export function CanvasSelectionOverlay(props: {
         box={box}
         frame={frame}
         hideAction={Boolean(props.hideAction)}
-        // Out of the way of a press. And every view has the one selection, while
-        // the bar stands over the whole canvas: a view that has the board out of
-        // sight must not offer it. Concealed, it keeps what it remembers.
+        // Out of the way of a press, and of a view that has the board out of
+        // sight: the bar stands over the whole canvas. An element picked in this
+        // view is let go of then. One picked in another view, or that an attached
+        // comment is on, stays selected, and its bar keeps what it remembers.
         concealAction={Boolean(props.concealAction) || pointerDown || !isOnShow}
         capturing={capturing}
         scope={props.scope}

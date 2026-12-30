@@ -208,6 +208,9 @@ export function CanvasSelectionProvider(
             bridge === entry.bridge &&
             sha256 !== null &&
             followInsertedIds(selection, sha256) !== null &&
+            // Its board can be out of sight by now: a teammate moved it, or the
+            // reader went back to the comment they have open.
+            isBoardOnShow(registry, selection.boardPath) &&
             useCanvasSelectionStore.getState().generation === generation
           );
         },
