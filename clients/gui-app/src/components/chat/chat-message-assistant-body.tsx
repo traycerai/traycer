@@ -934,7 +934,7 @@ function courierRequestItem(
 
 /**
  * A request card (open or settled) in a bot's conversation: the bot bubble's
- * width and actions, which show at its right (and dock on touch), and its
+ * width and actions (docked on touch), and its
  * own box marked so a keyboard jump from a reply quote strip lands focus on
  * it.
  */
@@ -1010,7 +1010,7 @@ function CourierRequestBubble(props: {
 
 /**
  * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
- * highlight hugs the bubble and its actions stand at its right; over next
+ * highlight hugs the bubble and anchors its actions. Over next
  * steps, the width it shares with them, where that cap then stands.
  */
 function courierBubbleAnchorClass(
