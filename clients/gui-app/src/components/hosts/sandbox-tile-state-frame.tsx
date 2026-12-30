@@ -58,7 +58,7 @@ import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-brow
 
 /**
  * Wraps a tile's body and carries its team-host disclosure. On a sandbox host
- * that is frozen, asleep or waking, a non-chat tile's body stays mounted,
+ * that is frozen, asleep or waking, a tile's body stays mounted,
  * hidden and inert, while the overlay owns its status and actions:
  * the state beside Out of credits (with its removal date when known),
  * "Suspended, resumes on your next action" with Resume, "Stopped" with Start,
@@ -71,30 +71,30 @@ import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-brow
  * render of every tile, sandbox or not and overlay or not, so neither the
  * directory's first answer nor toggling `inert` ever remounts the body.
  *
- * Reads the tile's own host (`useTabHostId`). Live chats own their lifecycle
- * surfaces and stay interactive; their team disclosure still mounts here.
- * Any tile, chat or not, on a computer that is not the window's own is hidden
+ * Reads the tile's own host (`useTabHostId`). A `staysOpen` tile owns its lifecycle
+ * surfaces and stays interactive; its team disclosure still mounts here.
+ * Any tile, `staysOpen` or not, on a computer that is not the window's own is hidden
  * the same way under its door cover (`TileDoorCoverLayer`) while that computer
  * refuses this account with a state of its own. With no host runtime above the tile
  * at all the children come back unwrapped: there is no directory to read.
  */
 export function SandboxTileStateFrame(props: {
-  /** The chat a chat tile shows; null for every other tile. */
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  /** A conversation or a message box, which says the sandbox's state itself. */
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   // A tile rendered with no host runtime above it (a shell mounted bare, a
   // tile under test) has no directory to read and no sandbox to frame.
   if (useHostBinding() === null) return props.children;
   return (
-    <SandboxTileStateFrameInRuntime chat={props.chat}>
+    <SandboxTileStateFrameInRuntime staysOpen={props.staysOpen}>
       {props.children}
     </SandboxTileStateFrameInRuntime>
   );
 }
 
 function SandboxTileStateFrameInRuntime(props: {
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const hostId = useTabHostId();
@@ -111,7 +111,7 @@ function SandboxTileStateFrameInRuntime(props: {
   const catchingUp =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wakeCatchUp(hostId) }) >
     0;
-  const sandboxTile = props.chat === null && facts !== null;
+  const sandboxTile = !props.staysOpen && facts !== null;
   const summary =
     useSandboxRow("hostId", sandboxTile ? hostId : null, sandboxTile) ?? null;
   const stateOverlay = sandboxTile
