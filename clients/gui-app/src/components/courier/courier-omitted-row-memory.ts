@@ -12,6 +12,10 @@ import {
   isLeftOutAt,
 } from "@/components/courier/courier-transcript-projection";
 import {
+  finishedOutsideKeys,
+  outsideKeysOfTexts,
+} from "@/components/courier/outside-events";
+import {
   courierGreetingEndRowId,
   isBotGreetingRow,
 } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -51,7 +55,8 @@ const MAX_REMEMBERED_OMITTED_ROWS = 4000;
  * row. A row hidden because it was exchanged with a chat outside
  * `exchangePeers` reloads once that chat joins them, and only that row does.
  * A row whose turn holds other changes of the bot's workers than it did then
- * reloads once as well: one of them can be drawn in it.
+ * reloads once as well: one of them can be drawn in it. So does a row whose
+ * text can be the last words on an outside message that loaded after it.
  *
  * The remembered set outlives a new epoch and the void before it: rows are
  * keyed by id, not ordinal, and a body that changed with the epoch has a new
@@ -72,6 +77,8 @@ export interface CourierOmittedRowMemory {
     readonly transcript: TranscriptWindow | null;
     readonly exchangePeers: CourierExchangePeers;
     readonly workerChanges: WorkerSkillChangesByTurn;
+    /** {@link finishedOutsideKeys} of the loaded rows. */
+    readonly finishedOutside: ReadonlySet<string>;
   }): boolean;
 }
 
@@ -137,12 +144,20 @@ function freshRememberableEntry(input: {
   return freshSpanNamesRow(transcript, ordinal, entry.rowId) ? entry : null;
 }
 
+function outsideTargetOf({ outside }: RowSkeletonEntry): string | undefined {
+  return outside?.kind === "work" || outside?.kind === "mixed"
+    ? outside.target
+    : undefined;
+}
+
 interface RememberedOmittedRow {
   readonly bodyDigest: string;
   /** The chats that would make the row drawn by joining `exchangePeers`. */
   readonly undrawnChatIds: readonly string[];
   /** The workers' changes its turn held ({@link turnChangesKey}). */
   readonly turnChanges: string;
+  /** The outside messages not seen finished that could have a text of it drawn. */
+  readonly awaitedOutside: readonly string[];
 }
 
 function rememberOmittedRow(
@@ -161,6 +176,9 @@ function rememberOmittedRow(
 
 export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
   const rememberedByRowId = new Map<string, RememberedOmittedRow>();
+  // Kept once seen, so a row and its outside message that are never loaded
+  // together do not take turns reloading.
+  const seenFinishedOutside = new Set<string>();
   let lastFencedMap: ReadonlyMap<number, string> | null = null;
   let fencedRowIds: ReadonlySet<string> | null = null;
   let lastWithheldMap: ReadonlyMap<number, string> | null = null;
@@ -200,6 +218,8 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
         cut,
       } = input;
       if (transcript === null || transcript.invalidated) return;
+      for (const key of finishedOutsideKeys(messages))
+        seenFinishedOutside.add(key);
       const keptIds = new Set(keptBeforeJoin.map((row) => row.id));
       const ordinals = skeletonOrdinalByRowId(transcript.skeleton);
       const greetingEndOrdinal = greetingBoundaryOrdinal(transcript, ordinals);
@@ -238,12 +258,22 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
             (chatId) => !exchangePeers.has(chatId),
           ),
           turnChanges: turnChangesKey(workerChanges, entry),
+          awaitedOutside: outsideKeysOfTexts(
+            message,
+            outsideTargetOf(entry),
+          ).filter((key) => !seenFinishedOutside.has(key)),
         });
       }
     },
 
     isOmitted(input): boolean {
-      const { entry, transcript, exchangePeers, workerChanges } = input;
+      const {
+        entry,
+        transcript,
+        exchangePeers,
+        workerChanges,
+        finishedOutside,
+      } = input;
       if (entry.personReaction === true) return false;
       if (transcript === null) return false;
       if (transcript.untrackedRetainedSiblingRows.has(entry.rowId)) {
@@ -257,6 +287,7 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
         !remembered.undrawnChatIds.some((chatId) =>
           exchangePeers.has(chatId),
         ) &&
+        !remembered.awaitedOutside.some((key) => finishedOutside.has(key)) &&
         remembered.turnChanges === turnChangesKey(workerChanges, entry)
       );
     },

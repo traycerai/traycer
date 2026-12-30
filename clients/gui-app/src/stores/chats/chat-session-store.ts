@@ -16217,6 +16217,7 @@ function buildChatSessionStore(
           transcriptDerived: null,
           ...emptyEventFacts(),
           liveProviderUsage: undefined,
+          transcriptReadsSettled: true,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a
@@ -17773,6 +17774,8 @@ function buildChatSessionStore(
       lostConnection: boolean,
     ) {
       if (!lostConnection) return false;
+      // The next snapshot plans its own reads.
+      endCachedPages();
       const revoked =
         close?.code === "EPIC_ACCESS_DENIED" ||
         isUnauthorizedClose(event.status, event.reason);

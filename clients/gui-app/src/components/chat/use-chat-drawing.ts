@@ -25,7 +25,10 @@ import {
   projectActivityTranscript,
   withoutRowsLeftOut,
 } from "@/components/courier/courier-transcript-projection";
-import { outsideTurnEvents } from "@/components/courier/outside-events";
+import {
+  finishedOutsideKeys,
+  outsideTurnEvents,
+} from "@/components/courier/outside-events";
 import {
   createCourierOmittedRowMemory,
   type CourierOmittedRowMemory,
@@ -292,12 +295,14 @@ export function courierRowView({
     entry === null ||
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
+  const finishedOutside = finishedOutsideKeys(messages);
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
     omittedRowMemory.isOmitted({
       entry,
       transcript,
       exchangePeers,
       workerChanges,
+      finishedOutside,
     });
   const isSilentLiveRow = (rowId: string): boolean => {
     if (silentLiveRowIds.has(rowId)) return true;

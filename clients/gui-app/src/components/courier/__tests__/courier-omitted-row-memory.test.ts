@@ -89,6 +89,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(true);
 
@@ -99,6 +100,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
 
@@ -113,6 +115,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: fencedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
     const withheldAbsenceWindow = {
@@ -125,6 +128,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: withheldAbsenceWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
   });
@@ -180,6 +184,7 @@ describe("createCourierOmittedRowMemory", () => {
           transcript,
           exchangePeers,
           workerChanges: NO_WORKER_CHANGES,
+          finishedOutside: new Set(),
         }),
       ),
     ).toEqual([true, true, false]);
@@ -268,6 +273,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
     expect(
@@ -276,6 +282,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
     expect(
@@ -284,6 +291,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
     expect(
@@ -292,6 +300,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(true);
   });
@@ -350,6 +359,7 @@ describe("createCourierOmittedRowMemory", () => {
         transcript: coldWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
 
@@ -392,6 +402,7 @@ describe("createCourierOmittedRowMemory", () => {
         }),
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges: NO_WORKER_CHANGES,
+        finishedOutside: new Set(),
       }),
     ).toBe(false);
   });

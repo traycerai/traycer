@@ -14,7 +14,10 @@ import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import { CHAT_WINDOWS_SOFT_LIMIT_BYTES } from "@/stores/replica-memory/budget-limits";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  ChatStreamClient,
+  type ChatStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
@@ -49,6 +52,7 @@ import {
   type HostTranscript,
   type OldTurnDelivery,
 } from "./held-records-host-fixture";
+import { emitLegacySnapshot } from "./chat-session-test-support";
 import { inIndex } from "./chat-transcript-views-harness";
 import { chatOf, snapshotOf } from "./focused-exchange-chat-fixtures";
 
@@ -57,6 +61,8 @@ interface StreamHarness extends HeldRecordsPort {
     frame: Parameters<HeldRecordsPort["deliverRange"]>[0],
   ): ProjectedChatSubscribeServerFrame;
   readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
+  readonly deliverLegacySnapshot: () => void;
+  readonly reconnect: () => void;
 }
 
 /**
@@ -67,6 +73,7 @@ interface StreamHarness extends HeldRecordsPort {
 function createStreamHarness(minor: number): StreamHarness {
   const fake = new FakeStreamClient(false);
   let parsedOmissionFor: string | undefined;
+  let streamCallbacks: ChatStreamCallbacks | undefined;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: "host-viewport",
@@ -78,6 +85,7 @@ function createStreamHarness(minor: number): StreamHarness {
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: (epicId, chatId, callbacks) => {
+      streamCallbacks = callbacks;
       const client = new ChatStreamClient({
         wsStreamClient: fake,
         epicId,
@@ -128,6 +136,24 @@ function createStreamHarness(minor: number): StreamHarness {
     deliverSkeleton: emit,
     deliverIndexChanged: emit,
     deliverRange: emit,
+    reconnect: () => {
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+    },
+    deliverLegacySnapshot: () => {
+      if (streamCallbacks === undefined) throw new Error("Expected callbacks");
+      emitLegacySnapshot(
+        streamCallbacks,
+        {
+          epicId: "epic-viewport",
+          chatId: "chat-viewport",
+          userId: "owner-viewport",
+          hostId: "host-viewport",
+          snapshotHostId: "host-viewport",
+        },
+        { pendingFallback: undefined, pendingReturn: undefined },
+      );
+    },
     deliverBrokenRange: (frame) => {
       const { recordTags, ...range } = frame.range;
       // Leave the turn whole so accepting this answer would seat it.
@@ -443,6 +469,34 @@ describe("scrolling a windowed chat", () => {
       expect(seated(0)).toBe(true);
     },
   );
+
+  it("leaves the pending read to the next snapshot when the connection is lost", () => {
+    const { harness, chat, report, ranges } = cachedChat(1);
+    for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
+    report(row(1));
+    harness.reconnect();
+    vi.advanceTimersByTime(0);
+    expect(ranges()).toEqual([[1, 15]]);
+    const next = snapshotOf(chat, 220);
+    harness.deliverSnapshot(
+      inIndex("focused", {
+        ...next,
+        snapshot: { ...next.snapshot, transcriptEpoch: 2 },
+      }),
+    );
+    harness.deliverSkeleton(
+      hostSkeleton(chat, 2, { fromOrdinal: 0, toOrdinal: 240 }),
+    );
+    expect(ranges().slice(1)).toEqual([[0, 0]]);
+  });
+
+  it("settles its reads when the next host sends the whole chat", () => {
+    const { harness, state } = reportElevenGaps();
+    expect(state().transcriptReadsSettled).toBe(false);
+    harness.deliverLegacySnapshot();
+    expect(state().transcriptDerived).toBeNull();
+    expect(state().transcriptReadsSettled).toBe(true);
+  });
 
   it("cancels the pending cache restore on disposal", () => {
     const { harness, seated, state, ranges } = reportElevenGaps();
