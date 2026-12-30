@@ -1390,6 +1390,9 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
+          ...(segment.assistantImageContext === undefined
+            ? {}
+            : { assistantImageContext: segment.assistantImageContext }),
           ...(segment.reading === undefined
             ? {}
             : { reading: segment.reading }),

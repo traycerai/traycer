@@ -193,6 +193,8 @@ export interface SegmentSource {
 }
 
 export interface ToolSegment extends SegmentSource {
+  /** Carried into the Markdown bubble of a reply to the person. */
+  assistantImageContext?: AssistantMarkdownImageContext;
   id: string;
   /** Only for locally addressing the card when two records reuse a tool id. */
   imageCardId?: string;
