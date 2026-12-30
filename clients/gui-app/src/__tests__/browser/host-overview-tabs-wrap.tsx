@@ -99,6 +99,7 @@ export function Fixture(): ReactNode {
                     onSelectTab={() => undefined}
                     isMobile={false}
                     badges={NO_HOST_OVERVIEW_TAB_BADGES}
+                    notices={null}
                     bodies={bodies()}
                   />
                 </div>

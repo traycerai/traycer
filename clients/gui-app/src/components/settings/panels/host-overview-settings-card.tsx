@@ -250,10 +250,7 @@ function PersonalOrLocalHostSettingsRow(props: {
   const { lineProps, setupText, isLocal, upgradeCardShown, canEdit, give } =
     props;
   const statusText =
-    setupText ??
-    (isLocal
-      ? `Local · settings stay on ${lineProps.hostName}`
-      : (give.givingLine ?? "Personal"));
+    setupText ?? (isLocal ? "Local" : (give.givingLine ?? "Personal"));
   const showMoveButton = !(isLocal && upgradeCardShown);
   let control: ReactNode = null;
   if (showMoveButton && isLocal) {
