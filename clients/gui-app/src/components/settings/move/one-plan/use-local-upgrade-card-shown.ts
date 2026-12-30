@@ -1,3 +1,4 @@
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
@@ -15,5 +16,13 @@ export function useLocalUpgradeCardShown(hostId: string): boolean {
   const registeredCount = useRegisteredHosts().data?.hosts.length ?? 0;
   const scopeHostsCount = useHostScopeFor(WINDOW_HOST_SELECTION).hosts.length;
   const totalHosts = Math.max(registeredCount, scopeHostsCount);
-  return !keptLocal && localHostId === hostId && totalHosts > 1;
+  const claim = useClaimPlacementRead(hostId, false);
+  return (
+    (claim.data === undefined ||
+      claim.data === null ||
+      claim.data.state === "local") &&
+    !keptLocal &&
+    localHostId === hostId &&
+    totalHosts > 1
+  );
 }

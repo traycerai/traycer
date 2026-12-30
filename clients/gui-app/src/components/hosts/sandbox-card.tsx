@@ -364,7 +364,7 @@ export function SandboxHeaderNotices(props: {
   const failure = sandboxHeaderFailureLine(props.sandbox);
   const now = useSampledNow();
   return (
-    <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs">
+    <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs not-empty:pt-3">
       {frozen && credits !== null ? (
         <p
           className="pb-3 text-warning-foreground"

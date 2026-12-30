@@ -82,7 +82,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -628,9 +627,16 @@ export function EpicAccessCoordinator() {
         }
       }
       if (deleted) {
-        useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
         // Another computer can hold a task of its own with the same id.
-        const { cloudHome, hostId } = deletedSessionHome(lost.handle);
+        const { cloudHome, localHome, hostId } = deletedSessionHome(
+          lost.handle,
+        );
+        const hostScoped = localHome && !cloudHome;
+        clearDeletedEpicRunSettings({
+          accountWideIds: hostScoped ? [] : [epicId],
+          hostScopedIds: hostScoped ? [epicId] : [],
+          deletingHostId: hostId,
+        });
         notifyDraftTargetsGone({
           hostId: cloudHome ? null : hostId,
           includes: (target, computer) =>

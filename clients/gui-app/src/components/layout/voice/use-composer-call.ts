@@ -2,11 +2,16 @@ import { use, useCallback, useSyncExternalStore } from "react";
 import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
+import {
+  ComposerCallContext,
+  LandingComposerCallContext,
+  OpeningBotBoxContext,
+} from "@/components/layout/voice/composer-call-context";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useDraftTaskReservation } from "@/stores/home/pending-task";
 import {
   ownsLastCall,
   useVoiceSessionStore,
@@ -25,10 +30,23 @@ export function useComposerCallShown(
   focusRow: boolean,
 ): boolean {
   const target = use(ComposerCallContext);
+  const opening = use(OpeningBotBoxContext);
+  const landing = use(LandingComposerCallContext);
+  const candidate = target ?? (opening === "draft" ? null : opening);
+  const draftId = useVoiceSessionStore((state) => state.landingDraftId);
+  const reservation = useDraftTaskReservation(
+    opening === null ? null : draftId,
+  );
   return useVoiceSessionStore(
     (state) =>
-      target !== null &&
-      callPlacedFrom(state, target) &&
+      ownsLastCall(state) &&
+      ((candidate !== null && callPlacedFrom(state, candidate)) ||
+        (candidate !== null &&
+          draftId === state.landingDraftId &&
+          candidate.epicId === reservation?.epicId &&
+          candidate.chatId === reservation.chatId &&
+          candidate.hostId === reservation.hostId) ||
+        (landing !== null && landing.draftId === state.landingDraftId)) &&
       (state.phase !== "idle" ||
         (!recording &&
           !focusRow &&
@@ -37,13 +55,11 @@ export function useComposerCallShown(
 }
 
 /**
- * Whether the call running now, or the last one's line, was placed from
- * `target` under the sign-in now current.
+ * Whether the last call was placed from this chat.
  */
 function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
   const placed = state.placedFrom;
   return (
-    ownsLastCall(state) &&
     placed !== null &&
     placed.epicId === target.epicId &&
     placed.chatId === target.chatId &&

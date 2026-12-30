@@ -30,11 +30,13 @@ export function PinToggle(props: PinToggleProps) {
       aria-label={pinned ? "Unpin command" : "Pin command"}
       data-testid={`command-palette-pin-${itemId}`}
       onPointerDown={(event) => {
-        // cmdk intercepts clicks on rows to fire `onSelect`; run
-        // the toggle on pointerdown before that handler + stop
-        // propagation so pin actions don't also dispatch the
-        // command.
         event.preventDefault();
+        event.stopPropagation();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.stopPropagation();
+      }}
+      onClick={(event) => {
         event.stopPropagation();
         onToggle();
       }}

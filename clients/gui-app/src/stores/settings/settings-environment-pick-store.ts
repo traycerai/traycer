@@ -34,6 +34,7 @@ export interface ConfirmedMove {
   readonly act: number;
   readonly configuration: Exclude<EnvironmentPick, { kind: "unresolved" }>;
   readonly commitGeneration: number;
+  readonly joiningClaimName?: string;
 }
 
 /** The press owns navigation. A later pick can supersede it without cancelling the move. */

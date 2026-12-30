@@ -279,6 +279,11 @@ function held(task: Task): string[] {
   return [...task.session.store.getState().chats.allIds].sort();
 }
 
+/** How many list answers the task found incomplete. */
+function incompleteLists(task: Task): number {
+  return task.session.store.getState().chatSnapshotIncompleteSeq;
+}
+
 /** Which of the places a row is kept in have it. */
 interface Places {
   readonly row: boolean;
@@ -834,6 +839,52 @@ describe("holding a row the list leaves out", () => {
     await (await task.poll()).answer(UNCHANGED);
 
     expect(places(task)).toEqual(EVERYWHERE);
+  });
+
+  it.each([
+    ["its own", 0],
+    ["an earlier", -1],
+  ])(
+    "keeps a row the stream names again at %s revision while a list without it is out",
+    async (_name, step) => {
+      const task = await openWithReadWorker();
+      // The first frame can still fill what the read left out.
+      await upsertFromStream(task.session, WORKER);
+      const poll = await task.poll();
+      await upsertFromStream(task.session, {
+        ...WORKER,
+        revision: WORKER.revision + step,
+      });
+      const before = incompleteLists(task);
+
+      await poll.answer(snapshot([BOT]));
+
+      expect(places(task)).toEqual(EVERYWHERE);
+      expect(incompleteLists(task)).toBe(before + 1);
+
+      // Once nothing names it, a list asked after the frame takes it away.
+      await working([]);
+      await (await task.poll()).answer(snapshot([BOT]));
+
+      expect(held(task)).toEqual(["bot"]);
+      expect(copies(task)).toEqual([]);
+    },
+  );
+
+  it("drops a row the stream named before the list was asked, however late the worker is", async () => {
+    const task = await openTask([BOT, WORKER]);
+    await upsertFromStream(task.session, WORKER);
+    const before = incompleteLists(task);
+    const release = task.session.holdMainFramesFrom(() => true);
+    await upsertFromStream(task.session, WORKER);
+    const poll = await task.poll();
+    release();
+
+    await poll.answer(snapshot([BOT]));
+
+    expect(held(task)).toEqual(["bot"]);
+    expect(copies(task)).toEqual([]);
+    expect(incompleteLists(task)).toBe(before);
   });
 
   it("ends it for an absent read, without asking again", async () => {

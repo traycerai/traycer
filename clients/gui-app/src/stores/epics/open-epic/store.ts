@@ -7860,8 +7860,9 @@ export function createOpenEpicStore(
           });
         };
         const sendUnlistedRows = (change: UnlistedChatRows): void => {
-          const { read, kept, ended } = change;
-          if (read.length + kept.length + ended.length === 0) return;
+          const { read, kept, streamed, ended } = change;
+          if (read.length + kept.length + streamed.length + ended.length === 0)
+            return;
           chatCreationInputSeq += 1;
           runtime.command({
             kind: "apply-unlisted-chat-rows",
@@ -8474,7 +8475,12 @@ export function createOpenEpicStore(
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
             const { kept, ended } = snapshot;
-            sendUnlistedRows({ read: [], kept, ended });
+            sendUnlistedRows({
+              read: [],
+              kept,
+              streamed: refs.streamedBesideList(),
+              ended,
+            });
             sendChatRecords(rows, snapshot.issuedAtSeq);
             const applied = get();
             const held = applied.chatRecordRefs;
@@ -8592,7 +8598,7 @@ export function createOpenEpicStore(
                 ),
               ),
             });
-            sendUnlistedRows({ read, kept: [], ended });
+            sendUnlistedRows({ read, kept: [], streamed: [], ended });
           },
           applyConfirmedChatMutation: (mutation) => {
             if (mutation.kind === "remove") {

@@ -3030,22 +3030,29 @@ describe("DesktopSupportService.saveDiagnosticBundle", () => {
     expect(existsSync(second.path)).toBe(true);
   });
 
-  it("erases a bundle a previous run left behind, not just this run's", async () => {
+  it("erases an old bundle but keeps a file with the same prefix", async ({
+    onTestFinished,
+  }) => {
     // The bound has to survive a relaunch: an in-memory "last directory"
     // field only ever cleans up within one process lifetime, so every restart
     // orphaned another bundle in `/tmp` forever.
     const orphan = await mkdtemp(join(tmpdir(), "traycer-diagnostic-bundle-"));
+    const notes = `${orphan}-notes.txt`;
+    onTestFinished(() => rm(notes, { force: true }));
+    await writeFile(notes, "notes");
     await writeFile(join(orphan, "report.json"), "{}", "utf8");
     // Aged past the retention window, which is what makes it an ORPHAN rather
     // than a bundle the user is still holding on to.
     const stale = new Date(Date.now() - 25 * 60 * 60_000);
     utimesSync(orphan, stale, stale);
+    utimesSync(notes, stale, stale);
 
     const service = buildService(null);
     await service.freezeEvidence(KEY, null);
     const saved = await service.saveDiagnosticBundle(FORM, KEY);
 
     expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(notes)).toBe(true);
     expect(existsSync(saved.path)).toBe(true);
   });
 

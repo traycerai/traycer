@@ -30,6 +30,7 @@ export function enableTestCalls(): void {
         voice().sessionConnecting(target, title);
         useVoiceSessionStore.setState({ phase: "live" });
       },
+      startLanding: () => undefined,
       end: () => voice().sessionEnded(null),
       setMuted: (muted) => voice().setMuted(muted),
     },

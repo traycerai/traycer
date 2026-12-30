@@ -401,3 +401,14 @@ test("a selected rectangle dragged by its line moves, and by a corner resizes", 
     .toBeGreaterThan(35);
   expect((await boxOf(rect)).height - moved.height).toBeGreaterThan(25);
 });
+
+test("the canvas follows a system theme change while open", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page);
+  const flow = page.locator(".react-flow");
+  await expect(flow).toHaveCSS("color-scheme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(flow).toHaveCSS("color-scheme", "dark");
+});

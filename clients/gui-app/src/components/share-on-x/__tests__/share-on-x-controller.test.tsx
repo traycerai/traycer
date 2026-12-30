@@ -159,6 +159,41 @@ describe("<ShareOnXController />", () => {
     claim.mockRestore();
   });
 
+  it("drops a pending capture across account switches and closes an open share dialog", async () => {
+    const switchAccount = (userId: string) =>
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: { userId, username: userId },
+        }),
+      );
+    switchAccount("user-a");
+    const pending = Promise.withResolvers<null>();
+    const capture = installCaptureBridge().mockReturnValueOnce(pending.promise);
+    mountController();
+    sendMessage("thanks!");
+    await settle(100);
+    fireEvent.click(screen.getByRole("button", { name: /Share on X/ }));
+    await settle(1_000);
+    expect(capture).toHaveBeenCalledOnce();
+
+    switchAccount("user-b");
+    switchAccount("user-a");
+    await act(async () => {
+      pending.resolve(null);
+      await pending.promise;
+    });
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
+
+    useShareOnXNudgeStore.setState({ nextEligibleAt: 0 });
+    sendMessage("thanks!");
+    await settle(100);
+    fireEvent.click(screen.getByRole("button", { name: /Share on X/ }));
+    await settle(100);
+    expect(screen.getByTestId("share-dialog")).toBeTruthy();
+    switchAccount("user-b");
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
+  });
+
   it("stays quiet for a message that is not a thank-you", async () => {
     mountController();
     sendMessage("please also add tests");
