@@ -211,12 +211,16 @@ test("a closed lane opens on a press, and a worker's block in an open lane opens
   await expect.poll(() => openedChatIds(page)).toContain(workerId);
 });
 
-for (const from of ["the drawing", "the list"] as const) {
+for (const from of ["the drawing", "the list", "the tree"] as const) {
   test(`a worker dragged from ${from} opens beside the pane it is dropped on`, async ({
     page,
   }, testInfo) => {
-    await open(page);
-    await row(page, RELEASE_BOT).click();
+    if (from === "the tree") {
+      await openTree(page);
+    } else {
+      await open(page);
+      await row(page, RELEASE_BOT).click();
+    }
     const worker =
       from === "the drawing"
         ? lane(page, RELEASE_BOT).getByTestId("bots-depth-lane-worker").first()
@@ -254,6 +258,131 @@ for (const from of ["the drawing", "the list"] as const) {
       .toBe(`horizontal(${before} [${name}])`);
   });
 }
+
+/** Every line of the tree in order, two spaces deeper under what started it. */
+function outline(page: Page): Promise<ReadonlyArray<string>> {
+  return page.getByTestId("workers-tree").evaluate((tree) =>
+    Array.from(
+      tree.querySelectorAll(
+        '[data-testid="workers-tree-row"], [data-testid="bots-depth-worker"], [data-testid="workers-tree-archived"]',
+      ),
+      (line) => {
+        let depth = -1;
+        for (
+          let list = line.closest("ul");
+          list !== null && tree.contains(list);
+          list = list.parentElement?.closest("ul") ?? null
+        )
+          depth += 1;
+        const name =
+          line.querySelector(".truncate")?.textContent ?? line.textContent;
+        return "  ".repeat(depth) + name;
+      },
+    ),
+  );
+}
+
+async function openTree(page: Page): Promise<void> {
+  await open(page);
+  await page.getByRole("button", { name: "2D", exact: true }).click();
+  await expect(page.getByTestId("workers-tree")).toBeVisible();
+  await expect(page.getByTestId("bots-depth-drawing")).toHaveCount(0);
+}
+
+const RELEASE_TREE = [
+  "Release helper",
+  "  Release reviewer",
+  "    Changelog checker",
+  "      Link validator for every page the release notes mention",
+  "        Anchor slug check",
+  "  Migration planner",
+  "  Dependency audit",
+  "  1 archived",
+  "  Rollout timing question",
+  "    Rollback rehearsal",
+];
+
+const DOCS_TREE = [
+  "Docs writer",
+  "  API reference pass",
+  "    Example snippets",
+  "      Snippet linter",
+  "  Screenshot refresh",
+  "  Glossary tidy",
+  "  1 archived",
+];
+
+test("2D draws every worker under what started it, and is still picked after a reload", async ({
+  page,
+}, testInfo) => {
+  await openTree(page);
+  await page.screenshot({ path: testInfo.outputPath("tree.png") });
+  const lines = await outline(page);
+  const release = lines.indexOf("Release helper");
+  expect(lines.slice(release, release + RELEASE_TREE.length)).toEqual(
+    RELEASE_TREE,
+  );
+  const docs = lines.indexOf("Docs writer");
+  expect(lines.slice(docs, docs + DOCS_TREE.length)).toEqual(DOCS_TREE);
+  expect(lines).toHaveLength(RELEASE_TREE.length + DOCS_TREE.length);
+
+  await page.reload();
+  await expect(page.getByTestId("workers-tree")).toBeVisible();
+  await page.getByRole("button", { name: "3D", exact: true }).click();
+  await expect(page.getByTestId("bots-depth-drawing")).toBeVisible();
+  await expect(page.getByTestId("workers-tree")).toHaveCount(0);
+});
+
+test("a branch of the tree folds to its count, its archived workers unfold, and both outlast a look at 3D", async ({
+  page,
+}, testInfo) => {
+  await openTree(page);
+  const tree = page.getByTestId("workers-tree");
+  const release = tree
+    .getByRole("listitem")
+    .filter({ has: page.locator(`[data-row-id="${RELEASE_BOT}"]`) });
+  await tree.getByRole("button", { name: "Under Release reviewer" }).click();
+  await expect(tree.getByText("3 workers")).toBeVisible();
+  await release.getByTestId("workers-tree-archived").click();
+  const expected = [
+    "Release helper",
+    "  Release reviewer",
+    "  Migration planner",
+    "  Dependency audit",
+    "  1 archived",
+    "    Release notes first draft",
+    "  Rollout timing question",
+    "    Rollback rehearsal",
+  ];
+  const shown = async () => {
+    const lines = await outline(page);
+    const from = lines.indexOf("Release helper");
+    return lines.slice(from, from + expected.length);
+  };
+  expect(await shown()).toEqual(expected);
+  await page.screenshot({ path: testInfo.outputPath("tree-folded.png") });
+
+  await page.getByRole("button", { name: "3D", exact: true }).click();
+  await page.getByRole("button", { name: "2D", exact: true }).click();
+  await expect(tree).toBeVisible();
+  expect(await shown()).toEqual(expected);
+});
+
+test("in the tree a bot lists its workers at the side, and a worker opens its chat", async ({
+  page,
+}, testInfo) => {
+  await openTree(page);
+  const tree = page.getByTestId("workers-tree");
+  const bot = tree.locator(`[data-row-id="${RELEASE_BOT}"]`);
+  await bot.click();
+  await expect(bot).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("bots-depth-workers")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("tree-selected.png") });
+
+  expect(await openedChatIds(page)).toEqual([]);
+  await tree.getByRole("button", { name: /^Changelog checker/ }).click();
+  await expect.poll(() => openedChatIds(page)).toEqual(["wp-changelog"]);
+});
 
 function layout(page: Page): Promise<string> {
   return page.evaluate(() => window.__botsPanelProbe?.layout() ?? "");

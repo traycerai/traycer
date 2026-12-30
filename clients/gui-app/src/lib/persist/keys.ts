@@ -471,6 +471,7 @@ export const PERSIST_STORES = [
     leaf: "dashboard-preferences",
     kind: "static",
   },
+  { camelName: "workersView", leaf: "workers-view", kind: "static" },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",

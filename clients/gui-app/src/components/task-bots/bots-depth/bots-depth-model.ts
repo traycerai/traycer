@@ -245,6 +245,48 @@ export interface ListedWorker {
   readonly archived: boolean;
 }
 
+/** A worker in the tree, and the workers it started. */
+export interface WorkerBranch {
+  readonly worker: ListedWorker;
+  readonly workers: ReadonlyArray<WorkerBranch>;
+}
+
+/**
+ * `chats`, one row's live or its archived workers, each under the worker that
+ * started it and in the order given. One whose starter is not among them
+ * stands at the top: the row itself started it, or, of an archived one, a
+ * worker that is still live.
+ */
+export function workerBranches(
+  row: DepthRow,
+  chats: ReadonlyArray<TaskChatRow>,
+  archived: boolean,
+): ReadonlyArray<WorkerBranch> {
+  const ids = new Set(chats.map((chat) => chat.id));
+  const startedBy = new Map<string | null, TaskChatRow[]>();
+  for (const chat of chats) {
+    const parentId =
+      chat.parentId !== null && ids.has(chat.parentId) ? chat.parentId : null;
+    const siblings = startedBy.get(parentId);
+    if (siblings === undefined) startedBy.set(parentId, [chat]);
+    else siblings.push(chat);
+  }
+  const under = (parentId: string | null): ReadonlyArray<WorkerBranch> =>
+    (startedBy.get(parentId) ?? []).map((chat) => ({
+      worker: listedWorker(row, chat, archived),
+      workers: under(chat.id),
+    }));
+  return under(null);
+}
+
+function listedWorker(
+  row: DepthRow,
+  chat: TaskChatRow,
+  archived: boolean,
+): ListedWorker {
+  return { chat, title: displayTitle(chat.title, "agent"), row, archived };
+}
+
 /**
  * Every worker under the rows of `tree`: live ones first in the rows' order,
  * then archived ones, most recently archived first across the rows.
@@ -257,13 +299,7 @@ export function treeWorkers(
     row: DepthRow,
     chats: ReadonlyArray<TaskChatRow>,
     archived: boolean,
-  ): ListedWorker[] =>
-    chats.map((chat) => ({
-      chat,
-      title: displayTitle(chat.title, "agent"),
-      row,
-      archived,
-    }));
+  ): ListedWorker[] => chats.map((chat) => listedWorker(row, chat, archived));
   const live = tree.flatMap((row) =>
     listed(row, workers.get(row.id)?.live ?? [], false),
   );
