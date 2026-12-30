@@ -1737,7 +1737,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       for (const provider of [first, second]) provider.setPaneFocused(false);
       const picks = vi.spyOn(
         useCanvasSelectionStore.getState(),
-        "completePick",
+        "selectCommented",
       );
 
       for (const provider of [first, second]) provider.setPaneFocused(true);

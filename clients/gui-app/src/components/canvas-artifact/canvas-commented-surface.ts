@@ -186,6 +186,10 @@ export function useCanvasCommentedSurface({
   useLayoutEffect(() => {
     reveal.current = { board: revealBoard, point: revealPoint };
   }, [revealBoard, revealPoint]);
+  const onScreen = useRef({ page, fullscreenBoard });
+  useLayoutEffect(() => {
+    onScreen.current = { page, fullscreenBoard };
+  }, [page, fullscreenBoard]);
   return useMemo(() => {
     const onCanvas = (draft: AnchoredCommentDraft) =>
       pressedOnCanvas(draft, {
@@ -271,7 +275,12 @@ export function useCanvasCommentedSurface({
       },
       bringIntoView: (draft) => {
         void inPage.reveal().then((isOpen) => {
-          if (isOpen) moveCanvasTo(draft);
+          // The board's page can answer late. A reader who has turned to
+          // something else on the canvas since the press stays there.
+          const isStillThere =
+            onScreen.current.page === page &&
+            onScreen.current.fullscreenBoard === fullscreenBoard;
+          if (isOpen && isStillThere) moveCanvasTo(draft);
         });
       },
       takeWheel: (event) => {

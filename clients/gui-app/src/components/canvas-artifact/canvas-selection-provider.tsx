@@ -318,15 +318,19 @@ export function CanvasSelectionProvider(
     if (!paneFocused || draft === null) return;
     const commented = commentedElement(draft, { artifactId, registry });
     if (commented === null) return;
-    const store = useCanvasSelectionStore.getState();
+    const { view } = registry;
+    const isTriedOutInPlace =
+      view !== null &&
+      !view.play &&
+      !view.commenting &&
+      view.playedBoard === commented.boardPath;
+    // A selection is not drawn there, and keeps Escape from stopping the board.
+    if (isTriedOutInPlace) return;
+    const { selection, pendingPick, selectCommented } =
+      useCanvasSelectionStore.getState();
     // What the reader has picked since keeps its outline.
-    if (store.selection !== null || store.pendingPick !== null) return;
-    const generation = store.beginPick(
-      selectionOwner,
-      artifactId,
-      commented.boardPath,
-    );
-    store.completePick(selectionOwner, generation, commented);
+    if (selection !== null || pendingPick !== null) return;
+    selectCommented(selectionOwner, commented);
   }, [artifactId, registry, selectionOwner, openDraft, paneFocused]);
   const commentedInPage = useCommentedInPage({
     registry,

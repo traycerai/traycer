@@ -4,6 +4,7 @@ import {
   board,
   boxOnBoard,
   commentsToggle,
+  loadCanvas,
   openCanvas,
   openTwoPanes,
   pickOnBoard,
@@ -68,6 +69,21 @@ const STICKY = {
   text: "Ship it",
 } as const;
 const STICKY_NODE = '.react-flow__node[data-id="note:sticky"]';
+const TOKEN = '[data-tid="token"]';
+/** Has board A's page keep its name out until a press in it, or `addName`. */
+const NAME_ADDED_LATE = `<script>(() => {
+  const name = document.querySelector('[data-tid="name"]');
+  if (name.textContent !== "A") return;
+  const { parentNode, nextSibling } = name;
+  name.remove();
+  window.addName = () => parentNode.insertBefore(name, nextSibling);
+  addEventListener("click", window.addName);
+})();</script>`;
+const NAME_BELOW_THE_FOLD = `<style>[data-tid="name"]{position:absolute;top:3000px}</style>`;
+
+interface LateNameWindow extends Window {
+  readonly addName?: () => void;
+}
 
 function commentBox(page: Page): Locator {
   return page.locator(BOX);
@@ -286,13 +302,21 @@ async function offText(page: Page, selector: string): Promise<number> {
 }
 
 /** Waits until there is one outline, and it is on an element of board A. */
-async function expectOutlined(page: Page, selector: string): Promise<void> {
+function expectOutlined(page: Page, selector: string): Promise<void> {
+  return expectOutlinedOn(page, "A", selector);
+}
+
+async function expectOutlinedOn(
+  page: Page,
+  title: "A" | "B",
+  selector: string,
+): Promise<void> {
   await expect
     .poll(async () => {
       const outlines = await outline(page).all();
       if (outlines.length !== 1) return Number.POSITIVE_INFINITY;
       const on = await boxOf(outlines[0]);
-      const element = await boxOnBoard(page, "A", selector);
+      const element = await boxOnBoard(page, title, selector);
       return Math.max(
         Math.abs(on.x - element.x),
         Math.abs(on.y - element.y),
@@ -966,6 +990,33 @@ test.describe("the box's label", () => {
     expect(await boxOf(page.locator(BOARD_A_FRAME))).toEqual(away);
   });
 
+  test("leaves the reader on the page of the canvas they turned to before the board's page answered a press on the line", async ({
+    page,
+  }) => {
+    await installAnswerHold(page);
+    await openTwoPagedCanvas(page);
+    // From the select tool, so that the pages menu is there.
+    await pickOnBoard(page, page, "A", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    // Board A off the pane, so that the answer has the canvas to move.
+    await page.mouse.move(700, 600);
+    await pan(page, page, -900, 0);
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await holdAnswers(page, "drawn");
+    await label(page).click();
+    await waitForHeldAnswer(page);
+    await turnTo(page, "Page 2");
+
+    await releaseAnswers(page);
+
+    // A board answers in turn, so the app has the press's answer by the time
+    // this one outlines an element.
+    await hoverUntilOutlined(page, page, () => boxOnBoard(page, "B", NAME));
+    await expect(pages).toHaveText("Page 2");
+    await expect(field(page)).toHaveText(WORDS);
+  });
+
   test("brings the element back from another board's full view", async ({
     page,
   }) => {
@@ -1345,6 +1396,140 @@ test.describe("the box's label", () => {
         ),
       ).toEqual([]);
     });
+
+  /**
+   * A comment on board A's name, left for a new page of the canvas and turned
+   * back to by its line. The board's page now has no name until the answer is
+   * called.
+   */
+  async function returnBeforeTheNameIsAdded(
+    page: Page,
+  ): Promise<() => Promise<void>> {
+    await openCanvas(page, "");
+    // From the select tool, so that the pages menu is there.
+    await pickOnBoard(page, page, "A", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await pages.click();
+    await page.getByRole("button", { name: "New page" }).click();
+    // The closed menu hands the keyboard to its button from a timer. A press
+    // before that could have the button take it back from the box.
+    await expect(pages).toBeFocused();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+    await serveBoardsFromPage(page, NAME_ADDED_LATE);
+    await label(page).click();
+    // The page has answered that it has no such element.
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+    return () =>
+      board(page, "A")
+        .locator("body")
+        .evaluate(() => (window as LateNameWindow).addName?.());
+  }
+
+  test("outlines an element that a script adds after its page, come back, has answered without it", async ({
+    page,
+  }) => {
+    const addName = await returnBeforeTheNameIsAdded(page);
+
+    await addName();
+
+    await expectOutlined(page, NAME);
+  });
+
+  // A press on another element of the page asks about the words first. A
+  // thread opened by its pin, with comments armed, selects its element with no
+  // such press.
+  test("leaves the outline on another comment's element, shown by its pin, when a script then adds this comment's element", async ({
+    page,
+  }) => {
+    const addName = await returnBeforeTheNameIsAdded(page);
+    await commentsToggle(page).click();
+    await page.getByRole("button", { name: /^Open comment 2/ }).click();
+    await expectOutlinedOn(page, "B", NAME);
+
+    await addName();
+
+    // The app has seen the name again, on board A beside the pane, and could
+    // have taken the outline there.
+    await expectPointing(commentBox(page), -90);
+    await expectOutlinedOn(page, "B", NAME);
+  });
+
+  // An outline under a board being tried out is not drawn, and would take the
+  // Escape that stops it.
+  test("leaves Escape to stop a board being tried out after a press there had a script add the comment's element", async ({
+    page,
+  }) => {
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await returnBeforeTheNameIsAdded(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    const stop = page.getByRole("button", { name: "Stop A (Escape)" });
+    await expect(stop).toHaveCount(1);
+    const inBoard = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(inBoard.x, inBoard.y);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    await page.keyboard.press("Escape");
+
+    await expect(stop).toHaveCount(0);
+    await expect(field(page)).toHaveText(WORDS);
+    expect(asked).toEqual([]);
+  });
+
+  // The outline that comes back with a board is not the reader's pick, which
+  // would drop the place of a thread just opened.
+  test("brings the element of a thread pressed from another page of the canvas into view, its board loading after the commented one", async ({
+    page,
+  }) => {
+    await serveBoardsFromPage(page, NAME_BELOW_THE_FOLD);
+    await loadCanvas(page, "");
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
+    );
+    await pickOnBoard(page, page, "A", TOKEN);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await pages.click();
+    await page.getByRole("button", { name: "New page" }).click();
+    // The closed menu hands the keyboard to its button from a timer. A press
+    // before that could have the button take it back from the sidebar.
+    await expect(pages).toBeFocused();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+    // Board B loads late, so that board A's outline is back before the thread's
+    // element can be shown.
+    let loadBoardB = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      loadBoardB = resolve;
+    });
+    await page.route(/\/boards\/b\.html/, async (route) => {
+      await held;
+      await route.fallback();
+    });
+
+    await page
+      .getByRole("complementary", { name: "Comments sidebar" })
+      .getByRole("button", { name: /^Pin 2, / })
+      .click();
+    await expectOutlined(page, TOKEN);
+    loadBoardB();
+
+    await expect
+      .poll(() =>
+        board(page, "B")
+          .locator(NAME)
+          .evaluate((name) => {
+            const { top, bottom } = name.getBoundingClientRect();
+            return top >= 0 && bottom <= innerHeight;
+          }),
+      )
+      .toBe(true);
+  });
 
   test("is beside its element where the page has it now, reopened by Edit after a scroll", async ({
     page,

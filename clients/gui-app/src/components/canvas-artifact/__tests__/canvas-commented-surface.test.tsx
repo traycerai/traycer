@@ -44,6 +44,12 @@ interface Drawn {
   readonly nodes: readonly CanvasFlowNode[];
 }
 
+/** What of the canvas the reader has on screen. */
+interface Shown {
+  readonly page: string;
+  readonly fullscreenBoard: string | null;
+}
+
 /** What the canvas draws of its layout, as its editor works that out. */
 function useDrawnItems(snapshot: CanvasLayoutSnapshot) {
   return useMemo(() => canvasDrawnItems(snapshot, null), [snapshot]);
@@ -52,15 +58,16 @@ function useDrawnItems(snapshot: CanvasLayoutSnapshot) {
 function surfaceOver(drawn: Drawn, inPage: CommentedInPage, page: string) {
   const stageRef = { current: document.createElement("div") };
   return renderHook(
-    ({ snapshot, nodes }: Drawn) =>
+    ({ snapshot, nodes, ...turned }: Drawn & Partial<Shown>) =>
       useCanvasCommentedSurface({
         snapshot,
         drawnItems: useDrawnItems(snapshot),
         nodes,
         page,
+        fullscreenBoard: null,
+        ...turned,
         stageRef,
         seen: SEEN,
-        fullscreenBoard: null,
         revealBoard: revealNothing,
         revealPoint,
         inPage,
@@ -403,6 +410,46 @@ describe("a comment on an element whose board's page is asked to bring it into v
     expect(finished).toHaveBeenCalledExactlyOnceWith(true);
     expect(inPage.result.current.placeOf(selection)).toEqual(after);
   });
+
+  it.each([
+    { to: "another page of the canvas", turned: { page: "turned-to" } },
+    {
+      to: "another board in full view",
+      turned: { fullscreenBoard: "boards/other.html" },
+    },
+  ])(
+    "leaves a reader who turned to $to before the page answered",
+    async ({ turned }) => {
+      const bridge = readyBridge();
+      const place = { x: 0, y: 300, width: 400, height: 20 };
+      vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
+      const answer = createDeferred<CanvasElementPlace | null>();
+      vi.spyOn(bridge, "keepElementInView").mockReturnValue(answer.promise);
+      const selection = textSelection(null, {});
+      const draft = pendingDraft({ selection });
+      const inPage = inPageThrough(bridge, () => draft);
+      await act(() => Promise.resolve());
+      const drawn: Drawn = {
+        snapshot: layout({}, { [BOARD_PATH]: BOARD["a.html"] }),
+        nodes: [],
+      };
+      const { result, rerender } = surfaceOver(
+        drawn,
+        inPage.result.current,
+        "",
+      );
+      act(() => result.current.bringIntoView(draft));
+
+      rerender({ ...drawn, ...turned });
+      await act(async () => {
+        answer.resolve(place);
+        await Promise.resolve();
+      });
+
+      // Showing a spot also turns the canvas to its page and leaves full view.
+      expect(revealPoint).not.toHaveBeenCalled();
+    },
+  );
 
   it("moves the canvas only for the last press of a line pressed again before its page has answered", async () => {
     const bridge = readyBridge();

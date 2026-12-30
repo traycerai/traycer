@@ -179,8 +179,10 @@ export function useCommentedInPage({
         if (place === "not-drawn" && (askedOutOfSight || isOutOfSight()))
           return;
         say(place);
-        if (isNew && typeof place !== "string") shown();
+        // A script can put the element in a while after the page has loaded.
+        if (!isNew || typeof place === "string") return;
         isNew = false;
+        shown();
       };
       stopAsking = measureOnLayout(bridge, (isWanted) =>
         measure(() => bridge.elementPlace(locator), isWanted),
