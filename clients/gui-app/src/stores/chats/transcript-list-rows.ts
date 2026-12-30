@@ -1885,6 +1885,7 @@ function placeholderLimit(
 // while the index is ahead of the bodies. Remember that decision across
 // further index deliveries, including a new placement of the same row.
 export interface PublishedGaps {
+  readonly rowCount: number;
   readonly scope: object | undefined;
   readonly seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"];
   readonly skeleton: TranscriptWindow["skeleton"];
@@ -1983,6 +1984,7 @@ export function publishedRowGaps(
   fill(null, window.rowCount, false);
   return {
     scope,
+    rowCount: window.rowCount,
     seats,
     skeleton,
     unavailableRowOrdinals,
@@ -2006,7 +2008,14 @@ export function includeWaitingRows(
     while (waiting.has(toOrdinal)) toOrdinal++;
     return { fromOrdinal, toOrdinal };
   }
-  if (!range.runs) return extend(range);
+  if (!range.runs) {
+    // The ordinary tail has its own read. Including it in the viewport
+    // can swallow a separate read for the last already visible turn.
+    const expanded = extend(range);
+    if (expanded.toOrdinal === gaps.rowCount)
+      expanded.toOrdinal = range.toOrdinal;
+    return expanded;
+  }
   const runs: OrdinalRange[] = [];
   for (const run of range.runs) {
     const next = extend(run);

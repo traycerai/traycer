@@ -53,6 +53,7 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   installTurnPublication,
+  planTranscriptHydration,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import type {
@@ -979,10 +980,9 @@ describe("mounted manifest timeline", () => {
     expect(publishedRowGaps(next, null)?.waiting.size).toBe(0);
     expect(publishedRowGaps(next, waiting)).toBe(waiting);
     const visible = { fromOrdinal: 1, toOrdinal: 2 };
-    expect(includeWaitingRows(visible, waiting)).toEqual({
-      ...visible,
-      toOrdinal: 102,
-    });
+    const viewport = includeWaitingRows(visible, waiting);
+    expect(viewport).toEqual(visible);
+    expect(planTranscriptHydration(next, viewport, [])?.toOrdinal).toBe(102);
     const elsewhere = { fromOrdinal: 0, toOrdinal: 1 };
     expect(includeWaitingRows(elsewhere, waiting)).toEqual(elsewhere);
     // The first new row now separates the other arrivals from the old screen.
@@ -1034,128 +1034,133 @@ describe("mounted manifest timeline", () => {
     ).toEqual(["cold", "first", ...appended]);
   });
 
-  it("keeps the last screen still between the revision 8 append and the second steer body", async () => {
-    // Installed Detailed trace, frames 467–470. Retain the three painted
-    // rows and the index coordinates, stand in prose for the old history.
-    const history = Array.from({ length: 78 }, (_, i) =>
-      proseRow(i, "history", 1000 + i, false),
-    );
-    const steps = [
-      { ...proseRow(78, "step 1", 2000, false), id: "412" },
-      { ...userRow(79, "steer 1", 2001), id: "413" },
-      { ...proseRow(80, "step 2", 2002, true), id: "448" },
-    ];
-    const messages = [...history, ...steps];
-    const ids = messages.map((m) => m.id);
-    function selection(names: string[], indexRevision: number) {
-      const turn = group(
-        "reply",
-        names.map((id, i) => [id, i]),
+  it.each([1322, 64])(
+    "keeps the last screen still between the revision 8 append and the second steer body (%i bytes)",
+    async (byteLength) => {
+      // Installed Detailed trace, frames 467–470. Retain the three painted
+      // rows and the index coordinates, stand in prose for the old history.
+      const history = Array.from({ length: 78 }, (_, i) =>
+        proseRow(i, "history", 1000 + i, false),
       );
-      turn.manifest.placement.epoch = 1;
-      turn.manifest.placement.indexRevision = indexRevision;
-      return turn;
-    }
-    const start = installTurnPublication(
-      {
-        ...emptyTranscriptWindow(),
-        epoch: 1,
-        indexRevision: 7,
-        rowCount: 81,
-        skeletonComplete: true,
-        skeletonStreamCoveredThrough: 81,
-        skeleton: ids.map(skeletonEntry),
-      },
-      publish([selection(ids, 7)], []),
-    );
-    const steer = {
-      ...skeletonEntry("470"),
-      role: "user" as const,
-      byteLength: 1322,
-    };
-    expect(placeholderRowHeight(steer)).toBe(320);
-    setLegendListViewportSize(800, 701);
-    setLegendListMessageRowHeightOverrides(
-      new Map([
-        ["412", 116],
-        ["413", 92],
-        ["448", 180],
-        ["470", 92],
-      ]),
-    );
-    const height = history.length * ITEM_HEIGHT_PX + 80 + 116 + 92 + 180;
-    setLegendListScrollContainerScrollHeightOverride(height);
-    const onVisibleOrdinalRangeChange = vi.fn();
-    const mounted = mountChat(
-      {
-        ...scene(null, messages),
-        courierSkin: false,
-        transcriptWindow: start,
-        onVisibleOrdinalRangeChange,
-      },
-      "agent",
-    );
-    await tick();
-    const node = screen.getByTestId("chat-messages-scroll");
-    const picture = () =>
-      steps.map((m) => rowOf(m.id)?.getBoundingClientRect().top);
-    const initial = picture();
-    expect(initial.every((y) => y !== undefined && y >= 0 && y < 701)).toBe(
-      true,
-    );
-    const offset = node.scrollTop;
-    const changed = applyIndexChange(start, {
-      epoch: 1,
-      indexRevision: 8,
-      rowCount: 82,
-      activeTurnId: "reply",
-      changes: [
-        { type: "appended", entries: [steer] },
+      const steps = [
+        { ...proseRow(78, "step 1", 2000, false), id: "412" },
+        { ...userRow(79, "steer 1", 2001), id: "413" },
+        { ...proseRow(80, "step 2", 2002, true), id: "448" },
+      ];
+      const messages = [...history, ...steps];
+      const ids = messages.map((m) => m.id);
+      function selection(names: string[], indexRevision: number) {
+        const turn = group(
+          "reply",
+          names.map((id, i) => [id, i]),
+        );
+        turn.manifest.placement.epoch = 1;
+        turn.manifest.placement.indexRevision = indexRevision;
+        return turn;
+      }
+      const start = installTurnPublication(
         {
-          type: "updated",
-          entries: [78, 80].map((ordinal) => ({
-            ordinal,
-            entry: { ...skeletonEntry(ids[ordinal]), bodyDigest: "updated" },
-          })),
+          ...emptyTranscriptWindow(),
+          epoch: 1,
+          indexRevision: 7,
+          rowCount: 81,
+          skeletonComplete: true,
+          skeletonStreamCoveredThrough: 81,
+          skeleton: ids.map(skeletonEntry),
         },
-      ],
-    });
-    const snapshot = applyWindowedSnapshot(
-      changed,
-      {
+        publish([selection(ids, 7)], []),
+      );
+      const steer = {
+        ...skeletonEntry("470"),
+        role: "user" as const,
+        byteLength,
+      };
+      if (byteLength === 1322) expect(placeholderRowHeight(steer)).toBe(320);
+      else expect(placeholderRowHeight(steer)).toBeLessThan(100);
+      setLegendListViewportSize(800, 701);
+      setLegendListMessageRowHeightOverrides(
+        new Map([
+          ["412", 116],
+          ["413", 92],
+          ["448", 180],
+          ["470", 92],
+        ]),
+      );
+      const height = history.length * ITEM_HEIGHT_PX + 80 + 116 + 92 + 180;
+      setLegendListScrollContainerScrollHeightOverride(height);
+      const onVisibleOrdinalRangeChange = vi.fn();
+      const mounted = mountChat(
+        {
+          ...scene(null, messages),
+          courierSkin: false,
+          transcriptWindow: start,
+          onVisibleOrdinalRangeChange,
+        },
+        "agent",
+      );
+      await tick();
+      const node = screen.getByTestId("chat-messages-scroll");
+      const picture = () =>
+        steps.map((m) => rowOf(m.id)?.getBoundingClientRect().top);
+      const initial = picture();
+      const painted = positions();
+      expect(initial.every((y) => y !== undefined && y >= 0 && y < 701)).toBe(
+        true,
+      );
+      const offset = node.scrollTop;
+      const changed = applyIndexChange(start, {
         epoch: 1,
         indexRevision: 8,
-        recordIndexRevision: 8,
         rowCount: 82,
-        tail: { fromOrdinal: 82, messages: [], events: [] },
-      },
-      "reply",
-      null,
-    );
-    for (const window of [changed, snapshot]) {
-      mounted.update({ transcriptWindow: window });
-      await tick();
-      expect(positions().map(([id]) => id)).not.toContain("gap");
-      expect(picture()).toEqual(initial);
-      expect(node.scrollTop).toBe(offset);
-      expect(onVisibleOrdinalRangeChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({ toOrdinal: 82 }),
+        activeTurnId: "reply",
+        changes: [
+          { type: "appended", entries: [steer] },
+          {
+            type: "updated",
+            entries: [78, 80].map((ordinal) => ({
+              ordinal,
+              entry: { ...skeletonEntry(ids[ordinal]), bodyDigest: "updated" },
+            })),
+          },
+        ],
+      });
+      const snapshot = applyWindowedSnapshot(
+        changed,
+        {
+          epoch: 1,
+          indexRevision: 8,
+          recordIndexRevision: 8,
+          rowCount: 82,
+          tail: { fromOrdinal: 82, messages: [], events: [] },
+        },
+        "reply",
+        null,
       );
-    }
-    const ready = installTurnPublication(
-      snapshot,
-      publish([selection([...ids, "470"], 8)], []),
-    );
-    setLegendListScrollContainerScrollHeightOverride(height + 92);
-    mounted.update({
-      transcriptWindow: ready,
-      messages: [...messages, { ...userRow(81, "steer 2", 2003), id: "470" }],
-    });
-    await tick();
-    expect(rowOf("470")).not.toBeNull();
-    expect(node.scrollTop - offset).toBe(92);
-    expect(picture()).toEqual(initial.map((y) => Number(y) - 92));
-  });
+      for (const window of [changed, snapshot]) {
+        mounted.update({ transcriptWindow: window });
+        await tick();
+        expect(positions()).toEqual(painted);
+        expect(picture()).toEqual(initial);
+        expect(node.scrollTop).toBe(offset);
+        expect(onVisibleOrdinalRangeChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ toOrdinal: 81 }),
+        );
+      }
+      const ready = installTurnPublication(
+        snapshot,
+        publish([selection([...ids, "470"], 8)], []),
+      );
+      setLegendListScrollContainerScrollHeightOverride(height + 92);
+      mounted.update({
+        transcriptWindow: ready,
+        messages: [...messages, { ...userRow(81, "steer 2", 2003), id: "470" }],
+      });
+      await tick();
+      expect(rowOf("470")).not.toBeNull();
+      expect(node.scrollTop - offset).toBe(92);
+      expect(picture()).toEqual(initial.map((y) => Number(y) - 92));
+    },
+  );
 
   it.each([false, true])(
     "holds the reader through insertion and jumps to the new end with frozen=%s",
