@@ -309,8 +309,10 @@ test.describe("desktop 1280x900", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     const subject = await subjectOf(page, "All green.");
     await focusByKey(subject);
+    expectRightEdge(await readStrip(subject));
     const reply = subject.line.getByRole("button", { name: "Reply" });
     await expect(reply).toBeFocused();
     await page.evaluate(() =>
@@ -719,6 +721,7 @@ test.describe("row hover handover, desktop 1280x900", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
     await nextFrames(page, 10);
     const yes = await subjectOf(page, "block:running-two");

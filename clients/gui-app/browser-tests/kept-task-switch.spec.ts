@@ -9,6 +9,7 @@ import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import {
   boxOf,
   centreOf,
+  expectFixtureMessageButtonsPosition,
   fixture,
   nextFrames,
   recordTileCrashes,
@@ -335,6 +336,8 @@ async function openTasks(
   await chatPage.goto(
     `${fixture("new-draft-shortcut")}?ack=held&started=1${placement}`,
   );
+  if (position === "beside")
+    await expectFixtureMessageButtonsPosition(chatPage, "beside");
   const one = await openTask(chatPage, 1, "First");
   await chatPage.keyboard.press("ControlOrMeta+N");
   const two = await openTask(chatPage, 2, "Second");
@@ -933,6 +936,19 @@ test.describe("return to the task restored at startup", () => {
     expect(counts.editor, JSON.stringify(counts)).toBe(0);
   });
 
+  async function checkEditReturn(own: Task, other: Task): Promise<void> {
+    const edit = own.record.locator("[data-courier-user-message-editor]");
+    await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
+    await show(other);
+    await expectFocusIn(other);
+    await show(own);
+    await expect(edit).toBeVisible();
+    await expectFocusIn(own);
+    await own.record.page().keyboard.type("z");
+    await expect(own.box).toHaveText("z");
+    await edit.getByRole("button", { name: "Cancel" }).click();
+  }
+
   test("an unfinished message edit cannot reclaim focus after the return", async () => {
     const question = first.record
       .getByText("First question", { exact: true })
@@ -943,29 +959,14 @@ test.describe("return to the task restored at startup", () => {
       .getByRole("button", { name: "Edit", exact: true })
       .first()
       .click();
-    const edit = first.record.locator("[data-courier-user-message-editor]");
-    await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
-    await show(second);
-    await expectFocusIn(second);
-    await show(first);
-    await expect(edit).toBeVisible();
-    await expectFocusIn(first);
-    await page.keyboard.type("z");
-    await expect(first.box).toHaveText("z");
-    await edit.getByRole("button", { name: "Cancel" }).click();
+    await checkEditReturn(first, second);
   });
 
-  // Keep the shared page on the default throughout the suite.
-  test("switching tasks closes an open Beside message actions menu in both chats", async ({
-    page: besidePage,
-  }) => {
+  // The shared page stays on Above. Give each Beside case its own pair of restored chats.
+  async function openBesideMenu(besidePage: Page) {
     await besidePage.setViewportSize({ width: 1280, height: 800 });
     const crashes = recordTileCrashes(besidePage);
     const [own, other] = await openTasks(besidePage, "beside");
-    await expect(besidePage.locator("html")).toHaveAttribute(
-      "data-message-buttons-position",
-      "beside",
-    );
     await restoreTask(own);
     const question = own.record
       .locator("[data-courier-bubble-group]")
@@ -975,6 +976,22 @@ test.describe("return to the task restored at startup", () => {
       .hover({ position: { x: 8, y: 10 } });
     const dots = question.getByRole("button", { name: "Message actions" });
     await dots.click();
+    return { own, other, crashes };
+  }
+
+  test("an unfinished edit opened from the Beside menu cannot reclaim focus after the return", async ({
+    page: besidePage,
+  }) => {
+    const { own, other, crashes } = await openBesideMenu(besidePage);
+    await besidePage.getByRole("menuitem", { name: "Edit" }).click();
+    await checkEditReturn(own, other);
+    expect(crashes, "a tile crashed").toEqual([]);
+  });
+
+  test("switching tasks closes an open Beside message actions menu in both chats", async ({
+    page: besidePage,
+  }) => {
+    const { own, other, crashes } = await openBesideMenu(besidePage);
     await expect(besidePage.getByRole("menu")).toBeVisible();
 
     await show(other);

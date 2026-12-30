@@ -292,6 +292,7 @@ test("a message that fits exactly after the font loads loses Show more", async (
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.addStyleTag({
     content:
       '[data-courier-stamp-text] { font-family: "Figtree Variable", monospace; }',
@@ -299,6 +300,9 @@ test("a message that fits exactly after the font loads loses Show more", async (
   const bubble = page
     .locator("[data-user-message-display]")
     .filter({ hasText: "btw its better" });
+  await expect(
+    bubble.getByRole("button", { name: "Message actions" }),
+  ).toBeAttached();
   const toggle = bubble.getByRole("button", { name: "Show more" });
   await expect(toggle).toBeVisible();
   const body = bubble.locator("[data-courier-stamp-text]");

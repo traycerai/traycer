@@ -502,11 +502,16 @@ test.describe("message actions clear of overlays", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     const reaction = page.getByTestId("courier-person-reaction");
     const next = groupOf(page, "block:capsule-short");
     await reaction.scrollIntoViewIfNeeded();
     await expect(reaction).toBeVisible();
     await next.locator("[data-courier-bubble-box]").hover();
+    await expect(next.locator(LINE)).toHaveCSS("opacity", "1");
+    await expect(
+      next.getByRole("button", { name: "Message actions" }),
+    ).toBeVisible();
     const box = await boxOf(reaction);
     const onReaction = await reaction.evaluate((button) => {
       const bounds = button.getBoundingClientRect();
@@ -543,6 +548,7 @@ test.describe("message actions clear of overlays", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     await page.addStyleTag({ content: "html{font-size:20px!important}" });
     expect(
       await page.evaluate(
@@ -588,6 +594,7 @@ test.describe("message actions clear of overlays", () => {
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     const group = groupOf(page, "block:w-long-bot");
     const bubble = group.locator("[data-courier-bubble-box]");
     const scroller = page.locator(SCROLLER);
