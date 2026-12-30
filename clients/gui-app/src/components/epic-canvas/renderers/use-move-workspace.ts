@@ -371,10 +371,13 @@ function useMovePreview(input: MoveWorkspaceInput, draft: PreviewDraft) {
     destination.rows,
     destination.summaries,
   );
-  const reads = [source, destination, preview];
-  const failed = target === null || reads.some((r) => r.failed);
-  const checking =
-    !failed && (negotiating || supported) && reads.some((r) => r.checking);
+  const failed =
+    target === null || source.failed || destination.failed || preview.failed;
+  // The source informs the preview. Only destination reads and unfinished
+  // edits must hold the move when no comparison is available yet.
+  const checkingTarget =
+    target !== null && (destination.checking || preview.checking);
+  const checking = checkingTarget || (!failed && source.checking);
   const pairs =
     supported && source.folders !== null && !failed && !checking
       ? preview.pairs
@@ -384,6 +387,7 @@ function useMovePreview(input: MoveWorkspaceInput, draft: PreviewDraft) {
     target,
     needsUpdate,
     checking,
+    checkingTarget,
     failed: (supported || negotiating) && failed,
   };
 }
@@ -393,10 +397,8 @@ export function useMoveWorkspace(
 ): MoveWorkspace & { reset: () => void } {
   const draft = useMoveDraft(input.targetHostId);
   const { retry, reset, update, prepare, preparing } = draft;
-  const { pairs, target, needsUpdate, checking, failed } = useMovePreview(
-    input,
-    draft,
-  );
+  const { pairs, target, needsUpdate, checking, checkingTarget, failed } =
+    useMovePreview(input, draft);
   const intent =
     pairs === null || preparing ? undefined : moveIntent(pairs, draft.edits);
   const missingDraft = draft.edits.size > 0 && intent === undefined;
@@ -406,7 +408,7 @@ export function useMoveWorkspace(
     needsUpdate,
     intent,
     checking,
-    blocked: preparing || missingDraft,
+    blocked: checkingTarget || preparing || missingDraft,
     retry:
       !checking && !preparing && ((missingDraft && pairs === null) || failed)
         ? retry
