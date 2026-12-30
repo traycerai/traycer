@@ -1,9 +1,14 @@
 import { AlertCircle } from "lucide-react";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 
-export function HostUnsupported(props: { readonly reason: string }) {
+export function HostUnsupported(props: {
+  readonly reason: string;
+  readonly hostId: string | null;
+}) {
+  const { openSettings } = useSystemTabModalActions();
   return (
     <div className="flex min-h-0 flex-1 flex-col items-stretch bg-background p-4">
       <div
@@ -18,9 +23,24 @@ export function HostUnsupported(props: { readonly reason: string }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" className="w-fit" asChild>
-            <a href="#update-host">Update Traycer Host</a>
-          </Button>
+          {props.hostId === null ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              onClick={() =>
+                openSettings({
+                  section: "host",
+                  resetToGeneral: false,
+                  tab: "updates",
+                  draft: null,
+                  hostId: props.hostId,
+                })
+              }
+            >
+              Update Traycer Host
+            </Button>
+          )}
           <ReportIssueAction
             context={createReportIssueContext({
               title: "Git panel unavailable",

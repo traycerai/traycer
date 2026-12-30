@@ -1001,9 +1001,13 @@ describe("<EpicsListPanel />", () => {
     const onOpenItem = vi.fn();
     const router = renderPanelWithOpenItem("picker", "/", onOpenItem);
 
-    fireEvent.click(
-      await screen.findByRole("link", { name: "Open task Open from landing" }),
-    );
+    const link = await screen.findByRole("link", {
+      name: "Open task Open from landing",
+    });
+    expect(
+      screen.queryByRole("checkbox", { name: "Select Open from landing" }),
+    ).toBeNull();
+    fireEvent.click(link);
 
     expect(onOpenItem).toHaveBeenCalledWith(testState.items[0]);
     expect(router.state.location.pathname).toBe("/");
@@ -5257,16 +5261,13 @@ describe("<EpicsListPanel />", () => {
     screen.getByText(/3 commits not on the default branch/i);
   });
 
-  it("names never-pushed local-only commits and leaves the row unchecked by default", async () => {
+  it("marks a branch without an upstream as unverified and leaves the row unchecked", async () => {
     testState.worktreeCandidates = [
       {
-        worktreePath: "/wt/never-pushed",
+        worktreePath: "/wt/no-upstream",
         repoLabel: "owner/repo",
-        branch: "feat/never-pushed",
+        branch: "feat/no-upstream",
         uncommittedCount: 0,
-        // No upstream (ahead null) and not contained in the default branch:
-        // must stay unchecked and carry the honest local-only hint, not the
-        // generic "unverified" note.
         branchStatus: { ahead: null, behind: null, mergedIntoDefault: false },
         ownerEpicIds: ["epic-from-history"],
         provenRemovable: false,
@@ -5279,7 +5280,7 @@ describe("<EpicsListPanel />", () => {
       "delete-tasks-worktree-checkbox",
     );
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    screen.getByText(/local-only commits not on the default branch/i);
+    screen.getByText("Branch status unverified — unpushed work not proven");
   });
 
   it("includes a dirty worktree once its warning row is checked", async () => {

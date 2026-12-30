@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import { withRouter } from "@/__tests__/connector-router";
 import { HostUnsupported } from "../empty-states/host-unsupported";
 
 describe("HostUnsupported", () => {
@@ -7,19 +8,13 @@ describe("HostUnsupported", () => {
     cleanup();
   });
 
-  it("renders title and reason", () => {
-    render(<HostUnsupported reason="git not found in PATH" />);
-
+  it("shows the reason without an update action when there is no host", () => {
+    render(<HostUnsupported hostId={null} reason="git not found in PATH" />, {
+      wrapper: withRouter({ Wrapper: ({ children }) => children }),
+    });
     expect(screen.getByText("Git panel unavailable")).toBeDefined();
     expect(screen.getByText("git not found in PATH")).toBeDefined();
-  });
-
-  it("renders update host link with placeholder href", () => {
-    render(<HostUnsupported reason="host too old (no git.* methods)" />);
-
-    const link = screen.getByRole("link", { name: /Update Traycer Host/i });
-    expect(link).toBeDefined();
-    expect(link.getAttribute("href")).toBe("#update-host");
+    expect(screen.queryByText("Update Traycer Host")).toBeNull();
   });
 
   it("renders with various reason strings", () => {
@@ -31,7 +26,12 @@ describe("HostUnsupported", () => {
     ];
 
     reasons.forEach((reason) => {
-      const { unmount } = render(<HostUnsupported reason={reason} />);
+      const { unmount } = render(
+        <HostUnsupported hostId="test-host" reason={reason} />,
+        {
+          wrapper: withRouter({ Wrapper: ({ children }) => children }),
+        },
+      );
       expect(screen.getByText(reason)).toBeDefined();
       unmount();
     });
