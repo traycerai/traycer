@@ -24,6 +24,11 @@ vi.mock("electron", () => ({
   app: { getPath: () => "/tmp/traycer-desktop-test" },
 }));
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
 let directory = "";
 let paths = {
   markerPath: "",
@@ -101,8 +106,9 @@ describe("retireLegacyBrowserJarOnce", () => {
     expect(await exists(paths.legacyLedgerPath)).toBe(true);
   });
 
-  it("tries again on the next start when the clear fails, keeping the ledger until then", async () => {
+  it("preserves pending forgets across a failed clear and a failed read on restart", async () => {
     await writeLegacyLedger();
+    await savedIdentityOf("user-a");
     const clearLegacyJar = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("clear failed"))
@@ -115,9 +121,22 @@ describe("retireLegacyBrowserJarOnce", () => {
     );
     expect(await exists(paths.legacyLedgerPath)).toBe(true);
 
+    vi.mocked(readFile).mockRejectedValueOnce(
+      Object.assign(new Error("read failed"), { code: "EIO" }),
+    );
+    await expect(keepLegacyBrowserForgetsIn(paths)).rejects.toMatchObject({
+      code: "EIO",
+    });
+
+    await keepLegacyBrowserForgetsIn(paths);
     await expect(retireLegacyBrowserJarOnce(retirement)).resolves.toBe(true);
     expect(clearLegacyJar).toHaveBeenCalledTimes(2);
     expect(await exists(paths.legacyLedgerPath)).toBe(false);
+    await keepLegacyBrowserForgetsIn(paths);
+    selectLegacyForgetsAccount("user-a");
+    expect(legacyForgetsForHost("host-1")?.domains).toEqual([
+      { domain: "example.com", forgottenAt: 10 },
+    ]);
   });
 
   it("refuses to retire anything until each home's unacked forgets are kept", async () => {

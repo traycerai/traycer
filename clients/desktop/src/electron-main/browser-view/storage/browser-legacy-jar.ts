@@ -115,7 +115,7 @@ export async function keepLegacyBrowserForgetsIn(
     (await fileExists(paths.markerPath)) ||
     (await fileExists(paths.legacyForgetsPath));
   if (alreadyKept) {
-    pending = await store.load();
+    pending = await store.loadStrict();
   } else {
     pending = {
       accounts: await accountsBeforeTheUpdate(paths),
