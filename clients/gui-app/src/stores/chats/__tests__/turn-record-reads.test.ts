@@ -79,6 +79,7 @@ describe("turn demand", () => {
     };
     original.imageResolutions = [image];
     reducer.apply(baseline);
+    reducer.apply({ kind: "reconnect" });
     const state = reducer.apply({
       kind: "snapshot",
       turns: [manifest("b", y)],

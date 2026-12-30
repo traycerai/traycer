@@ -1,9 +1,5 @@
 import { RecordColumn } from "./turn-slots";
-import type {
-  TaggedLedgerEntry,
-  TurnPublication,
-  TurnTarget,
-} from "./turn-records";
+import type { TaggedLedgerEntry, TurnPublication } from "./turn-records";
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
 import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
@@ -209,11 +205,6 @@ interface LedgerRecordEntry<T> {
   readonly bytes: number;
   readonly servedAt: number;
   readonly touchedAt: number;
-}
-
-interface WindowPublication extends TurnPublication {
-  readonly targets?: ReadonlyMap<string, TurnTarget>;
-  readonly offers?: Iterable<TaggedLedgerEntry>;
 }
 
 interface PublishedRow {
@@ -423,7 +414,7 @@ function publishedSpans(
 /** Rebuild only on membership, placement or proof changes, never per token. */
 function seatTurnPublication(
   window: TranscriptWindow,
-  turns: WindowPublication,
+  turns: TurnPublication,
 ): TranscriptWindow {
   const placement = publishedRows(window, turns);
   const { rows } = placement;
@@ -446,7 +437,7 @@ function seatTurnPublication(
     TranscriptRowContext
   >;
   const seen = new Set<object>();
-  let bytes = turns.transferBytes;
+  let bytes = 0;
   const charge = (entry: TaggedLedgerEntry) => {
     if (seen.has(entry.record)) return;
     seen.add(entry.record);
@@ -521,7 +512,7 @@ function seatTurnPublication(
  */
 export function installTurnPublication(
   window: TranscriptWindow,
-  turns: WindowPublication,
+  turns: TurnPublication,
 ): TranscriptWindow {
   const layout = window.turnLayout;
   if (window.turns === turns) return window;
@@ -554,7 +545,7 @@ function assistantOwner(message: OpenMessage) {
 function replaceTurnEntry(
   window: TranscriptWindow,
   layout: TurnLayout,
-  turns: WindowPublication,
+  turns: TurnPublication,
   {
     ref,
     next,
@@ -668,7 +659,7 @@ class SelectionMap<
 
 function selectedLedger(
   layout: TurnLayout,
-  turns: WindowPublication,
+  turns: TurnPublication,
   revision: number,
 ): RecordLedger {
   return {
@@ -689,7 +680,7 @@ function selectedLedger(
 function protectedTurns(
   window: TranscriptWindow,
   layout: TurnLayout,
-  turns: WindowPublication,
+  turns: TurnPublication,
   {
     visible,
     required,
@@ -737,7 +728,7 @@ function protectedTurns(
 
 // A producer may supply an iterator. Account for each offer and pin it
 // in the replacement during the same traversal.
-function evictionPins(turns: WindowPublication, candidates: readonly string[]) {
+function evictionPins(turns: TurnPublication, candidates: readonly string[]) {
   const accounted = new Set<object>();
   if (!turns.offers || !candidates.length) return { pins: turns, accounted };
   const offers: TaggedLedgerEntry[] = [];
@@ -751,9 +742,9 @@ function evictionPins(turns: WindowPublication, candidates: readonly string[]) {
 // Detach the old staging iterator. The session forwards removed ids to
 // the reducer and releases their reads.
 function withoutTurns(
-  turns: WindowPublication,
+  turns: TurnPublication,
   dropped: ReadonlySet<string>,
-): WindowPublication {
+): TurnPublication {
   const published = new Map(turns.published);
   const frozen = new Set(turns.frozen);
   const linked = new Map(turns.linked);
@@ -945,7 +936,7 @@ export function transcriptIndexOf(
 
 export interface TranscriptWindow {
   /** Present only on the manifest line. Published entries also own unplaced rows. */
-  readonly turns?: WindowPublication;
+  readonly turns?: TurnPublication;
   readonly turnLayout?: TurnLayout;
   /** Coordinates for record placement, independent of the delta gap detector. */
   readonly recordGeneration?: number | undefined;
@@ -4594,7 +4585,7 @@ function seatWindowSnapshot(
           skeletonComplete:
             input.indexRevision !== null &&
             reconciledWindow.skeletonComplete &&
-            coversEveryOrdinal(reconciledWindow.skeleton, input.rowCount),
+            coversEveryOrdinal(reconciledWindow.skeleton, input.rowCount, null),
           skeletonStreamCoveredThrough:
             input.indexRevision === null
               ? 0
@@ -5296,7 +5287,7 @@ function boundWindowToRowCount(
       rowCount,
     ),
     skeletonComplete:
-      window.skeletonComplete && coversEveryOrdinal(skeleton, rowCount),
+      window.skeletonComplete && coversEveryOrdinal(skeleton, rowCount, null),
   });
 }
 
@@ -5601,14 +5592,12 @@ function seatSkeletonChunk(
   // And on a REBUILD not even that is enough, which is why the prefix above
   // exists. The replacement stream merges into the array the previous one left,
   // so a dropped chunk's ordinals are already occupied: there are no holes to
-  // find, and `coversEveryOrdinal` vouches for entries this stream never sent.
+  // find, and a scan alone would accept entries this stream never sent.
   // Both conditions are kept because they catch different losses - the prefix
   // catches a chunk the current stream dropped, the scan catches an array that
   // has a hole for any other reason.
   const lost =
-    complete &&
-    (coveredThrough < window.rowCount ||
-      !coversEveryOrdinal(skeleton, window.rowCount));
+    complete && !coversEveryOrdinal(skeleton, window.rowCount, coveredThrough);
   const next: TranscriptWindow = {
     ...window,
     skeleton,
@@ -6740,20 +6729,14 @@ export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
   return skeleton.length === 0 || withoutOutsideFacts.has(skeleton);
 }
 
-/**
- * Whether every ordinal below `rowCount` has an entry.
- *
- * One O(rowCount) pass, paid once per skeleton stream on the final chunk only
- * - not per chunk, and never on the streaming path.
- */
-function streamCoversIndex(skeleton: Skeleton, through: number, count: number) {
-  return through >= count && coversEveryOrdinal(skeleton, count);
-}
-
+/** Scan for holes on index updates. For streamed updates, first check that
+ * the current stream supplied every ordinal, even those already in memory. */
 function coversEveryOrdinal(
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
+  skeleton: Skeleton,
   rowCount: number,
+  coveredThrough: number | null,
 ): boolean {
+  if (coveredThrough !== null && coveredThrough < rowCount) return false;
   if (skeleton.length !== rowCount) return false;
   let ordinary = true;
   for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
@@ -8329,10 +8312,10 @@ export function applyIndexChange(
     // entries at `rowCount` can extend the array to exactly the new length
     // while an interior ordinal stays a hole, and a length test reads that as
     // complete.
-    skeletonComplete: streamCoversIndex(
+    skeletonComplete: coversEveryOrdinal(
       skeleton,
-      coveredThrough,
       input.rowCount,
+      coveredThrough,
     ),
     skeletonStreamCoveredThrough: coveredThrough,
     clock: window.clock + 1,

@@ -145,8 +145,6 @@ export function createTurnSession(
       liveTurnIds: snapshot.liveTurnIds,
       position: { epoch: window.epoch, indexRevision: window.indexRevision },
       bodies: snapshot.tail,
-      // disconnect() already froze the previous picture, before any new reads.
-      revalidate: false,
     });
     reconnect = false;
     for (const run of snapshot.openingRows ?? [])

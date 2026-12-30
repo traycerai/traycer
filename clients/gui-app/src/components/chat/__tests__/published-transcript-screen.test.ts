@@ -163,7 +163,6 @@ function publish(groups: TurnSelection[], frozen: string[]): TurnPublication {
     frozen: new Set(frozen),
     linked: new Map(),
     staged: [],
-    transferBytes: 0,
   };
 }
 function draw(
@@ -606,6 +605,230 @@ describe("mounted manifest timeline", () => {
     expect(gaps?.waiting.has(81)).toBe(true);
   });
 
+  it.each([
+    { present: false, final: 80 },
+    { present: true, final: 80 },
+    { present: false, final: 24 },
+    { present: false, final: null },
+  ])(
+    "keeps the row in place across a second reconnect (present at opening $present, final position $final)",
+    ({ present, final }) => {
+      const old = Array.from({ length: 80 }, (_, i) => "old-" + i);
+      const initial = present
+        ? frame([group("x", [["x", 80]])], [...old, "x"])
+        : frame([], old);
+      let gaps = publishedRowGaps(initial, null);
+      const x = group("x", [["x", 80]]);
+      x.manifest.placement.epoch = 1;
+      x.manifest.placement.indexRevision = 1;
+      const first = applySkeletonChunk(rebuild(initial, 81), {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: old.slice(0, 10).map(skeletonEntry),
+      });
+      const position = (window: TranscriptWindow) => {
+        gaps = publishedRowGaps(window, gaps);
+        return draw(window, [model("x")], gaps).findIndex(
+          (row) => row.key === "x",
+        );
+      };
+      const drawn = installTurnPublication(first, publish([x], []));
+      expect(position(drawn)).toBe(80);
+      const frozen = installTurnPublication(drawn, publish([x], ["t/x"]));
+      expect(position(frozen)).toBe(80);
+      const ids = final === null ? old : old.toSpliced(final, 0, "x");
+      const second = rebuildAtEpoch(frozen, ids.length, 2);
+      expect(position(second)).toBe(80);
+      const partial = applySkeletonChunk(second, {
+        epoch: 2,
+        recordIndexRevision: 2,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: ids.slice(0, 10).map(skeletonEntry),
+      });
+      expect(position(partial)).toBe(80);
+      const complete = applySkeletonChunk(partial, {
+        epoch: 2,
+        recordIndexRevision: 2,
+        fromOrdinal: 10,
+        isFinal: true,
+        entries: ids.slice(10).map(skeletonEntry),
+      });
+      // The session prunes missing owners when it accepts a complete index.
+      const published =
+        final === null
+          ? installTurnPublication(complete, publish([], []))
+          : complete;
+      expect(position(published)).toBe(final ?? -1);
+      expect(position({ ...published })).toBe(final ?? -1);
+      expect(gaps?.history.has("x")).toBe(final !== null);
+    },
+  );
+
+  it.each([false, true])(
+    "bounds history across 300 reconnects with isFinal=%s",
+    (isFinal) => {
+      let window = frame(
+        [group("anchor", [["anchor", 2]])],
+        ["a", "b", "anchor"],
+      );
+      const base = publishedRowGaps(window, null);
+      let gaps = base;
+      for (let epoch = 1; epoch <= 300; epoch++) {
+        const id = "replacement-" + epoch;
+        window = applySkeletonChunk(rebuildAtEpoch(window, 3, epoch), {
+          epoch,
+          recordIndexRevision: epoch,
+          fromOrdinal: 0,
+          isFinal,
+          entries: (isFinal ? [id, "b", "anchor"] : [id]).map(skeletonEntry),
+        });
+        const groups = [group(id, [[id, 0]]), group("anchor", [["anchor", 2]])];
+        for (const { manifest } of groups) {
+          manifest.placement.epoch = epoch;
+          manifest.placement.indexRevision = epoch;
+        }
+        window = installTurnPublication(window, publish(groups, []));
+        gaps = publishedRowGaps(window, gaps);
+        expect(window.invalidated).toBe(false);
+        expect(window.skeletonComplete).toBe(isFinal);
+        if (!isFinal) {
+          expect(gaps?.history).toBe(base?.history);
+          expect(gaps?.working).toEqual(new Map([[id, 0]]));
+        } else {
+          expect(gaps?.history.size).toBe(3);
+          expect(gaps?.history.get(id)).toBe(0);
+          expect(gaps?.working).toBeNull();
+        }
+      }
+      if (!isFinal) {
+        window = applySkeletonChunk(window, {
+          epoch: 300,
+          recordIndexRevision: 300,
+          fromOrdinal: 1,
+          isFinal: true,
+          entries: ["b", "anchor"].map(skeletonEntry),
+        });
+        gaps = publishedRowGaps(window, gaps);
+      }
+      expect(gaps?.history).toEqual(
+        new Map([
+          ["replacement-300", 0],
+          ["b", 1],
+          ["anchor", 2],
+        ]),
+      );
+      expect(gaps?.working).toBeNull();
+    },
+  );
+
+  it.each([1, 2, 3])(
+    "keeps both cold placeholders when the index swaps them across cut %i",
+    (cut) => {
+      const start = frame([group("d", [["d", 3]])], ["a", "b", "c", "d"]);
+      const ids = ["b", "a", "c", "d"];
+      const before = publishedRowGaps(start, null);
+      const partial = applySkeletonChunk(rebuild(start, 4), {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: ids.slice(0, cut).map(skeletonEntry),
+      });
+      const during = publishedRowGaps(partial, before);
+      const complete = applySkeletonChunk(partial, {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: cut,
+        isFinal: true,
+        entries: ids.slice(cut).map(skeletonEntry),
+      });
+      const last = publishedRowGaps(complete, during);
+      expect(draw(complete, [model("d")], last).map((row) => row.key)).toEqual(
+        ids,
+      );
+      expect(during?.history).toBe(before?.history);
+      expect(last?.waiting.size).toBe(0);
+      expect(last?.working).toBeNull();
+    },
+  );
+
+  it("drops a temporary refusal on a new stream or epoch and keeps it through completion on the same stream", () => {
+    const start = frame([a], ["a"]);
+    const partial = applySkeletonChunk(rebuild(start, 3), {
+      epoch: 1,
+      recordIndexRevision: 1,
+      fromOrdinal: 0,
+      isFinal: false,
+      entries: ["a", "new"].map(skeletonEntry),
+    });
+    const denied = publishedRowGaps(
+      { ...partial, unavailableRowIds: ["new"], unavailableRowOrdinals: [1] },
+      publishedRowGaps(start, null),
+    );
+    const same = publishedRowGaps(partial, denied);
+    expect(same?.waiting.has(1)).toBe(false);
+    for (const restarted of [
+      rebuild(partial, 3),
+      rebuildAtEpoch(partial, 3, 2),
+    ]) {
+      const fresh = applySkeletonChunk(restarted, {
+        epoch: restarted.epoch,
+        recordIndexRevision: restarted.epoch,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: ["a", "new"].map(skeletonEntry),
+      });
+      expect(publishedRowGaps(fresh, same)?.waiting.has(1)).toBe(true);
+    }
+    const complete = applySkeletonChunk(partial, {
+      epoch: 1,
+      recordIndexRevision: 1,
+      fromOrdinal: 2,
+      isFinal: true,
+      entries: [skeletonEntry("next")],
+    });
+    expect(publishedRowGaps(complete, same)?.history.get("new")).toBe(1);
+  });
+
+  it("keeps opening history independent for tiles opened before and after a live append", () => {
+    const start = frame([group("a", [["a", 1]])], ["old", "a"]);
+    const next = applyIndexChange(
+      { ...start, skeletonStreamCoveredThrough: 2 },
+      {
+        epoch: 0,
+        indexRevision: 1,
+        rowCount: 4,
+        activeTurnId: null,
+        changes: [{ type: "appended", entries: ["b", "c"].map(skeletonEntry) }],
+      },
+    );
+    const early = publishedRowGaps(next, publishedRowGaps(start, null));
+    const late = publishedRowGaps(next, null);
+    const keys = (window: TranscriptWindow, gaps: PublishedGaps | null) =>
+      draw(window, [model("a")], gaps).map((row) => row.key);
+    expect(keys(next, early)).toEqual(["old", "a"]);
+    expect(keys(next, late)).toEqual(["old", "a", "b", "c"]);
+    const denied = {
+      ...next,
+      unavailableRowIds: ["c"],
+      unavailableRowOrdinals: [3],
+    };
+    expect(keys(denied, publishedRowGaps(denied, early))).toEqual([
+      "old",
+      "a",
+      "c",
+    ]);
+    expect(keys(denied, publishedRowGaps(denied, late))).toEqual([
+      "old",
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
   it("forgets removed IDs once a new epoch is complete and starts a fresh tile from its own index", () => {
     const start = frame([a], ["a", "cold"]);
     const before = publishedRowGaps(start, null);
@@ -673,10 +896,48 @@ describe("mounted manifest timeline", () => {
     }
   });
 
-  it.each([true, false])(
-    "holds 29 new rows when the first body shares the index paint=%s",
-    async (together) => {
-      const messages = Array.from({ length: 31 }, (_, i) =>
+  it.each([0, 1, 2, 20])(
+    "draws only the %i ready bodies of 30 arrivals after cold history",
+    (count) => {
+      const first = group("a", [["a", 1]]);
+      const start = frame([first], ["old", "a"]);
+      const ids = Array.from({ length: 30 }, (_, i) => "arrival-" + i);
+      const changed = applyIndexChange(
+        { ...start, skeletonStreamCoveredThrough: 2 },
+        {
+          epoch: 0,
+          indexRevision: 1,
+          rowCount: 32,
+          activeTurnId: null,
+          changes: [{ type: "appended", entries: ids.map(skeletonEntry) }],
+        },
+      );
+      const ready = ids.slice(0, count);
+      const added = ready.map((id, i) => {
+        const selection = group(id, [[id, i + 2]]);
+        selection.manifest.placement.indexRevision = 1;
+        return selection;
+      });
+      const window = installTurnPublication(
+        changed,
+        publish([first, ...added], []),
+      );
+      const gaps = publishedRowGaps(window, publishedRowGaps(start, null));
+      const rows = draw(window, ["a", ...ready].map(model), gaps);
+      expect(rows.map((row) => row.key)).toEqual(["old", "a", ...ready]);
+      expect(gaps?.waiting.size).toBe(30 - count);
+    },
+  );
+
+  it.each([
+    { count: 2, together: true },
+    { count: 2, together: false },
+    { count: 30, together: true },
+    { count: 30, together: false },
+  ])(
+    "holds new rows until ready ($count arrivals, first body shares index paint $together)",
+    async ({ count, together }) => {
+      const messages = Array.from({ length: count + 1 }, (_, i) =>
         userRow(i, "message " + i, 1000 + i),
       );
       const ids = messages.map((m) => m.id);
@@ -780,13 +1041,21 @@ describe("mounted manifest timeline", () => {
   }
 
   function rebuild(window: TranscriptWindow, rowCount: number) {
+    return rebuildAtEpoch(window, rowCount, 1);
+  }
+
+  function rebuildAtEpoch(
+    window: TranscriptWindow,
+    rowCount: number,
+    epoch: number,
+  ) {
     return applyWindowedSnapshot(
       window,
       {
-        epoch: 1,
+        epoch,
         rowCount,
-        recordGeneration: 1,
-        recordIndexRevision: 1,
+        recordGeneration: epoch,
+        recordIndexRevision: epoch,
         indexRevision: null,
         tail: { fromOrdinal: rowCount, messages: [], events: [] },
       },
