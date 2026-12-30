@@ -359,13 +359,16 @@ function EnvironmentProviders(
       setPreferredTab(null);
     }
   }
-  const selectProvider = (next: ProviderId): void => {
+  const leaveDestination = (): void => {
     setUserPicked(true);
-    setProviderId(next);
-    setPreferredTab(null);
     setSignInRequest(null);
     setPersonalLogin(null);
     setPersonalFocus(null);
+  };
+  const selectProvider = (next: ProviderId): void => {
+    leaveDestination();
+    setProviderId(next);
+    setPreferredTab(null);
   };
   const harness = providerIdToGuiHarnessId(providerId);
   const canonicalHarnessId = harnessIdOfProvider(providerId);
@@ -559,7 +562,8 @@ function EnvironmentProviders(
                   statusFilter
                   phone={{
                     revealKey: phoneReveal,
-                    onReopen: () => setUserPicked(true),
+                    onReopen: leaveDestination,
+                    onBack: leaveDestination,
                   }}
                   onSelect={selectProvider}
                 >
@@ -582,7 +586,7 @@ function EnvironmentProviders(
                     tabs={tabs}
                     activeTab={activeTab}
                     onActiveTabChange={(tab) => {
-                      setUserPicked(true);
+                      leaveDestination();
                       setPreferredTab(tab);
                     }}
                     inertTabs={inertTabs}

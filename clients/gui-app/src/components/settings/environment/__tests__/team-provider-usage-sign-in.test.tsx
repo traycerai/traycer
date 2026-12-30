@@ -35,6 +35,7 @@ import {
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   teamProfileRecordsBodyWithHistory,
+  deferTeamProfileRecordAnswer,
   hostIdsOf,
   registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
@@ -1095,6 +1096,28 @@ describe("team Providers usage sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);
+  });
+
+  it("does not start the held sign-in request after visiting CLI and returning once records settle", async () => {
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
+    const heldRecords = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = heldRecords;
+    armUsageSignInFocus(TEAM_PROFILE_ID);
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("tab", { name: "Profiles", selected: true });
+    expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await screen.findByRole("tab", { name: "CLI & Args", selected: true });
+    heldRecords.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([TEAM_RECORD]),
+    });
+    await userEvent.click(screen.getByRole("tab", { name: "Profiles" }));
+    await screen.findByRole("button", { name: SIGN_IN_LINE });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {

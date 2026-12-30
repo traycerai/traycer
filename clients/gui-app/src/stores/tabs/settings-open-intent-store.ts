@@ -1,6 +1,6 @@
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -120,7 +120,7 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   }
   if (hostId !== null && (section === "host" || section === "permissions"))
     scope.requestHost(hostId);
-  else if (scope.providerRequest !== null) scope.editEnvironment();
+  else retireProviderDestination();
   if (section === null || (tab === null && draft === null && hostId === null)) {
     useSettingsOpenIntentStore.setState({ intent: null });
     return;
@@ -245,20 +245,24 @@ export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
+function retireProviderDestination(): void {
+  // Placement still belongs to the named computer in the next section.
+  if (useSettingsHostScopeStore.getState().providerRequest !== null)
+    useSettingsHostScopeStore.setState({ providerRequest: null });
+}
+
 /**
- * A skill, a review or a page open asked of the Skills page belongs to
- * the Settings visit that went to Skills for it. Moving that visit to another
- * section, or on a phone back to the list of sections (`null`), ends it,
- * before a configuration still being read could hand its Skills page the ask:
- * a later return to Skills opens nothing. Arriving at Skills, the ask's own
- * move, keeps it. Called by each Settings surface, which stays mounted while
- * its section changes.
+ * Leaving a section, including Back to the phone list, retires its pending
+ * destination. Promotion and eviction can unmount the page without leaving
+ * its section, so observe navigation in the surface instead of cleanup.
  */
-export function useSkillReviewEndsWithSkills(
+export function useSettingsSectionDeparture(
   section: SettingsSectionId | null,
 ): void {
   const previous = useRef(section);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (previous.current === "providers" && section !== "providers")
+      retireProviderDestination();
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
       if (intent !== null && (intent.review !== null || intent.page !== null))

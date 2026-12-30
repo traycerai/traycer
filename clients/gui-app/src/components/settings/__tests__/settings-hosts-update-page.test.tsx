@@ -606,7 +606,7 @@ describe("Update N hosts on the Hosts page", () => {
   });
 
   it.each([false, true])(
-    "reveals the suspended search result on clear, explicit selection %s",
+    "keeps the selected computer when clearing a suspended result, clicked %s",
     async (click) => {
       onTestFinished(installListLayout());
       // The harness's second registered host is the last guest in this fleet.
@@ -631,10 +631,10 @@ describe("Update N hosts on the Hosts page", () => {
         screen
           .getByTestId("hosts-segment-sandboxes")
           .getAttribute("aria-selected"),
-      ).toBe("true");
+      ).toBe(String(click));
       expect(
         screen
-          .getByTestId(`hosts-list-row-${LAPTOP_ID}`)
+          .getByTestId(`hosts-list-row-${click ? LAPTOP_ID : STUDIO_ID}`)
           .getAttribute("aria-current"),
       ).toBe("true");
     },

@@ -1,3 +1,4 @@
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import {
@@ -866,6 +867,11 @@ describe("<EpicSessionLifecycleBridge />", () => {
   });
 
   it("drops a pending Providers deep-link intent on user-switch", () => {
+    render(
+      <EpicSessionLifecycleBridge>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+      </EpicSessionLifecycleBridge>,
+    );
     armSettingsOpenIntent({
       section: "providers",
       draft: null,
@@ -874,17 +880,10 @@ describe("<EpicSessionLifecycleBridge />", () => {
       hostId: "host-owned-by-alice",
       provider: {
         harnessId: "claude",
-
         profileId: "profile-alice",
         startSignIn: true,
       },
     });
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
 
     act(() => {
       resetAuth("signed-in", "bob@example.com", "user-bob");
@@ -897,6 +896,11 @@ describe("<EpicSessionLifecycleBridge />", () => {
     // The counterweight. A deep link is armed by a click and consumed on the
     // next Providers mount, so a bridge that cleared it on every render would
     // break the feature outright while still passing the case above.
+    render(
+      <EpicSessionLifecycleBridge>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+      </EpicSessionLifecycleBridge>,
+    );
     armSettingsOpenIntent({
       section: "providers",
       draft: null,
@@ -905,17 +909,10 @@ describe("<EpicSessionLifecycleBridge />", () => {
       hostId: "host-a",
       provider: {
         harnessId: "claude",
-
         profileId: "profile-a",
         startSignIn: true,
       },
     });
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
 
     expect(useSettingsHostScopeStore.getState().providerRequest?.hostId).toBe(
       "host-a",

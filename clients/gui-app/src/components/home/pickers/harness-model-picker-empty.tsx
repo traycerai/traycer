@@ -429,7 +429,6 @@ function unavailableProviderState(
   if (reason === "missing-credential" || provider.requiresApiKey) {
     return (
       <ProviderApiKeyCta
-        harnessId={provider.id}
         label={provider.label}
         onOpenProviderSettings={onOpenProviderSettings}
       />
@@ -520,7 +519,6 @@ function ProviderSetupCta(props: {
 // configured. A friendly prompt + a one-click path to Settings → Providers where
 // the key is entered.
 function ProviderApiKeyCta(props: {
-  readonly harnessId: GuiHarnessCatalogEntry["id"];
   readonly label: string;
   readonly onOpenProviderSettings: (focusTab: string) => void;
 }): ReactNode {

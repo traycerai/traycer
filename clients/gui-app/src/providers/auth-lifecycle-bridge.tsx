@@ -27,7 +27,6 @@ import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -131,7 +130,6 @@ export function EpicSessionLifecycleBridge(
       // host B already owns is absent from that snapshot and gets announced as
       // the machine that just connected.
       useAddHostDialogStore.getState().closeDialog();
-      useSettingsHostScopeStore.getState().reset();
       // A link's environment is one the outgoing account may see.
       useConnectorLinkStore.getState().clear();
       // The move dialogs are module-level too, and each names the outgoing

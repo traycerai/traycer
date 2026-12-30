@@ -1,5 +1,6 @@
 import {
   mountShell,
+  PersistentVisit,
   openProviderLink,
   findSettingsElement,
   preparePersonalHosts,
@@ -23,6 +24,7 @@ import {
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { settingsOverlayModule } from "@/stores/tabs/overlays/settings";
 
 async function openVisit(host: boolean) {
   const shell = mountShell(undefined);
@@ -176,7 +178,7 @@ describe("provider settings links keep their host target", () => {
       }
     },
   );
-  it("opens OpenCode Model Providers on the computer viewed in Usage", async () => {
+  it("promotes OpenCode Model Providers immediately and keeps it selected through Variables", async () => {
     const shell = mountShell(undefined);
     preparePersonalHosts();
     shell.harness.cloudResponses.set(
@@ -193,7 +195,9 @@ describe("provider settings links keep their host target", () => {
           ],
         }),
     );
-    render(shell.tree());
+    const view = render(
+      <PersistentVisit surface="modal">{shell.tree()}</PersistentVisit>,
+    );
     await findSettingsElement("host-settings-source");
     openProviderLink(WINDOW_HOST_ID, {
       harnessId: "opencode",
@@ -203,6 +207,29 @@ describe("provider settings links keep their host target", () => {
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
       "window-box",
     );
+    expect(
+      screen.getByRole("button", { name: /^OpenCode/, current: true }),
+    ).toBeTruthy();
+
+    act(() => settingsOverlayModule.promotion?.prepare());
+    view.rerender(<PersistentVisit surface={null}>{null}</PersistentVisit>);
+    view.rerender(
+      <PersistentVisit surface="tab">{shell.tabTree()}</PersistentVisit>,
+    );
+    await screen.findByRole("tab", { name: "Model Providers", selected: true });
+    expect(
+      screen.getByRole("button", { name: /^OpenCode/, current: true }),
+    ).toBeTruthy();
+
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
+    await findSettingsElement("host-variables-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "window-box",
+    );
+    fireEvent.click(
+      await findSettingsElement("settings-sidebar-item-providers"),
+    );
+    await screen.findByRole("tab", { name: "Model Providers", selected: true });
     expect(
       screen.getByRole("button", { name: /^OpenCode/, current: true }),
     ).toBeTruthy();

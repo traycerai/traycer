@@ -175,12 +175,7 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
           ? state
           : {
               editing:
-                state.editing === null ||
-                Boolean(state.providerRequest?.profileId) ||
-                state.providerRequest?.tab === "account" ||
-                state.providerRequest?.tab === "usage"
-                  ? null
-                  : environmentPickValue(pick),
+                state.editing === null ? null : environmentPickValue(pick),
               hostByEnvironment: {
                 ...state.hostByEnvironment,
                 [environmentPickValue(pick)]: host,

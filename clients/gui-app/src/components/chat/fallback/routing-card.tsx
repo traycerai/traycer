@@ -1,3 +1,4 @@
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -699,8 +700,9 @@ function useSignInInstead(input: {
         hostId,
         provider: {
           harnessId: failed.harnessId,
-          profileId,
-          startSignIn: profileId !== null,
+          profileId: profileId ?? AMBIENT_PROFILE_ID_SENTINEL,
+          startSignIn: true,
+          tab: "usage",
         },
       });
     };

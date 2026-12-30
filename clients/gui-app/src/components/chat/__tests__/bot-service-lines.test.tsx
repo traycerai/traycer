@@ -236,6 +236,7 @@ describe("BotServiceLines", () => {
         harnessId: "claude",
         profileId: "profile-1",
         startSignIn: true,
+        tab: "usage",
       },
     },
     {
@@ -245,6 +246,7 @@ describe("BotServiceLines", () => {
         harnessId: "claude",
         profileId: null,
         startSignIn: false,
+        tab: "usage",
       },
     },
     {
@@ -301,6 +303,58 @@ describe("BotServiceLines", () => {
         },
       ],
     ]);
+  });
+
+  it("opens the computer’s own account from the signed-out bot", () => {
+    listed.providers = [
+      {
+        providerId: "claude-code",
+        enabled: true,
+        profiles: [{ kind: "ambient", profileId: "ambient", enabled: true }],
+      },
+    ];
+    file(BOT, { ...SIGN_IN, providerId: "claude-code" }, 10);
+    mountLines();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: HOST,
+        provider: {
+          harnessId: "claude",
+          profileId: "ambient",
+          startSignIn: true,
+          tab: "usage",
+        },
+      }),
+    );
+  });
+
+  it("opens usage for an unknown account without starting sign-in", () => {
+    listed.providers = [
+      { providerId: "claude-code", enabled: true, profiles: [] },
+    ];
+    file(
+      BOT,
+      { ...SIGN_IN, providerId: "claude-code", profileId: "unknown" },
+      10,
+    );
+    mountLines();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: HOST,
+        provider: {
+          harnessId: "claude",
+          profileId: null,
+          startSignIn: false,
+          tab: "usage",
+        },
+      }),
+    );
   });
   it("offers another account for one that was removed", () => {
     listed.providers = [

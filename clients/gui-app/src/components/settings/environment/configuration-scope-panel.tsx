@@ -1,5 +1,5 @@
 import { useHostReadRefusal } from "../host-scope/use-host-read-refusal";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
@@ -143,7 +143,10 @@ export function ConfigurationScopePanel(props: Props): ReactNode {
 }
 
 function providerLocation(request: ProviderRequest): ProviderLocation | null {
-  if (request.field) return request.field;
+  if (request.field) {
+    const { providerId, environmentTab, segment } = request.field;
+    return { providerId, environmentTab, segment };
+  }
   const providerId = guiHarnessIdToProviderId(request.harnessId);
   if (providerId === null) return null;
   const environmentTab = request.startSignIn
@@ -180,10 +183,29 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
 
   const name = useConfigurationName();
   const stored = useSettingsScopeStore((s) => s.location);
-  const initial = props.request ? providerLocation(props.request) : null;
-  const provider = stored?.key === scopeKey ? stored.provider : initial;
+  const [initial] = useState(() =>
+    props.request ? providerLocation(props.request) : null,
+  );
+  // Record even an exact landing. The editor reports subsequent changes
+  // (including a tab it had to resolve differently) through onLocationChange.
+  useLayoutEffect(() => {
+    if (initial && stored?.key !== scopeKey) {
+      useSettingsScopeStore.getState().save(scopeKey, initial);
+    }
+  }, [initial, stored, scopeKey]);
+  const location = stored?.key === scopeKey ? stored.provider : initial;
+  const arrival = location === initial ? props.request : null;
+  const provider = arrival?.field ?? location;
   const opens = useSettingsScopeStore((state) => state.opens[section]);
-  const editing = useSettingsHostScopeStore((s) => s.editing);
+  // Accounts belong to the pool. Only the delivered account page uses
+  // its editor; placement never changes the target of a different section.
+  const account =
+    arrival?.profileId ||
+    arrival?.tab === "account" ||
+    arrival?.tab === "usage";
+  const editing = useSettingsHostScopeStore((s) =>
+    account ? null : s.editing,
+  );
   const selected = useSettingsHostScopeStore((s) =>
     s.editing === null ? undefined : s.hostByEnvironment[s.editing],
   );

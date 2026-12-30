@@ -91,6 +91,7 @@ interface ProvidersPhoneNavigation {
   readonly revealKey: number | null;
   /** The open provider tapped again: the caller counts it as chosen. */
   readonly onReopen: () => void;
+  readonly onBack?: () => void;
 }
 
 export function ProvidersLayout({
@@ -158,7 +159,10 @@ export function ProvidersLayout({
             providerId={providerId}
             onSelect={onSelect}
             onOpenDetail={() => setShowList(false)}
-            onBack={() => setShowList(true)}
+            onBack={() => {
+              phone.onBack?.();
+              setShowList(true);
+            }}
           />
         ) : null
       }

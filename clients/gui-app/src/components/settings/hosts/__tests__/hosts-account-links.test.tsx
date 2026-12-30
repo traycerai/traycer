@@ -1,33 +1,61 @@
 import {
   mountShell,
+  PersistentVisit,
   openProviderLink,
   findSettingsElement,
   preparePersonalHosts,
 } from "./hosts-moved-computer-fixture";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ReactNode } from "react";
 import {
   WINDOW_HOST_ID,
   OTHER_HOST_ID,
   PERSONAL_ENV,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
+import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
+import {
+  teamPageSignedIn,
+  TEAM_TEST_VIEWER,
+  hostIdsOf,
+  teamLoginStartedAnswer,
+  type TeamAwaitLoginWireAnswer,
+  type TeamPageHarness,
+} from "../../environment/__tests__/team-configuration-test-support";
+import {
+  personalClaudeSignInHandlers,
+  teamProviderProfile,
+  profile,
+} from "../../environment/__tests__/team-providers-test-support";
 
-function TabVisit(props: { readonly children: ReactNode }): ReactNode {
-  useSettingsVisit("tab");
-  return props.children;
-}
-
-async function openVisit(): Promise<void> {
-  const shell = mountShell(undefined);
+async function openVisit(): Promise<TeamPageHarness> {
+  const shell = mountShell({
+    providers: personalClaudeSignInHandlers([], {
+      "providers.startLogin": () => teamLoginStartedAnswer(),
+      "providers.awaitLogin": () =>
+        new Promise<TeamAwaitLoginWireAnswer>(() => {}),
+    }),
+  });
+  await teamPageSignedIn();
   preparePersonalHosts();
+  shell.harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/items`,
+    () => jsonEnvironmentAnswer({ items: [profile(true, 4)] }),
+  );
   const records = cloudProviderKeyKeys.records(
-    "user-me",
+    TEAM_TEST_VIEWER,
     shell.harness.auth.getIdentityGeneration(),
     PERSONAL_ENV,
   );
@@ -38,7 +66,20 @@ async function openVisit(): Promise<void> {
   shell.harness.queryClient.setQueryData<EnvironmentProfileRecords>(records, {
     profileSyncEnabled: true,
     environmentRevision: null,
-    providers: [],
+    providers: [
+      {
+        providerId: "claude-code",
+        profiles: [
+          teamProviderProfile({
+            profileId: "prof-1",
+            label: "Work",
+            authStatus: "authenticated",
+            personNotice: null,
+            apiKeyConfigured: false,
+          }),
+        ],
+      },
+    ],
     removedProfiles: [],
     providerKeys: [],
     accountAliases: [],
@@ -60,7 +101,7 @@ async function openVisit(): Promise<void> {
       },
     },
   });
-  render(<TabVisit>{shell.tabTree()}</TabVisit>);
+  render(<PersistentVisit surface="tab">{shell.tabTree()}</PersistentVisit>);
   await screen.findByRole("navigation", { name: "Providers" });
   act(() =>
     useSettingsHostScopeStore
@@ -71,6 +112,7 @@ async function openVisit(): Promise<void> {
   expect(screen.getByTestId("settings-scope-host").textContent).toContain(
     "D name",
   );
+  return shell.harness;
 }
 
 afterEach(() => {
@@ -106,19 +148,38 @@ describe("host account links open on their named computer", () => {
     expect(screen.queryByLabelText(/API key/i)).toBeNull();
   });
   it("delivers the sign-in on B once and leaves no sign-in for a later selection", async () => {
-    await openVisit();
+    const harness = await openVisit();
     openProviderLink(WINDOW_HOST_ID, {
       harnessId: "claude",
-      profileId: "work",
+      profileId: "prof-1",
       startSignIn: true,
     });
-    await screen.findByRole("dialog", { name: "Sign in again" });
-    expect(
-      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
-    ).toBe(WINDOW_HOST_ID);
-    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
-    openProviderLink(null, { harnessId: "claude", tab: "env" });
-    await screen.findByRole("tab", { name: "Env", selected: true });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in to Work",
+    });
+    await waitFor(() =>
+      expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+        { providerId: "claude-code", profileId: "prof-1", target: null },
+      ]),
+    );
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+      WINDOW_HOST_ID,
+    ]);
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: "Cancel sign-in" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    await findSettingsElement("host-providers-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "window-box",
+    );
+    openProviderLink(WINDOW_HOST_ID, { harnessId: "claude", tab: "usage" });
+    await screen.findByRole("tab", {
+      name: /^Profiles/,
+      selected: true,
+    });
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
   });
 });

@@ -1,3 +1,4 @@
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import {
   useCallback,
   useContext,
@@ -23,7 +24,6 @@ import type {
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import {
-  profileCommitId,
   removedProfilesForProvider,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
@@ -401,10 +401,16 @@ function accountStopOf(
   );
   if (pin.kind === "removed") return { stop: "removed", profileId: null };
   const row = pin.kind === "row" ? pin.profile : null;
-  const profileId = row === null ? pinned : profileCommitId(row);
+  const profileId =
+    row?.kind === "ambient"
+      ? AMBIENT_PROFILE_ID_SENTINEL
+      : (row?.profileId ?? pinned);
   if (!provider.enabled || row?.enabled === false)
     return { stop: "switched_off", profileId };
-  return { stop: "signed_out", profileId };
+  return {
+    stop: "signed_out",
+    profileId: pin.kind === "unknown" ? null : profileId,
+  };
 }
 
 const ACCOUNT_STOPS: Readonly<
@@ -460,6 +466,7 @@ function AccountStopped({
             harnessId: providerIdToGuiHarnessId(provider.data),
             profileId,
             startSignIn: profileId !== null && stop === "signed_out",
+            tab: "usage",
           }
         : undefined,
     });

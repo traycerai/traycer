@@ -1,3 +1,4 @@
+import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -23,15 +24,6 @@ vi.mock(
         typeof import("@/components/settings/environment/use-hosts-running-configuration")
       >(),
     ),
-);
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
-  (
-    await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-  ).cloudChatQueriesModule(
-    await importOriginal<
-      typeof import("@/hooks/chats/use-cloud-chat-queries")
-    >(),
-  ),
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -135,7 +127,10 @@ import {
   setSystemModalsAvailable,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  mountSignedInTeamPage,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { MovedComputerShell } from "./hosts-moved-computer-shell";
 import { installListLayout } from "./hosts-list-layout";
 
@@ -179,6 +174,9 @@ let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {
   restoreListLayout = installListLayout();
+  useAuthStore.setState({
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
   useSettingsSectionStore.getState().setSection("host");
   setSystemModalsAvailable(true);
 });
@@ -270,7 +268,12 @@ type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
-export function mountShell(generation: (() => number) | undefined): {
+export function mountShell(
+  input:
+    | (() => number)
+    | { readonly providers: Parameters<typeof mountWindowHost>[0] }
+    | undefined,
+): {
   readonly reviewMove: (route: ReviewRoute) => void;
   readonly holdReturningBinding: () => {
     requested: () => boolean;
@@ -299,6 +302,14 @@ export function mountShell(generation: (() => number) | undefined): {
         "environment.setup.retry",
       ].map((method) => [method, { major: 1, minor: 3 }]),
     ),
+    ...(typeof input === "object"
+      ? {
+          "providers.list": { major: 10, minor: 20 },
+          "providers.startLogin": { major: 1, minor: 5 },
+          "providers.awaitLogin": { major: 2, minor: 5 },
+          "providers.cancelLogin": { major: 1, minor: 0 },
+        }
+      : {}),
     "host.effectiveSettings.read": { major: 1, minor: 0 },
     "environment.move.execute": { major: 1, minor: 0 },
     // The progress dialog needs the sharing generation added in 1.4.
@@ -340,7 +351,13 @@ export function mountShell(generation: (() => number) | undefined): {
       detectedPathVersions: {},
       declarative: { variables: { SOURCE: stale ? "first" : "current" } },
     });
-  const harness = mountWindowHost({
+  const mount =
+    typeof input === "object"
+      ? (handlers: Parameters<typeof mountWindowHost>[0]) =>
+          mountSignedInTeamPage({ kind: "host" }, handlers)
+      : mountWindowHost;
+  const harness = mount({
+    ...(typeof input === "object" ? input.providers : {}),
     "host.effectiveSettings.read": snapshot,
     "environment.move.execute": () => {
       if (stale) {
@@ -373,7 +390,7 @@ export function mountShell(generation: (() => number) | undefined): {
       if (machine.failStatus()) {
         throw new Error("status read refused");
       }
-      return macStatus(generation?.() ?? null);
+      return macStatus(typeof input === "function" ? input() : null);
     },
     "environment.host.read": async () => {
       const later = returningBinding;
@@ -652,14 +669,11 @@ export function reload(tree: () => ReactNode, freshCache: () => void): void {
 }
 
 export function preparePersonalHosts(): void {
+  useAuthStore.setState({ status: "signed-in" });
   setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
   members.set(TEAM_ID, []);
   members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID]);
   machine.place = { kind: "personal" };
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "user-me", username: "user-me" },
-  });
   window.localStorage.setItem(
     recordNameOf(browserTabId()),
     JSON.stringify({
@@ -685,4 +699,12 @@ export function openProviderLink(
       resetToGeneral: false,
     }),
   );
+}
+
+export function PersistentVisit(props: {
+  readonly surface: "modal" | "tab" | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  useSettingsVisit(props.surface);
+  return props.children;
 }

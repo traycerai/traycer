@@ -453,9 +453,13 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   // The provider list records where it opened, so switching to the
   // Environment view keeps the same provider and tab.
   useEffect(() => {
-    if (activeProvider !== null && requestedId !== activeProvider)
+    if (
+      activeProvider !== null &&
+      (requestedId !== activeProvider ||
+        (props.segment !== null && props.segment !== activeSegment))
+    )
       onSelect(activeProvider, activeSegment);
-  }, [activeProvider, activeSegment, onSelect, requestedId]);
+  }, [activeProvider, activeSegment, onSelect, requestedId, props.segment]);
 
   const liveState = resolveLiveProviderState({
     liveReadable: readiness.liveReadable,

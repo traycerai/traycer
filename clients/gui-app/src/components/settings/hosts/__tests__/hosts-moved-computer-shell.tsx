@@ -54,8 +54,10 @@ function SettingsTab(): ReactNode {
 }
 
 function PromotedSettings(): ReactNode {
+  const section = useSettingsSectionStore((state) => state.section);
   const path = useTabsStore(
-    (state) => state.systemTabs.settings?.lastPath ?? "/settings/host",
+    (state) =>
+      state.systemTabs.settings?.lastPath ?? `/settings/${section ?? "host"}`,
   );
   const root = createRootRoute({ component: SettingsTab });
   const host = createRoute({
@@ -65,6 +67,7 @@ function PromotedSettings(): ReactNode {
   const router = createRouter({
     routeTree: root.addChildren([
       host,
+      createRoute({ getParentRoute: () => root, path: "/settings/shell" }),
       createRoute({ getParentRoute: () => root, path: "/settings/providers" }),
     ]),
     history: createMemoryHistory({

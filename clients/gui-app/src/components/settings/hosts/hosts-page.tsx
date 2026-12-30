@@ -689,6 +689,8 @@ function useHostsSelectionAndDetailScope(input: {
     // An explicit open can still be waiting on an account row even when
     // Personal has no saved choice. Auto-selecting would cancel that request.
     if (
+      scope.isLoading ||
+      scope.listsFailed ||
       scope.shownFromRow ||
       scope.vanishedSelection !== null ||
       scope.waitingPersonalHost

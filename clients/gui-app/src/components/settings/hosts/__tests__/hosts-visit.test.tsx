@@ -1,6 +1,8 @@
 import {
   mountShell,
+  PersistentVisit,
   preparePersonalHosts,
+  openProviderLink,
   findSettingsElement,
   members,
   machine,
@@ -36,18 +38,8 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
-import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
-import type { ReactNode } from "react";
 
 const ITEMS_PATH = `/api/v3/environments/${PERSONAL_ENV}/items`;
-
-function PersistentVisit(props: {
-  readonly surface: "modal" | "tab" | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  useSettingsVisit(props.surface);
-  return props.children;
-}
 
 function stubVariableWrite(harness: TeamPageHarness, hostId: string): string {
   harness.cloudResponses.set(`GET ${ITEMS_PATH}`, () =>
@@ -347,5 +339,54 @@ describe("visiting host settings", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await findSettingsElement("host-variables-tab");
     expect(screen.queryByText("Can't reach")).toBeNull();
+  });
+
+  it("keeps B's pending sign-in target through Variables and saves to B after the directory recovers", async () => {
+    const shell = mountShell(undefined);
+    preparePersonalHosts();
+    const writePath = stubVariableWrite(shell.harness, WINDOW_HOST_ID);
+    const view = render(shell.tree());
+    await findSettingsElement("host-settings-source");
+    fireEvent.click(
+      await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`),
+    );
+    const directory = world.options;
+    if (directory === null) throw new Error("Host directory did not load");
+    world.options = {
+      ...directory,
+      hosts: [],
+      listsResolved: false,
+      isLoading: true,
+    };
+    openProviderLink(WINDOW_HOST_ID, {
+      harnessId: "claude",
+      profileId: "work",
+      startSignIn: true,
+    });
+    await screen.findByRole("status", { name: "Loading hosts" });
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
+    expect(
+      await screen.findByRole("status", { name: "Loading hosts" }),
+    ).toBeTruthy();
+
+    world.options = directory;
+    view.rerender(shell.tree());
+    await shell.refresh();
+    await findSettingsElement("host-variables-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "window-box",
+    );
+    expect(screen.queryByRole("dialog", { name: "Sign in again" })).toBeNull();
+    await saveAndCheckWrite(shell.harness, writePath);
+
+    fireEvent.click(
+      await findSettingsElement("settings-sidebar-item-providers"),
+    );
+    await findSettingsElement("host-providers-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "window-box",
+    );
+    expect(screen.queryByRole("dialog", { name: "Sign in again" })).toBeNull();
+    expect(shell.harness.paramsOf("providers.startLogin")).toEqual([]);
   });
 });

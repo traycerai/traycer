@@ -883,9 +883,12 @@ function ProvidersRailLayout({
   );
   const resolvedTab = resolveTabForProvider(active, activeTab, permissionsTab);
 
+  const leaveDestination = (): void => {
+    setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
+  };
   const onSelectProvider = (providerId: ProviderId): void => {
     if (providerId !== active.providerId) localSignIn?.close();
-    setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
+    leaveDestination();
     setActiveId(providerId);
     const next =
       orderedProviders.find((p) => p.providerId === providerId) ??
@@ -905,7 +908,8 @@ function ProvidersRailLayout({
       onSelect={onSelectProvider}
       phone={{
         revealKey: initialFocus.harnessId === null ? null : 0,
-        onReopen: () => undefined,
+        onReopen: leaveDestination,
+        onBack: leaveDestination,
       }}
     >
       <ProviderDetail
@@ -914,7 +918,10 @@ function ProvidersRailLayout({
         providers={orderedProviders}
         profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
-        onActiveTabChange={setActiveTab}
+        onActiveTabChange={(tab) => {
+          leaveDestination();
+          setActiveTab(tab);
+        }}
         hostId={hostId}
         isSelectedHostLocal={isSelectedHostLocal}
         initialProfileId={profileFocus?.profileId ?? null}

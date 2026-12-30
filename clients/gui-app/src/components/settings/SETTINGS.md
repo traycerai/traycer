@@ -943,7 +943,10 @@ does not link to Secrets.
 In the Environment view, Providers and Variables and shells have a **Choose
 host** picker. It lists members for the selected OS; picking one opens that
 host on the same provider and its corresponding tab. A link naming a host selects it
-before placement. A provider or tab alone stays on the chosen scope. Overview
+before placement. A provider link without a computer opens the environment.
+Leaving a destination cancels a pending sign-in or field reveal while the
+computer stays selected. Providers remembers the provider and tab across
+section changes and promotion to a tab. Overview
 and both editors share that selection until the Settings modal or tab closes
 or the phone leaves Settings. Promoting the modal, evicting a hidden tab body
 and returning to the phone’s section list keep the same visit.
@@ -2086,9 +2089,10 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 `leavesWithConfiguration`). A
 selection the account's host lists no longer name is dropped on every
 configuration.
-Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, confirm Personal/team membership or resolve its Local row, then set
-the environment pick and its host selection.
+A named Settings link records the computer and destination together when
+accepted. The editor waits for Personal or team membership, or the Local
+row. Placement supplies the environment for that same computer. The
+Providers page delivers the destination once, after placement.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
@@ -4673,17 +4677,15 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`useOpenPermissionSettings(hostId)`), and an approval card passes its
     tab's host, bound once in `chat-tile.tsx`. That is why the card's
     `onOpenSettings` takes `TabHostSettingsOpts`, the options without
-    `hostId`. The page writes the host into the Settings scope
-    (`carryViewedHostIntoSettingsScope`) in a LAYOUT effect before
-    acknowledging the intent, and the gated bodies are held until the scope
-    agrees. "Agrees" means the scope RESOLVES to that host (`scope.hostId`),
+    `hostId`. The opener selects the host in Settings when it accepts
+    the request. The gated bodies wait until the scope agrees. "Agrees" means the scope RESOLVES to that host (`scope.hostId`),
     not that the raw pin names it. An intent naming the machine Settings
     already follows therefore holds nothing and remounts nothing, so an
     unsaved edit there stays put. So "Permission settings…" from a chat on
     host B always lands on host B's judge, and never paints a frame of the
     machine it is leaving.
-    Every other `openSettings` caller passes `hostId: null`: it opens on
-    whatever Settings is already scoped to.
+    Providers and Variables also accept a named host. A provider link
+    without one opens the environment.
   - **Modes** (`modes-tab.tsx`) holds the row **New conversations start in**,
     which moved here from General (anchor
     `permissions-default-permission-mode`; General's search vocabulary came
@@ -6223,7 +6225,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
     changes. Old links to Providers and Variables open the environment page
-    for the named computer, or the current computer if unnamed. A named link
+    for the named computer, or shared settings if unnamed. A named link
     waits for placement before mounting an editor. `OpenSettingsModalOpts.tab` opens the
     named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
