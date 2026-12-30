@@ -142,10 +142,17 @@ Use the team's slug from its dashboard address, and sign in as an admin or edito
 | `traycer host install --team <slug>` | Install the host for a team. |
 | `traycer host ensure --team <slug>` | Install or start it if needed, for a team. |
 | `traycer host use <slug>` | Give a computer that already has a host to a team. |
-| `traycer host claim` | Take the computer back as your own. The team loses access and running agents stop. `--yes` skips the question. |
+| `traycer host claim` | Make the computer your own. The team loses access and running agents stop. `--yes` skips the questions. |
 | `traycer host remove-previous` | Remove the settings and sign-ins a previous account left on this computer. |
 
-The team can run agents and read or change files on the computer.
+The team can run agents on the computer, read or change its files, and use the accounts signed in on it. Any admin or editor of the team can claim it.
+
+`host claim` asks where the computer goes:
+
+- **Personal** gives it your accounts, connectors and variables.
+- **Local** keeps it on its own settings. You can move it to Personal later.
+
+In a script, choose with `--to personal` or `--to local`. Without `--to`, `--yes` picks Personal if the computer can use it, otherwise Local.
 
 To set up a computer nobody will sign in to, open the team's **Add a computer** in Traycer. Under **Set up without signing in**, choose **Create install token** and save the token in a private file on that computer. The token works once and expires after one hour.
 
