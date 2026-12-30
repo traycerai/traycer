@@ -85,6 +85,10 @@ export function useVisibleRangeReports(
   const transcriptRef = useRef(transcript);
   useInsertionEffect(() => {
     transcriptRef.current = transcript;
+    // The panes left behind must not go on waiting for this one.
+    return () => {
+      startRound(transcript);
+    };
   }, [transcript]);
   // The last held report, and by its identity the pane.
   const heldRef = useRef<string | null>(null);

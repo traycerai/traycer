@@ -17,10 +17,11 @@ function transcript() {
   };
   let window = { epoch: 1, skeleton: {}, spans: {}, records: {} };
   const pane = () => {
-    const { result } = renderHook(() =>
+    const { result, unmount } = renderHook(() =>
       useVisibleRangeReports(scope, onChange),
     );
     return {
+      close: unmount,
       report: (range: OrdinalRange | null) => result.current.report(range),
       redraw: (range: OrdinalRange | null) =>
         result.current.reportHeld(range && { ...range }, window),
@@ -47,7 +48,7 @@ function twoHeldPanes() {
     return take();
   };
   redraw();
-  return { left, take, change, redraw };
+  return { left, right, take, change, redraw };
 }
 
 it("lets two held panes answer each other once", () => {
@@ -88,11 +89,31 @@ it.each([
   },
 );
 
-it("passes on a held demand that changes only its read ahead", () => {
-  const { left, take, redraw } = twoHeldPanes();
+it("lets a held pane ask again once the other's read ahead changes", () => {
+  const { left, right, take, redraw } = twoHeldPanes();
   redraw();
   redraw();
-  const ahead = { ...one, readAheadFrom: 60 };
-  left.redraw(ahead);
-  expect(take()).toEqual([ahead]);
+  const ahead = { ...two, readAheadFrom: 260 };
+  right.redraw(ahead);
+  left.redraw(one);
+  expect(take()).toEqual([ahead, one]);
+});
+
+it("lets a held pane ask again once the other moves", () => {
+  const { left, right, take, redraw } = twoHeldPanes();
+  redraw();
+  redraw();
+  const moved = { fromOrdinal: 200, toOrdinal: 210 };
+  right.report(moved);
+  left.redraw(one);
+  expect(take()).toEqual([moved, one]);
+});
+
+it("lets a held pane ask again once the other closes", () => {
+  const { left, right, take, redraw } = twoHeldPanes();
+  redraw();
+  expect(redraw()).toEqual([two]);
+  right.close();
+  left.redraw(one);
+  expect(take()).toEqual([one]);
 });
